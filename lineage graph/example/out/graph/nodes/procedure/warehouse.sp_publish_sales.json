@@ -1,0 +1,49 @@
+{
+ "id": "warehouse.sp_publish_sales",
+ "type": "procedure",
+ "label": "sp_publish_sales",
+ "path": "nodes/procedure/warehouse.sp_publish_sales.json",
+ "attributes": {
+  "id": "warehouse.sp_publish_sales",
+  "type": "procedure",
+  "label": "sp_publish_sales",
+  "schema": "warehouse",
+  "layer": 3.0,
+  "in_scope_reach": true,
+  "degree": 2
+ },
+ "upstream": [
+  {
+   "id": "job:acme-load-fact-order",
+   "path": "nodes/job/job_acme-load-fact-order_ddcfe4a0.json",
+   "node_type": "job",
+   "label": "acme-load-fact-order",
+   "type": "calls",
+   "certainty": "script",
+   "evidence": [
+    "scripts/load_fact_order.py:150 CALL sp_publish_sales()"
+   ]
+  },
+  {
+   "id": "warehouse.fact_order",
+   "path": "nodes/table/warehouse.fact_order.json",
+   "node_type": "table",
+   "label": "fact_order",
+   "type": "reads",
+   "certainty": "procedure body (repo copy)",
+   "evidence": [
+    "sql/sp_publish_sales.sql:12"
+   ]
+  }
+ ],
+ "downstream": [],
+ "column_lineage": {
+  "this_table_columns": [],
+  "feeds_columns_of": []
+ },
+ "counts": {
+  "upstream": 2,
+  "downstream": 0,
+  "columns_traced": 0
+ }
+}

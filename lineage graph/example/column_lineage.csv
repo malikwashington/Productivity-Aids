@@ -1,0 +1,11 @@
+target_table,target_column,expression,source_refs,via,evidence
+warehouse.dim_account,account_id,acct.id,accounts.id,job:acme-load-dim-account,scripts/load_dim_account.py:95
+warehouse.dim_account,account_name,upper(acct.name),accounts.name,job:acme-load-dim-account,scripts/load_dim_account.py:96
+warehouse.dim_account,region_code,"coalesce(acct.region, 'NA')",accounts.region,job:acme-load-dim-account,scripts/load_dim_account.py:97
+warehouse.fact_order,order_id,o.order_no,orders.order_no,job:acme-load-fact-order,scripts/load_fact_order.py:101
+warehouse.fact_order,account_id,d.account_id,warehouse.dim_account.account_id,job:acme-load-fact-order,scripts/load_fact_order.py:102
+warehouse.fact_order,order_amount,o.amount * fx.rate,orders.amount;orders.fx_rate,job:acme-load-fact-order,scripts/load_fact_order.py:103
+lake.sales.account,account_id,,warehouse.dim_account.account_id,strict name verification,mapping workbook sheet Accounts row 3
+lake.sales.account,account_name,,warehouse.dim_account.account_name,strict name verification,mapping workbook sheet Accounts row 4
+report:Sales:R010 Sales by account,Account,v.account_name,warehouse.v_sales_by_account.account_name,report SQL,"report SQL export, sheet Sales, row 10"
+report:Sales:R010 Sales by account,Total sales,sum(v.order_amount),warehouse.v_sales_by_account.order_amount,report SQL,"report SQL export, sheet Sales, row 10"

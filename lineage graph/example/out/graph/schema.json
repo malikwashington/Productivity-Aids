@@ -1,0 +1,183 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "lineage sharded graph",
+ "$defs": {
+  "neighbour": {
+   "type": "object",
+   "required": [
+    "id",
+    "path",
+    "type",
+    "certainty",
+    "evidence"
+   ],
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "path": {
+     "type": "string"
+    },
+    "node_type": {
+     "type": "string"
+    },
+    "label": {
+     "type": "string"
+    },
+    "type": {
+     "type": "string"
+    },
+    "certainty": {
+     "type": "string"
+    },
+    "evidence": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "n_columns": {
+     "type": [
+      "integer",
+      "string"
+     ]
+    }
+   }
+  },
+  "column_row": {
+   "type": "object",
+   "required": [
+    "target_table",
+    "target_column",
+    "source_refs",
+    "via"
+   ],
+   "properties": {
+    "target_table": {
+     "type": "string"
+    },
+    "target_column": {
+     "type": "string"
+    },
+    "expression": {
+     "type": "string"
+    },
+    "source_refs": {
+     "type": "string",
+     "description": "semicolon-separated table.column refs"
+    },
+    "via": {
+     "type": "string"
+    },
+    "evidence": {
+     "type": "string"
+    }
+   }
+  },
+  "node_file": {
+   "type": "object",
+   "required": [
+    "id",
+    "type",
+    "label",
+    "path",
+    "attributes",
+    "upstream",
+    "downstream",
+    "counts"
+   ],
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "type": {
+     "type": "string"
+    },
+    "label": {
+     "type": "string"
+    },
+    "path": {
+     "type": "string"
+    },
+    "attributes": {
+     "type": "object"
+    },
+    "upstream": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/neighbour"
+     }
+    },
+    "downstream": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/neighbour"
+     }
+    },
+    "column_lineage": {
+     "type": "object",
+     "properties": {
+      "this_table_columns": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/column_row"
+       }
+      },
+      "feeds_columns_of": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/column_row"
+       }
+      }
+     }
+    },
+    "columns": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "name"
+      ],
+      "properties": {
+       "name": {
+        "type": "string"
+       },
+       "type": {
+        "type": "string"
+       },
+       "comment": {
+        "type": "string"
+       },
+       "known_from": {
+        "type": "array"
+       },
+       "verified_to": {
+        "type": [
+         "array",
+         "null"
+        ]
+       }
+      }
+     }
+    },
+    "counts": {
+     "type": "object"
+    }
+   }
+  },
+  "index": {
+   "type": "object",
+   "required": [
+    "name",
+    "generated",
+    "layers",
+    "node_types",
+    "edge_types",
+    "certainty_vocabulary",
+    "counts",
+    "entry_points",
+    "id_to_path"
+   ]
+  }
+ }
+}

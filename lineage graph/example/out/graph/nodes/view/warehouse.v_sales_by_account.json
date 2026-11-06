@@ -1,0 +1,89 @@
+{
+ "id": "warehouse.v_sales_by_account",
+ "type": "view",
+ "label": "v_sales_by_account",
+ "path": "nodes/view/warehouse.v_sales_by_account.json",
+ "attributes": {
+  "id": "warehouse.v_sales_by_account",
+  "type": "view",
+  "label": "v_sales_by_account",
+  "schema": "warehouse",
+  "layer": 4.0,
+  "in_scope_reach": true,
+  "degree": 4
+ },
+ "upstream": [
+  {
+   "id": "warehouse.dim_account",
+   "path": "nodes/table/warehouse.dim_account.json",
+   "node_type": "table",
+   "label": "dim_account",
+   "type": "feeds_view",
+   "certainty": "view DDL (repo copy)",
+   "evidence": [
+    "sql/views/v_sales_by_account.sql:3"
+   ]
+  },
+  {
+   "id": "warehouse.fact_order",
+   "path": "nodes/table/warehouse.fact_order.json",
+   "node_type": "table",
+   "label": "fact_order",
+   "type": "feeds_view",
+   "certainty": "view DDL (repo copy)",
+   "evidence": [
+    "sql/views/v_sales_by_account.sql:4"
+   ]
+  }
+ ],
+ "downstream": [
+  {
+   "id": "pkg:Sales",
+   "path": "nodes/report_package/pkg_Sales_3abf84ca.json",
+   "node_type": "report_package",
+   "label": "Sales",
+   "type": "package_uses",
+   "certainty": "report model",
+   "evidence": [
+    "report model Sales/model.xml entity SalesByAccount"
+   ]
+  },
+  {
+   "id": "report:Sales:R010 Sales by account",
+   "path": "nodes/report/report_Sales_R010_Sales_by_account_565277ec.json",
+   "node_type": "report",
+   "label": "R010 Sales by account",
+   "type": "report_uses",
+   "certainty": "report SQL",
+   "evidence": [
+    "report SQL export, sheet Sales, row 10"
+   ]
+  }
+ ],
+ "column_lineage": {
+  "this_table_columns": [],
+  "feeds_columns_of": [
+   {
+    "target_table": "report:Sales:R010 Sales by account",
+    "target_column": "Account",
+    "expression": "v.account_name",
+    "source_refs": "warehouse.v_sales_by_account.account_name",
+    "via": "report SQL",
+    "evidence": "report SQL export, sheet Sales, row 10"
+   },
+   {
+    "target_table": "report:Sales:R010 Sales by account",
+    "target_column": "Total sales",
+    "expression": "sum(v.order_amount)",
+    "source_refs": "warehouse.v_sales_by_account.order_amount",
+    "via": "report SQL",
+    "evidence": "report SQL export, sheet Sales, row 10"
+   }
+  ]
+ },
+ "counts": {
+  "upstream": 2,
+  "downstream": 2,
+  "columns_traced": 0
+ }
+}

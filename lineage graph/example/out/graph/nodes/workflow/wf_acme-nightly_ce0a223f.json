@@ -1,0 +1,48 @@
+{
+ "id": "wf:acme-nightly",
+ "type": "workflow",
+ "label": "acme-nightly",
+ "path": "nodes/workflow/wf_acme-nightly_ce0a223f.json",
+ "attributes": {
+  "id": "wf:acme-nightly",
+  "type": "workflow",
+  "label": "acme-nightly",
+  "layer": 1.0,
+  "in_scope_reach": true,
+  "degree": 2
+ },
+ "upstream": [],
+ "downstream": [
+  {
+   "id": "job:acme-load-dim-account",
+   "path": "nodes/job/job_acme-load-dim-account_028ebdb4.json",
+   "node_type": "job",
+   "label": "acme-load-dim-account",
+   "type": "contains",
+   "certainty": "workflow definition",
+   "evidence": [
+    "workflows/acme-nightly.json"
+   ]
+  },
+  {
+   "id": "job:acme-load-fact-order",
+   "path": "nodes/job/job_acme-load-fact-order_ddcfe4a0.json",
+   "node_type": "job",
+   "label": "acme-load-fact-order",
+   "type": "contains",
+   "certainty": "workflow definition",
+   "evidence": [
+    "workflows/acme-nightly.json"
+   ]
+  }
+ ],
+ "column_lineage": {
+  "this_table_columns": [],
+  "feeds_columns_of": []
+ },
+ "counts": {
+  "upstream": 0,
+  "downstream": 2,
+  "columns_traced": 0
+ }
+}

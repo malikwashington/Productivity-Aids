@@ -1,0 +1,17 @@
+id,type,label,layer,schema,workflow,scope,scope_anchor,system,domain
+s3://acme-dl/refined/crm/accounts,source_file,crm/accounts,,,,,,crm,
+s3://acme-dl/refined/erp/orders,source_file,erp/orders,,,,,,erp,
+wf:acme-nightly,workflow,acme-nightly,,,,,,,
+job:acme-load-dim-account,job,acme-load-dim-account,,,acme-nightly,,,,
+job:acme-load-fact-order,job,acme-load-fact-order,,,acme-nightly,,,,
+warehouse.stg_accounts,table,stg_accounts,2,warehouse,,,,,
+warehouse.dim_account,table,dim_account,,warehouse,,,true,,
+warehouse.fact_order,table,fact_order,,warehouse,,,true,,
+warehouse.sp_publish_sales,procedure,sp_publish_sales,,warehouse,,,,,
+warehouse.v_sales_by_account,view,v_sales_by_account,,warehouse,,,,,
+pkg:Sales,report_package,Sales,,,,,,,
+report:Sales:R010 Sales by account,report,R010 Sales by account,,,,Keep,,,
+report:Sales:R020 Legacy order log,report,R020 Legacy order log,,,,Retired,,,
+app:sales-dashboard,app_module,sales-dashboard,,,,,,,
+lake.sales.account,target_table,lake.sales.account,,,,,,,Sales domain
+lake.sales.order,target_table,lake.sales.order,,,,,,,Sales domain

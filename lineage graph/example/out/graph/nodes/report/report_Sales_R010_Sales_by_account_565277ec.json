@@ -1,0 +1,55 @@
+{
+ "id": "report:Sales:R010 Sales by account",
+ "type": "report",
+ "label": "R010 Sales by account",
+ "path": "nodes/report/report_Sales_R010_Sales_by_account_565277ec.json",
+ "attributes": {
+  "id": "report:Sales:R010 Sales by account",
+  "type": "report",
+  "label": "R010 Sales by account",
+  "scope": "Keep",
+  "layer": 5.0,
+  "in_scope_reach": true,
+  "degree": 1
+ },
+ "upstream": [
+  {
+   "id": "warehouse.v_sales_by_account",
+   "path": "nodes/view/warehouse.v_sales_by_account.json",
+   "node_type": "view",
+   "label": "v_sales_by_account",
+   "type": "report_uses",
+   "certainty": "report SQL",
+   "evidence": [
+    "report SQL export, sheet Sales, row 10"
+   ]
+  }
+ ],
+ "downstream": [],
+ "column_lineage": {
+  "this_table_columns": [
+   {
+    "target_table": "report:Sales:R010 Sales by account",
+    "target_column": "Account",
+    "expression": "v.account_name",
+    "source_refs": "warehouse.v_sales_by_account.account_name",
+    "via": "report SQL",
+    "evidence": "report SQL export, sheet Sales, row 10"
+   },
+   {
+    "target_table": "report:Sales:R010 Sales by account",
+    "target_column": "Total sales",
+    "expression": "sum(v.order_amount)",
+    "source_refs": "warehouse.v_sales_by_account.order_amount",
+    "via": "report SQL",
+    "evidence": "report SQL export, sheet Sales, row 10"
+   }
+  ],
+  "feeds_columns_of": []
+ },
+ "counts": {
+  "upstream": 1,
+  "downstream": 0,
+  "columns_traced": 2
+ }
+}
