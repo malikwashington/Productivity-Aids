@@ -1,6 +1,9 @@
 # Claude Code "remember" plugin state (local session logs, machine paths)
 .remember/
 
+# Dependencies
+node_modules/
+
 # OS / editor noise
 Thumbs.db
 .DS_Store
