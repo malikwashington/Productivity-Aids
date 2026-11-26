@@ -1,0 +1,38 @@
+{
+ "id": "report:Sales:R020 Legacy order log",
+ "type": "report",
+ "label": "R020 Legacy order log",
+ "path": "nodes/report/report_Sales_R020_Legacy_order_log_9afbc2d3.json",
+ "attributes": {
+  "id": "report:Sales:R020 Legacy order log",
+  "type": "report",
+  "label": "R020 Legacy order log",
+  "scope": "Retired",
+  "layer": 5.0,
+  "in_scope_reach": true,
+  "degree": 1
+ },
+ "upstream": [
+  {
+   "id": "warehouse.fact_order",
+   "path": "nodes/table/warehouse.fact_order.json",
+   "node_type": "table",
+   "label": "fact_order",
+   "type": "report_uses",
+   "certainty": "report SQL",
+   "evidence": [
+    "report SQL export, sheet Sales, row 20"
+   ]
+  }
+ ],
+ "downstream": [],
+ "column_lineage": {
+  "this_table_columns": [],
+  "feeds_columns_of": []
+ },
+ "counts": {
+  "upstream": 1,
+  "downstream": 0,
+  "columns_traced": 0
+ }
+}
