@@ -1,0 +1,148 @@
+import io
+import json
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+
+from llmkit import untrusted
+from llmkit.provenance import cli, core, judge
+
+SOURCES_A = ["Built the nightly Spark ETL for the claims warehouse.",
+             "Reduced warehouse cost by 40% in 2024."]
+SOURCES_B = ["Led a team of three analysts."]
+
+
+def statements():
+    return [
+        {"ref": "answer-1", "text": "Built the nightly Spark ETL.", "sources": SOURCES_A},
+        {"ref": "answer-2", "text": "Single-handedly cut cost by 60%.", "sources": SOURCES_A},
+        {"ref": "answer-3", "text": "Built the nightly Spark ETL.", "sources": SOURCES_A},
+        {"ref": "answer-4", "text": "Led a team of three.", "sources": SOURCES_B},
+    ]
+
+
+def fake_judge(prompt, *, label=""):
+    """Marks any statement mentioning 60% unsupported, everything else supported."""
+    # The fence description quotes the markers too; the block itself starts a line.
+    body = untrusted.unfence(prompt[prompt.rindex("\n<<<U:") + 1:].strip())
+    stmts = json.loads(body)["statements"]
+    out = {}
+    for sid, text in stmts.items():
+        bad = "60%" in text
+        status = "unsupported" if bad else "supported"
+        out[sid] = {"verdict": status,
+                    "claims": [{"claim": text, "status": status, "source": None}],
+                    "information_lost": None}
+    return "Here you go:\n```json\n" + json.dumps({"responses": out}) + "\n```"
+
+
+class CoreTest(unittest.TestCase):
+    def test_hash_ignores_source_order(self):
+        self.assertEqual(core.content_hash("x", ["a", "b"]), core.content_hash("x", ["b", "a"]))
+
+    def test_cache_excludes_unchanged_statements(self):
+        st = statements()
+        cached = {core.content_hash(st[3]["text"], st[3]["sources"]): {"verdict": "supported"}}
+        items, mapping, carried = core.build_worklist(st, cached)
+        self.assertEqual(len(mapping), 4)
+        self.assertEqual(list(carried), ["item-0004"])
+        self.assertEqual(len(items), 3)
+        self.assertNotIn("answer-1", json.dumps(items))
+
+    def test_statement_without_sources_is_an_error(self):
+        with self.assertRaises(ValueError):
+            core.build_worklist([{"ref": 1, "text": "x", "sources": []}], {})
+
+    def test_worst_verdict_wins(self):
+        merged = core.merge_runs([
+            {"responses": {"i": {"verdict": "supported", "claims": []}}},
+            {"responses": {"i": {"verdict": "stretch", "claims": [{"claim": "c"}]}}},
+            {"responses": {"i": {"verdict": "nonsense"}}},
+        ])
+        self.assertEqual(merged["i"]["verdict"], "stretch")
+
+    def test_blind_terms(self):
+        self.assertEqual(core.leaked_terms({"t": "Prepared for ACME Corp"}, ["acme", "zeta"]),
+                         ["acme"])
+
+
+class JudgeTest(unittest.TestCase):
+    def test_dedupes_batches_by_source_and_fans_out(self):
+        items, _, _ = core.build_worklist(statements(), {})
+        batches, groups = judge.plan_batches(items, chunk=20)
+        self.assertEqual(len(groups), 3)
+        self.assertEqual(len(batches), 2)
+
+        calls = []
+
+        def counting(prompt, *, label=""):
+            calls.append(label)
+            return fake_judge(prompt)
+
+        out, failures = judge.judge_items(items, counting, log=lambda *_: None)
+        self.assertEqual(failures, [])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(set(out["responses"]), {"item-0001", "item-0002", "item-0003",
+                                                 "item-0004"})
+        self.assertEqual(out["responses"]["item-0002"]["verdict"], "unsupported")
+
+    def test_garbage_reply_is_retried_then_reported(self):
+        items, _, _ = core.build_worklist(statements()[3:], {})
+        out, failures = judge.judge_items(items, lambda p, *, label="": "no json here",
+                                          attempts=2, log=lambda *_: None)
+        self.assertEqual(out["responses"], {})
+        self.assertEqual(len(failures), 1)
+
+
+class CliTest(unittest.TestCase):
+    def run_cli(self, *argv):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = cli.main(list(argv))
+        return code, buf.getvalue()
+
+    def test_emit_respond_ingest_then_cache(self):
+        out_dir = tempfile.mkdtemp()
+        st_path = os.path.join(out_dir, "statements.json")
+        with open(st_path, "w") as fh:
+            json.dump(statements(), fh)
+
+        code, _ = self.run_cli("emit", "--statements", st_path, "--out-dir", out_dir)
+        self.assertEqual(code, 0)
+        with open(os.path.join(out_dir, "requests.json")) as fh:
+            items = json.load(fh)["items"]
+        responses, _ = judge.judge_items(items, fake_judge, log=lambda *_: None)
+        with open(os.path.join(out_dir, "responses_1.json"), "w") as fh:
+            json.dump(responses, fh)
+
+        code, report = self.run_cli("ingest", "--out-dir", out_dir)
+        self.assertEqual(code, 1)
+        self.assertIn("[answer-2] UNSUPPORTED", report)
+        code, _ = self.run_cli("ingest", "--out-dir", out_dir, "--fail-on", "never")
+        self.assertEqual(code, 0)
+
+        # Second pass: everything is cached, nothing left to judge.
+        os.remove(os.path.join(out_dir, "responses_1.json"))
+        _, msg = self.run_cli("emit", "--statements", st_path, "--out-dir", out_dir)
+        self.assertIn("0 to judge, 4 from cache", msg)
+        code, report = self.run_cli("ingest", "--out-dir", out_dir, "--fail-on", "stretch")
+        self.assertEqual(code, 1)
+        self.assertIn("1 unsupported", report)
+
+    def test_blind_term_blocks_emit(self):
+        out_dir = tempfile.mkdtemp()
+        st_path = os.path.join(out_dir, "statements.json")
+        terms = os.path.join(out_dir, "blind.txt")
+        with open(st_path, "w") as fh:
+            json.dump(statements(), fh)
+        with open(terms, "w") as fh:
+            fh.write("claims warehouse\n")
+        code, _ = self.run_cli("emit", "--statements", st_path, "--out-dir", out_dir,
+                               "--blind-terms", terms)
+        self.assertEqual(code, 1)
+        self.assertFalse(os.path.exists(os.path.join(out_dir, "requests.json")))
+
+
+if __name__ == "__main__":
+    unittest.main()

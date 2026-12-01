@@ -1,0 +1,12 @@
+{
+  "_comment": "Copy to gate.config.json next to gate.py (or point $GATE_CONFIG at it). One entry per QA step. records_glob is relative to the session's working directory.",
+  "gates": [
+    {
+      "name": "provenance check",
+      "records_glob": "records/*.json",
+      "status_field": "status",
+      "pending_statuses": ["generated"],
+      "remediation": "python -m llmkit.provenance ingest --out-dir out/provenance"
+    }
+  ]
+}

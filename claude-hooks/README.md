@@ -1,0 +1,66 @@
+# Claude Code hooks
+
+Two hooks to drop into a client project: `guard.py` (PreToolUse) blocks or asks before risky tool calls, and `gate.py` (Stop) stops a turn ending while a QA step is pending. Both are stdlib-only Python and read JSON config, because hooks run under whatever bare `python3` the shell finds.
+
+## guard.py
+
+| Check | Fires on | Default |
+|---|---|---|
+| floor | a tool named like `send_message`/`send_email`/`send_mail`; a `claude-in-chrome` action whose input mentions a submit control | deny, even with no config |
+| `confined_agents` | a named subagent calling a tool outside its list | deny |
+| `secret_guard` | Read/Write/Edit of, or a Bash command naming, a protected file (`.env`, `*.pem`, `*service-account*.json`, …) | deny |
+| `send_guard` | listed send tools (drafts allowed), Bash matching a listed regex | deny |
+| `browser_guard` | page-changing browser tools; `touch claude-hooks/.browser-guard-off` silences it for `snooze_minutes` | ask |
+| `data_guard` | editing human-authored files (golden sets, hand-curated mappings) | ask |
+
+It fails closed: an unparseable event or an error while evaluating config denies the call. A missing or broken config leaves only the floor running and prints a warning, so a bad config never locks the session.
+
+Bare patterns match at identifier boundaries: `.env` catches `cat ./.env` but not `os.environ`. Glob patterns are matched against each Bash token, so `base64 gcp-service-account.json` is caught.
+
+## gate.py
+
+Scans `records_glob` (relative to the session's cwd) for JSON records whose `status_field` is in `pending_statuses`. If any match, it blocks the stop once and names the `remediation` command. It fails open: on any error, or on the second stop in the same continuation (`stop_hook_active`), it allows the stop, because a Stop hook that blocked on its own bugs would trap the session.
+
+## Set up
+
+```bash
+cp -r claude-hooks <project>/hooks
+cp <project>/hooks/guard.config.example.json <project>/hooks/guard.config.json
+cp <project>/hooks/gate.config.example.json  <project>/hooks/gate.config.json   # only if you use the gate
+```
+
+Edit the two configs for the deployment, then add to `<project>/.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Bash|Read|Write|Edit|MultiEdit|NotebookEdit|mcp__.*",
+        "hooks": [{ "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/hooks/guard.py\"", "timeout": 5 }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/hooks/gate.py\"", "timeout": 5 }] }
+    ]
+  }
+}
+```
+
+Leave `Read` out of the matcher if spawning Python on every read is too slow. You then lose the secret-read check, but writes and Bash are still covered. `$GUARD_CONFIG` and `$GATE_CONFIG` override where the configs are read from.
+
+`confined_agents` keys on the `agent_type` the harness sends for subagent calls. It is empty on the main thread, so it cannot confine a plain `claude -p` session; run those with `--tools ""`, as `llmkit.runners.claude_cli` does.
+
+## Tests
+
+```bash
+python3 -m unittest discover -s claude-hooks/tests
+```
+
+9 tests that run both hooks as subprocesses against the example configs.
+
+## Differences from the copies these came from
+
+These merge `skill-generator/shared/hooks` (the declared master) and the later job-search copy.
+
+- The floor no longer denies `curl`/`wget` commands containing `apply`, `application` or `submit`. `\bapplication\b` matched `Content-Type: application/json`, so every JSON API call was blocked. Narrower patterns are in the example `send_guard`, as config. Both source copies still have this bug.
+- The confined-agent list moved from a hardcoded constant to config, since agent names differ per project.
+- The skill-generator `attestation_guard` is not included; it only makes sense alongside that repo's review gate.

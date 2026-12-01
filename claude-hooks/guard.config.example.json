@@ -1,0 +1,63 @@
+{
+  "_comment": "Copy to guard.config.json next to guard.py (or point $GUARD_CONFIG at it) and tune per deployment. Every section is optional. The floor in guard.py runs even when this file is missing or broken.",
+
+  "secret_guard": {
+    "decision": "deny",
+    "protected_paths": [
+      ".env",
+      ".env.*",
+      "*.env",
+      "*.pem",
+      "*.key",
+      "id_rsa",
+      "id_ed25519",
+      "*service-account*.json",
+      "*credentials*.json",
+      ".netrc",
+      ".pgpass"
+    ]
+  },
+
+  "send_guard": {
+    "_comment": "Tools listed here are denied; *create_draft tools stay allowed when allow_drafts is true. Bash patterns are case-insensitive regexes. Avoid bare words like 'application': it matches 'Content-Type: application/json'.",
+    "decision": "deny",
+    "allow_drafts": true,
+    "blocked_tools": [
+      "mcp__plugin_small-business_gmail__send_message",
+      "mcp__plugin_small-business_gmail__reply",
+      "mcp__plugin_small-business_gmail__forward"
+    ],
+    "blocked_bash_patterns": [
+      "\\bgit\\s+push\\b[^\\n]*(--force|-f)\\b",
+      "\\b(curl|wget)\\b[^\\n]*/(apply|submit)\\b"
+    ]
+  },
+
+  "confined_agents": {
+    "_comment": "Subagent name -> the only tools it may call. Use for agents that read untrusted text. Mirror the list in the agent's tools: frontmatter. SubagentHandback is how a subagent returns its answer; without it a confined judge cannot report.",
+    "provenance-judge": ["Read", "SubagentHandback"]
+  },
+
+  "browser_guard": {
+    "_comment": "Ask before page-changing browser actions. `touch claude-hooks/.browser-guard-off` silences this for snooze_minutes; the submit floor never snoozes. 0 disables snoozing.",
+    "decision": "ask",
+    "snooze_minutes": 90,
+    "snooze_file": ".browser-guard-off",
+    "interaction_tools": [
+      "mcp__claude-in-chrome__computer",
+      "mcp__claude-in-chrome__form_input",
+      "mcp__claude-in-chrome__file_upload",
+      "mcp__claude-in-chrome__javascript_tool",
+      "mcp__claude-in-chrome__browser_batch"
+    ]
+  },
+
+  "data_guard": {
+    "_comment": "Ask before editing human-authored inputs: hand-curated mappings, client-supplied files, golden datasets.",
+    "decision": "ask",
+    "protected_paths": [
+      "*/golden/*",
+      "*.golden.json"
+    ]
+  }
+}
