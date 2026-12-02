@@ -1,0 +1,18 @@
+{
+  "name": "finance-report-generator",
+  "version": "1.0.0",
+  "description": "Themeable, model-driven HTML report generator for financial briefs (logo and heading-font support)",
+  "main": "rca-report-generator.js",
+  "bin": {
+    "finance-report": "rca-report-generator.js"
+  },
+  "scripts": {
+    "sample": "node rca-report-generator.js sample-model.json sample-report.html --open"
+  },
+  "dependencies": {
+    "marked": "^12.0.0"
+  },
+  "engines": {
+    "node": ">=16.0.0"
+  }
+}

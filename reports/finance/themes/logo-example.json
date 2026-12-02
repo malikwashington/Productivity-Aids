@@ -1,0 +1,25 @@
+{
+  "brand": {
+    "name": "Example Co",
+    "reportLabel": "Financial Brief",
+    "logoSvg": "<svg width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"3\" y=\"12\" width=\"4\" height=\"9\" fill=\"white\"/><rect x=\"10\" y=\"7\" width=\"4\" height=\"14\" fill=\"white\"/><rect x=\"17\" y=\"3\" width=\"4\" height=\"18\" fill=\"white\"/></svg>",
+    "logoHeight": "24px"
+  },
+  "fonts": {
+    "body": "Inter,'Helvetica Neue',Helvetica,Arial,sans-serif",
+    "heading": "'Iowan Old Style','Palatino Linotype',Georgia,serif",
+    "mono": "'SF Mono','Cascadia Code',Consolas,monospace"
+  },
+  "colors": {
+    "primary": "#1b2a41",
+    "primaryDark": "#24364f",
+    "accent": "#2f6f9f",
+    "navLink": "#c9d4e2",
+    "navText": "#ffffff",
+    "pageBg": "#f3f5f8",
+    "surface": "#ffffff",
+    "border": "#dde3ea",
+    "text": "#1f2933",
+    "muted": "#7b8794"
+  }
+}

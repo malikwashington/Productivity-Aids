@@ -1,0 +1,350 @@
+{
+  "workspace": {
+    "toolName": "Filing Analyst"
+  },
+  "meta": {
+    "title": "Restaurant peers: EBITDA benchmark, fiscal 2023 to 2025",
+    "generated": "2026-11-30",
+    "banner": {
+      "tone": "amber",
+      "text": "Layout prototype. The figures are real and come from tagged data in the cited SEC filings, through a first-pass calculation that has not been reviewed. This page was assembled by a script; no model wrote it."
+    },
+    "cards": [
+      {
+        "label": "Question",
+        "value": "How do EBITDA margins compare across the public restaurant peers, and how have they moved since fiscal 2023?"
+      },
+      {
+        "label": "Scope",
+        "value": "6 companies, 3 fiscal years, annual reports (10-K)"
+      },
+      {
+        "label": "Method",
+        "value": "EBITDA **computed** as operating income plus depreciation and amortisation, the same way for every company"
+      },
+      {
+        "label": "Sources",
+        "value": "8 annual reports, each linked below"
+      }
+    ]
+  },
+  "verdict": {
+    "tone": "blue",
+    "title": "Summary",
+    "bodyMd": "Fiscal 2025 computed EBITDA margins range from **12.7%** (Starbucks) to **54.3%** (McDonald's), with a median of **20.2%**.",
+    "findings": [
+      "McDonald's is highest in all three years.",
+      "Starbucks moved most: -7.7 points from fiscal 2023 to fiscal 2025.",
+      "Domino's Pizza improved most: +1.0 points over the same period.",
+      "Fiscal years end on different dates (May for Darden, late September for Starbucks, December for the rest), so the columns are not the same twelve months."
+    ]
+  },
+  "sections": [
+    {
+      "id": "margins",
+      "heading": "EBITDA margin",
+      "bodyMd": "Computed EBITDA as a share of revenue. Ordered by fiscal 2025.",
+      "table": {
+        "columns": [
+          "Company",
+          "Fiscal 2023",
+          "Fiscal 2024",
+          "Fiscal 2025",
+          "Change, 2023 to 2025"
+        ],
+        "rows": [
+          {
+            "cells": [
+              "**McDonald's** (MCD)",
+              "53.4%",
+              "53.3%",
+              "54.3%",
+              "+0.9 pts"
+            ],
+            "highlight": false
+          },
+          {
+            "cells": [
+              "**Yum! Brands** (YUM)",
+              "34.9%",
+              "34.2%",
+              "33.8%",
+              "-1.1 pts"
+            ],
+            "highlight": false
+          },
+          {
+            "cells": [
+              "**Domino's Pizza** (DPZ)",
+              "20.1%",
+              "20.5%",
+              "21.1%",
+              "+1.0 pts"
+            ],
+            "highlight": false
+          },
+          {
+            "cells": [
+              "**Chipotle Mexican Grill** (CMG)",
+              "19.0%",
+              "19.9%",
+              "19.3%",
+              "+0.3 pts"
+            ],
+            "highlight": false
+          },
+          {
+            "cells": [
+              "**Darden Restaurants** (DRI)",
+              "15.2%",
+              "15.6%",
+              "15.6%",
+              "+0.4 pts"
+            ],
+            "highlight": false
+          },
+          {
+            "cells": [
+              "**Starbucks** (SBUX)",
+              "20.4%",
+              "19.4%",
+              "12.7%",
+              "-7.7 pts"
+            ],
+            "highlight": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "components",
+      "heading": "Fiscal 2025 components",
+      "bodyMd": "Each figure is the filing's own tagged value. The last column names the tag the depreciation and amortisation figure came from, because companies do not all use the same one.",
+      "table": {
+        "columns": [
+          "Company",
+          "Year ended",
+          "Revenue",
+          "Operating income",
+          "Depreciation and amortisation",
+          "EBITDA (computed)",
+          "Tag used"
+        ],
+        "rows": [
+          [
+            "McDonald's",
+            "2025-12-31",
+            "$26.89B",
+            "$12.39B",
+            "$2.20B",
+            "**$14.59B**",
+            "`DepreciationAndAmortization`"
+          ],
+          [
+            "Yum! Brands",
+            "2025-12-31",
+            "$8.21B",
+            "$2.57B",
+            "$0.21B",
+            "**$2.78B**",
+            "`DepreciationDepletionAndAmortization`"
+          ],
+          [
+            "Domino's Pizza",
+            "2025-12-28",
+            "$4.94B",
+            "$0.95B",
+            "$0.09B",
+            "**$1.04B**",
+            "`DepreciationAndAmortization`"
+          ],
+          [
+            "Chipotle Mexican Grill",
+            "2025-12-31",
+            "$11.93B",
+            "$1.94B",
+            "$0.36B",
+            "**$2.30B**",
+            "`DepreciationDepletionAndAmortization`"
+          ],
+          [
+            "Darden Restaurants",
+            "2025-05-25",
+            "$12.08B",
+            "$1.36B",
+            "$0.52B",
+            "**$1.88B**",
+            "`DepreciationDepletionAndAmortization`"
+          ],
+          [
+            "Starbucks",
+            "2025-09-28",
+            "$37.18B",
+            "$2.94B",
+            "$1.77B",
+            "**$4.71B**",
+            "`DepreciationDepletionAndAmortization`"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "labels",
+      "heading": "Three kinds of EBITDA",
+      "bodyMd": "The report never passes one kind off as another.",
+      "table": {
+        "columns": [
+          "Label",
+          "What it is",
+          "In this report"
+        ],
+        "rows": [
+          [
+            "**Computed**",
+            "Operating income plus depreciation and amortisation, from tagged, audited figures. One definition for every company.",
+            "Every figure above"
+          ],
+          [
+            "**Company-defined**",
+            "The company's own adjusted figure, quoted from its filing with its list of add-backs.",
+            "Not shown in this prototype"
+          ],
+          [
+            "**Firm-defined**",
+            "Your firm's accepted add-backs applied to every peer.",
+            "Planned"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "sources",
+      "heading": "Sources",
+      "bodyMd": "Every figure above comes from one of these filings. Where a year appears in more than one annual report, the latest filed is used.",
+      "table": {
+        "columns": [
+          "Company",
+          "Fiscal year",
+          "Annual report",
+          "Filed"
+        ],
+        "rows": [
+          [
+            "McDonald's",
+            "2023",
+            "[0000063908-26-000035](https://www.sec.gov/Archives/edgar/data/63908/000006390826000035/mcd-20251231.htm)",
+            "2026-02-24"
+          ],
+          [
+            "McDonald's",
+            "2024",
+            "[0000063908-26-000035](https://www.sec.gov/Archives/edgar/data/63908/000006390826000035/mcd-20251231.htm)",
+            "2026-02-24"
+          ],
+          [
+            "McDonald's",
+            "2025",
+            "[0000063908-26-000035](https://www.sec.gov/Archives/edgar/data/63908/000006390826000035/mcd-20251231.htm)",
+            "2026-02-24"
+          ],
+          [
+            "Yum! Brands",
+            "2023",
+            "[0001041061-26-000084](https://www.sec.gov/Archives/edgar/data/1041061/000104106126000084/yum-20251231.htm)",
+            "2026-02-20"
+          ],
+          [
+            "Yum! Brands",
+            "2024",
+            "[0001041061-26-000084](https://www.sec.gov/Archives/edgar/data/1041061/000104106126000084/yum-20251231.htm)",
+            "2026-02-20"
+          ],
+          [
+            "Yum! Brands",
+            "2025",
+            "[0001041061-26-000084](https://www.sec.gov/Archives/edgar/data/1041061/000104106126000084/yum-20251231.htm)",
+            "2026-02-20"
+          ],
+          [
+            "Domino's Pizza",
+            "2023",
+            "[0001193125-26-062321](https://www.sec.gov/Archives/edgar/data/1286681/000119312526062321/dpz-20251228.htm)",
+            "2026-02-23"
+          ],
+          [
+            "Domino's Pizza",
+            "2024",
+            "[0001193125-26-062321](https://www.sec.gov/Archives/edgar/data/1286681/000119312526062321/dpz-20251228.htm)",
+            "2026-02-23"
+          ],
+          [
+            "Domino's Pizza",
+            "2025",
+            "[0001193125-26-062321](https://www.sec.gov/Archives/edgar/data/1286681/000119312526062321/dpz-20251228.htm)",
+            "2026-02-23"
+          ],
+          [
+            "Chipotle Mexican Grill",
+            "2023",
+            "[0001058090-26-000009](https://www.sec.gov/Archives/edgar/data/1058090/000105809026000009/cmg-20251231.htm)",
+            "2026-02-04"
+          ],
+          [
+            "Chipotle Mexican Grill",
+            "2024",
+            "[0001058090-26-000009](https://www.sec.gov/Archives/edgar/data/1058090/000105809026000009/cmg-20251231.htm)",
+            "2026-02-04"
+          ],
+          [
+            "Chipotle Mexican Grill",
+            "2025",
+            "[0001058090-26-000009](https://www.sec.gov/Archives/edgar/data/1058090/000105809026000009/cmg-20251231.htm)",
+            "2026-02-04"
+          ],
+          [
+            "Darden Restaurants",
+            "2023",
+            "[0000940944-25-000038](https://www.sec.gov/Archives/edgar/data/940944/000094094425000038/dri-20250525.htm)",
+            "2025-07-18"
+          ],
+          [
+            "Darden Restaurants",
+            "2024",
+            "[0000940944-26-000025](https://www.sec.gov/Archives/edgar/data/940944/000094094426000025/dri-20260531.htm)",
+            "2026-07-24"
+          ],
+          [
+            "Darden Restaurants",
+            "2025",
+            "[0000940944-26-000025](https://www.sec.gov/Archives/edgar/data/940944/000094094426000025/dri-20260531.htm)",
+            "2026-07-24"
+          ],
+          [
+            "Starbucks",
+            "2023",
+            "[0000829224-25-000114](https://www.sec.gov/Archives/edgar/data/829224/000082922425000114/sbux-20250928.htm)",
+            "2025-11-14"
+          ],
+          [
+            "Starbucks",
+            "2024",
+            "[0000829224-26-000162](https://www.sec.gov/Archives/edgar/data/829224/000082922426000162/sbux-20260927.htm)",
+            "2026-11-12"
+          ],
+          [
+            "Starbucks",
+            "2025",
+            "[0000829224-26-000162](https://www.sec.gov/Archives/edgar/data/829224/000082922426000162/sbux-20260927.htm)",
+            "2026-11-12"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "open",
+      "heading": "Open questions",
+      "bodyMd": "- Starbucks' fiscal 2025 operating income fell sharply; the filing's own explanation should be cited beside the figure.\n- Restaurant analysts often add back rent (EBITDAR). Should the firm-defined measure do so?\n- Should the benchmark use the last twelve months to line up the different year ends?"
+    }
+  ],
+  "footerNote": "Every figure is taken from tagged data in the cited SEC filing. No figure on this page was typed by a model."
+}
