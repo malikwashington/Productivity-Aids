@@ -3,3 +3,6 @@ __pycache__/
 claude-hooks/guard.config.json
 claude-hooks/gate.config.json
 claude-hooks/.browser-guard-off
+audit/tests/
+node_modules/
+sample-report.html

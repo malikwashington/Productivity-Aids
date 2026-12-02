@@ -24,9 +24,18 @@ A themeable HTML report renderer for creating structured investigation reports. 
 
 See [`reports/root-cause/README.md`](reports/root-cause/README.md) for detailed usage.
 
+### Finance report generator
+
+The root-cause generator plus an inline SVG logo and a separate heading font in the theme, with a peer-benchmark sample (EBITDA margins of six restaurant companies, built from their SEC filings) to start a financial brief from.
+
+**Location:** `reports/finance/`  
+**Technology:** Node.js  
+
+See [`reports/finance/README.md`](reports/finance/README.md).
+
 ### llmkit
 
-Stdlib-only building blocks for LLMs in data pipelines: a prompt-injection data fence, a strict output validator, atomic writes with a write allowlist, model runners (Claude CLI with no tools, OpenAI-compatible HTTP) with prompt-cache accounting, a provenance gate for generated text, grader drift checks, filter regression and false-negative audits, near-duplicate folding, run journals and fingerprints, and Sheets request builders.
+Building blocks for LLMs in data pipelines, standard library unless noted: a prompt-injection data fence, a strict output validator, atomic writes with a write allowlist, model runners (Claude CLI with no tools, OpenAI-compatible HTTP) with prompt-cache and dollar-cost accounting, answers whose figures and quotes can only come from served evidence, a budget for an agent's tool calls, embeddings and a resumable vector index (numpy; the real embedders need an API key), retrieval helpers with a chance baseline, golden-output pin tables, a provenance gate for generated text, grader drift checks, filter regression and false-negative audits, near-duplicate folding, run journals and fingerprints, and Sheets request builders.
 
 **Location:** `llmkit/`  
 **Technology:** Python 3.9+  
@@ -42,13 +51,21 @@ A PreToolUse guard (secrets, send actions, confined subagents, browser clicks, p
 
 See [`claude-hooks/README.md`](claude-hooks/README.md).
 
+### devtools
+
+`run_tests.py`: a unittest runner that fails a run with no tests or with test files discovery never loaded (a folder missing `__init__.py`), and appends each run and each failure to JSONL logs under `audit/tests/`. Copy it into a project; it assumes nothing about where it lives.
+
+**Location:** `devtools/`  
+**Technology:** Python 3.9+ (stdlib only)  
+
 ## Getting Started
 
 Each tool is self-contained with its own documentation. Navigate to the respective directory and follow the README instructions.
 
 ## Requirements
 
-- **Python 3.9+** (for lineage graph, llmkit, claude-hooks)
+- **Python 3.9+** (for lineage graph, llmkit, claude-hooks, devtools)
+- Optional: `pip install -r requirements.txt` for numpy (llmkit embeddings and vector index), PyYAML and gspread
 - **Node.js** (for RCA report generator)
 
 ## License
