@@ -25,11 +25,13 @@ import hashlib
 import json
 import os
 import subprocess
+import threading
+import time
 
 from . import fsio, runlog
 
 __all__ = ["SCHEMA_VERSION", "StageNotComplete", "manifests_dir", "manifest_path",
-           "git_info", "hash_inputs", "fingerprint", "begin", "stage", "read",
+           "git_info", "file_sha256", "hash_inputs", "fingerprint", "begin", "stage", "read",
            "require_stage", "diff"]
 
 SCHEMA_VERSION = 1
@@ -98,17 +100,82 @@ def git_info(repo: str | None = None) -> dict:
         return {"rev": None, "dirty": None, "error": f"{type(exc).__name__}: {exc}"}
 
 
+_CHUNK = 1 << 20
+
+# A file whose mtime is this close to the moment it was hashed is not cached. A
+# filesystem with coarse timestamps (1 s on HFS+, 2 s on FAT, some network mounts)
+# gives a same-size rewrite in the same tick an identical stamp, and the cache would
+# then return the old digest for new bytes.
+_RACY_WINDOW_NS = 2 * 10**9
+
+_digests: dict = {}
+_digests_lock = threading.Lock()
+
+
+def _stamp(path: str) -> tuple:
+    st = os.stat(path)
+    return st.st_size, st.st_mtime_ns, st.st_ino, st.st_dev
+
+
+def _sha256_file(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(_CHUNK), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def file_sha256(path, cache: bool = True) -> str:
+    """Hex sha256 of a file's bytes, read in chunks. Raises OSError if unreadable.
+
+    With `cache`, a digest is reused while the file's (size, mtime_ns, inode, device)
+    is unchanged, so re-checking a large file that has not moved costs one stat. The
+    file is stat'ed before and after hashing and the digest is only stored when the
+    two agree, so a file rewritten mid-read is not cached against either version. A
+    file modified within the last two seconds is hashed but not cached (see
+    `_RACY_WINDOW_NS`). A writer that restores the old mtime on purpose (`touch -r`,
+    some sync tools) will defeat the cache; pass `cache=False` where that matters.
+    Safe to call from several threads."""
+    absolute = os.path.abspath(os.fspath(path))
+    if not cache:
+        return _sha256_file(absolute)
+    started = time.time_ns()
+    try:
+        before = _stamp(absolute)
+    except OSError:
+        with _digests_lock:
+            _digests.pop(absolute, None)
+        raise
+    with _digests_lock:
+        hit = _digests.get(absolute)
+        if hit is not None and hit[0] == before:
+            return hit[1]
+        _digests.pop(absolute, None)
+    value = _sha256_file(absolute)
+    try:
+        after = _stamp(absolute)
+    except OSError:
+        return value
+    if before == after and before[1] < started - _RACY_WINDOW_NS:
+        with _digests_lock:
+            _digests[absolute] = (before, value)
+    return value
+
+
 def hash_inputs(inputs: dict) -> dict:
     """One block per named input. A `str` or path-like is a file: the sha256 of its bytes,
     with the path recorded as given. `bytes` are hashed directly (pass prompt text as
-    `text.encode()`). Anything else is hashed as canonical JSON. Never raises."""
+    `text.encode()`). Anything else is hashed as canonical JSON. Never raises.
+
+    Files are always read in full rather than through the `file_sha256` cache: this is
+    the record `diff` compares to catch a changed input, so it should never rest on a
+    stat stamp, and it is taken once per run."""
     out = {}
     for name, value in inputs.items():
         if isinstance(value, (str, os.PathLike)):
             path = os.fspath(value)
             try:
-                with open(path, "rb") as fh:
-                    out[name] = {"path": path, "sha256": hashlib.sha256(fh.read()).hexdigest()}
+                out[name] = {"path": path, "sha256": file_sha256(path, cache=False)}
             except OSError as exc:
                 out[name] = {"path": path, "sha256": None,
                              "error": f"unreadable: {exc.strerror or exc}"}

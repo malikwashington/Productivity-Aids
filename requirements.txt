@@ -1,0 +1,7 @@
+# Optional. Everything in llmkit, claude-hooks and devtools runs on the standard library;
+# these are needed only by the modules named beside them, which import them lazily.
+# Install all with: python3 -m pip install -r requirements.txt
+
+numpy>=1.24      # llmkit.embed, llmkit.vecindex
+PyYAML>=6.0      # llmkit.cite.yaml_index
+gspread>=6.0     # llmkit.sheets network helpers (client, write_columns, apply_requests)

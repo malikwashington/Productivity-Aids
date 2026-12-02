@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import sys
+from decimal import Decimal, InvalidOperation
 
 from . import fsio
 
@@ -114,15 +115,30 @@ def summarize(entries: list) -> dict:
     should have hit. The first call of each `run` is left out of both it and the hit
     rate, because it cannot hit (it creates the cache) or, when an earlier run warmed
     the cache, its hit is not this run's doing. Waste is only counted once a run has an
-    `expected` size, so it is a lower bound."""
+    `expected` size, so it is a lower bound.
+
+    When any entry carries `cost_usd` (a runner given prices), `cost_usd` is the exact
+    USD total as a decimal string and `uncosted_calls` counts calls without a usable
+    figure; if that is non-zero the total is a lower bound."""
     by_outcome: dict = {}
     seen_runs: set = set()
     calls = malformed = cacheable = hits = wasted = 0
+    priced = uncosted = 0
+    total_cost = Decimal(0)
     for e in entries:
         if e.get("_malformed"):
             malformed += 1
             continue
         calls += 1
+        if "cost_usd" in e:
+            priced += 1
+            amount = _usd(e["cost_usd"])
+            if amount is None:
+                uncosted += 1
+            else:
+                total_cost += amount
+        else:
+            uncosted += 1
         outcome = e.get("outcome") or "UNREPORTED"
         by_outcome[outcome] = by_outcome.get(outcome, 0) + 1
         run = e.get("run")
@@ -134,7 +150,23 @@ def summarize(entries: list) -> dict:
         expected, hit = e.get("expected") or 0, e.get("hit") or 0
         if expected > hit:
             wasted += expected - hit
-    return {"calls": calls, "cacheable_calls": cacheable, "malformed": malformed,
-            "by_outcome": by_outcome,
-            "hit_rate": hits / cacheable if cacheable else 0.0,
-            "wasted_prefill_tokens": wasted}
+    out = {"calls": calls, "cacheable_calls": cacheable, "malformed": malformed,
+           "by_outcome": by_outcome,
+           "hit_rate": hits / cacheable if cacheable else 0.0,
+           "wasted_prefill_tokens": wasted}
+    if priced:
+        out["cost_usd"] = format(total_cost, "f")
+        out["uncosted_calls"] = uncosted
+    return out
+
+
+def _usd(value) -> Decimal | None:
+    # A hand-edited or truncated ledger can hold anything here; it is counted as
+    # uncosted rather than failing the whole summary.
+    if not isinstance(value, str):
+        return None
+    try:
+        amount = Decimal(value)
+    except InvalidOperation:
+        return None
+    return amount if amount.is_finite() and amount >= 0 else None

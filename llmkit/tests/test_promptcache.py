@@ -70,6 +70,20 @@ class LedgerTest(unittest.TestCase):
     def test_missing_ledger_is_empty(self):
         self.assertEqual(pc.read(self.path), [])
 
+    def test_cost_is_totalled_exactly_and_gaps_are_counted(self):
+        s = self._write({"run": "r", "outcome": pc.HIT, "cost_usd": "0.100000"},
+                        {"run": "r", "outcome": pc.HIT, "cost_usd": "0.200000"},
+                        {"run": "r", "outcome": pc.HIT, "cost_usd": None},
+                        {"run": "r", "outcome": pc.HIT, "cost_usd": "garbage"},
+                        {"run": "r", "outcome": pc.HIT})
+        # 0.1 + 0.2 as floats would be 0.30000000000000004.
+        self.assertEqual((s["cost_usd"], s["uncosted_calls"]), ("0.300000", 3))
+
+    def test_no_cost_key_without_priced_entries(self):
+        s = self._write({"run": "r", "outcome": pc.HIT})
+        self.assertNotIn("cost_usd", s)
+        self.assertNotIn("uncosted_calls", s)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -21,7 +21,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import fsio, promptcache
+from . import fsio, pricing, promptcache
 from .runners import RunnerError
 
 __all__ = ["PROVIDERS", "PREFIX_MARKER", "PrefixChanged", "join_prompt", "split_prompt",
@@ -121,13 +121,16 @@ class OpenAICompatRunner:
     Holds one run's cache state (the canonical prefix hash and the calibrated prefix
     size), so build a fresh runner per run. Safe to call from several threads; the
     cache state is updated under a lock. It does not rate-limit itself: bound the
-    fan-out with `concurrency_cap`."""
+    fan-out with `concurrency_cap`.
+
+    With `prices` (a `pricing` table or one model's entry) each record also carries
+    `cost_usd`, None when the response had no usable usage."""
 
     def __init__(self, *, base_url: str, model: str, cfg: dict, name: str,
                  api_key: str | None, ledger_path: str | None, run_label: str,
                  timeout: float, max_retries: int, temperature: float | None,
                  response_format: dict | None, stop_on_prefix_change: bool,
-                 urlopen, sleep):
+                 urlopen, sleep, prices: dict | None = None):
         self.url = base_url.rstrip("/") + "/chat/completions"
         self.model, self.cfg, self.name = model, cfg, name
         self._api_key = api_key
@@ -136,6 +139,7 @@ class OpenAICompatRunner:
         self.temperature, self.response_format = temperature, response_format
         self.stop_on_prefix_change = stop_on_prefix_change
         self._urlopen, self._sleep = urlopen, sleep
+        self.price = _resolve_price(prices, model) if prices is not None else None
         self._lock = threading.Lock()
         self.canonical_prefix_hash: str | None = None
         self.expected_prefix_tokens: int | None = None
@@ -218,6 +222,8 @@ class OpenAICompatRunner:
                       "prompt_tokens": usage["prompt"],
                       "completion_tokens": usage["completion"],
                       "outcome": outcome, "retries": retries, "seconds": elapsed}
+            if self.price is not None:
+                record["cost_usd"] = pricing.cost(usage, self.price)
             self.records.append(record)
         if self.ledger_path:
             promptcache.append(record, path=self.ledger_path)
@@ -228,6 +234,18 @@ class OpenAICompatRunner:
                 f"{observed}). Something volatile (a path, a count, an id, a "
                 "re-serialized dict) is in the prefix; every remaining call would miss.")
         return text
+
+
+def _resolve_price(prices: dict, model: str) -> dict:
+    # Checked when the runner is built: a typo in the table or an unpriced model
+    # should stop the run before the first call is paid for, not leave its cost blank.
+    price = pricing.price_for(prices, model)
+    if price is None:
+        raise RunnerError(f"no price for model {model!r} in the price table")
+    errors = pricing.validate_price(price)
+    if errors:
+        raise RunnerError(f"bad price for model {model!r}: " + "; ".join(errors))
+    return price
 
 
 def _resolve_key(names, optional: bool) -> str | None:
@@ -245,15 +263,16 @@ def make_runner(provider_or_base_url: str, model: str, *, api_key_env=None,
                 ledger_path: str | None = None, run_label: str = "run",
                 timeout: float = 900.0, max_retries: int = 4,
                 temperature: float | None = None, response_format: dict | None = None,
-                stop_on_prefix_change: bool = True,
+                stop_on_prefix_change: bool = True, prices: dict | None = None,
                 urlopen=urllib.request.urlopen, sleep=time.sleep) -> OpenAICompatRunner:
     """A runner for a `PROVIDERS` name or any OpenAI-compatible base URL.
 
     The key is read from the environment only (`api_key_env`, a name or tuple of names,
     overrides the provider's), never taken as an argument where it would end up in
     shell history or `ps`. A base URL needs `api_key_env` unless the server takes no
-    key. The key and the ledger path are both checked here, so a missing key or a
-    ledger outside the fsio write roots fails before anything is spent.
+    key. The key, the ledger path and `prices` (a `pricing.load_prices` table or one
+    model's entry) are all checked here, so a missing key, a ledger outside the fsio
+    write roots or an unpriced model fails before anything is spent.
 
     `urlopen` and `sleep` are seams for tests. 429 and 5xx are retried `max_retries`
     times with doubling backoff from 2s; anything else raises `RunnerError` at once."""
@@ -286,4 +305,5 @@ def make_runner(provider_or_base_url: str, model: str, *, api_key_env=None,
         api_key=_resolve_key(env_names, optional), ledger_path=ledger_path,
         run_label=run_label, timeout=timeout, max_retries=max_retries,
         temperature=temperature, response_format=response_format,
-        stop_on_prefix_change=stop_on_prefix_change, urlopen=urlopen, sleep=sleep)
+        stop_on_prefix_change=stop_on_prefix_change, urlopen=urlopen, sleep=sleep,
+        prices=prices)

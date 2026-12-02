@@ -170,5 +170,84 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(manifest.diff("a", now), {})
 
 
+class FileSha256Test(unittest.TestCase):
+    def setUp(self):
+        self.path = os.path.join(tempfile.mkdtemp(), "data.bin")
+        self.write(b"a" * 100)
+        manifest._digests.clear()
+        self.addCleanup(manifest._digests.clear)
+
+    def write(self, data, mtime_ns=None):
+        with open(self.path, "wb") as fh:
+            fh.write(data)
+        if mtime_ns is not None:
+            os.utime(self.path, ns=(mtime_ns, mtime_ns))
+
+    def counted(self):
+        real = manifest._sha256_file
+        calls = []
+
+        def spy(path):
+            calls.append(path)
+            return real(path)
+        patch = mock.patch.object(manifest, "_sha256_file", side_effect=spy)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return calls
+
+    def test_matches_hashlib_and_reads_in_chunks(self):
+        import hashlib
+        big = os.urandom(3 * manifest._CHUNK + 17)
+        self.write(big)
+        self.assertEqual(manifest.file_sha256(self.path, cache=False),
+                         hashlib.sha256(big).hexdigest())
+
+    def test_settled_file_is_cached_until_its_stamp_changes(self):
+        old = 1_000_000_000 * 10**9
+        self.write(b"a" * 100, mtime_ns=old)
+        calls = self.counted()
+        first = manifest.file_sha256(self.path)
+        self.assertEqual(manifest.file_sha256(self.path), first)
+        self.assertEqual(len(calls), 1)
+        self.write(b"b" * 101, mtime_ns=old)          # size moved
+        self.assertNotEqual(manifest.file_sha256(self.path), first)
+        self.assertEqual(len(calls), 2)
+
+    def test_recently_written_file_is_not_cached(self):
+        # Regression: a same-size rewrite inside one mtime tick (coarse-timestamp
+        # filesystems; simulated here by restoring the mtime) used to return the
+        # digest of the old bytes.
+        now = os.stat(self.path).st_mtime_ns
+        first = manifest.file_sha256(self.path)
+        self.write(b"b" * 100, mtime_ns=now)
+        self.assertNotEqual(manifest.file_sha256(self.path), first)
+
+    def test_file_changing_during_hash_is_not_cached(self):
+        old = 1_000_000_000 * 10**9
+        self.write(b"a" * 100, mtime_ns=old)
+        stamps = iter([(100, old, 1, 1), (100, old + 1, 1, 1)])
+        with mock.patch.object(manifest, "_stamp", side_effect=lambda p: next(stamps)):
+            manifest.file_sha256(self.path)
+        self.assertEqual(manifest._digests, {})
+
+    def test_missing_file_raises_and_forgets(self):
+        old = 1_000_000_000 * 10**9
+        self.write(b"a", mtime_ns=old)
+        manifest.file_sha256(self.path)
+        self.assertIn(os.path.abspath(self.path), manifest._digests)
+        os.remove(self.path)
+        with self.assertRaises(OSError):
+            manifest.file_sha256(self.path)
+        self.assertEqual(manifest._digests, {})
+
+    def test_hash_inputs_never_uses_the_cache(self):
+        old = 1_000_000_000 * 10**9
+        self.write(b"a" * 100, mtime_ns=old)
+        manifest.file_sha256(self.path)
+        self.write(b"b" * 100, mtime_ns=old)     # stamp unchanged on purpose
+        self.assertEqual(manifest.hash_inputs({"f": self.path})["f"]["sha256"],
+                         manifest.file_sha256(self.path, cache=False))
+
+
 if __name__ == "__main__":
     unittest.main()

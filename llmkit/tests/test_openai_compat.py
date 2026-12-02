@@ -115,6 +115,38 @@ class RunnerTest(unittest.TestCase):
             oc.make_runner("vllm", "m", urlopen=self.fake)("p")
         self.assertTrue(self.fake.requests[1].full_url.startswith("http://gpu:8000/"))
 
+    def test_prices_add_cost_to_records_and_ledger(self):
+        price = {"input": "0.28", "cached_input": "0.028", "output": "0.42",
+                 "source": "https://example.com/pricing", "read": "2026-01-31"}
+        r = self.runner(prices={"deepseek-v4-flash": price, "_note": "ignored"})
+        r(oc.join_prompt("STABLE", "a"))
+        r(oc.join_prompt("STABLE", "b"))
+        # Miss: 1300 * 0.28 + 5 * 0.42 = 366.1 micro-dollars, rounded to 366.
+        # Hit: 300 * 0.28 + 1000 * 0.028 + 5 * 0.42 = 114.1, rounded to 114.
+        self.assertEqual([x["cost_usd"] for x in r.records], ["0.000366", "0.000114"])
+        self.assertEqual([x["cost_usd"] for x in pc.read(self.ledger)],
+                         ["0.000366", "0.000114"])
+        self.assertEqual(pc.summarize(pc.read(self.ledger))["cost_usd"], "0.000480")
+        # A single entry works as well as a table.
+        single = self.runner(prices=price)
+        single("p")
+        self.assertEqual(single.records[0]["cost_usd"], "0.000366")
+
+    def test_without_prices_records_have_no_cost(self):
+        r = self.runner()
+        r("p")
+        self.assertNotIn("cost_usd", r.records[0])
+        self.assertNotIn("cost_usd", pc.summarize(pc.read(self.ledger)))
+
+    def test_unpriced_model_or_bad_price_fails_before_any_request(self):
+        price = {"input": "1", "cached_input": "0.1", "output": "2",
+                 "source": "https://example.com/pricing", "read": "2026-01-31"}
+        with self.assertRaisesRegex(RunnerError, "no price"):
+            self.runner(prices={"other-model": price})
+        with self.assertRaisesRegex(RunnerError, "input"):
+            self.runner(prices={"deepseek-v4-flash": dict(price, input="-1")})
+        self.assertEqual(self.fake.requests, [])
+
 
 class HelpersTest(unittest.TestCase):
     def test_split_prompt(self):

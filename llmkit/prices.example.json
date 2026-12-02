@@ -1,0 +1,17 @@
+{
+  "_comment": "EXAMPLE ONLY. These models and numbers are placeholders, not real prices. Copy a real table from the provider's pricing page, in USD per million tokens as decimal strings, set source to that page's URL and read to the date you copied it (YYYY-MM-DD). Keys starting with _ are ignored by pricing.load_prices.",
+  "example-small-model": {
+    "input": "0.10",
+    "cached_input": "0.01",
+    "output": "0.40",
+    "source": "https://example.com/pricing",
+    "read": "2000-01-01"
+  },
+  "example-large-model": {
+    "input": "2.50",
+    "cached_input": "0.25",
+    "output": "10.00",
+    "source": "https://example.com/pricing",
+    "read": "2000-01-01"
+  }
+}
