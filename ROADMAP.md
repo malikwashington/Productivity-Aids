@@ -28,9 +28,9 @@ Shape: `submit(requests) -> job id`, `poll`, `collect` with results matched back
 
 ## 5. PDF, Word and Excel text
 
-`llmkit.htmltext` covers HTML. Client documents are mostly PDFs and spreadsheets.
+`llmkit.htmltext` covers HTML, and `xlkit` now reads Excel workbooks (cached values, formulas, defined names and VBA source, standard library only). Client documents are mostly PDFs, so PDF and Word are what is left.
 
-Shape: text extraction with page and sheet positions kept, so `cite` can point at a page or a cell; optional dependencies (`pypdf` or `pdfplumber`, `python-docx`, `openpyxl`).
+Shape: text extraction with page positions kept, so `cite` can point at a page, and a way for `cite` to point at an `xlkit` cell; optional dependencies (`pypdf` or `pdfplumber`, `python-docx`).
 
 ## 6. One command to check the whole repo
 

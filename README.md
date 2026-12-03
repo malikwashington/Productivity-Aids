@@ -8,11 +8,13 @@ Everything here is my own code and belongs to me. It contains no client code and
 |---|---|---|
 | [`llmkit/`](llmkit/README.md) | Calling models and checking what comes back, on real data | Python 3.9+; numpy, PyYAML, gspread, mcp optional |
 | [`finkit/`](finkit/README.md) | Reading financial statements: inline XBRL, units, metric definitions, statement labels, a company table | Python 3.9+ |
+| [`xlkit/`](xlkit/README.md) | Reading Excel workbooks (cached values, formulas, defined names, VBA) and proving a Python port of a spreadsheet model matches them | Python 3.9+ |
 | [`claude-hooks/`](claude-hooks/README.md) | Claude Code hooks that stop secrets leaking, unreviewed sends and unsafe clicks | Python 3.9+ |
 | [`devtools/`](devtools/README.md) | A stricter test runner, test helpers, fixture tools, and CI, PR and contributing templates | Python 3.9+ |
 | [`lineage graph/`](lineage%20graph/README.md) | An interactive HTML graph of data lineage, from CSVs or from code | Python 3.9+ |
 | [`reports/root-cause/`](reports/root-cause/README.md) | Root-cause investigation reports as one HTML file, from a JSON model and a theme | Node.js |
 | [`reports/finance/`](reports/finance/README.md) | The same generator for financial briefs, with logo and heading-font support and a peer-benchmark sample | Node.js |
+| [`reports/md2docx/`](reports/md2docx/README.md) | A Word copy of a Markdown document, for readers who get a ZIP or an email rather than the repo | Node.js; `docx` from npm |
 
 Each folder stands alone and has its own README. Copy the folder you need into a project, or put this repo on `PYTHONPATH`.
 
@@ -32,11 +34,12 @@ Most of it is standard library. In outline:
 ```bash
 python3 -m unittest discover -s llmkit/tests -t .
 python3 -m unittest discover -s finkit/tests -t .
+python3 -m unittest discover -s xlkit/tests -t .
 python3 -m unittest discover -s claude-hooks/tests
 python3 -m unittest discover -s devtools/tests -t .
 ```
 
-Run them from the repo root. All four pass on Python 3.9.6 and 3.14.8 (793 tests; those needing numpy or mcp are skipped when it is missing). `python3 devtools/run_tests.py <suite>/tests --fail-on-resource-warning` runs a suite the strict way. `lineage graph/` and the report generators have no automated tests yet; see the roadmap.
+Run them from the repo root. All five pass on Python 3.9.6 and 3.14.8 (873 tests; those needing numpy or mcp are skipped when it is missing). `python3 devtools/run_tests.py <suite>/tests --fail-on-resource-warning` runs a suite the strict way. `reports/md2docx/` has its own Node tests (`npm test` in that folder, 13 tests). `lineage graph/` and the HTML report generators have no automated tests yet; see the roadmap.
 
 ## Optional dependencies
 
@@ -49,7 +52,7 @@ Run them from the repo root. All four pass on Python 3.9.6 and 3.14.8 (793 tests
 2. profiling tables and checking data contracts
 3. read-only database access
 4. provider batch APIs
-5. PDF and spreadsheet text
+5. PDF and Word text (Excel is in xlkit)
 6. one command to check the whole repo
 7. packaging
 8. an evaluation runner
