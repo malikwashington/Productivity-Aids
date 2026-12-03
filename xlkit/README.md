@@ -63,3 +63,4 @@ Ported from a spreadsheet-port project of mine as of 2026-12-03, with the hard-c
 - A cell without an `r` attribute (allowed by the spec, written by some non-Excel tools) is not placed; Excel always writes it.
 - Lookups take refs as Excel stores them: `wb.value("Model", "$D$3")` or `"d3"` is an empty cell, not D3.
 - The whole part is read into memory; there is no guard against a zip bomb, so do not point it at untrusted files on a shared service.
+- VBA: a version 3 compound file whose writer left junk in the high 32 bits of a stream size (the spec says to ignore them) is read as if the stream were large, giving wrong bytes or a "broken sector chain" error. A file cut off right after its signature raises `struct.error`, not `ValueError`.
