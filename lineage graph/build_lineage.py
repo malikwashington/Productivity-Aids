@@ -194,7 +194,10 @@ def write_outputs(G, out_dir, cfg, template_path):
         tpl = f.read()
     if "/*__DATA__*/" not in tpl:
         raise SystemExit(f"template {template_path} has no /*__DATA__*/ placeholder")
-    html = tpl.replace("/*__DATA__*/", "const DATA = " + json.dumps(data, ensure_ascii=False).replace("</", "<\\/") + ";")
+    # Every "<" is escaped, not just "</": "<!--" followed by "<script" inside a script
+    # element also changes how the HTML parser reads it. "<" only occurs inside JSON strings,
+    # where < means the same character.
+    html = tpl.replace("/*__DATA__*/", "const DATA = " + json.dumps(data, ensure_ascii=False).replace("<", "\\u003c") + ";")
     with open(os.path.join(out_dir, "lineage_graph.html"), "w", encoding="utf-8") as f:
         f.write(html)
     _write_sharded(G, nodes, rows, out_dir, cfg)
