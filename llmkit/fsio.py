@@ -1,8 +1,11 @@
-"""Atomic JSON/text writes, a cross-process writer lock, and a write-root allowlist.
+"""Atomic JSON/text/bytes writes, a cross-process writer lock, and a write-root allowlist.
 
 A bare open(path, "w") truncates the file before the first byte is written, so a crash
-or a full disk mid-write destroys it. The writers here write a sibling temp file and
-os.replace() it into place; readers see the old file or the new one, never half of one.
+or a full disk mid-write destroys it. The writers here write a uniquely named sibling
+temp file, fsync it and os.replace() it into place; readers see the old file or the new
+one, never half of one. Two concurrent writers each get their own temp file, and a
+failed write removes its temp file before the error propagates. A writer killed outright
+(SIGKILL, power loss) can still leave one behind: `clean_temp(directory)` removes those.
 
 Atomic writes stop torn files but not lost updates. Two processes that each read a
 store, merge, and write will silently drop the first one's work. Wrap the whole
@@ -28,24 +31,40 @@ import contextlib
 import fcntl
 import json
 import os
+import re
+import secrets
+import stat
 import tempfile
+import time
 
-__all__ = ["SingleWriterBusy", "WriteOutsideAllowlist", "ROOTS_ENV", "set_write_roots",
-           "allowed_write_roots", "assert_write_allowed", "single_writer",
-           "atomic_write_json", "atomic_write_text", "backup_once"]
+__all__ = ["SingleWriterBusy", "LockFileUnsafe", "WriteOutsideAllowlist", "ROOTS_ENV",
+           "set_write_roots", "allowed_write_roots", "assert_write_allowed",
+           "single_writer", "atomic_write_json", "atomic_write_text", "atomic_write_bytes",
+           "backup_once", "is_temp_name", "clean_temp"]
 
 ROOTS_ENV = "FSIO_WRITE_ROOTS"
 
-# Suffixes fsio derives from a destination itself: `.tmp` for atomic writes, `.bak` for
-# backup_once, `.lock` for single_writer. Each companion is checked in its own right (the
-# temp file is where the bytes land), but an allowed bare file also allows its companions.
-_COMPANION_SUFFIXES = (".tmp", ".bak", ".lock")
+# Suffixes fsio derives from a destination itself: `.bak` for backup_once, `.lock` for
+# single_writer. An allowed bare file also allows these companions and its temp files.
+_COMPANION_SUFFIXES = (".bak", ".lock")
+
+# Temp files are `{destination name}.fsio-{12 hex}.tmp`: unique per write, so writers
+# never share one, and distinctive enough that clean_temp deletes only files fsio made.
+_TEMP_NAME = re.compile(r"(?P<dest>.+)\.fsio-[0-9a-f]{12}\.tmp")
+
+_LOCK_CONTENT = re.compile(rb"(PID [0-9]+\n)?")
 
 _config: dict = {"dirs": (), "files": (), "base": None}
 
 
 class SingleWriterBusy(RuntimeError):
     """Another process holds the store's writer lock."""
+
+
+class LockFileUnsafe(RuntimeError):
+    """The lock path is a symlink, a hard link, not a regular file, or holds something
+    other than a PID line. single_writer truncates the lock file, so it refuses rather
+    than overwrite a file it does not own."""
 
 
 class WriteOutsideAllowlist(PermissionError):
@@ -108,6 +127,9 @@ def _strip_companions(name: str) -> str:
     changed = True
     while changed:
         changed = False
+        temp = _TEMP_NAME.fullmatch(name)
+        if temp:
+            name, changed = temp.group("dest"), True
         for suffix in _COMPANION_SUFFIXES:
             if name.endswith(suffix) and len(name) > len(suffix):
                 name, changed = name[: -len(suffix)], True
@@ -145,49 +167,112 @@ def single_writer(path: str, *, blocking: bool = False):
     """Hold an exclusive advisory lock on `{path}.lock` for a read-merge-write.
 
     Non-blocking by default: if another process holds the lock, raise SingleWriterBusy
-    straight away. Two overlapping runs (cron and a terminal) are usually a mistake, and
-    stopping loudly beats losing one run's results. blocking=True waits instead. The
-    lock file stays after release; its presence means nothing."""
+    naming the holder's PID straight away. Two overlapping runs (cron and a terminal)
+    are usually a mistake, and stopping loudly beats losing one run's results.
+    blocking=True waits instead.
+
+    The holder writes `PID n` into the lock file and empties it on release. The file
+    itself stays: every contender must flock the same inode, and deleting it would let
+    a late arrival lock a fresh file while another process still holds the old one.
+    Raises LockFileUnsafe if the lock path is a symlink or a hard link, or holds
+    anything but a PID line, since taking the lock truncates it."""
     lock_path = f"{path}.lock"
     assert_write_allowed(lock_path)
     os.makedirs(os.path.dirname(lock_path) or ".", exist_ok=True)
-    fh = open(lock_path, "w")
+    # No O_TRUNC: a contender that fails to get the lock must not wipe the holder's PID.
     try:
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW
+                     | getattr(os, "O_CLOEXEC", 0), 0o644)
+    except OSError as exc:
+        if os.path.islink(lock_path):
+            raise LockFileUnsafe(f"lock path is a symlink: {lock_path}") from exc
+        raise
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise LockFileUnsafe(f"lock path is not a plain file with one link: {lock_path}")
         flags = fcntl.LOCK_EX if blocking else (fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
-            fcntl.flock(fh.fileno(), flags)
+            fcntl.flock(fd, flags)
         except OSError as exc:
-            raise SingleWriterBusy(f"another writer holds {lock_path}; "
-                                   f"refusing to clobber {path}") from exc
-        yield
-    finally:
+            holder = os.pread(fd, 64, 0).decode("ascii", "replace").strip()
+            raise SingleWriterBusy(f"another writer ({holder or 'PID unknown'}) holds "
+                                   f"{lock_path}; refusing to clobber {path}") from exc
         try:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            if not _LOCK_CONTENT.fullmatch(os.pread(fd, 64, 0)):
+                raise LockFileUnsafe(f"{lock_path} holds something other than a PID; "
+                                     "is it really a lock file?")
+            os.ftruncate(fd, 0)
+            os.pwrite(fd, f"PID {os.getpid()}\n".encode("ascii"), 0)
+            try:
+                yield
+            finally:
+                os.ftruncate(fd, 0)   # before unlocking, so no new holder's PID is lost
         finally:
-            fh.close()
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
 
 
-def _atomic_write(path: str, write) -> str:
-    tmp = f"{path}.tmp"
+def _open_temp(path: str) -> tuple[int, str]:
+    """Create the temp file beside `path`. Not tempfile.mkstemp: it creates mode 0600,
+    which os.replace would carry onto the destination; O_CREAT with 0o666 lets the
+    umask decide, as a plain open() would."""
+    directory, name = os.path.split(path)
+    for _ in range(100):
+        tmp = os.path.join(directory, f"{name}.fsio-{secrets.token_hex(6)}.tmp")
+        assert_write_allowed(tmp)
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                         | getattr(os, "O_CLOEXEC", 0), 0o666)
+        except FileExistsError:
+            continue
+        return fd, tmp
+    raise FileExistsError(f"no free temp name beside {path}")
+
+
+def _atomic_write(path: str, data: bytes) -> str:
     assert_write_allowed(path)
-    assert_write_allowed(tmp)
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    with open(tmp, "w", encoding="utf-8") as fh:
-        write(fh)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = _open_temp(path)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    # The rename is durable only once the directory entry is; a failure here does not
+    # undo the write, so it is not raised.
+    with contextlib.suppress(OSError):
+        dir_fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
     return path
 
 
 def atomic_write_json(path: str, obj, indent: int = 2, sort_keys: bool = False) -> str:
-    """Returns `path`. sort_keys=True gives stable diffs for version-controlled stores."""
-    return _atomic_write(path, lambda fh: json.dump(obj, fh, indent=indent,
-                                                    sort_keys=sort_keys, ensure_ascii=False))
+    """Returns `path`. sort_keys=True gives stable diffs for version-controlled stores.
+    The object is serialized before anything is created, so an unserializable value
+    leaves no file behind."""
+    text = json.dumps(obj, indent=indent, sort_keys=sort_keys, ensure_ascii=False)
+    return _atomic_write(path, text.encode("utf-8"))
 
 
 def atomic_write_text(path: str, text: str) -> str:
-    return _atomic_write(path, lambda fh: fh.write(text))
+    return _atomic_write(path, text.encode("utf-8"))
+
+
+def atomic_write_bytes(path: str, data: bytes) -> str:
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise TypeError(f"atomic_write_bytes needs bytes, not {type(data).__name__}")
+    return _atomic_write(path, bytes(data))
 
 
 def backup_once(path: str, suffix: str = ".bak") -> str | None:
@@ -198,17 +283,50 @@ def backup_once(path: str, suffix: str = ".bak") -> str | None:
     does raise, because a backup aimed outside the roots means the write after it is
     aimed there too."""
     bak = f"{path}{suffix}"
-    tmp = f"{bak}.tmp"
     assert_write_allowed(bak)
-    assert_write_allowed(tmp)
     if not os.path.exists(path):
         return None
     try:
-        with open(path, "rb") as src, open(tmp, "wb") as dst:
-            dst.write(src.read())
-            dst.flush()
-            os.fsync(dst.fileno())
-        os.replace(tmp, bak)
-        return bak
+        with open(path, "rb") as src:
+            data = src.read()
+        return _atomic_write(bak, data)
     except OSError:
         return None
+
+
+def is_temp_name(name: str) -> bool:
+    """True for a file name fsio's atomic writers create and normally remove."""
+    return bool(_TEMP_NAME.fullmatch(os.path.basename(name)))
+
+
+def clean_temp(directory: str, *, min_age_seconds: float = 3600.0) -> list[str]:
+    """Delete fsio temp files left in `directory` (not below it) by killed writers.
+
+    Only files at least `min_age_seconds` old are removed: a younger one may belong to
+    a write still in progress in another process. Pass 0 while holding the
+    `single_writer` lock that every writer of this directory takes. Symlinks and
+    anything that is not a regular file are left alone. Returns the removed paths; a
+    missing directory returns []."""
+    try:
+        names = sorted(os.listdir(directory))
+    except FileNotFoundError:
+        return []
+    now = time.time()
+    removed = []
+    for name in names:
+        if not is_temp_name(name):
+            continue
+        path = os.path.join(directory, name)
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            continue  # its writer finished meanwhile
+        if not stat.S_ISREG(info.st_mode) or now - info.st_mtime < min_age_seconds:
+            continue
+        assert_write_allowed(path)
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            continue
+        removed.append(path)
+    return removed
