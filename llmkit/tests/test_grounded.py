@@ -128,6 +128,119 @@ class ClaimTest(unittest.TestCase):
         self.assertEqual(reason_of({"ref": "note-7"}, verify_fn=broken), "verify_error")
 
 
+class LiteralNumberTest(unittest.TestCase):
+    def test_matches_read_as_a_reader_would_quote_them(self):
+        cases = {
+            "Revenue was $4,100 and 2.5 million dollars": ["$4,100", "2.5 million dollars"],
+            "fifty-five percent of buyers": ["fifty-five percent"],
+            "Up 14 % on ": ["14 %"],
+            "growth of 5-10% in ": ["5", "10%"],
+            "about two hundred thousand shares": ["two hundred thousand shares"],
+            "Twenty basis points": ["twenty basis points"],
+            "-3.5 against ": ["-3.5"],
+        }
+        for text, expected in cases.items():
+            self.assertEqual(grounded.find_literal_numbers(text), expected, text)
+
+    def test_one_time_and_one_off_are_not_figures(self):
+        for text in ("a one-time charge per ", "One-off items per ", "one-offs per "):
+            self.assertEqual(grounded.find_literal_numbers(text), [], text)
+        self.assertEqual(grounded.find_literal_numbers("one item per "), ["one"])
+
+    def test_digits_in_any_script(self):
+        # Regression: an ASCII-only digit class let "٣" (Arabic-Indic) and "３"
+        # (fullwidth) through.
+        self.assertEqual(grounded.find_literal_numbers("\u0663 regions"), ["\u0663"])
+        self.assertEqual(grounded.find_literal_numbers("\uff13 units"), ["\uff13"])
+
+    def test_pattern_is_reusable(self):
+        match = grounded.LITERAL_NUMBER.search("cut by two million euros, per")
+        self.assertEqual(match.group("word", "suffix"), ("two", " million euros"))
+
+    def test_count_exemption(self):
+        exempt = [grounded.count_exemption(3)]
+        for text in ("All three grew, per ", "each of the three vendors ",
+                     "these three reported "):
+            self.assertEqual(grounded.find_literal_numbers(text, exempt), [], text)
+        self.assertEqual(grounded.find_literal_numbers("three vendors ", exempt), ["three"])
+        self.assertEqual(grounded.find_literal_numbers("the three million ", exempt),
+                         ["million"])
+        self.assertEqual(grounded.find_literal_numbers("the two vendors ", exempt), ["two"])
+        for bad in (0, 21, True, "3"):
+            with self.assertRaises(ValueError):
+                grounded.count_exemption(bad)
+
+    def test_count_exemption_does_not_cover_a_hyphenated_compound(self):
+        # Regression: "the two-year period" was exempt when two entities were in scope.
+        exempt = [grounded.count_exemption(2)]
+        self.assertEqual(grounded.find_literal_numbers("over the two-year period ", exempt),
+                         ["two"])
+
+    def test_string_patterns_and_claim_reason(self):
+        parts = ({"text": "In the Top Ten list, "}, {"ref": "rev-q3"})
+        self.assertEqual(reason_of(*parts), "literal_number")
+        self.assertIsNone(reason_of(*parts, exempt=[r"\btop ten\b"]))
+
+    def test_instructions_mention_the_count(self):
+        text = grounded.instructions(count=4)
+        self.assertIn('"each of the four"', text)
+        self.assertNotIn("each of the", grounded.INSTRUCTIONS)
+
+
+class RejectionDetailTest(unittest.TestCase):
+    def test_rejections_carry_what_matched(self):
+        r = reply([{"text": "Up 14% and two million, per "}, {"ref": "rev-q3"}],
+                  [{"text": "It said \u201cstrong\u201d in "}, {"ref": "note-7"}],
+                  [{"text": "Odd "}, {"ref": "nope"}])
+        rejected = grounded.check(r, EVIDENCE)["rejected"]
+        self.assertEqual(rejected[0]["matched"], ["14%", "two million"])
+        self.assertEqual(rejected[1]["quote"], "\u201c")
+        self.assertEqual(set(rejected[2]), {"section", "claim", "reason", "parts"})
+
+    def test_count_exemption_in_check(self):
+        r = reply([{"text": "All three vendors, per "}, {"ref": "note-7"}])
+        self.assertEqual(grounded.check(r, EVIDENCE)["outcome"], "not_found")
+        checked = grounded.check(r, EVIDENCE, exempt=[grounded.count_exemption(3)])
+        self.assertEqual(checked["outcome"], "answered")
+
+
+class SpellingTest(unittest.TestCase):
+    names = {"acme": ["Acme Industrial"], "nw": "Northwind Traders"}
+
+    def check(self, text, **options):
+        r = reply([{"text": text}, {"ref": "note-7"}])
+        return grounded.check(r, EVIDENCE, names=self.names, **options)
+
+    def test_near_miss_is_a_finding_not_a_rejection(self):
+        checked = self.check("Industriel and Nortwind both said ")
+        self.assertEqual(checked["outcome"], "answered")
+        [claim] = checked["sections"][0]["claims"]
+        self.assertEqual(claim["findings"], [
+            {"kind": "name_spelling", "word": "Industriel", "expected": "industrial",
+             "entity": "acme"},
+            {"kind": "name_spelling", "word": "Nortwind", "expected": "northwind",
+             "entity": "nw"},
+        ])
+        rendered = grounded.render(checked, EVIDENCE)
+        self.assertIn("findings", rendered[0]["claims"][0])
+
+    def test_correct_short_known_and_distant_words_pass(self):
+        for text in ("Northwind and Industrial said ", "Acmo said ",
+                     "Traders said ", "Something unrelated: "):
+            claim = self.check(text)["sections"][0]["claims"][0]
+            self.assertNotIn("findings", claim, text)
+        self.assertIn("findings", self.check("Industrials, per ")["sections"][0]["claims"][0])
+        claim = self.check("Industrials, per ", known_words=["INDUSTRIALS"])
+        self.assertNotIn("findings", claim["sections"][0]["claims"][0])
+
+    def test_each_word_reported_once_and_rejected_claims_skipped(self):
+        claim = self.check("Nortwind, Nortwind: ")["sections"][0]["claims"][0]
+        self.assertEqual(len(claim["findings"]), 1)
+        self.assertEqual(self.check("Nortwind sold 5 ")["rejected"][0]["reason"],
+                         "literal_number")
+        self.assertEqual(grounded._levenshtein("kitten", "sitting"), 3)
+
+
 class CheckAndRenderTest(unittest.TestCase):
     def test_outcomes(self):
         good = [{"text": "Revenue was "}, {"ref": "rev-q3"}, {"text": "."}]

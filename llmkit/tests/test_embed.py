@@ -1,6 +1,8 @@
 import http.client
 import json
 import os
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -191,6 +193,170 @@ class HTTPEmbedderTest(unittest.TestCase):
         for bad in ("fake-0", "cohere", "openai:"):
             with self.assertRaises(ValueError):
                 embed.load_embedder(bad)
+
+
+class VirtualClock:
+    """Time that moves only when a request takes time or the embedder sleeps."""
+
+    def __init__(self, dims, replies=()):
+        self.dims, self.replies, self.now, self.events = dims, list(replies), 0.0, []
+
+    def __call__(self):
+        return self.now
+
+    def transport(self, url, headers, body):
+        self.events.append("request")
+        took, status = self.replies.pop(0) if self.replies else (0, 429)
+        self.now += took
+        n = len(json.loads(body)["input"])
+        data = [{"index": i, "embedding": [1.0] * self.dims} for i in range(n)]
+        return status, json.dumps({"data": data}).encode() if status == 200 else b""
+
+    def sleep(self, seconds):
+        self.events.append(seconds)
+        self.now += seconds
+
+
+@unittest.skipUnless(np, "numpy not installed")
+class QueryDeadlineTest(unittest.TestCase):
+    PROVIDERS = (embed.OpenAIEmbedder, embed.VoyageEmbedder)
+
+    def setUp(self):
+        patcher = mock.patch.dict(os.environ, {"OPENAI_API_KEY": KEY,
+                                               "VOYAGE_API_KEY": KEY})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def run_kind(self, cls, kind, replies=(), **kw):
+        clock = VirtualClock(4, replies)
+        e = cls(dims=4, transport=clock.transport, sleeper=clock.sleep, clock=clock, **kw)
+        try:
+            return e.embed(["q"], kind), clock
+        except embed.EmbedError as exc:
+            return exc, clock
+
+    def test_query_retries_twice(self):
+        for cls in self.PROVIDERS:
+            err, clock = self.run_kind(cls, "query")
+            self.assertIsInstance(err, embed.EmbedError)
+            self.assertEqual(clock.events, ["request", 1, "request", 2, "request"])
+
+    def test_passages_keep_the_full_schedule(self):
+        for cls, waits in ((embed.OpenAIEmbedder, [1, 2, 4, 8, 16]),
+                           (embed.VoyageEmbedder, [1, 2, 4, 8, 16, 30, 30, 30])):
+            _, clock = self.run_kind(cls, "passage")
+            expected = ["request"]
+            for w in waits:
+                expected += [w, "request"]
+            self.assertEqual(clock.events, expected)
+
+    def test_per_request_limit(self):
+        for cls in self.PROVIDERS:
+            rows, _ = self.run_kind(cls, "query", [(4.9, 200)])
+            self.assertEqual(rows.shape, (1, 4))
+            err, _ = self.run_kind(cls, "query", [(5.1, 200)])
+            self.assertIn("timed out", str(err))
+
+    def test_requests_and_backoff_share_the_overall_deadline(self):
+        rows, _ = self.run_kind(embed.OpenAIEmbedder, "query", [(4, 429), (2.5, 200)])
+        self.assertEqual(rows.shape, (1, 4))
+        err, _ = self.run_kind(embed.OpenAIEmbedder, "query", [(4, 429), (3.5, 200)])
+        self.assertIsInstance(err, embed.EmbedError)
+        err, clock = self.run_kind(embed.OpenAIEmbedder, "query", [(4.5, 429), (2, 429)])
+        self.assertIsInstance(err, embed.EmbedError)
+        self.assertLessEqual(clock.now, 8.0)
+        self.assertEqual(clock.events, ["request", 1, "request"])
+
+    def test_limits_are_parameters(self):
+        err, clock = self.run_kind(embed.OpenAIEmbedder, "query", query_retries=0)
+        self.assertEqual(clock.events, ["request"])
+        rows, _ = self.run_kind(embed.OpenAIEmbedder, "query", [(9, 200)],
+                                query_deadline=20, query_timeout=10)
+        self.assertEqual(rows.shape, (1, 4))
+
+    def test_default_transport_gets_the_query_timeout(self):
+        seen = []
+
+        def fake(url, headers, body, timeout=30.0):
+            seen.append(timeout)
+            return 200, json.dumps({"data": [{"index": 0, "embedding": [1, 0, 0, 0]}]}
+                                   ).encode()
+
+        with mock.patch.object(embed, "_http_transport", fake):
+            e = embed.OpenAIEmbedder(dims=4)
+            e.embed(["q"], "query")
+            e.embed(["p"], "passage")
+        self.assertTrue(4.0 < seen[0] <= 5.0)
+        self.assertEqual(seen[1], 30.0)
+
+    def test_a_hung_request_is_abandoned_on_real_time(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def hang(url, headers, body):
+            release.wait(10)
+            return 200, b""
+
+        e = embed.OpenAIEmbedder(dims=4, transport=hang, query_timeout=0.2,
+                                 query_deadline=0.5)
+        started = time.monotonic()
+        with self.assertRaisesRegex(embed.EmbedError, "timed out"):
+            e.embed(["q"], "query")
+        self.assertLess(time.monotonic() - started, 2.0)
+
+    def test_timeout_errors_from_the_socket_count_as_timeouts(self):
+        import socket
+        for exc in (TimeoutError("t"), socket.timeout("t"),
+                    embed.urllib.error.URLError(socket.timeout("t"))):
+            e = embed.OpenAIEmbedder(dims=4, transport=FakeTransport(4, [exc]))
+            with self.assertRaisesRegex(embed.EmbedError, "timed out"):
+                e.embed(["q"], "query")
+
+
+@unittest.skipUnless(np, "numpy not installed")
+class UsageTest(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.dict(os.environ, {"OPENAI_API_KEY": KEY})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def reply(tokens):
+        def body(request):
+            data = [{"index": i, "embedding": [1, 0]} for i in range(len(request["input"]))]
+            out = {"data": data}
+            if tokens is not None:
+                out["usage"] = {"total_tokens": tokens}
+            return json.dumps(out).encode()
+        return 200, body
+
+    def test_accumulates_across_calls_and_batches(self):
+        t = FakeTransport(2, [self.reply(5), self.reply(7), self.reply(1)])
+        e = embed.OpenAIEmbedder(dims=2, transport=t, max_inputs=1)
+        usage = {}
+        e.embed(["a", "b"], "passage", usage=usage)
+        e.embed(["c"], "query", usage=usage)
+        self.assertEqual(usage, {"calls": 3, "tokens": 13})
+
+    def test_one_missing_count_makes_tokens_unknown_for_good(self):
+        t = FakeTransport(2, [self.reply(5), self.reply(None), self.reply(4)])
+        e = embed.OpenAIEmbedder(dims=2, transport=t, max_inputs=1)
+        usage = {}
+        e.embed(["a", "b", "c"], "passage", usage=usage)
+        self.assertEqual(usage, {"calls": 3, "tokens": None})
+
+    def test_failed_calls_are_not_counted(self):
+        t = FakeTransport(2, [(400, b"")])
+        e = embed.OpenAIEmbedder(dims=2, transport=t)
+        usage = {}
+        with self.assertRaises(embed.EmbedError):
+            e.embed(["a"], "passage", usage=usage)
+        self.assertEqual(usage, {"calls": 0, "tokens": 0})
+
+    def test_fake_embedder_takes_usage(self):
+        usage = {}
+        embed.FakeEmbedder().embed(["a"], "query", usage=usage)
+        self.assertEqual(usage, {"calls": 0, "tokens": 0})
 
 
 class WithoutNumpyTest(unittest.TestCase):

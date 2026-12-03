@@ -1,6 +1,7 @@
 """Text embedders over stdlib urllib: OpenAI, Voyage, and a hashing fake for tests.
 
-Every embedder has `name`, `dims` and `embed(texts, kind) -> float32 array` of shape
+Every embedder has `name`, `dims` and `embed(texts, kind, usage=None) -> float32 array`
+of shape
 (len(texts), dims) with unit-length rows (an all-zero row stays zero). `kind` is
 "passage" or "query"; Voyage embeds the two differently, the others ignore it. The
 name and dims are what `vecindex` binds an index to, so two embedders with the same
@@ -14,6 +15,17 @@ the response names. Every returned vector is checked (count, index, dims, finite
 before it is used; a provider that answers with the wrong shape raises instead of
 quietly mis-assigning vectors to texts.
 
+Queries are bounded in time, because someone is waiting on them: by default 8 seconds
+for the whole `embed` call, at most 5 per request, 2 retries instead of the indexing
+schedule, and no backoff sleep that would end past the deadline. Each query request
+runs in a daemon thread, since a socket timeout bounds neither DNS resolution nor a
+body that trickles in; a request still running at its limit is abandoned, not joined.
+Passages (index building) keep the longer timeout and the full retry schedule.
+
+Pass a dict as `usage` to accumulate `calls` and `tokens` across calls, for
+`pricing.embedding_cost`. `tokens` becomes None, and stays None, as soon as one
+response omits its token count, so a partial count is never mistaken for the total.
+
 `FakeEmbedder` hashes words into buckets. It is deterministic and offline, and texts
 that share words score higher than texts that do not, which is enough to test
 retrieval plumbing. It knows nothing about meaning.
@@ -22,11 +34,14 @@ Needs numpy, imported on first use so the rest of llmkit works without it.
 """
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
 import http.client
 import json
 import os
 import re
+import socket
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -69,9 +84,13 @@ class FakeEmbedder:
         self.dims = dims
         self.max_tokens = max_tokens
 
-    def embed(self, texts, kind):
+    def embed(self, texts, kind, usage=None):
+        """`usage`, if given, gets `calls` and `tokens` keys at 0: nothing is billed."""
         np = _numpy()
         _check_kind(kind)
+        if usage is not None:
+            usage.setdefault("calls", 0)
+            usage.setdefault("tokens", 0)
         texts = list(texts)
         rows = np.zeros((len(texts), self.dims), dtype=np.float32)
         for row, text in zip(rows, texts):
@@ -116,6 +135,11 @@ def _read_key(env: str) -> str:
     return key
 
 
+# Timeouts as raised by a socket read, by urlopen, and by Future.result. On 3.9 the
+# last two are not TimeoutError subclasses (they became aliases in 3.10 and 3.11).
+_TIMEOUTS = (TimeoutError, socket.timeout, concurrent.futures.TimeoutError)
+
+
 class _HTTPEmbedder:
     _default_model = ""
     _default_dims = 0
@@ -125,7 +149,9 @@ class _HTTPEmbedder:
     def __init__(self, model: str | None = None, dims: int | None = None, *,
                  key_env: str | None = None, endpoint: str | None = None,
                  max_inputs: int, max_characters: int, retries: int,
-                 timeout: float = 30.0, transport=None, sleeper=time.sleep):
+                 timeout: float = 30.0, query_deadline: float = 8.0,
+                 query_timeout: float = 5.0, query_retries: int = 2,
+                 transport=None, sleeper=time.sleep, clock=time.monotonic):
         self.name = model or self._default_model
         self.dims = int(dims if dims is not None else self._default_dims)
         if self.dims < 1:
@@ -134,9 +160,14 @@ class _HTTPEmbedder:
         self.endpoint = endpoint or self._endpoint
         self.max_inputs, self.max_characters = max_inputs, max_characters
         self.retries = retries
-        self._transport = transport or (
-            lambda url, headers, body: _http_transport(url, headers, body, timeout))
+        self.timeout = timeout
+        self.query_deadline, self.query_timeout = query_deadline, query_timeout
+        self.query_retries = query_retries
+        # A custom transport is called as transport(url, headers, body) and owns its
+        # own timeout; query requests are still cut off at the query limits.
+        self._transport = transport
         self._sleeper = sleeper
+        self._clock = clock
         self._key = _read_key(self.key_env)
 
     def __repr__(self):
@@ -146,13 +177,17 @@ class _HTTPEmbedder:
     def _payload(self, batch, kind) -> dict:
         raise NotImplementedError
 
-    def embed(self, texts, kind):
+    def embed(self, texts, kind, usage=None):
         np = _numpy()
         _check_kind(kind)
+        if usage is not None:
+            usage.setdefault("calls", 0)
+            usage.setdefault("tokens", 0)
         texts = list(texts)
         rows = np.empty((len(texts), self.dims), dtype=np.float32)
         if not texts:
             return rows
+        deadline = self._clock() + self.query_deadline if kind == "query" else None
         headers = {"Authorization": f"Bearer {self._key}",
                    "Content-Type": "application/json"}
         start, batch, characters = 0, [], 0
@@ -160,39 +195,89 @@ class _HTTPEmbedder:
             text = text or " "            # providers reject empty input
             if batch and (len(batch) == self.max_inputs
                           or characters + len(text) > self.max_characters):
-                self._embed_batch(batch, kind, headers, rows[start:i])
+                self._embed_batch(batch, kind, headers, rows[start:i], deadline, usage)
                 start, batch, characters = i, [], 0
             batch.append(text)
             characters += len(text)
-        self._embed_batch(batch, kind, headers, rows[start:])
+        self._embed_batch(batch, kind, headers, rows[start:], deadline, usage)
         return rows
 
-    def _embed_batch(self, batch, kind, headers, rows):
+    def _send(self, headers, body, timeout):
+        if self._transport is not None:
+            return self._transport(self.endpoint, headers, body)
+        return _http_transport(self.endpoint, headers, body, timeout)
+
+    def _bounded_send(self, headers, body, deadline):
+        timed_out = EmbedError(f"{self.name}: query request timed out")
+        now = self._clock()
+        request_deadline = min(now + self.query_timeout, deadline)
+        timeout = request_deadline - now
+        if timeout <= 0:
+            raise timed_out
+        future = concurrent.futures.Future()
+
+        def request():
+            try:
+                future.set_result(self._send(headers, body, timeout))
+            except BaseException as exc:
+                future.set_exception(exc)
+
+        threading.Thread(target=request, daemon=True).start()
+        try:
+            response = future.result(timeout=max(0.0, request_deadline - self._clock()))
+        except _TIMEOUTS:
+            raise timed_out from None
+        except urllib.error.URLError as exc:
+            if isinstance(exc.reason, _TIMEOUTS):
+                raise timed_out from None
+            raise
+        # A reply that arrives after its limit is not used: the limit is the promise.
+        if self._clock() >= request_deadline:
+            raise timed_out
+        return response
+
+    def _embed_batch(self, batch, kind, headers, rows, deadline=None, usage=None):
         body = json.dumps(self._payload(batch, kind), ensure_ascii=False,
                           separators=(",", ":")).encode("utf-8")
-        for attempt in range(self.retries + 1):
+        retries = self.retries if deadline is None else self.query_retries
+        for attempt in range(retries + 1):
             try:
-                status, response = self._transport(self.endpoint, headers, body)
+                if deadline is None:
+                    status, response = self._send(headers, body, self.timeout)
+                else:
+                    status, response = self._bounded_send(headers, body, deadline)
             except (OSError, http.client.HTTPException):
                 # HTTPException covers a connection dropped mid-body (IncompleteRead),
                 # which is as transient as a refused connection.
                 status = None
             if status == 200:
-                self._read_vectors(response, rows)
+                if usage is not None:
+                    usage["calls"] += 1
+                self._read_vectors(response, rows, usage)
                 return
             retryable = status is None or status == 429 or 500 <= status < 600
-            if not retryable or attempt == self.retries:
+            delay = min(2 ** attempt, 30)
+            if (not retryable or attempt == retries
+                    or (deadline is not None and self._clock() + delay >= deadline)):
                 if status is None:
                     raise EmbedError(f"{self.name}: network error after "
                                      f"{attempt + 1} attempt(s)")
                 raise EmbedError(f"{self.name}: HTTP status {status}")
-            self._sleeper(min(2 ** attempt, 30))
+            self._sleeper(delay)
 
-    def _read_vectors(self, response, rows):
+    def _read_vectors(self, response, rows, usage=None):
         np = _numpy()
         bad = EmbedError(f"{self.name}: response vectors failed validation")
         try:
-            data = json.loads(response)["data"]
+            result = json.loads(response)
+            if usage is not None and usage["tokens"] is not None:
+                # Counted before the vectors are checked: the call was billed either way.
+                reported = result.get("usage") if isinstance(result, dict) else None
+                tokens = reported.get("total_tokens") if isinstance(reported, dict) \
+                    else None
+                usage["tokens"] = (usage["tokens"] + tokens
+                                   if type(tokens) is int and tokens >= 0 else None)
+            data = result["data"]
             if not isinstance(data, list) or len(data) != len(rows):
                 raise bad
             seen = set()

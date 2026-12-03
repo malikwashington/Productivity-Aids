@@ -142,5 +142,114 @@ class CostTest(unittest.TestCase):
                              (price, total, cached, output))
 
 
+class AnthropicUsageTest(unittest.TestCase):
+    WRITE = dict(PRICE, cache_write="1.25", cache_write_1h="2.00")
+
+    def test_counts_include_reads_and_writes(self):
+        usage = {"input_tokens": 100, "cache_read_input_tokens": 1000,
+                 "cache_creation_input_tokens": 400, "output_tokens": 10}
+        self.assertEqual(pricing.token_counts(usage), (1500, 1000, 10))
+
+    def test_reads_at_cached_rate_writes_at_write_rate(self):
+        usage = {"input_tokens": 100, "cache_read_input_tokens": 1000,
+                 "cache_creation_input_tokens": 400, "output_tokens": 10}
+        # 100*1.00 + 1000*0.10 + 400*1.25 + 10*5.00
+        self.assertEqual(pricing.cost(usage, self.WRITE), "0.000750")
+
+    def test_one_hour_writes_use_their_own_rate(self):
+        usage = {"input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0,
+                 "cache_creation_input_tokens": 400,
+                 "cache_creation": {"ephemeral_5m_input_tokens": 100,
+                                    "ephemeral_1h_input_tokens": 300}}
+        self.assertEqual(pricing.cost(usage, self.WRITE), "0.000725")
+        self.assertIsNone(pricing.cost(usage, dict(PRICE, cache_write="1.25")))
+
+    def test_writes_without_a_write_rate_are_unknown(self):
+        usage = {"input_tokens": 10, "cache_read_input_tokens": 20,
+                 "cache_creation_input_tokens": 1, "output_tokens": 0}
+        self.assertIsNone(pricing.cost(usage, PRICE))
+        no_writes = dict(usage, cache_creation_input_tokens=0)
+        self.assertEqual(pricing.cost(no_writes, PRICE), "0.000012")
+        nulls = dict(usage, cache_creation_input_tokens=None, cache_read_input_tokens=None)
+        self.assertEqual(pricing.cost(nulls, PRICE), "0.000010")
+
+    def test_bad_write_rate_is_a_config_error(self):
+        self.assertTrue(pricing.validate_price(dict(PRICE, cache_write="1.25x")))
+        self.assertEqual(pricing.validate_price(self.WRITE), [])
+
+    def test_missing_counts(self):
+        self.assertIsNone(pricing.cost({"cache_read_input_tokens": 5, "output_tokens": 1},
+                                       PRICE))
+
+
+class EmbeddingCostTest(unittest.TestCase):
+    PRICE = {"input": "0.12"}
+
+    def test_tokens_times_input_rate(self):
+        self.assertEqual(pricing.embedding_cost({"calls": 3, "tokens": 1_234_567},
+                                                self.PRICE), "0.148148")
+
+    def test_no_calls_and_unknown_tokens(self):
+        self.assertEqual(pricing.embedding_cost({"calls": 0, "tokens": 0}, self.PRICE),
+                         "0.000000")
+        self.assertIsNone(pricing.embedding_cost({"calls": 2, "tokens": None}, self.PRICE))
+        self.assertIsNone(pricing.embedding_cost(None, self.PRICE))
+
+    def test_bad_price_raises(self):
+        for bad in (None, {}, {"input": 0.12}):
+            with self.assertRaises(ValueError):
+                pricing.embedding_cost({"calls": 1, "tokens": 1}, bad)
+
+
+class SumCostsTest(unittest.TestCase):
+    def test_exact_and_keeps_every_digit(self):
+        self.assertEqual(pricing.sum_costs(["0.10", "0.0205"]), "0.1205")
+        self.assertEqual(pricing.sum_costs(["0.000001"] * 3), "0.000003")
+        big = ["123456789012345678901234567890.000000001", "0.000000001"]
+        self.assertEqual(pricing.sum_costs(big), "123456789012345678901234567890.000000002")
+        self.assertEqual(pricing.sum_costs(["1.50", "-0.25"]), "1.25")
+        self.assertEqual(pricing.sum_costs([]), "0")
+
+    def test_random_against_fractions(self):
+        rng = random.Random(3)
+        for _ in range(300):
+            parts = [f"{rng.randrange(10**rng.randrange(1, 25))}."
+                     f"{rng.randrange(10**6):06d}{'0' * rng.randrange(3)}"
+                     for _ in range(rng.randrange(1, 40))]
+            got = pricing.sum_costs(parts)
+            self.assertEqual(Fraction(got), sum(Fraction(p) for p in parts))
+
+    def test_unknown_part_gives_none(self):
+        for bad in (None, 0.1, "", "n/a", "1e3", "NaN", True):
+            self.assertIsNone(pricing.sum_costs(["0.1", bad]), bad)
+
+
+class RollupTest(unittest.TestCase):
+    def test_total_and_parts(self):
+        r = pricing.rollup({"answer": "0.010", "judge": "0.0025"})
+        self.assertEqual(r, {"total": "0.0125", "parts": {"answer": "0.010",
+                                                          "judge": "0.0025"},
+                             "excluded": [], "mismatch": None})
+
+    def test_unknown_optional_part_is_excluded_and_listed(self):
+        r = pricing.rollup({"answer": "0.01", "embeddings": None}, optional=["embeddings"])
+        self.assertEqual((r["total"], r["excluded"]), ("0.01", ["embeddings"]))
+        r = pricing.rollup({"answer": None, "embeddings": "0.01"}, optional=["embeddings"])
+        self.assertIsNone(r["total"])
+        self.assertEqual(r["parts"]["answer"], None)
+
+    def test_mismatch_against_tracked_total(self):
+        parts = {"answer": "0.01", "judge": "0.002", "enough": "0.003"}
+        r = pricing.rollup(parts, tracked="0.005", tracked_parts=["judge", "enough"])
+        self.assertIsNone(r["mismatch"])
+        r = pricing.rollup(parts, tracked="0.004", tracked_parts=["judge", "enough"])
+        self.assertEqual(r["mismatch"], {"tracked": "0.004", "summed": "0.005"})
+        r = pricing.rollup(parts, tracked="0.0150")
+        self.assertIsNone(r["mismatch"])
+        r = pricing.rollup(dict(parts, judge=None), tracked="1",
+                           tracked_parts=["judge"])
+        self.assertIsNone(r["mismatch"])
+
+
 if __name__ == "__main__":
     unittest.main()

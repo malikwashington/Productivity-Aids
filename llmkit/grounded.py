@@ -13,6 +13,12 @@ then fills each ref from the evidence, so the figures and quotes a reader sees w
 copied from data by code, never typed by the model. A claim that breaks a rule is
 dropped, not repaired; the reply says what it could not answer in `not_found`.
 
+Two softer checks ride along. `exempt` patterns are cut from text parts before the
+number scan, for wording the model needs and that is not a figure ("the three vendors"
+when three are in scope; `count_exemption(3)` builds that pattern). With `names`, a kept
+claim gets advisory `findings` for words one or two edits from an expected entity name,
+a misspelling a reader would notice but that is no reason to drop the claim.
+
 Evidence is `{handle: {"text": ..., ...any other fields}}`. To count only evidence the
 model was actually shown, build it with `served(entries, payloads)`: a payload counts
 when the sha256 of its canonical JSON matches a hash recorded when the tool served it
@@ -22,6 +28,9 @@ when the sha256 of its canonical JSON matches a hash recorded when the tool serv
   INSTRUCTIONS / instructions(...)   the prompt fragment that explains it to the model
   reply_problems(reply, ...)         why a reply's shape is wrong; [] when it is right
   claim_reason(claim, evidence, ...) why one claim is dropped, or None
+  find_literal_numbers(text, ...)    the figures and number words typed in a text
+  find_literal_quote(text)           the first quotation mark in a text, or None
+  count_exemption(n)                 the pattern that lets "the n ..." through
   check(reply, evidence, ...)        kept sections, rejected claims, outcome
   render(checked, evidence)          kept sections with each ref filled from evidence
   to_text(rendered)                  the rendered claims as plain text
@@ -35,24 +44,45 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from itertools import groupby
 
 __all__ = ["SECTION_KINDS", "NOT_FOUND_REASONS", "LITERAL_NUMBER", "REPLY_SCHEMA",
            "INSTRUCTIONS", "reply_schema", "instructions", "reply_problems",
-           "claim_reason", "check", "render", "to_text", "canonical", "payload_sha256",
-           "served", "responses_mcp_payloads"]
+           "claim_reason", "find_literal_numbers", "find_literal_quote",
+           "count_exemption", "check", "render", "to_text", "canonical",
+           "payload_sha256", "served", "responses_mcp_payloads"]
 
 SECTION_KINDS = ("summary", "details", "comparison")
 NOT_FOUND_REASONS = ("no_evidence", "out_of_scope", "ambiguous")
 
-# Digits in any script, and the number words a model uses to slip a figure past a
-# digit check ("roughly half", "two million").
-LITERAL_NUMBER = re.compile(
-    r"\d|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|"
+# The number words a model uses to slip a figure past a digit check ("roughly half",
+# "two million", "twenty-five"). "one-time" and "one-off" are adjectives, not counts.
+_NUMBER_WORD = (
+    r"(?!one-(?:time|offs?)\b)(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|"
     r"eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|"
     r"nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|"
-    r"hundred|thousand|million|billion|trillion|half|double|triple|percent)\b",
+    r"hundred|thousand|million|billion|trillion|half|double|triple|percent)"
+)
+# \d, not [0-9]: Arabic-Indic or fullwidth digits are figures too.
+_UNSIGNED_FIGURE = r"[$£€¥₹]?(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)"
+
+# One match per figure as a reader would quote it: "$4,100", "2.5 million dollars",
+# "fifty-five percent", "14%". A trailing "-" before another figure is eaten so a range
+# ("5-10") reads as two figures, not 5 and -10. Groups: figure or word, then suffix.
+LITERAL_NUMBER = re.compile(
+    rf"(?:(?P<figure>[-+]?{_UNSIGNED_FIGURE})|"
+    rf"(?P<word>\b{_NUMBER_WORD}(?:-{_NUMBER_WORD})*\b))"
+    r"(?P<suffix>(?:\s+(?:hundred|thousand|million|billion|trillion)\b)*"
+    r"(?:\s*%|\s+(?:percent|dollars?|euros?|pounds?|yen|shares?|basis\s+points?)\b)?)"
+    rf"(?:-(?={_UNSIGNED_FIGURE}))?",
     re.IGNORECASE,
 )
+
+_COUNT_WORDS = ("one two three four five six seven eight nine ten eleven twelve "
+                "thirteen fourteen fifteen sixteen seventeen eighteen nineteen "
+                "twenty").split()
+_MIN_NAME_LETTERS = 6
+_MAX_NAME_EDITS = 2
 
 _QUOTES = "\"“”„«»‘‚"
 _APOSTROPHES = "'’"
@@ -106,10 +136,12 @@ def reply_schema(kinds=SECTION_KINDS, reasons=NOT_FOUND_REASONS) -> dict:
 
 
 def instructions(kinds=SECTION_KINDS, reasons=NOT_FOUND_REASONS, *,
-                 literal_numbers: bool = True, literal_quotes: bool = True) -> str:
+                 literal_numbers: bool = True, literal_quotes: bool = True,
+                 count: int | None = None) -> str:
     """The prompt fragment that tells the model how to write a reply `check` accepts.
     Pass the same options you pass to `check`, so the model is not told a rule that is
-    not enforced, or punished for one it was not told."""
+    not enforced, or punished for one it was not told. `count` goes with
+    `exempt=[count_exemption(count)]` and tells the model it may write "the N ..." for the whole set."""
     kind_line = (f"K is one of: {', '.join(kinds)}." if kinds is not None
                  else "K is a short label for the section.")
     rules = [
@@ -120,8 +152,14 @@ def instructions(kinds=SECTION_KINDS, reasons=NOT_FOUND_REASONS, *,
     ]
     if literal_numbers:
         rules.append("Never write a number in a text part, as digits or as words "
-                     "(\"two\", \"half\", \"million\"). Cite the item or a span that "
-                     "contains it.")
+                     "(\"two\", \"twenty-five\", \"half\", \"million\", \"percent\"). "
+                     "Cite the item or a span that contains it. \"One-time\" and "
+                     "\"one-off\" are fine.")
+        if count is not None:
+            word = _COUNT_WORDS[_count_index(count)]
+            rules.append(f"The one exception: to mean all of the {word} in scope you may "
+                         f"write \"the {word}\", \"all {word}\", \"these {word}\" or "
+                         f"\"each of the {word}\".")
     if literal_quotes:
         rules.append("Never type a quotation or quotation marks in a text part. To "
                      "quote, cite a span; it is shown as a quotation.")
@@ -222,53 +260,118 @@ def reply_problems(reply, kinds=SECTION_KINDS, reasons=NOT_FOUND_REASONS, *,
     return problems
 
 
-def _has_literal_number(claim: dict) -> bool:
-    return any(LITERAL_NUMBER.search(part["text"]) is not None
-               for part in claim["parts"] if "text" in part)
+def _count_index(n) -> int:
+    if not _is_int(n) or not 1 <= n <= len(_COUNT_WORDS):
+        raise ValueError(f"count must be an integer from 1 to {len(_COUNT_WORDS)}, got {n!r}")
+    return n - 1
 
 
-def _has_literal_quote(claim: dict) -> bool:
-    for part in claim["parts"]:
-        if "text" not in part:
+def count_exemption(n: int) -> re.Pattern:
+    """The pattern for "the/all/these/those/each of the <n>" with n as a word, to pass in
+    `exempt` when the answer covers a known set of n things and may say so. Words only:
+    "the 3 vendors" is still a typed figure. Raises ValueError outside 1..20."""
+    word = _COUNT_WORDS[_count_index(n)]
+    # (?!-): "the two-year period" is a duration, not the set of two.
+    return re.compile(rf"\b(?:all|the|these|those|each\s+of\s+the)\s+{word}\b(?!-)",
+                      re.IGNORECASE)
+
+
+def _compile_exempt(exempt) -> list:
+    return [re.compile(p, re.IGNORECASE) if isinstance(p, str) else p for p in exempt]
+
+
+def find_literal_numbers(text: str, exempt=()) -> list[str]:
+    """Every figure or number word in `text`, as matched with its scale and unit
+    ("$4,100", "two million dollars", "14%"); number words lowercased. `exempt` is
+    regex patterns (strings are compiled case-insensitively) whose matches are blanked
+    out first."""
+    for pattern in _compile_exempt(exempt):
+        text = pattern.sub(" ", text)
+    found = []
+    for match in LITERAL_NUMBER.finditer(text):
+        figure, word, suffix = match.group("figure", "word", "suffix")
+        found.append((figure if figure is not None else word.lower()) + suffix)
+    return found
+
+
+def find_literal_quote(text: str) -> str | None:
+    """The first character in `text` that opens or closes a quotation, or None.
+    Apostrophes inside a word (it's, O'Neil) and after a plural (the companies' revenue,
+    or "both companies'" just before a ref part) are not quotes."""
+    for i, ch in enumerate(text):
+        if ch in _QUOTES:
+            return ch
+        if ch not in _APOSTROPHES:
             continue
-        text = part["text"]
-        for i, ch in enumerate(text):
-            if ch in _QUOTES:
-                return True
-            if ch not in _APOSTROPHES:
+        between_letters = 0 < i < len(text) - 1 and text[i - 1].isalpha() \
+            and text[i + 1].isalpha()
+        plural_possessive = i >= 2 and text[i - 2].isalpha() and text[i - 1] == "s" \
+            and (i == len(text) - 1 or text[i + 1] in _AFTER_PLURAL_POSSESSIVE)
+        if not (between_letters or plural_possessive):
+            return ch
+    return None
+
+
+def _levenshtein(word: str, expected: str) -> int:
+    previous = list(range(len(expected) + 1))
+    for i, letter in enumerate(word, 1):
+        current = [i]
+        for j, target in enumerate(expected, 1):
+            current.append(min(previous[j] + 1, current[j - 1] + 1,
+                               previous[j - 1] + (letter != target)))
+        previous = current
+    return previous[-1]
+
+
+def _name_candidates(names) -> list[tuple[str, str]]:
+    # Multi-word names are checked word by word; short words are too easy to hit by
+    # accident ("Acme" is one edit from "Acne").
+    out = []
+    for entity, spellings in (names or {}).items():
+        for spelling in ([spellings] if isinstance(spellings, str) else spellings):
+            for is_letter, letters in groupby(spelling, str.isalpha):
+                word = "".join(letters).casefold()
+                if is_letter and len(word) >= _MIN_NAME_LETTERS:
+                    out.append((entity, word))
+    return out
+
+
+def _spelling_findings(claim: dict, candidates, known: set) -> list[dict]:
+    findings, seen = [], set()
+    for part in claim["parts"]:
+        for is_letter, letters in groupby(part.get("text", ""), str.isalpha):
+            if not is_letter:
                 continue
-            # An apostrophe is fine inside a word (it's, O'Neil) and after a plural
-            # (the companies' revenue, or "the companies'" just before a ref part).
-            between_letters = 0 < i < len(text) - 1 and text[i - 1].isalpha() \
-                and text[i + 1].isalpha()
-            plural_possessive = i >= 2 and text[i - 2].isalpha() and text[i - 1] == "s" \
-                and (i == len(text) - 1 or text[i + 1] in _AFTER_PLURAL_POSSESSIVE)
-            if not (between_letters or plural_possessive):
-                return True
-    return False
+            word = "".join(letters)
+            folded = word.casefold()
+            if len(word) < _MIN_NAME_LETTERS or folded in known or folded in seen:
+                continue
+            seen.add(folded)
+            best = min(((_levenshtein(folded, expected), entity, expected)
+                        for entity, expected in candidates
+                        if abs(len(folded) - len(expected)) <= _MAX_NAME_EDITS),
+                       default=None)
+            # Distance 0 means the word is some entity's name, spelled right.
+            if best is not None and 0 < best[0] <= _MAX_NAME_EDITS:
+                findings.append({"kind": "name_spelling", "word": word,
+                                 "expected": best[2], "entity": best[1]})
+    return findings
 
 
-def claim_reason(claim: dict, evidence: dict, *, literal_numbers: bool = True,
-                 literal_quotes: bool = True, verify_fn=None) -> str | None:
-    """Why the claim is dropped, or None when it stands. `claim` must already have the
-    right shape (see `reply_problems`).
-
-    Reasons, first match wins: no_reference, unknown_reference, span_outside_served,
-    whatever `verify_fn(handle, item)` returns for a cited item (verify_error if it
-    raises), literal_number, literal_quote. `verify_fn` is where a domain check goes,
-    such as recomputing a derived figure from its inputs."""
+def _verdict(claim: dict, evidence: dict, literal_numbers: bool, literal_quotes: bool,
+             verify_fn, exempt) -> tuple[str | None, dict]:
     refs = [part for part in claim["parts"] if "ref" in part]
     if not refs:
-        return "no_reference"
+        return "no_reference", {}
     if any(part["ref"] not in evidence for part in refs):
-        return "unknown_reference"
+        return "unknown_reference", {}
     for part in refs:
         if "start" not in part:
             continue
         text = evidence[part["ref"]].get("text") if isinstance(evidence[part["ref"]], dict) \
             else None
         if not isinstance(text, str) or not 0 <= part["start"] < part["end"] <= len(text):
-            return "span_outside_served"
+            return "span_outside_served", {}
     if verify_fn is not None:
         for handle in dict.fromkeys(part["ref"] for part in refs):
             try:
@@ -277,41 +380,72 @@ def claim_reason(claim: dict, evidence: dict, *, literal_numbers: bool = True,
                 # Fail closed: a check that cannot run has not passed.
                 reason = "verify_error"
             if reason:
-                return reason
-    if literal_numbers and _has_literal_number(claim):
-        return "literal_number"
-    if literal_quotes and _has_literal_quote(claim):
-        return "literal_quote"
-    return None
+                return reason, {}
+    texts = [part["text"] for part in claim["parts"] if "text" in part]
+    if literal_numbers:
+        matched = [m for text in texts for m in find_literal_numbers(text, exempt)]
+        if matched:
+            return "literal_number", {"matched": matched}
+    if literal_quotes:
+        for text in texts:
+            quote = find_literal_quote(text)
+            if quote is not None:
+                return "literal_quote", {"quote": quote}
+    return None, {}
+
+
+def claim_reason(claim: dict, evidence: dict, *, literal_numbers: bool = True,
+                 literal_quotes: bool = True, verify_fn=None, exempt=()) -> str | None:
+    """Why the claim is dropped, or None when it stands. `claim` must already have the
+    right shape (see `reply_problems`).
+
+    Reasons, first match wins: no_reference, unknown_reference, span_outside_served,
+    whatever `verify_fn(handle, item)` returns for a cited item (verify_error if it
+    raises), literal_number, literal_quote. `verify_fn` is where a domain check goes,
+    such as recomputing a derived figure from its inputs. `exempt` is as for
+    `find_literal_numbers`."""
+    return _verdict(claim, evidence, literal_numbers, literal_quotes, verify_fn,
+                    _compile_exempt(exempt))[0]
 
 
 def check(reply, evidence: dict, kinds=SECTION_KINDS, reasons=NOT_FOUND_REASONS, *,
           literal_numbers: bool = True, literal_quotes: bool = True, verify_fn=None,
-          subject_pattern: str | None = None) -> dict:
+          subject_pattern: str | None = None, exempt=(), names=None,
+          known_words=()) -> dict:
     """Split a reply into the claims that stand and the ones that do not.
 
     Returns `{"schema_ok", "problems", "sections", "rejected", "not_found", "outcome"}`.
     A wrongly shaped reply keeps nothing: schema_ok False, outcome None, and `problems`
     says why. Otherwise `sections` keeps each section's surviving claims (a section left
-    with none is dropped), `rejected` lists `{"section", "claim", "reason", "parts"}`,
-    and `outcome` is "answered" (nothing dropped or missing), "partial", or "not_found"
-    (no claim survived)."""
+    with none is dropped), `rejected` lists `{"section", "claim", "reason", "parts"}`
+    plus `matched` (the figures found) for literal_number and `quote` (the character)
+    for literal_quote, and `outcome` is "answered" (nothing dropped or missing),
+    "partial", or "not_found" (no claim survived).
+
+    `names` is `{entity: name or [names]}`. A kept claim whose text has a word of six or
+    more letters within two edits of a name word, and not in `known_words`, gets
+    `findings: [{"kind": "name_spelling", "word", "expected", "entity"}]`. Findings
+    never drop a claim: a near-miss may be a real word the known list lacks."""
     problems = reply_problems(reply, kinds, reasons, subject_pattern=subject_pattern)
     if problems:
         return {"schema_ok": False, "problems": problems, "sections": [], "rejected": [],
                 "not_found": [], "outcome": None}
 
+    exempt = _compile_exempt(exempt)
+    candidates = _name_candidates(names)
+    known = {word.casefold() for word in known_words}
     sections, rejected = [], []
     for s, section in enumerate(reply["sections"]):
         kept = []
         for c, claim in enumerate(section["claims"]):
-            reason = claim_reason(claim, evidence, literal_numbers=literal_numbers,
-                                  literal_quotes=literal_quotes, verify_fn=verify_fn)
-            if reason is None:
-                kept.append(claim)
-            else:
+            reason, details = _verdict(claim, evidence, literal_numbers, literal_quotes,
+                                       verify_fn, exempt)
+            if reason is not None:
                 rejected.append({"section": s, "claim": c, "reason": reason,
-                                 "parts": claim["parts"]})
+                                 "parts": claim["parts"], **details})
+                continue
+            findings = _spelling_findings(claim, candidates, known) if candidates else []
+            kept.append({**claim, "findings": findings} if findings else claim)
         if kept:
             sections.append({"kind": section["kind"], "claims": kept})
 
