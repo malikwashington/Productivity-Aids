@@ -1,73 +1,55 @@
 # Productivity Aids
 
-A collection of reusable tools and utilities for technical documentation and analysis workflows.
+My own toolkit, which I carry from one AI-engineering engagement to the next: building blocks for putting language models into data pipelines, guards for Claude Code, finance-data helpers, test and CI tooling, and HTML generators for lineage graphs and reports.
 
-## Tools
+Everything here is my own code and belongs to me. It contains no client code and no client data.
 
-### Lineage Graph
+| Folder | What it is for | Needs |
+|---|---|---|
+| [`llmkit/`](llmkit/README.md) | Calling models and checking what comes back, on real data | Python 3.9+; numpy, PyYAML, gspread, mcp optional |
+| [`finkit/`](finkit/README.md) | Reading financial statements: inline XBRL, units, metric definitions, statement labels, a company table | Python 3.9+ |
+| [`claude-hooks/`](claude-hooks/README.md) | Claude Code hooks that stop secrets leaking, unreviewed sends and unsafe clicks | Python 3.9+ |
+| [`devtools/`](devtools/README.md) | A stricter test runner, test helpers, fixture tools, and CI, PR and contributing templates | Python 3.9+ |
+| [`lineage graph/`](lineage%20graph/README.md) | An interactive HTML graph of data lineage, from CSVs or from code | Python 3.9+ |
+| [`reports/root-cause/`](reports/root-cause/README.md) | Root-cause investigation reports as one HTML file, from a JSON model and a theme | Node.js |
+| [`reports/finance/`](reports/finance/README.md) | The same generator for financial briefs, with logo and heading-font support and a peer-benchmark sample | Node.js |
 
-An interactive visualization tool for mapping and exploring data lineage across systems. Shows end-to-end connections from sources through transformations to consumers, with evidence tracking and searchable navigation.
+Each folder stands alone and has its own README. Copy the folder you need into a project, or put this repo on `PYTHONPATH`.
 
-**Location:** `lineage graph/`  
-**Technology:** Python 3.9+  
-**Purpose:** Generate interactive HTML graphs showing data flow, dependencies, and column-level mappings
+## llmkit
 
-See [`lineage graph/README.md`](lineage%20graph/README.md) for detailed usage.
+Most of it is standard library. In outline:
 
-### Root Cause Analysis Report Generator
+- **Prompts and outputs:** a prompt-injection fence for untrusted text, a strict output validator, citations checked by lookup, and answers whose figures and quotations can only come from evidence that was actually served.
+- **Models:** runners for the Claude CLI, the Anthropic API and OpenAI-compatible endpoints, with prompt-cache and exact dollar-cost accounting. Also embeddings (they need an API key) and a resumable vector index.
+- **Agents:** a call and character budget for an agent's tools, with soft stops; "model proposes, code decides" loop helpers; and a scripted stand-in for testing a tool loop without a model.
+- **Checks on generated text and graders:** a provenance gate for generated text, grader drift checks, filter regression checks, near-duplicate folding, retrieval scoring against a chance baseline, and pinned golden outputs.
+- **Data handling:** polite fetching with a content-addressed raw store, derived data rebuilt only when its input or version changes, HTML to text, structural diffs, exact decimal arithmetic, and entity resolution.
+- **Runs:** atomic writes with a write allowlist, run journals and run fingerprints, and Google Sheets request builders.
 
-A themeable HTML report renderer for creating structured investigation reports. Separates content (JSON model) from presentation (theme), making reports consistent and rebrandable.
+## Tests
 
-**Location:** `reports/root-cause/`  
-**Technology:** Node.js  
-**Purpose:** Generate self-contained HTML reports from JSON models with custom branding
+```bash
+python3 -m unittest discover -s llmkit/tests -t .
+python3 -m unittest discover -s finkit/tests -t .
+python3 -m unittest discover -s claude-hooks/tests
+python3 -m unittest discover -s devtools/tests -t .
+```
 
-See [`reports/root-cause/README.md`](reports/root-cause/README.md) for detailed usage.
+Run them from the repo root. All four pass on Python 3.9.6 and 3.14.8 (793 tests; those needing numpy or mcp are skipped when it is missing). `python3 devtools/run_tests.py <suite>/tests --fail-on-resource-warning` runs a suite the strict way. `lineage graph/` and the report generators have no automated tests yet; see the roadmap.
 
-### Finance report generator
+## Optional dependencies
 
-The root-cause generator plus an inline SVG logo and a separate heading font in the theme, with a peer-benchmark sample (EBITDA margins of six restaurant companies, built from their SEC filings) to start a financial brief from.
+`pip install -r requirements.txt` installs everything optional. Each package is imported only by the module that needs it, and `requirements.txt` says which.
 
-**Location:** `reports/finance/`  
-**Technology:** Node.js  
+## What is missing
 
-See [`reports/finance/README.md`](reports/finance/README.md).
-
-### llmkit
-
-Building blocks for LLMs in data pipelines, standard library unless noted: a prompt-injection data fence, a strict output validator, atomic writes with a write allowlist, model runners (Claude CLI with no tools, OpenAI-compatible HTTP) with prompt-cache and dollar-cost accounting, answers whose figures and quotes can only come from served evidence, a budget for an agent's tool calls, embeddings and a resumable vector index (numpy; the real embedders need an API key), retrieval helpers with a chance baseline, golden-output pin tables, a provenance gate for generated text, grader drift checks, filter regression and false-negative audits, near-duplicate folding, run journals and fingerprints, and Sheets request builders.
-
-**Location:** `llmkit/`  
-**Technology:** Python 3.9+  
-
-See [`llmkit/README.md`](llmkit/README.md).
-
-### Claude Code hooks
-
-A PreToolUse guard (secrets, send actions, confined subagents, browser clicks, protected data) and a Stop hook that blocks ending a turn while a QA step is pending. Copy into a client project and tune the JSON configs.
-
-**Location:** `claude-hooks/`  
-**Technology:** Python 3.9+ (stdlib only)  
-
-See [`claude-hooks/README.md`](claude-hooks/README.md).
-
-### devtools
-
-`run_tests.py`: a unittest runner that fails a run with no tests or with test files discovery never loaded (a folder missing `__init__.py`), and appends each run and each failure to JSONL logs under `audit/tests/`. Copy it into a project; it assumes nothing about where it lives.
-
-**Location:** `devtools/`  
-**Technology:** Python 3.9+ (stdlib only)  
-
-## Getting Started
-
-Each tool is self-contained with its own documentation. Navigate to the respective directory and follow the README instructions.
-
-## Requirements
-
-- **Python 3.9+** (for lineage graph, llmkit, claude-hooks, devtools)
-- Optional: `pip install -r requirements.txt` for numpy (llmkit embeddings and vector index), PyYAML and gspread
-- **Node.js** (for RCA report generator)
-
-## License
-
-These tools are maintained for personal and professional productivity workflows.
+[`ROADMAP.md`](ROADMAP.md) lists what the toolkit does not cover yet, in priority order:
+1. masking personal data
+2. profiling tables and checking data contracts
+3. read-only database access
+4. provider batch APIs
+5. PDF and spreadsheet text
+6. one command to check the whole repo
+7. packaging
+8. an evaluation runner
