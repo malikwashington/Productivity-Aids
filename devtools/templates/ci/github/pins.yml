@@ -1,0 +1,51 @@
+# Copy to .github/workflows/pins.yml when the project keeps golden-output pin tables
+# (llmkit.pins). Set PIN_TABLE and PIN_LOG to the table and its log.
+name: pins
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PIN_TABLE: golden/pins.jsonl
+  PIN_LOG: golden/pin_log.jsonl
+
+jobs:
+  pins:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # setup-uv publishes no moving major tag after v7, so the release is pinned exactly.
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: "3.14.8"
+          activate-environment: true # creates .venv and puts its python on PATH
+          enable-cache: false # the job installs nothing, so there is nothing to cache
+
+      # A table edited by hand no longer matches the digest its log recorded, and fails here.
+      - name: The pin table is the one its log recorded, and every log line is a JSON object
+        run: python3 -m llmkit.pins verify "$PIN_TABLE" "$PIN_LOG"
+
+      - name: Fail if the run changed the repository
+        if: ${{ !cancelled() }}
+        run: |
+          changed="$(git status --porcelain)"
+          if [ -n "$changed" ]; then
+            echo "The run created or modified these files:"
+            echo "$changed"
+            exit 1
+          fi

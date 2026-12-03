@@ -1,0 +1,70 @@
+# Copy to .github/workflows/tests.yml. Set the env block below for the project.
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Exact, not "3.x": a parser or float-formatting change between patch releases can
+  # change pinned outputs, and the run should fail on the version, not on a diff.
+  PYTHON_VERSION: "3.14.8"
+  TESTS_DIR: tests
+  # The runner from this toolkit, copied into the project. Without it the step falls back
+  # to plain unittest discovery, which prints leaked-resource warnings but still passes.
+  RUN_TESTS: devtools/run_tests.py
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # setup-uv publishes no moving major tag after v7, so the release is pinned exactly.
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          activate-environment: true # creates .venv and puts its python on PATH
+          enable-cache: false
+
+      - name: Install dependencies
+        if: hashFiles('uv.lock') != ''
+        # Installing the project itself would leave an untracked egg-info folder in the repository.
+        run: uv sync --frozen --no-install-project
+
+      - name: Check the Python version
+        run: |
+          python --version
+          test "$(python --version)" = "Python $PYTHON_VERSION"
+
+      - name: Python tests
+        # The audit trail goes outside the checkout: the last step fails on any file the run writes.
+        run: |
+          if [ -n "${RUN_TESTS:-}" ] && [ -f "$RUN_TESTS" ]; then
+            python "$RUN_TESTS" "$TESTS_DIR" -t . --audit-dir "$RUNNER_TEMP/test-audit" --fail-on-resource-warning
+          else
+            python -m unittest discover -s "$TESTS_DIR" -t .
+          fi
+
+      - name: Fail if the run changed the repository
+        if: ${{ !cancelled() }}
+        run: |
+          changed="$(git status --porcelain)"
+          if [ -n "$changed" ]; then
+            echo "The run created or modified these files:"
+            echo "$changed"
+            exit 1
+          fi

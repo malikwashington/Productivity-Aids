@@ -1,0 +1,54 @@
+# Copy to .github/workflows/lint.yml.
+name: lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # setup-uv publishes no moving major tag after v7, so the release is pinned exactly.
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: "3.14.8"
+          enable-cache: false
+
+      # --isolated ignores any ruff config in the repository and --no-cache writes no
+      # .ruff_cache, so the rules are the ones named here, and ruff is pinned because its
+      # defaults change between releases.
+      # --ignore lists the rules the existing code breaks today (replace the four below with
+      # yours). Drop each from the list once its findings are fixed; never add one to make a
+      # new change pass.
+      - name: Ruff
+        run: >
+          uvx ruff@0.17.6 check --isolated --no-cache
+          --select E4,E7,E9,F
+          --ignore E731,E741,F401,F541
+          .
+
+      - name: Fail if the run changed the repository
+        if: ${{ !cancelled() }}
+        run: |
+          changed="$(git status --porcelain)"
+          if [ -n "$changed" ]; then
+            echo "The run created or modified these files:"
+            echo "$changed"
+            exit 1
+          fi

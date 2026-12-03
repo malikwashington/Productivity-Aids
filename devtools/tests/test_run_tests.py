@@ -193,6 +193,69 @@ class RunTestsTest(unittest.TestCase):
         self.assertEqual([r["uncommitted_changes"] for r in runs], [False, False])
         self.assertTrue(runs[0]["commit"])
 
+    LEAKY = """
+        import unittest
+        class T(unittest.TestCase):
+            def test_leaks_a_file(self):
+                fh = open(__file__)
+                del fh
+            def test_ok(self):
+                pass
+        """
+
+    def test_leak_passes_without_the_flag(self):
+        self.write("tests/__init__.py")
+        self.write("tests/test_leak.py", self.LEAKY)
+        code, err = self.run_script("tests")
+        self.assertEqual(code, 0, err)
+        self.assertIsNone(self.lines("runs.jsonl")[0]["resource_warnings"])
+
+    def test_leak_fails_with_the_flag_and_names_the_test(self):
+        self.write("tests/__init__.py")
+        self.write("tests/test_leak.py", self.LEAKY)
+        code, err = self.run_script("tests", "--fail-on-resource-warning")
+        self.assertEqual(code, 1)
+        self.assertIn("LEAKED during tests.test_leak.T.test_leaks_a_file: ResourceWarning: unclosed file", err)
+        [row] = self.lines("failures.jsonl")
+        self.assertEqual((row["test"], row["kind"]), ("tests.test_leak.T.test_leaks_a_file", "resource_warning"))
+        run = self.lines("runs.jsonl")[0]
+        self.assertEqual((run["tests"], run["failed"], run["resource_warnings"], run["passed"]), (2, 1, 1, False))
+
+    def test_leak_in_a_cycle_is_found_by_the_final_collection(self):
+        self.write("tests/__init__.py")
+        self.write("tests/test_cycle.py", """
+            import gc, unittest
+            class T(unittest.TestCase):
+                def test_cycle(self):
+                    gc.disable()
+                    self.addCleanup(gc.enable)
+                    box = {"fh": open(__file__)}
+                    box["self"] = box
+                    del box
+            """)
+        code, err = self.run_script("tests", "--fail-on-resource-warning")
+        self.assertEqual(code, 1, err)
+        [row] = self.lines("failures.jsonl")
+        self.assertEqual(row["kind"], "resource_warning")
+        self.assertIn("unclosed file", row["message"])
+
+    def test_leak_is_caught_even_under_an_error_filter(self):
+        self.write("tests/__init__.py")
+        self.write("tests/test_leak.py", self.LEAKY)
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        proc = subprocess.run([sys.executable, "-W", "error::ResourceWarning", SCRIPT, "tests",
+                               "-t", self.project, "--audit-dir", self.audit, "--fail-on-resource-warning"],
+                              cwd=self.project, capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual([r["kind"] for r in self.lines("failures.jsonl")], ["resource_warning"])
+
+    def test_clean_run_passes_with_the_flag(self):
+        self.write("tests/__init__.py")
+        self.write("tests/test_a.py", PASSING)
+        code, err = self.run_script("tests", "--fail-on-resource-warning")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.lines("runs.jsonl")[0]["resource_warnings"], 0)
+
     def test_exception_line(self):
         trace = ("Traceback (most recent call last):\n  File \"x.py\", line 1, in f\n"
                  "    raise ValueError('a')\nValueError: a\n\nDuring handling of the above "

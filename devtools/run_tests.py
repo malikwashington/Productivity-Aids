@@ -11,10 +11,17 @@ and every test file under the start folder was loaded. Discovery silently skips 
 test file in a folder with no __init__.py, or one whose name is not a valid module
 name; such a file is reported as NOT LOADED and counts as a failure.
 
+With --fail-on-resource-warning, a file, socket or connection a test leaves open fails
+the run too, each logged as a failure of the test that was running when the leak was
+seen (often a later one than the leaker: a leak in a reference cycle is only seen when
+the collector runs). This is done in the process, not by grepping the output: such a
+warning is raised while an object is finalized, so `-W error::ResourceWarning` cannot
+turn it into a test error, and the run would still exit 0.
+
 Standalone: copy this file into any project.
 
     python3 run_tests.py [START_DIR] [-t TOP_LEVEL_DIR] [--audit-dir DIR]
-                         [--exclude PATHSPEC ...] [-v | -q]
+                         [--exclude PATHSPEC ...] [--fail-on-resource-warning] [-v | -q]
 
 START_DIR defaults to `tests`, relative to the working directory. TOP_LEVEL_DIR (what
 test modules are imported relative to) defaults to the git root above START_DIR, else
@@ -25,12 +32,14 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import gc
 import json
 import os
 import re
 import subprocess
 import sys
 import unittest
+import warnings
 from pathlib import Path
 
 FAILED_IMPORT = "unittest.loader._FailedTest."
@@ -84,9 +93,65 @@ def exception_line(trace: str) -> str:
     return lines[-1][:MAX_MESSAGE_CHARS] if lines else ""
 
 
-def failure_rows(run: str, result: unittest.TestResult, skipped_files=()) -> list[dict]:
+class LeakWatch:
+    """Records every ResourceWarning raised while it is active, with the id of the test
+    running at the time.
+
+    Default warning filters ignore ResourceWarning, and the "default" action shows each
+    one only once per code location, so the filter is set to "always" for the run. A
+    warning an "error" filter turned into an exception inside a finalizer reaches
+    sys.unraisablehook instead of showwarning, so that is watched too."""
+
+    BEFORE = "(before the first test)"
+
+    def __init__(self, result: unittest.TestResult):
+        self.leaks: list[tuple[str, str]] = []
+        self.current = self.BEFORE
+        start = result.startTest
+
+        def start_test(test):
+            self.current = test.id()
+            start(test)
+        result.startTest = start_test
+
+    def _seen(self, message) -> None:
+        text = str(message).strip().splitlines()
+        self.leaks.append((self.current, f"ResourceWarning: {text[0] if text else ''}"[:MAX_MESSAGE_CHARS]))
+
+    def __enter__(self):
+        self._catch = warnings.catch_warnings()
+        self._catch.__enter__()
+        warnings.simplefilter("always", ResourceWarning)
+        show = warnings.showwarning
+
+        def showwarning(message, category, *args, **kwargs):
+            if issubclass(category, ResourceWarning):
+                self._seen(message)
+            show(message, category, *args, **kwargs)
+        warnings.showwarning = showwarning
+        self._hook = sys.unraisablehook
+
+        def hook(unraisable):
+            if unraisable.exc_type is not None and issubclass(unraisable.exc_type, ResourceWarning):
+                self._seen(unraisable.exc_value)
+            self._hook(unraisable)
+        sys.unraisablehook = hook
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            gc.collect()    # finalize what the last tests leaked in reference cycles
+        finally:
+            sys.unraisablehook = self._hook
+            self._catch.__exit__(*exc)
+        return False
+
+
+def failure_rows(run: str, result: unittest.TestResult, skipped_files=(), leaks=()) -> list[dict]:
     rows = [{"run": run, "test": name, "kind": "not_loaded",
              "message": "discovery did not load this test file"} for name in skipped_files]
+    rows += [{"run": run, "test": test, "kind": "resource_warning", "message": message}
+             for test, message in leaks]
     for kind, items in (("failure", result.failures), ("error", result.errors),
                         ("unexpected_success", result.unexpectedSuccesses)):
         for item in items:
@@ -112,9 +177,10 @@ def append_lines(path: Path, rows: list[dict]) -> None:
 
 
 def record(run: str, started: str, start_label: str, result: unittest.TestResult, audit: Path,
-           state: dict, skipped_files=(), interrupted: bool = False) -> bool:
-    """Log the run and its failures; return whether the run passed."""
-    rows = failure_rows(run, result, skipped_files)
+           state: dict, skipped_files=(), interrupted: bool = False, leaks=None) -> bool:
+    """Log the run and its failures; return whether the run passed. `leaks` is None
+    when resource warnings were not watched, else the (test id, message) pairs seen."""
+    rows = failure_rows(run, result, skipped_files, leaks or ())
     executed = result.testsRun - len(result.skipped)
     # No test run at all is not a pass: an empty or all-skipped suite has shown nothing.
     passed = result.wasSuccessful() and executed > 0 and not rows and not interrupted
@@ -122,7 +188,8 @@ def record(run: str, started: str, start_label: str, result: unittest.TestResult
     append_lines(audit / "runs.jsonl", [{
         "run": run, "started": started, **state, "start_dir": start_label,
         "tests": result.testsRun, "failed": len(rows), "skipped": len(result.skipped),
-        "passed": passed, "interrupted": interrupted}])
+        "passed": passed, "interrupted": interrupted,
+        "resource_warnings": None if leaks is None else len(leaks)}])
     return passed
 
 
@@ -149,6 +216,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="where runs.jsonl and failures.jsonl go (default: TOP_LEVEL_DIR/audit/tests)")
     parser.add_argument("--exclude", action="append", default=[], metavar="PATHSPEC",
                         help="a path, relative to TOP_LEVEL_DIR, that does not count as an uncommitted change (repeatable)")
+    parser.add_argument("--fail-on-resource-warning", action="store_true",
+                        help="fail the run when a test leaves a file, socket or connection open")
     loud = parser.add_mutually_exclusive_group()
     loud.add_argument("-v", "--verbose", dest="verbosity", action="store_const", const=2, default=1)
     loud.add_argument("-q", "--quiet", dest="verbosity", action="store_const", const=0)
@@ -168,6 +237,7 @@ def main(argv: list[str] | None = None) -> int:
     state = commit_state(top, excludes)
 
     result, skipped_files, interrupted = unittest.TestResult(), [], False
+    watch = None
     try:
         if not start.is_dir():
             skipped_files = [f"{start_label} (folder not found)"]
@@ -183,15 +253,25 @@ def main(argv: list[str] | None = None) -> int:
                 runner = unittest.TextTestRunner(verbosity=args.verbosity)
                 result = runner._makeResult()   # made here so a run cut short still has its results
                 runner._makeResult = lambda: result
-                runner.run(suite)
+                if args.fail_on_resource_warning:
+                    watch = LeakWatch(result)
+                    with watch:
+                        runner.run(suite)
+                else:
+                    runner.run(suite)
     except KeyboardInterrupt:
         interrupted = True
     finally:
         # Written whatever happened, so an interrupted or crashed run still leaves its line.
+        leaks = None
+        if args.fail_on_resource_warning:
+            leaks = watch.leaks if watch else []
         passed = record(now.strftime("%Y%m%dT%H%M%S.%fZ"), now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                        start_label, result, audit, state, skipped_files, interrupted)
+                        start_label, result, audit, state, skipped_files, interrupted, leaks)
     for name in skipped_files:
         print(f"NOT LOADED: {name}", file=sys.stderr)
+    for test, message in leaks or ():
+        print(f"LEAKED during {test}: {message}", file=sys.stderr)
     if interrupted:
         print("INTERRUPTED", file=sys.stderr)
     elif result.testsRun - len(result.skipped) == 0:

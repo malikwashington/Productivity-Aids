@@ -1,0 +1,31 @@
+# Copy to .github/workflows/ with ../one_file_per_commit.sh copied to scripts/ci/.
+name: one file per commit
+
+# A pull request cannot be filtered by its head branch here, so the job's own condition does it.
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  one-file-per-commit:
+    if: startsWith(github.head_ref, 'build/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the rule is checked commit by commit
+
+      - name: Each commit changes at most one file outside tests/
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: sh scripts/ci/one_file_per_commit.sh "$PR_BASE..$PR_HEAD" 1 tests/
