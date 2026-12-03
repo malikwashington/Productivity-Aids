@@ -1,0 +1,14 @@
+{
+  "name": "md2docx",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Convert a Markdown document to Word",
+  "main": "md2docx.js",
+  "scripts": {
+    "test": "node --test test/"
+  },
+  "license": "UNLICENSED",
+  "dependencies": {
+    "docx": "^9.16.2"
+  }
+}
