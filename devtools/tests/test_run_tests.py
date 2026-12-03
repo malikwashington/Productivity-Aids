@@ -135,6 +135,19 @@ class RunTestsTest(unittest.TestCase):
         self.assertEqual((run["tests"], run["failed"], run["passed"]), (3, 2, False))
         self.assertEqual({row["run"] for row in rows.values()}, {run["run"]})
 
+    def test_paths_in_messages_are_relative_to_the_top_level_folder(self):
+        self.write("tests/__init__.py")
+        self.write("tests/test_path.py", """
+            import os, unittest
+            class T(unittest.TestCase):
+                def test_opens_a_missing_file(self):
+                    open(os.path.join(os.path.dirname(__file__), "missing.txt"))
+            """)
+        self.run_script("tests")
+        [row] = self.lines("failures.jsonl")
+        self.assertNotIn(self.project, row["message"])
+        self.assertTrue(row["message"].endswith("'tests/missing.txt'"), row["message"])
+
     def test_import_error_is_an_error_not_also_not_loaded(self):
         self.write("tests/__init__.py")
         self.write("tests/test_broken.py", "import no_such_module_here\n")

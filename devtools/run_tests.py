@@ -3,7 +3,8 @@
 Appends one line to AUDIT/runs.jsonl for every run (when, at which commit, whether the
 tree had uncommitted changes, how many tests ran and failed, whether it passed or was
 interrupted) and one line to AUDIT/failures.jsonl for every test that failed or
-errored, with its name and the traceback line that names the exception. Commit both
+errored, with its name and the traceback line that names the exception, paths in it
+written relative to TOP_LEVEL_DIR. Commit both
 files and a reader can see when a test started failing and when it stopped.
 
 A run passes only when at least one test ran and was not skipped, every test passed,
@@ -177,10 +178,15 @@ def append_lines(path: Path, rows: list[dict]) -> None:
 
 
 def record(run: str, started: str, start_label: str, result: unittest.TestResult, audit: Path,
-           state: dict, skipped_files=(), interrupted: bool = False, leaks=None) -> bool:
+           state: dict, skipped_files=(), interrupted: bool = False, leaks=None, top: Path | None = None) -> bool:
     """Log the run and its failures; return whether the run passed. `leaks` is None
-    when resource warnings were not watched, else the (test id, message) pairs seen."""
+    when resource warnings were not watched, else the (test id, message) pairs seen.
+    Paths under `top` in messages are written relative to it, so the log does not carry
+    the machine's folder layout."""
     rows = failure_rows(run, result, skipped_files, leaks or ())
+    if top is not None:
+        for row in rows:
+            row["message"] = row["message"].replace(f"{top}{os.sep}", "")
     executed = result.testsRun - len(result.skipped)
     # No test run at all is not a pass: an empty or all-skipped suite has shown nothing.
     passed = result.wasSuccessful() and executed > 0 and not rows and not interrupted
@@ -267,7 +273,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.fail_on_resource_warning:
             leaks = watch.leaks if watch else []
         passed = record(now.strftime("%Y%m%dT%H%M%S.%fZ"), now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                        start_label, result, audit, state, skipped_files, interrupted, leaks)
+                        start_label, result, audit, state, skipped_files, interrupted, leaks, top)
     for name in skipped_files:
         print(f"NOT LOADED: {name}", file=sys.stderr)
     for test, message in leaks or ():
