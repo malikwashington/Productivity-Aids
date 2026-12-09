@@ -1,0 +1,38 @@
+{
+ "id": "warehouse.stg_accounts",
+ "type": "table",
+ "label": "stg_accounts",
+ "path": "nodes/table/warehouse.stg_accounts.json",
+ "attributes": {
+  "id": "warehouse.stg_accounts",
+  "type": "table",
+  "label": "stg_accounts",
+  "layer": 2.0,
+  "schema": "warehouse",
+  "in_scope_reach": true,
+  "degree": 1
+ },
+ "upstream": [
+  {
+   "id": "job:acme-load-dim-account",
+   "path": "nodes/job/job_acme-load-dim-account_028ebdb4.json",
+   "node_type": "job",
+   "label": "acme-load-dim-account",
+   "type": "writes",
+   "certainty": "script",
+   "evidence": [
+    "scripts/load_dim_account.py:88 write_table(df, \"stg_accounts\")"
+   ]
+  }
+ ],
+ "downstream": [],
+ "column_lineage": {
+  "this_table_columns": [],
+  "feeds_columns_of": []
+ },
+ "counts": {
+  "upstream": 1,
+  "downstream": 0,
+  "columns_traced": 0
+ }
+}

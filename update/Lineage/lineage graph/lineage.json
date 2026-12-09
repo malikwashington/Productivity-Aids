@@ -1,0 +1,65 @@
+{
+  "title": "Example data lineage",
+  "howto": "Left to right: source files -> ingestion jobs -> landing / staging tables -> curated tables -> procedures / publish -> views -> consumers (reports, applications) -> target platform. Solid edges are read from code or job definitions; dashed edges are candidates or shape-evidence that still need owner confirmation. Node outline bold = an in-scope object.",
+  "scope_label": "only lineage of the in-scope tables / reports",
+
+  "types": [
+    ["source_file", "Source file", "c3", "rect"], ["catalog_table", "Catalog table", "c3", "circle"],
+    ["workflow", "Workflow", "c1", "circle"], ["job", "Job", "c1", "rect"],
+    ["table", "Table", "c2", "rect"], ["procedure", "Stored procedure", "c4", "poly"],
+    ["view", "View", "c4", "rect"], ["materialized_view", "Materialized view", "c4", "circle"],
+    ["report_package", "Report package", "c5", "circle"], ["report", "Report", "c5", "rect"],
+    ["app_module", "Application module", "c7", "rect"], ["target_table", "Target table", "c6", "rect"],
+    ["target_upstream", "Target upstream / other catalog", "c6", "circle"]
+  ],
+  "lanes": [[0, "Sources"], [1, "Ingestion"], [2, "Landing / staging"], [2.5, "Curated"], [3, "Procedures / publish"], [4, "Views"], [5, "Consumers"], [6, "Target platform"]],
+  "layers": {"source_file": 0, "catalog_table": 0, "workflow": 1, "job": 1, "table": 2.5, "procedure": 3, "view": 4, "materialized_view": 4,
+             "report_package": 5, "report": 5, "app_module": 5, "target_table": 6, "target_upstream": 6},
+
+  "target_types": ["target_table", "target_upstream"],
+  "report_type": "report",
+  "source_file_type": "source_file",
+  "default_schema": "warehouse.",
+  "job_prefix": "job:acme-",
+  "via_job_prefix": "job:",
+  "via_verified": "strict name verification",
+  "via_report_sql": "report SQL",
+  "scope_flag_label": "in the scope list",
+  "source_name": "warehouse",
+  "target_name": "lakehouse",
+
+  "scope_hops": 4,
+  "writer_edge_types": ["writes", "writes_dynamic", "feeds_view"],
+  "consumer_edge_types": ["report_uses", "app_uses", "package_uses"],
+  "entry_point_types": ["target_table", "workflow", "app_module"],
+
+  "edge_meaning": {
+    "reads": "job / procedure reads the source",
+    "writes": "job / procedure writes the target table",
+    "writes_dynamic": "generic loader; target matched by a name pattern, membership NOT verified",
+    "calls": "job calls the stored procedure",
+    "refreshes": "refreshes the materialized view",
+    "feeds_view": "table is referenced in the view DDL",
+    "contains": "workflow contains the job",
+    "report_uses": "report SQL reads the table",
+    "package_uses": "report package is built on the table",
+    "app_uses": "application module references the object",
+    "maps_to_verified": "warehouse table -> lakehouse table: n_columns verified both ways by name + type",
+    "candidate": "name-similarity candidate, NOT verified"
+  },
+  "certainty_meaning": {
+    "script": "read from the job script (file:line in evidence)",
+    "job argument": "read from the job definition arguments",
+    "procedure body (repo copy)": "from the procedure body in the SQL repo (may differ from what is deployed)",
+    "view DDL (repo copy)": "from view DDL in the SQL repo",
+    "report SQL": "from the report's SQL export",
+    "backend source code": "from application source code",
+    "verified both directions (name + type)": "the only certainty an agent may treat as a mapping",
+    "candidate (not verified)": "lead only"
+  },
+  "certainty_classes": {
+    "mapping": ["verified both directions (name + type)"],
+    "fact": ["script", "job argument", "procedure body (repo copy)", "view DDL (repo copy)", "report SQL", "backend source code", "catalog DDL (deployed)", "catalog metadata"],
+    "lead": ["candidate (not verified)", "dynamic pattern (not verified)"]
+  }
+}

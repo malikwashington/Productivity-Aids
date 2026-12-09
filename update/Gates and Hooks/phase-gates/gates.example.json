@@ -1,0 +1,61 @@
+{
+  "preflight": {
+    "triggerSkills": ["<entry-skill>", "<entry-command>"],
+    "cacheMinutes": 5,
+    "checks": [
+      { "name": "Source tree present", "type": "pathExists", "path": "<relative-or-absolute-source-path>" },
+      { "name": "node on PATH", "type": "commandExists", "command": "node" },
+      { "name": "Connection variable defined", "type": "envVarSet", "var": "<CONNECTION_ENV_VAR>" },
+      { "name": "Lookup index fresh", "type": "fileFreshness", "path": "<path-to-generated-index>.json", "maxAgeHours": 24 },
+      { "name": "Custom check script", "type": "command", "run": ["powershell", "-NoProfile", "-File", "scripts/<check-script>.ps1"] }
+    ]
+  },
+  "phaseHandoff": {
+    "workflowsDir": ".claude/workflows",
+    "outputRoot": "out",
+    "phases": {
+      "<phase-2>.js": { "required": ["<handoff-arg>"] },
+      "<phase-3>.js": {
+        "required": ["issue"],
+        "anyOf": [["accumulatedEvidence", "evidenceDigest"]],
+        "structured": ["accumulatedEvidence"],
+        "refuseValues": { "issue": ["<placeholder-issue-text>"] }
+      },
+      "<phase-4>.js": { "required": ["reportDir"], "insideOutputRoot": ["reportDir"] }
+    },
+    "permittedOther": ["<phase-0>.js", "<phase-1>.js", "<helper-workflow>.js"],
+    "phaseOwnedArgs": ["accumulatedEvidence", "evidenceDigest", "reportDir"]
+  },
+  "validators": {
+    "<author-agent>": {
+      "outputDirFromMessage": "(?m)^OUTPUT_DIR:\\s*(.+?)\\s*$",
+      "allowedRoots": ["out/reports"],
+      "renderCommand": ["node", ".claude/scripts/<render-script>.js", "{dir}/report-model.json", "{dir}/report.html"],
+      "requiredFiles": [
+        { "path": "report.html", "minBytes": 10000 },
+        { "path": "detailed.md", "minChars": 200 },
+        { "path": "summary.md", "minChars": 100 }
+      ],
+      "forbiddenPatterns": [
+        { "files": ["report.html"], "pattern": "(?i)<script\\b|<iframe\\b|<object\\b|<embed\\b|<form\\b|\\son[a-z]+\\s*=|javascript:|data:text/html", "reason": "active content in the rendered page" },
+        { "files": ["*"], "pattern": "(?i)\\b[a-z0-9-]+(\\.[a-z0-9-]+)*\\.(redshift|rds)\\.amazonaws\\.com\\b", "reason": "a database hostname belongs only in the connection config" }
+      ],
+      "requiredPatterns": [
+        { "files": ["report.html"], "pattern": "(?is)<nav\\b.*?<a\\s", "reason": "the nav must have links" }
+      ]
+    },
+    "<reviewer-agent>": {
+      "returnJson": {
+        "required": { "score": "number", "verdict": "string", "requiredFixes": "array" },
+        "enums": { "verdict": ["PASS", "REVISE", "FAIL"] },
+        "ranges": { "score": [0, 100] }
+      }
+    }
+  },
+  "followUps": {
+    "<author-agent>": {
+      "message": "<author-agent> finished - invoke <reviewer-agent> on the output directory it reported.",
+      "markerDir": "out/state/pending"
+    }
+  }
+}

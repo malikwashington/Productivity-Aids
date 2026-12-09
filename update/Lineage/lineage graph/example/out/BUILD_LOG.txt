@@ -1,0 +1,6 @@
+build_lineage.py 2026-11-06T11:43:21 in=example out=example/out config=lineage.json
+[in] example: 16 nodes, 18 edges, 10 column rows, 4 column inventories
+[graph] 16 nodes, 18 edges; 3 scope anchors, 16 nodes within 4 hops; 0 consumed tables with no writer
+[graph] nodes by type: app_module=1, job=2, procedure=1, report=2, report_package=1, source_file=2, table=3, target_table=2, view=1, workflow=1
+[graph] edges by type: app_uses=1, calls=1, candidate=1, contains=2, feeds_view=2, maps_to_verified=1, package_uses=1, reads=4, report_uses=2, writes=3
+[graph/] 16 node files, index.json with 7 entry points, paths.json, schema.json, GRAPH.md

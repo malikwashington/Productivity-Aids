@@ -1,0 +1,19 @@
+﻿source,target,type,certainty,n_columns,evidence,date_observed
+warehouse.fact_order,app:sales-dashboard,app_uses,backend source code,,src/sales/orders.py:77,2026-11-06
+job:acme-load-fact-order,warehouse.sp_publish_sales,calls,script,,scripts/load_fact_order.py:150 CALL sp_publish_sales(),2026-11-06
+warehouse.fact_order,lake.sales.order,candidate,candidate (not verified),,name similarity 0.82,2026-11-06
+wf:acme-nightly,job:acme-load-dim-account,contains,workflow definition,,workflows/acme-nightly.json,2026-11-06
+wf:acme-nightly,job:acme-load-fact-order,contains,workflow definition,,workflows/acme-nightly.json,2026-11-06
+warehouse.dim_account,warehouse.v_sales_by_account,feeds_view,view DDL (repo copy),,sql/views/v_sales_by_account.sql:3,2026-11-06
+warehouse.fact_order,warehouse.v_sales_by_account,feeds_view,view DDL (repo copy),,sql/views/v_sales_by_account.sql:4,2026-11-06
+warehouse.dim_account,lake.sales.account,maps_to_verified,verified both directions (name + type),2,mapping workbook sheet Accounts rows 3-4,2026-11-06
+warehouse.v_sales_by_account,pkg:Sales,package_uses,report model,,report model Sales/model.xml entity SalesByAccount,2026-11-06
+s3://acme-dl/refined/crm/accounts,job:acme-load-dim-account,reads,script,,scripts/load_dim_account.py:41 spark.read.parquet(src_path),2026-11-06
+s3://acme-dl/refined/erp/orders,job:acme-load-fact-order,reads,script,,scripts/load_fact_order.py:37,2026-11-06
+warehouse.dim_account,job:acme-load-fact-order,reads,script,,scripts/load_fact_order.py:52 JOIN dim_account,2026-11-06
+warehouse.fact_order,warehouse.sp_publish_sales,reads,procedure body (repo copy),,sql/sp_publish_sales.sql:12,2026-11-06
+warehouse.fact_order,report:Sales:R020 Legacy order log,report_uses,report SQL,,"report SQL export, sheet Sales, row 20",2026-11-06
+warehouse.v_sales_by_account,report:Sales:R010 Sales by account,report_uses,report SQL,,"report SQL export, sheet Sales, row 10",2026-11-06
+job:acme-load-dim-account,warehouse.dim_account,writes,job argument,,--target_table=dim_account | scripts/load_dim_account.py:120 MERGE INTO dim_account,2026-11-06
+job:acme-load-dim-account,warehouse.stg_accounts,writes,script,,"scripts/load_dim_account.py:88 write_table(df, ""stg_accounts"")",2026-11-06
+job:acme-load-fact-order,warehouse.fact_order,writes,script,,scripts/load_fact_order.py:140 INSERT INTO fact_order,2026-11-06

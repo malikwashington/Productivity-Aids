@@ -1,0 +1,4 @@
+mcp>=1.20,<2
+databricks-sdk>=0.50,<1
+openpyxl>=3.1,<4
+anyio>=4,<5

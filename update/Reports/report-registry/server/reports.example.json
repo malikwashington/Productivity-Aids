@@ -1,0 +1,16 @@
+{
+ "version": "0.1.0",
+ "access_contact": "<who grants SELECT on the report schema>",
+ "output_catalog": "<catalog>",
+ "output_schema": "<schema>",
+ "output_prefix": "",
+ "reports": [
+  {
+   "id": "RPT-001",
+   "name": "<Report name>",
+   "output": "<view>",
+   "source_views": ["<schema>.<view>"],
+   "notes": ""
+  }
+ ]
+}

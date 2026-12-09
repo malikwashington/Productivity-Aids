@@ -1,0 +1,56 @@
+{
+  "brand": {
+    "name": "Your Organisation",
+    "reportLabel": "RCA Report"
+  },
+  "fonts": {
+    "body": "'Segoe UI',Arial,sans-serif",
+    "mono": "'Cascadia Code','Consolas','Courier New',monospace"
+  },
+  "colors": {
+    "primary": "#1F4E79",
+    "primaryDark": "#163A5C",
+    "accent": "#0F8B8D",
+    "navLink": "#CFE3FF",
+    "navText": "#ffffff",
+    "pageBg": "#F3F5F8",
+    "surface": "#ffffff",
+    "surfaceTint": "#F7F9FC",
+    "border": "#DDE3EC",
+    "rowBorder": "#E6EAF0",
+    "text": "#1A1A1A",
+    "muted": "#888888",
+    "detail": "#555555",
+    "inlineCodeBg": "#EEF2F7",
+    "highlight": "#fff9c4",
+    "neutralTint": "#f8f9fa",
+    "shadow": "rgba(31,78,121,0.10)"
+  },
+  "tones": {
+    "green": {"fg": "#28a745", "bg": "#d4edda", "soft": "#f0fff4"},
+    "amber": {"fg": "#e6a817", "bg": "#fff3cd", "soft": "#fffbf0", "label": "#b07800"},
+    "red":   {"fg": "#dc3545", "bg": "#f8d7da", "soft": "#fff5f5"},
+    "blue":  {"fg": "#0d6efd", "bg": "#cce5ff", "soft": "#f0f4ff"}
+  },
+  "code": {
+    "bg": "#1e1e2e",
+    "fg": "#cdd6f4",
+    "hl": "#3d1a00",
+    "hl2": "#0d3320",
+    "kw": "#cba6f7",
+    "fn": "#89b4fa",
+    "str": "#a6e3a1",
+    "cm": "#6c7086",
+    "num": "#fab387",
+    "var": "#f38ba8",
+    "dec": "#f9e2af"
+  },
+  "coverageGlyphs": {
+    "✅": "green",
+    "⚠": "amber",
+    "❌": "neutral",
+    "🔴": "red",
+    "⛔": "red",
+    "❓": "blue"
+  }
+}

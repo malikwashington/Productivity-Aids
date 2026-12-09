@@ -1,0 +1,83 @@
+{
+ "id": "job:acme-load-fact-order",
+ "type": "job",
+ "label": "acme-load-fact-order",
+ "path": "nodes/job/job_acme-load-fact-order_ddcfe4a0.json",
+ "attributes": {
+  "id": "job:acme-load-fact-order",
+  "type": "job",
+  "label": "acme-load-fact-order",
+  "workflow": "acme-nightly",
+  "layer": 1.0,
+  "in_scope_reach": true,
+  "degree": 5
+ },
+ "upstream": [
+  {
+   "id": "wf:acme-nightly",
+   "path": "nodes/workflow/wf_acme-nightly_ce0a223f.json",
+   "node_type": "workflow",
+   "label": "acme-nightly",
+   "type": "contains",
+   "certainty": "workflow definition",
+   "evidence": [
+    "workflows/acme-nightly.json"
+   ]
+  },
+  {
+   "id": "s3://acme-dl/refined/erp/orders",
+   "path": "nodes/source_file/s3_acme-dl_refined_erp_orders_b9e0fe09.json",
+   "node_type": "source_file",
+   "label": "erp/orders",
+   "type": "reads",
+   "certainty": "script",
+   "evidence": [
+    "scripts/load_fact_order.py:37"
+   ]
+  },
+  {
+   "id": "warehouse.dim_account",
+   "path": "nodes/table/warehouse.dim_account.json",
+   "node_type": "table",
+   "label": "dim_account",
+   "type": "reads",
+   "certainty": "script",
+   "evidence": [
+    "scripts/load_fact_order.py:52 JOIN dim_account"
+   ]
+  }
+ ],
+ "downstream": [
+  {
+   "id": "warehouse.sp_publish_sales",
+   "path": "nodes/procedure/warehouse.sp_publish_sales.json",
+   "node_type": "procedure",
+   "label": "sp_publish_sales",
+   "type": "calls",
+   "certainty": "script",
+   "evidence": [
+    "scripts/load_fact_order.py:150 CALL sp_publish_sales()"
+   ]
+  },
+  {
+   "id": "warehouse.fact_order",
+   "path": "nodes/table/warehouse.fact_order.json",
+   "node_type": "table",
+   "label": "fact_order",
+   "type": "writes",
+   "certainty": "script",
+   "evidence": [
+    "scripts/load_fact_order.py:140 INSERT INTO fact_order"
+   ]
+  }
+ ],
+ "column_lineage": {
+  "this_table_columns": [],
+  "feeds_columns_of": []
+ },
+ "counts": {
+  "upstream": 3,
+  "downstream": 2,
+  "columns_traced": 0
+ }
+}

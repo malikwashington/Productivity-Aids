@@ -1,0 +1,20 @@
+{
+  "jira": {
+    "baseUrl": "<your-jira-base-url>",
+    "projectKeys": ["<PROJECT_KEY>"],
+    "tokenEnv": "JIRA_PERSONAL_TOKEN",
+    "emailEnv": "JIRA_EMAIL",
+    "sslVerify": true
+  },
+  "aws": {
+    "region": "<aws-region>"
+  },
+  "warehouses": {
+    "postgres": { "dsnEnv": "POSTGRES_DSN" },
+    "redshift": { "dsnEnv": "REDSHIFT_DSN" }
+  },
+  "workspaces": {
+    "workspace_a": { "warehouse": "postgres" },
+    "workspace_b": { "warehouse": "redshift" }
+  }
+}
