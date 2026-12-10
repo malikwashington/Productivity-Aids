@@ -37,8 +37,8 @@ CTE names only where they are visible. sttm_report_tables.csv lists tables the s
 table it writes to, not temp tables or tables created by an earlier statement in the cell.
 sttm_reports.csv ends with not_analysed: empty when the whole statement was analysed, else the reasons (extra
 statements, set operation, no tables, SELECT *, ...), each also listed in sttm_issues.csv as not_fully_analysed.
-A tab that raises an error is left out whole and listed in sttm_issues.csv as tab_error; the rest is still written
-and the exit code is 1.
+A tab that raises an error is left out of every CSV and listed in sttm_issues.csv as tab_error; the rest is still
+written and the exit code is 1. .sql files written before the error stay in report_sql/.
 The workbook is opened read-only.
 
 Requires: openpyxl, sqlglot.
@@ -1221,7 +1221,7 @@ def main(argv=None):
             detail = f"{type(e).__name__}: {e}"[:500]
             tab_summary[ws.title] = {"kind": "error", "detail": detail}
             issues.append({"tab": ws.title, "report_seq": "", "report_name": "", "issue": "tab_error", "detail": detail})
-            print(f"[ERROR] {ws.title}: not read, left out of every output ({detail})", file=sys.stderr)
+            print(f"[ERROR] {ws.title}: not read, left out of every CSV ({detail})", file=sys.stderr)
 
     for t, s in tab_summary.items():
         if s["kind"].startswith("project") and not s["package"]:
