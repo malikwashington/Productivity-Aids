@@ -1,6 +1,6 @@
 {
  "name": "Example data lineage (sharded, agent-navigable)",
- "generated": "2026-11-06",
+ "generated": "2026-12-09",
  "builder": "build_lineage.py",
  "protocol": "GRAPH.md",
  "schema": "schema.json",
@@ -113,7 +113,7 @@
   },
   "workflow definition": {
    "count": 2,
-   "meaning": ""
+   "meaning": "from the workflow definition"
   }
  },
  "certainty_classes": {
@@ -122,15 +122,20 @@
   ],
   "fact": [
    "script",
+   "workflow definition",
    "job argument",
    "procedure body (repo copy)",
    "view DDL (repo copy)",
    "report SQL",
-   "backend source code"
+   "backend source code",
+   "catalog DDL (deployed)",
+   "catalog metadata"
   ],
   "lead": [
    "candidate (not verified)",
-   "dynamic pattern (not verified)"
+   "dynamic pattern (not verified)",
+   "report SQL (partial, not verified)",
+   "mapping workbook (not verified)"
   ]
  },
  "counts": {

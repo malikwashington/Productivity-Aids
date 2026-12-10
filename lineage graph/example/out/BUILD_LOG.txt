@@ -1,4 +1,4 @@
-build_lineage.py 2026-11-06T11:43:21 in=example out=example/out config=lineage.json
+build_lineage.py 2026-12-09T20:20:03 in=example out=example/out config=lineage.json
 [in] example: 16 nodes, 18 edges, 10 column rows, 4 column inventories
 [graph] 16 nodes, 18 edges; 3 scope anchors, 16 nodes within 4 hops; 0 consumed tables with no writer
 [graph] nodes by type: app_module=1, job=2, procedure=1, report=2, report_package=1, source_file=2, table=3, target_table=2, view=1, workflow=1
