@@ -19,7 +19,18 @@ These produce the input CSVs from real systems. Each script's header gives its o
 |---|---|---|
 | `catalog-harvest/` | Postgres or Redshift catalog tables, never row data | `catalog_to_lineage.py` writes `nodes.csv`, `edges.csv` and `columns.csv` |
 | `glue-inventory/` | AWS Glue workflows, jobs, triggers and crawlers | `glue_to_lineage.py` writes `nodes.csv` and `edges.csv` |
-| `sttm-extract/` | A source-to-target mapping workbook | `extract_sttm.py` writes flat lineage CSVs, which are not yet in the builder's input format |
+| `sttm-extract/` | A source-to-target mapping workbook | `extract_sttm.py` writes flat CSVs, then `sttm_to_lineage.py` writes `nodes.csv`, `edges.csv`, `column_lineage.csv` and `columns.csv`. Report SQL that parsed in full is a fact; partial report SQL and the workbook's own mapping rows are leads (`report SQL (partial, not verified)`, `mapping workbook (not verified)`) |
+
+To combine feeders, repeat `--in` with the most authoritative folder first. It wins on node type and edge certainty, and a type conflict is logged as `[warn]`:
+
+```bash
+python sttm-extract/sttm_to_lineage.py --sttm sttm_out --out lineage_in/sttm --default-schema warehouse
+python build_lineage.py build --in lineage_in/catalog --in lineage_in/sttm --out graph --config lineage.json
+```
+
+If two workbooks have a tab and a report with the same name, put both extract folders through one converter run (`--sttm a --sttm b`), not two runs merged by `--in`: the report ids would be the same and the reports would merge. Within one run the first folder wins: the later same-named reports, and their tables, columns and edges, are left out, and the output names the first few.
+
+Set the SQL dialect of each query tab in the `sttm-extract` config. The default is Redshift, and SQL Server queries read as Redshift can name a column that does not exist.
 
 ## Run
 
@@ -63,7 +74,7 @@ All files are UTF-8 (BOM tolerated). Quote any cell that contains a comma.
 | Column | Meaning |
 |---|---|
 | `source`, `target` | Node ids. Direction = data flow: source file -> job -> table -> view -> report / app -> target table. |
-| `type` | Edge vocabulary, free but consistent; the config `edge_meaning` documents each value. Types matching `candidate`, `row_shape` or `dynamic` are drawn dashed. The config `writer_edge_types` / `consumer_edge_types` drive the `no_writer_found` flag. |
+| `type` | Edge vocabulary, free but consistent; the config `edge_meaning` documents each value. Types matching `candidate`, `row_shape` or `dynamic` are drawn dashed, and so are edges whose certainty is in the config's `certainty_classes.lead`. The config `writer_edge_types` / `consumer_edge_types` drive the `no_writer_found` flag. |
 | `certainty` | Where the edge was read from. Edges whose certainty matches `job argument` can be hidden with the toggle. Classify every value in the config `certainty_classes` as *mapping*, *fact* or *lead*. |
 | `n_columns` | Optional, for table -> target mappings. |
 | `evidence` | File:line, argument, receipt... Several items separated by ` \| ` become separate evidence entries. Repeated (source, target, type) rows merge their evidence. |

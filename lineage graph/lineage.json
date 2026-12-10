@@ -1,6 +1,6 @@
 {
   "title": "Example data lineage",
-  "howto": "Left to right: source files -> ingestion jobs -> landing / staging tables -> curated tables -> procedures / publish -> views -> consumers (reports, applications) -> target platform. Solid edges are read from code or job definitions; dashed edges are candidates or shape-evidence that still need owner confirmation. Node outline bold = an in-scope object.",
+  "howto": "Left to right: source files -> ingestion jobs -> landing / staging tables -> curated tables -> procedures / publish -> views -> consumers (reports, applications) -> target platform. Solid edges are read from code or job definitions; dashed edges are candidates, shape-evidence or leads (certainty marked not verified) that still need owner confirmation. Node outline bold = an in-scope object.",
   "scope_label": "only lineage of the in-scope tables / reports",
 
   "types": [
@@ -55,11 +55,16 @@
     "report SQL": "from the report's SQL export",
     "backend source code": "from application source code",
     "verified both directions (name + type)": "the only certainty an agent may treat as a mapping",
-    "candidate (not verified)": "lead only"
+    "candidate (not verified)": "lead only",
+    "workflow definition": "from the workflow definition",
+    "catalog DDL (deployed)": "from DDL read out of the deployed catalog",
+    "catalog metadata": "from catalog metadata (for example an external table location)",
+    "report SQL (partial, not verified)": "from report SQL that could not be fully parsed (cut off or invalid); tables seen before the cut, lead only",
+    "mapping workbook (not verified)": "a person typed it in a mapping workbook; nothing checked it against code or the database, lead only"
   },
   "certainty_classes": {
     "mapping": ["verified both directions (name + type)"],
-    "fact": ["script", "job argument", "procedure body (repo copy)", "view DDL (repo copy)", "report SQL", "backend source code", "catalog DDL (deployed)", "catalog metadata"],
-    "lead": ["candidate (not verified)", "dynamic pattern (not verified)"]
+    "fact": ["script", "workflow definition", "job argument", "procedure body (repo copy)", "view DDL (repo copy)", "report SQL", "backend source code", "catalog DDL (deployed)", "catalog metadata"],
+    "lead": ["candidate (not verified)", "dynamic pattern (not verified)", "report SQL (partial, not verified)", "mapping workbook (not verified)"]
   }
 }

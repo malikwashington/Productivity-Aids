@@ -34,7 +34,7 @@ Shape: text extraction with page positions kept, so `cite` can point at a page, 
 
 ## 6. One command to check the whole repo
 
-Each part has its own test command, and `lineage graph/`, both report generators, `claude-hooks/kit`, the other report tools and `utilities/` have no tests at all. `devtools/templates` holds CI workflows that this repo does not use itself.
+Each part has its own test command, and both report generators, `claude-hooks/kit`, the other report tools and `utilities/` have no tests at all. `devtools/templates` holds CI workflows that this repo does not use itself.
 
 Shape: one entry point that runs every suite (llmkit, finkit, claude-hooks, devtools, plus a render check of both report generators and the lineage example), and a CI workflow for this repo built from the templates.
 
@@ -53,3 +53,4 @@ Shape: a test set file, a runner over variants that records outputs and costs th
 ## Smaller
 
 - A response cache shared across modules. Only `provenance` caches verdicts today; the same keyed-on-content cache would save repeat calls in any runner.
+- `sttm-extract`, three known gaps in reading report SQL. T-SQL `select Total = sum(amt)` on a tab left at the default dialect is read as a comparison and gives a false source column; mark a bare `name = expression` as unknown. A table is missed, without a note, when a comma join has an alias equal to a schema name (`from hr.emp hr, hr.dept d`). `datediff` on a tab set to postgres can lose a column.

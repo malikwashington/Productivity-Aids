@@ -77,7 +77,7 @@
 <div id="main">
   <div id="stage"><svg id="svg"></svg><div id="tip"></div></div>
   <aside id="panel"><h2>Click a node</h2><div class="type">Hover shows the type and evidence count; click highlights everything upstream and downstream and lists the evidence for each edge. Double-click re-centres on the node.</div>
-    <h3>How to read</h3><div class="ev" id="howto">Left to right: source files → ingestion jobs → landing / staging tables → curated tables → procedures / publish → views → consumers (reports, applications) → target platform. Solid edges are read from code or job definitions; dashed edges are candidates or shape-evidence that still need owner confirmation. Node outline bold = an in-scope object.</div>
+    <h3>How to read</h3><div class="ev" id="howto">Left to right: source files → ingestion jobs → landing / staging tables → curated tables → procedures / publish → views → consumers (reports, applications) → target platform. Solid edges are read from code or job definitions; dashed edges are candidates or shape-evidence<span id="leadnote"> or leads (certainty marked not verified)</span> that still need owner confirmation. Node outline bold = an in-scope object.</div>
   </aside>
 </div>
 <div id="tableview"></div>
@@ -124,11 +124,16 @@ const CFG = Object.assign({}, DEFAULTS, DATA.config||{});
 const TYPES = CFG.types, LANES = CFG.lanes;
 const TYPE = Object.fromEntries(TYPES.map(t=>[t[0],{label:t[1],color:'var(--'+t[2]+')',shape:t[3]}]));
 const ARG_CERT = /job argument/;
+const hasLeads = () => ((CFG.certainty_classes||{}).lead||[]).length>0;
+const isLead = c => ((CFG.certainty_classes||{}).lead||[]).includes(c);
+const edgeDashed = e => /candidate|row_shape|dynamic/.test(e.type) || isLead(e.certainty||'');
+const feedsText = rows => { const m=rows.filter(r=>isLead(r.via)).length, f=rows.length-m; return !f&&m ? `feeds ${m} downstream column(s), not verified` : `feeds ${f} downstream column(s)`+(m?`, ${m} not verified`:''); };
 const nodes = DATA.nodes, edges = DATA.edges;
 const byId = Object.fromEntries(nodes.map(n=>[n.id,n]));
 const isTarget = n => CFG.target_types.includes(n.type);
 if(DATA.title){ document.title=DATA.title; document.getElementById('title').textContent=DATA.title; }
 if(DATA.howto) document.getElementById('howto').textContent=DATA.howto;
+if(!hasLeads()) document.getElementById('leadnote')?.remove();
 if(DATA.scope_label) document.getElementById('scopeLabel').textContent=DATA.scope_label;
 document.getElementById('meta').textContent = `built ${DATA.generated} · ${nodes.length} nodes · ${edges.length} edges · every edge carries its evidence`;
 const state = { types:new Set(TYPES.map(t=>t[0])), scope:true, args:true, sel:null, q:'' };
@@ -183,7 +188,7 @@ function render(){
   const hi = state.sel ? reach(state.sel, es) : null;
   const eg=el('g',{},root);
   es.forEach(e=>{ const a=byId[e.source], b=byId[e.target]; if(!a||!b) return; const x1=a.x+150, y1=a.y, x2=b.x-6, y2=b.y; const mx=(x1+x2)/2;
-    const p=el('path',{d:`M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`, class:'edge'+((/candidate|row_shape|dynamic/.test(e.type))?' dashed':'')+(hi?(hi.edges.has(e)?' hi':' dim'):'')},eg); p._e=e;
+    const p=el('path',{d:`M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`, class:'edge'+(edgeDashed(e)?' dashed':'')+(hi?(hi.edges.has(e)?' hi':' dim'):'')},eg); p._e=e;
     p.onmouseenter=ev=>tip(ev, `<b>${e.type}</b>${a.label} → ${b.label}<br><span style="color:var(--ink-2)">${e.certainty||''} · ${e.evidence.length} evidence item(s)</span>`); p.onmouseleave=hideTip; });
   const ng=el('g',{},root);
   vs.forEach(n=>{ const T=TYPE[n.type]||{color:'var(--other)',shape:'rect'}; const g=el('g',{class:'node'+(hi?(hi.nodes.has(n.id)?'':' dim'):'')+(state.sel===n.id?' sel':'')+((n.scope_anchor||(n.type===CFG.report_type&&/^(keep|in)/i.test(n.scope||'')))?' scope':''), transform:`translate(${n.x},${n.y})`},ng);
@@ -204,7 +209,7 @@ let drag=null; svg.onmousedown=e=>{drag={x:e.clientX-view.x,y:e.clientY-view.y};
 svg.onwheel=e=>{ e.preventDefault(); const r=svg.getBoundingClientRect(); const mx=e.clientX-r.left, my=e.clientY-r.top; const k=Math.min(4,Math.max(.2, view.k*(e.deltaY<0?1.12:0.89))); view.x = mx-(mx-view.x)*k/view.k; view.y = my-(my-view.y)*k/view.k; view.k=k; document.getElementById('root').setAttribute('transform',`translate(${view.x},${view.y}) scale(${view.k})`); };
 
 // ---- side panel
-function esc(s){ return String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+function esc(s){ return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 function panel(id){ const n=byId[id]; const p=document.getElementById('panel'); if(!n){ return; }
   const skip=new Set(['id','type','label','layer','x','y','_b','degree','in_scope_reach']);
   let h=`<h2>${esc(n.label)}</h2><div class="type">${esc((TYPE[n.type]||{}).label||n.type)} · <span class="ev">${esc(n.id)}</span></div><table>`;
@@ -239,7 +244,7 @@ function columnsSection(id, n){ const cols=COLS[id];
   if(!cols){ // reports and other nodes without an inventory: list the attribute <- column rows directly
     const rows=CL.filter(r=>r.target_table===id); if(!rows.length) return '';
     let h=`<h3>Attributes (${rows.length})</h3><table><tr><th>attribute</th><th>← source column</th></tr>`;
-    rows.slice(0,400).forEach(r=>h+=`<tr><td>${esc(r.target_column)}</td><td>${(r.source_refs||'').split(';').filter(Boolean).map(s=>refLink(s, r.via)).join(', ')}<br><span class="ev">${esc(r.expression)}</span></td></tr>`);
+    rows.slice(0,400).forEach(r=>h+=`<tr><td>${esc(r.target_column)}</td><td>${(r.source_refs||'').split(';').filter(Boolean).map(s=>refLink(s, r.via)).join(', ')}<br><span class="ev">${esc(r.expression)}${r.via?` · ${esc(r.via)}`:''}</span></td></tr>`);
     return h+'</table>'; }
   const isT = isTarget(n);
   const nVer = cols.filter(c=>c.verified_to&&c.verified_to.length).length;
@@ -258,8 +263,9 @@ function renderColRows(id, n){ const box=document.getElementById('colrows'); con
   shown.slice(0,300).forEach(c=>{ const [st,why]=colStatus(id,c,isT); const up=(clByTarget[id+'|'+c.name]||[]);
     let cell='';
     if(isT){ cell += c.comment? `<span class="ev">${esc(c.comment)}</span><br>`:''; cell += `<span class="ev">${esc(c.type||'')}</span>`;
+      if(c.known_from) cell+=`<br><span class="ev">listed in: ${esc(c.known_from.join(', '))}</span>`;
       up.filter(r=>r.via===CFG.via_verified).forEach(r=>cell+=`<br>← ${refLink(r.source_refs)} <span class="ev">verified both ways</span>`);
-      const feeds=(clBySource[(id+'.'+c.name).toLowerCase()]||[]).filter(r=>r.via!==CFG.via_verified); if(feeds.length) cell+=`<br><span class="ev">feeds ${feeds.length} downstream column(s)</span>`; }
+      const feeds=(clBySource[(id+'.'+c.name).toLowerCase()]||[]).filter(r=>r.via!==CFG.via_verified); if(feeds.length) cell+=`<br><span class="ev">${esc(feedsText(feeds))}</span>`; }
     else { up.filter(r=>r.via.startsWith(CFG.via_job_prefix)).slice(0,3).forEach(r=>cell+=`← ${(r.source_refs||'').split(';').filter(Boolean).map(s=>refLink(s, r.via)).join(', ')||'<span class="ev">(expression)</span>'} <span class="ev">${esc(r.expression.length>60?r.expression.slice(0,59)+'…':r.expression)} · ${esc(CFG.job_prefix? r.via.replace(CFG.job_prefix,'') : r.via)}</span><br>`);
       (c.verified_to||[]).forEach(d=>cell+=`→ ${refLink(d)} <span class="ev">verified both ways</span><br>`);
       const used=(clBySource[(id+'.'+c.name).toLowerCase()]||[]).filter(r=>r.via===CFG.via_report_sql); const reps=[...new Set(used.map(r=>r.target_table))];

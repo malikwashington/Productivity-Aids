@@ -1,7 +1,7 @@
 """Generic data-lineage builder: nodes / edges / column mappings -> CSVs, JSON, interactive HTML, agent-navigable sharded graph.
 
 Two ways to use it:
-  1. CSV inputs:   python build_lineage.py build --in <dir> --out <dir> [--config lineage.json] [--template lineage_template.html]
+  1. CSV inputs:   python build_lineage.py build --in <dir> [--in <dir> ...] --out <dir> [--config lineage.json] [--template lineage_template.html]
   2. As a library: from build_lineage import Graph, load_config, write_outputs
                    G = Graph(); G.node(...); G.edge(...); G.column(...); G.inventory(...); write_outputs(G, out_dir, cfg, template)
 The parsers that read your sources (job scripts, SQL repos, report exports, catalogs) are project-specific and live outside this file.
@@ -100,6 +100,27 @@ class Graph:
         """Column inventory for a table node: list of {name, type?, comment?, known_from?[]}."""
         self.columns[table_id] = columns
 
+    def merge_inventory(self, table_id, columns):
+        """Add a later folder's columns to an existing inventory. Matches by name, ignoring case; first spelling and order stay."""
+        have = self.columns.get(table_id)
+        if have is None:
+            self.columns[table_id] = columns
+            return
+        by_name = {}
+        for c in have:
+            by_name.setdefault(c["name"].lower(), c)
+        for c in columns:
+            mine = by_name.get(c["name"].lower())
+            if mine is None:
+                have.append(c); by_name[c["name"].lower()] = c
+                continue
+            for k in ("type", "comment"):
+                if c.get(k) and not mine.get(k):
+                    mine[k] = c[k]
+            for src in c.get("known_from", []):
+                if src not in mine.setdefault("known_from", []):
+                    mine["known_from"].append(src)
+
 
 # ----------------------------------------------------------------------------- derived attributes
 def finalize(G, cfg):
@@ -173,11 +194,16 @@ def write_outputs(G, out_dir, cfg, template_path):
             w.writerow({**{k: n.get(k, "") for k in keys}, "date_observed": TODAY})
     with open(os.path.join(out_dir, "lineage_edges.csv"), "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f); w.writerow(["source", "target", "type", "certainty", "n_columns", "evidence", "date_observed"])
+        cut = 0
         for e in sorted(G.edges.values(), key=lambda e: (e["type"], e["source"], e["target"])):
-            w.writerow([e["source"], e["target"], e["type"], e.get("certainty", ""), e.get("n_columns", ""), " | ".join(e["evidence"])[:2000], TODAY])
+            ev = " | ".join(e["evidence"])
+            cut += len(ev) > 2000
+            w.writerow([e["source"], e["target"], e["type"], e.get("certainty", ""), e.get("n_columns", ""), ev[:2000], TODAY])
+        if cut:
+            G.say(f"[warn] {cut} edge(s) have more than 2,000 characters of evidence; lineage_edges.csv keeps the first 2,000")
     seen, rows = set(), []
     for r in G.column_lineage:
-        k = (r["target_table"], r["target_column"], r["source_refs"], r["via"])
+        k = (r["target_table"], r["target_column"], r["source_refs"], r["via"], r["expression"])
         if k not in seen:
             seen.add(k); rows.append(r)
     with open(os.path.join(out_dir, "column_lineage.csv"), "w", encoding="utf-8-sig", newline="") as f:
@@ -185,7 +211,8 @@ def write_outputs(G, out_dir, cfg, template_path):
         for r in rows:
             w.writerow({**r, "date_observed": TODAY})
     html_cfg = {k: cfg[k] for k in ("types", "lanes", "default_schema", "job_prefix", "via_job_prefix", "via_verified", "via_report_sql",
-                                    "target_types", "report_type", "source_file_type", "scope_flag_label", "source_name", "target_name")}
+                                    "target_types", "report_type", "source_file_type", "scope_flag_label", "source_name", "target_name",
+                                    "certainty_classes")}
     data = dict(generated=TODAY, title=cfg["title"], howto=cfg["howto"], scope_label=cfg["scope_label"], config=html_cfg,
                 nodes=nodes, edges=list(G.edges.values()), column_lineage=rows, columns=G.columns, log=G.log)
     with open(os.path.join(out_dir, "lineage_graph.json"), "w", encoding="utf-8") as f:
@@ -346,6 +373,7 @@ Every node and edge was observed on the `generated` date in `index.json`.
 
 # ----------------------------------------------------------------------------- CSV inputs
 def _rows(path):
+    csv.field_size_limit(min(sys.maxsize, 2 ** 31 - 1))  # long evidence cells; the default limit is 128 KB
     if not os.path.exists(path):
         return []
     with open(path, encoding="utf-8-sig", newline="") as f:
@@ -353,8 +381,18 @@ def _rows(path):
 
 
 def load_csv_inputs(in_dir, G):
+    earlier = {nid: n["type"] for nid, n in G.nodes.items()}  # nodes from folders loaded before this one
+    clashes = []
     for r in _rows(os.path.join(in_dir, "nodes.csv")):
+        if r["id"].strip() in earlier and earlier[r["id"].strip()] != r["type"]:
+            clashes.append((r["id"].strip(), earlier[r["id"].strip()], r["type"]))
         attrs = {k: v for k, v in r.items() if k not in ("id", "type", "label") and v not in (None, "")}
+        if r["id"].strip() in earlier:
+            # a node's known_from means "only these sources vouch for it": it survives only if every folder that has the node says the same
+            have = G.nodes[r["id"].strip()].get("known_from")
+            if have and have != attrs.get("known_from"):
+                del G.nodes[r["id"].strip()]["known_from"]
+            attrs.pop("known_from", None)
         G.node(r["id"], r["type"], r.get("label") or None, **attrs)
     for r in _rows(os.path.join(in_dir, "edges.csv")):
         extra = {k: v for k, v in r.items() if k not in ("source", "target", "type", "evidence") and v not in (None, "")}
@@ -372,7 +410,13 @@ def load_csv_inputs(in_dir, G):
             c["known_from"] = [x for x in r["known_from"].split(";") if x]
         inv[r["table_id"]].append(c)
     for tid, cols in inv.items():
-        G.inventory(tid, cols)
+        if tid in G.columns:
+            G.merge_inventory(tid, cols)
+        else:
+            G.inventory(tid, cols)
+    if clashes:
+        shown = "; ".join(f"{i} ({a} kept, {b} ignored)" for i, a, b in clashes[:5])
+        G.say(f"[warn] {in_dir}: {len(clashes)} node(s) already loaded with another type; the earlier folder wins (first: {shown})")
     G.say(f"[in] {in_dir}: {len(G.nodes)} nodes, {len(G.edges)} edges, {len(G.column_lineage)} column rows, {len(G.columns)} column inventories")
 
 
@@ -380,15 +424,21 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build", help="build all outputs from CSV inputs")
-    b.add_argument("--in", dest="in_dir", required=True, help="folder with nodes.csv, edges.csv [, column_lineage.csv, columns.csv]")
+    b.add_argument("--in", dest="in_dirs", action="append", required=True, metavar="DIR",
+                   help="folder with nodes.csv, edges.csv [, column_lineage.csv, columns.csv]. Repeat to merge several folders; "
+                        "pass the most authoritative folder first (a catalog harvest before a report workbook), because it wins on node type and edge certainty")
     b.add_argument("--out", dest="out_dir", required=True)
     b.add_argument("--config", default=None, help="JSON overriding DEFAULT_CONFIG (see lineage.json)")
     b.add_argument("--template", default=os.path.join(HERE, "lineage_template.html"))
     a = ap.parse_args(argv)
     cfg = load_config(a.config)
     G = Graph()
-    G.say(f"build_lineage.py {datetime.datetime.now().isoformat(timespec='seconds')} in={a.in_dir} out={a.out_dir} config={a.config or 'defaults'}")
-    load_csv_inputs(a.in_dir, G)
+    G.say(f"build_lineage.py {datetime.datetime.now().isoformat(timespec='seconds')} in={','.join(a.in_dirs)} out={a.out_dir} config={a.config or 'defaults'}")
+    for d in a.in_dirs:
+        if not os.path.isfile(os.path.join(d, "nodes.csv")):
+            raise SystemExit(f"build_lineage.py: --in folder {d} does not exist or has no nodes.csv")
+    for d in a.in_dirs:
+        load_csv_inputs(d, G)
     write_outputs(G, a.out_dir, cfg, a.template)
 
 
