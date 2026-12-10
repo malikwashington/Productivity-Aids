@@ -59,7 +59,7 @@
   },
   "certainty_classes": {
     "mapping": ["verified both directions (name + type)"],
-    "fact": ["script", "job argument", "procedure body (repo copy)", "view DDL (repo copy)", "report SQL", "backend source code"],
+    "fact": ["script", "job argument", "procedure body (repo copy)", "view DDL (repo copy)", "report SQL", "backend source code", "catalog DDL (deployed)", "catalog metadata"],
     "lead": ["candidate (not verified)", "dynamic pattern (not verified)"]
   }
 }

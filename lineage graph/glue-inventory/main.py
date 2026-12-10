@@ -19,7 +19,7 @@ Outputs (under --out, default ./scripts/ in the current directory):
 Next steps:
     python view_table_lineage.py <env> [<out>]                     text report: producers, consumers, source / sink tables
     python glue_to_lineage.py --dag <out>/<env>/master_dependency_graph.json --out <lineage input folder>
-        -> nodes.csv / edges.csv for "../lineage graph/build_lineage.py"
+        -> nodes.csv / edges.csv for "../build_lineage.py"
 """
 import logging
 import os

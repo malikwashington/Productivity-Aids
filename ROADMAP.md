@@ -16,7 +16,7 @@ Shape: a profiler (inferred types, null rates, distinct counts, min/max, outlier
 
 ## 3. Database access
 
-The report generators print "SELECT-only", but nothing enforces it.
+The report generators print "SELECT-only", but nothing enforces it. Parts of this now exist: `claude-hooks/kit` has SQL gates for Claude's tool calls (`sql_guardrail.py` also works as a library), and `lineage graph/catalog-harvest` and `evidence-fetchers/snapshot_catalog.js` dump schemas. What is left is the general driver layer.
 
 Shape: a thin layer over DB-API drivers that allows read-only statements only, caps rows and time, and logs every query to `runlog`; plus a schema dump (tables, columns, types, keys, row counts) sized for a model's context. That covers both hand analysis and letting a model write SQL.
 
@@ -34,7 +34,7 @@ Shape: text extraction with page positions kept, so `cite` can point at a page, 
 
 ## 6. One command to check the whole repo
 
-Each part has its own test command, and `lineage graph/` and both report generators have no tests at all. `devtools/templates` holds CI workflows that this repo does not use itself.
+Each part has its own test command, and `lineage graph/`, both report generators, `claude-hooks/kit`, the other report tools and `utilities/` have no tests at all. `devtools/templates` holds CI workflows that this repo does not use itself.
 
 Shape: one entry point that runs every suite (llmkit, finkit, claude-hooks, devtools, plus a render check of both report generators and the lineage example), and a CI workflow for this repo built from the templates.
 

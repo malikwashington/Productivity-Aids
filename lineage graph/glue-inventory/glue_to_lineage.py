@@ -2,7 +2,7 @@
 
 Usage:
     python glue_to_lineage.py --dag <scripts>/<env>/master_dependency_graph.json [--dag ...] --out <lineage input folder>
-    python "../lineage graph/build_lineage.py" build --in <lineage input folder> --out <graph folder> --config <config>.json
+    python "../build_lineage.py" build --in <lineage input folder> --out <graph folder> --config <config>.json
 
 Nodes : wf:<workflow> (workflow), job:<job> (job), tables as named in the scripts (table),
         called procedures (procedure), refreshed materialized views (materialized_view).

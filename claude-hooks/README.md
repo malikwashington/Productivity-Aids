@@ -1,5 +1,7 @@
 # Claude Code hooks
 
+Two separate sets. `guard.py` and `gate.py`, described first, are small and Python-only. [`kit/`](#the-kit) is larger and written mostly in PowerShell.
+
 Two hooks to drop into a client project: `guard.py` (PreToolUse) blocks or asks before risky tool calls, and `gate.py` (Stop) stops a turn ending while a QA step is pending. Both are stdlib-only Python and read JSON config, because hooks run under whatever bare `python3` the shell finds.
 
 ## guard.py
@@ -48,6 +50,26 @@ Edit the two configs for the deployment, then add to `<project>/.claude/settings
 Leave `Read` out of the matcher if spawning Python on every read is too slow. You then lose the secret-read check, but writes and Bash are still covered. `$GUARD_CONFIG` and `$GATE_CONFIG` override where the configs are read from.
 
 `confined_agents` keys on the `agent_type` the harness sends for subagent calls. It is empty on the main thread, so it cannot confine a plain `claude -p` session; run those with `--tools ""`, as `llmkit.runners.claude_cli` does.
+
+## The kit
+
+`kit/` covers more than the two hooks above, and needs PowerShell 5+, bash, Node.js and Python 3.
+
+| Folder | What it does |
+|---|---|
+| `guards/` | Restricts Bash commands, file writes and SQL tool calls, and stops the main session publishing on its own. `/dev` relaxes the guards for one session |
+| `phase-gates/` | Blocks a workflow when a prerequisite is missing, and checks a subagent's output before it may finish |
+| `sql-and-write-gates/` | `sql_guardrail.py` checks SQL by parsing it (needs `sqlglot`); `side_effect_gate.py` blocks non-SELECT SQL, sends and tracker deletions |
+| `secrets-scan/` | Blocks secrets being written to disk; also a command-line scanner |
+| `common/` | Helpers the PowerShell hooks load |
+
+```powershell
+powershell -NoProfile -File claude-hooks/kit/install-kit.ps1 -ProjectDir <project>
+```
+
+That copies the kit to `<project>/.claude/hooks/kit/` and creates the config files. Fill in their placeholders, then merge what you want from `kit/settings.example.json` into the project's `.claude/settings.json`. Each script's header says what it blocks and how to wire it.
+
+The kit and `guard.py` overlap on secrets and sends. The kit has no tests, and the PowerShell hooks have not been run on this Mac, which has no PowerShell.
 
 ## Tests
 

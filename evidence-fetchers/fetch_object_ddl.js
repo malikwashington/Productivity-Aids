@@ -34,7 +34,7 @@
  * READ-ONLY DISCIPLINE IS THIS FILE'S OWN RESPONSIBILITY
  * ============================================================================================
  *
- * A guard-postgres PreToolUse hook (see ../../Gates and Hooks) sits on
+ * A guard-postgres PreToolUse hook (see ../claude-hooks/kit) sits on
  * `mcp__postgres__query|mcp__redshift__query|...__explain`. It enforces the leading-keyword
  * allowlist (SELECT/WITH/EXPLAIN/SHOW), the one-statement-per-call rule and the write denylist.
  *

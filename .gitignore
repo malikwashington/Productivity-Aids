@@ -6,3 +6,10 @@ claude-hooks/.browser-guard-off
 audit/tests/
 node_modules/
 sample-report.html
+evidence-fetchers/evidence-config.json
+lineage graph/catalog-harvest/catalog.json
+lineage graph/glue-inventory/.env
+lineage graph/glue-inventory/workflows.csv
+lineage graph/glue-inventory/scripts/
+lineage graph/sttm-extract/sttm.json
+reports/report-registry/server/reports.json

@@ -4,7 +4,7 @@ Answers: "which tables feed which views and procedures, read from the deployed D
 
 Usage:
     python catalog_to_lineage.py --catalog <harvest folder> [--catalog <another>] --out <lineage input folder>
-    python "../lineage graph/build_lineage.py" build --in <lineage input folder> --out <graph folder> --config <lineage config>.json
+    python "../build_lineage.py" build --in <lineage input folder> --out <graph folder> --config <lineage config>.json
 
 Chain: harvest_redshift_catalog.py / harvest_pg_catalog.py -> this script -> build_lineage.py.
 

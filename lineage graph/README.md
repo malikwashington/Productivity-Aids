@@ -11,6 +11,16 @@ A reusable kit for showing and searching end-to-end data lineage: sources -> job
 | `lineage.json` | Example config. Copy and edit per project: title, "How to read" text, node types (id, label, colour, shape), lanes, type -> lane, which types are the *target* platform, which type is a *report*, the schema prefix for bare table names, the `via` vocabulary for column mappings, edge / certainty meanings and the three certainty classes (mapping / fact / lead). Every key is optional; missing keys fall back to `DEFAULT_CONFIG` in the script. |
 | `example/` | A 16-node toy graph (CRM + ERP extracts -> two jobs -> a warehouse -> a view -> a report package, two reports, an app module -> two lakehouse tables). Run it first to see every feature working. `example/out/` is generated and can be deleted. |
 
+## Feeders
+
+These produce the input CSVs from real systems. Each script's header gives its options.
+
+| Folder | Reads | Then |
+|---|---|---|
+| `catalog-harvest/` | Postgres or Redshift catalog tables, never row data | `catalog_to_lineage.py` writes `nodes.csv`, `edges.csv` and `columns.csv` |
+| `glue-inventory/` | AWS Glue workflows, jobs, triggers and crawlers | `glue_to_lineage.py` writes `nodes.csv` and `edges.csv` |
+| `sttm-extract/` | A source-to-target mapping workbook | `extract_sttm.py` writes flat lineage CSVs, which are not yet in the builder's input format |
+
 ## Run
 
 ```bash

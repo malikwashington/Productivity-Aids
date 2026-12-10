@@ -1,6 +1,6 @@
 # Productivity Aids
 
-My own toolkit, which I carry from one AI-engineering engagement to the next: building blocks for putting language models into data pipelines, guards for Claude Code, finance-data helpers, test and CI tooling, and HTML generators for lineage graphs and reports.
+My own toolkit, which I carry from one AI-engineering engagement to the next: building blocks for putting language models into data pipelines, guards for Claude Code, finance-data helpers, test and CI tooling, read-only evidence fetchers, and generators for lineage graphs and reports.
 
 Everything here is my own code and belongs to me. It contains no client code and no client data.
 
@@ -10,13 +10,19 @@ Everything here is my own code and belongs to me. It contains no client code and
 | [`finkit/`](finkit/README.md) | Reading financial statements: inline XBRL, units, metric definitions, statement labels, a company table | Python 3.9+ |
 | [`xlkit/`](xlkit/README.md) | Reading Excel workbooks (cached values, formulas, defined names, VBA) and proving a Python port of a spreadsheet model matches them | Python 3.9+ |
 | [`claude-hooks/`](claude-hooks/README.md) | Claude Code hooks that stop secrets leaking, unreviewed sends and unsafe clicks | Python 3.9+ |
+| [`claude-hooks/kit/`](claude-hooks/README.md#the-kit) | A larger, Windows-first hook set: Bash, write and SQL guards, workflow phase gates, a secrets scanner | PowerShell 5+, bash, Node.js, Python 3; `sqlglot` for one gate |
 | [`devtools/`](devtools/README.md) | A stricter test runner, test helpers, fixture tools, and CI, PR and contributing templates | Python 3.9+ |
-| [`lineage graph/`](lineage%20graph/README.md) | An interactive HTML graph of data lineage, from CSVs or from code | Python 3.9+ |
+| [`evidence-fetchers/`](evidence-fetchers/README.md) | Read-only pulls for an investigation: Jira tickets, Glue runs, object DDL, catalog snapshots, recomputed metrics | Python 3, Node.js 16+; `pg` from npm |
+| [`lineage graph/`](lineage%20graph/README.md) | An interactive HTML graph of data lineage, from CSVs or from code, with feeders for AWS Glue, Postgres and Redshift catalogs, and mapping workbooks | Python 3.9+; the feeders need packages |
 | [`reports/root-cause/`](reports/root-cause/README.md) | Root-cause investigation reports as one HTML file, from a JSON model and a theme | Node.js |
 | [`reports/finance/`](reports/finance/README.md) | The same generator for financial briefs, with logo and heading-font support and a peer-benchmark sample | Node.js |
 | [`reports/md2docx/`](reports/md2docx/README.md) | A Word copy of a Markdown document, for readers who get a ZIP or an email rather than the repo | Node.js; `docx` from npm |
+| [`reports/reference-compare/`](reports/reference-compare/reference_compare.py) | Comparing a new report's output with the old one, cell by cell | Python 3; `openpyxl` for Excel |
+| [`reports/report-profile/`](reports/report-profile/profile_reports.py) | A Markdown profile of each report's SQL: tables, joins, columns, findings | Python 3; `sqlglot` |
+| [`reports/report-registry/`](reports/report-registry/server/server.py) | Listing, running and exporting Databricks reports, as a Claude Desktop extension or a CLI | Python 3.10+; its own `requirements.txt` |
+| [`utilities/`](utilities/README.md) | Small scripts: tabular reading, Markdown checks and tables, Glue job scaffolding, GitHub issues from a CSV | Python 3, bash |
 
-Each folder stands alone and has its own README. Copy the folder you need into a project, or put this repo on `PYTHONPATH`.
+Each row stands alone. The link goes to a README or, for the three report scripts, to the file whose header explains its use. Copy the folder you need into a project, or put this repo on `PYTHONPATH`.
 
 ## llmkit
 
@@ -39,11 +45,11 @@ python3 -m unittest discover -s claude-hooks/tests
 python3 -m unittest discover -s devtools/tests -t .
 ```
 
-Run them from the repo root. All five pass on Python 3.9.6 and 3.14.8 (873 tests; those needing numpy or mcp are skipped when it is missing). `python3 devtools/run_tests.py <suite>/tests --fail-on-resource-warning` runs a suite the strict way. `reports/md2docx/` has its own Node tests (`npm test` in that folder, 13 tests). `lineage graph/` and the HTML report generators have no automated tests yet; see the roadmap.
+Run them from the repo root. All five pass on Python 3.9.6 and 3.14.8 (873 tests; those needing numpy or mcp are skipped when it is missing). `python3 devtools/run_tests.py <suite>/tests --fail-on-resource-warning` runs a suite the strict way. `reports/md2docx/` has its own Node tests (`npm test` in that folder, 13 tests). `lineage graph/` and the HTML report generators have no automated tests yet; see the roadmap. Nor do the hook kit, the new report tools or `utilities/`. Three of the `evidence-fetchers/` scripts have a `--selftest`.
 
 ## Optional dependencies
 
-`pip install -r requirements.txt` installs everything optional. Each package is imported only by the module that needs it, and `requirements.txt` says which.
+`pip install -r requirements.txt` installs everything optional for `llmkit` and `devtools`. Each package is imported only by the module that needs it, and `requirements.txt` says which. The other folders name their packages in their READMEs or script headers.
 
 ## What is missing
 
