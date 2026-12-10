@@ -273,19 +273,22 @@ def do_table_fields(feed, folder, wb):
         tabs.setdefault(r['tab'], []).append(r)
     for tab, rows in tabs.items():
         bad = sum(1 for r in rows if not WIDE_FIELD_RE.match(r['field_name'].strip()))
-        if bad * 2 > len(rows):
+        # a package means the tab was named in the extractor's config, so it is a table list whatever its cells look like
+        if bad * 2 > len(rows) and not any(r['package'].strip() for r in rows):
             feed.skipped[f'wide tabs skipped as not a table list ("{norm(tab)}": {bad} of {len(rows)} cells are not identifiers)'] += 1
             continue
         for r in rows:
             field = r['field_name'].strip()
             if not WIDE_FIELD_RE.match(field):
                 feed.skipped['wide-tab field names that are not plain identifiers'] += 1
-                continue
+                if not r['package'].strip():
+                    continue
+                field = ''  # the table and its package edge still stand
             tid = table_cell(feed, r['table_name'], 'wide-tab cells')
             if tid is None:
                 continue
             names = feed.inv_seen.setdefault(tid, set())
-            if field.lower() not in names:
+            if field and field.lower() not in names:
                 names.add(field.lower())
                 feed.inv.setdefault(tid, []).append(dict(table_id=tid, name=field, type='', comment='', known_from=WB_LABEL))
             if r['package'].strip():

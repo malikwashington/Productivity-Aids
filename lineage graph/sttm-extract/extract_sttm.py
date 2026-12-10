@@ -10,7 +10,7 @@ Each tab is classified by its header row:
     header contains "Report Name"  -> query tab: report name | backend SQL (one report per row)
     header contains "Source Field" -> row-layout mapping tab: Field Name (Business) | Source Field |
                                       Transformation Logic | Data Type | Table Name
-    anything else                  -> wide-layout tab (one column per table, field names below) if at least half its cells
+    anything else                  -> wide-layout tab (one column per table, field names below) if over half its cells
                                       are column names or the tab is in tab_to_package; otherwise skipped and listed in
                                       sttm_issues.csv as unrecognised_tab
 
@@ -126,9 +126,9 @@ FIELD_NAME_RE = re.compile(r"[A-Za-z_#$][\w#$]*")
 
 
 def looks_like_table_list(wide_rows: list[dict]) -> bool:
-    """At least half the cells under the headers are column names; a change log or cover sheet fails this."""
+    """More than half the cells under the headers are column names; a change log or cover sheet fails this."""
     named = sum(1 for r in wide_rows if FIELD_NAME_RE.fullmatch(r["field_name"]))
-    return bool(wide_rows) and named * 2 >= len(wide_rows)
+    return bool(wide_rows) and named * 2 > len(wide_rows)
 
 
 def header_index(header: list[str], *needles: str) -> int | None:

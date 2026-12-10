@@ -157,6 +157,30 @@ class TabShapeTest(unittest.TestCase):
                                   ("Tables", "warehouse.items", "item_id")})
         self.assertEqual(issues, [("Change log", "unrecognised_tab")])
 
+    def test_a_tab_where_only_half_the_cells_look_like_columns_is_not_a_table_list(self):
+        log = [["version", "author"], ["1.0", "Jane"], ["1.1", "Ana"]]
+        self.assertEqual(self.run_tabs({"Log": log}), (set(), [("Log", "unrecognised_tab")]))
+
+    def test_configured_tab_keeps_its_tables_through_the_converter(self):
+        import openpyxl
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wb = openpyxl.Workbook()
+            wb.active.title = "Model"
+            for row in (["acme.orders"], ["Order Id"], ["Net Amount"], ["region"]):
+                wb.active.append(row)
+            wb.save(root / "acme.xlsx")
+            (root / "c.json").write_text(json.dumps({"tab_to_package": {"Model": "Sales"}}), encoding="utf-8")
+            with redirect_stdout(io.StringIO()):
+                load_module().main(["--workbook", str(root / "acme.xlsx"), "--out-dir", str(root / "x"),
+                                    "--config", str(root / "c.json")])
+            run = subprocess.run([sys.executable, str(SCRIPT.with_name("sttm_to_lineage.py")), "--sttm", str(root / "x"),
+                                  "--out", str(root / "l")], capture_output=True, text=True, check=True)
+            self.assertEqual({r["id"] for r in read(root / "l", "nodes.csv")}, {"acme.orders", "pkg:Sales"})
+            self.assertEqual([(r["source"], r["target"]) for r in read(root / "l", "edges.csv")], [("acme.orders", "pkg:Sales")])
+            self.assertEqual([r["name"] for r in read(root / "l", "columns.csv")], ["region"])
+            self.assertIn("wide-tab field names that are not plain identifiers", run.stdout + run.stderr)
+
     def test_a_tab_named_in_the_config_is_taken_at_its_word(self):
         rows = [["orders"], ["Order Id"], ["Net Amount"]]
         self.assertEqual(self.run_tabs({"Model": rows})[0], set())

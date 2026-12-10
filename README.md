@@ -46,7 +46,7 @@ python3 -m unittest discover -s devtools/tests -t .
 python3 -m unittest discover -s "lineage graph/tests"
 ```
 
-Run them from the repo root. All six pass on Python 3.9.6 and 3.14.8 (1000 tests; those needing numpy, mcp, openpyxl or sqlglot are skipped when it is missing). `python3 devtools/run_tests.py <suite>/tests --fail-on-resource-warning` runs a suite the strict way. `reports/md2docx/` has its own Node tests (`npm test` in that folder, 13 tests). 81 of the 127 `lineage graph/` tests need openpyxl and sqlglot, and one needs Node.js. The HTML report generators have no automated tests yet; see the roadmap. Nor do the hook kit, the new report tools or `utilities/`. Three of the `evidence-fetchers/` scripts have a `--selftest`.
+Run them from the repo root. All six pass on Python 3.9.6 and 3.14.8 (1002 tests; those needing numpy, mcp, openpyxl or sqlglot are skipped when it is missing). `python3 devtools/run_tests.py <suite>/tests --fail-on-resource-warning` runs a suite the strict way. `reports/md2docx/` has its own Node tests (`npm test` in that folder, 13 tests). 83 of the 129 `lineage graph/` tests need openpyxl and sqlglot, and one needs Node.js. The HTML report generators have no automated tests yet; see the roadmap. Nor do the hook kit, the new report tools or `utilities/`. Three of the `evidence-fetchers/` scripts have a `--selftest`.
 
 ## Optional dependencies
 
