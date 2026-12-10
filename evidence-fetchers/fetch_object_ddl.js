@@ -139,6 +139,7 @@
 
 const fs = require('fs')
 const path = require('path')
+const {loadConfig: loadRegistry, loadDsns, redact} = require('./evidence_config.js')
 
 // ==============================================================================================
 // OUTCOMES - the four values, and what each one licenses a caller to conclude
@@ -330,17 +331,6 @@ const REDSHIFT_UNSUPPORTED = {
 // ==============================================================================================
 // PURE HELPERS - everything --selftest exercises. No I/O, no connection.
 // ==============================================================================================
-
-/**
- * Collapse the password out of anything DSN-shaped before it can be printed or logged.
- *
- * Called at individual build sites for error and diagnostic strings. Not by a blanket pass: the
- * report is emitted as a bare JSON.stringify and carries no DSN field.
- */
-function redact (s) {
-  if (s === null || s === undefined) return s
-  return String(s).replace(/\S+/g, (tok) => tok.replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^:/\s]+):([^\s]*)@(?=[^@\s]+(?::\d+)?(?:\/|$))/, '$1$2:***@'))
-}
 
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_$]{0,62}$/
 
@@ -630,7 +620,6 @@ function decideOutcome (state) {
 // Config and DSNs come from evidence-config.json + environment variables (evidence_config.js).
 // loadRegistry() returns {registry, path} where registry has `warehouses` and `workspaces`;
 // loadDsns() returns {servers: {<warehouse>: {dsn, source}}, path}. One credential path.
-const {loadConfig: loadRegistry, loadDsns} = require('./evidence_config.js')
 
 // ==============================================================================================
 // THE QUERIES - constants reading catalog relations or server functions
@@ -1309,6 +1298,7 @@ function selftest () {
     !/:hunter2@/.test(redact('connect ECONNREFUSED for postgresql://u:hunter2@h:5432/d')))
   eq('a non-DSN string is untouched', redact('plain text'), 'plain text')
   eq('null passes through', redact(null), null)
+  eq('an empty user still hides the password', redact('postgres://:pw@h/db'), 'postgres://:***@h/db')
   eq('password with @ characters is fully masked',
     redact('postgres://u:p@ss@w@rd@host:5432/db'), 'postgres://u:***@host:5432/db')
   check('no @ password fragments leaked',

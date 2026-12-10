@@ -23,7 +23,7 @@
 const fs = require('fs')
 const path = require('path')
 const {Client} = require('pg')
-const {loadDsns} = require('./evidence_config.js')
+const {loadDsns, redact} = require('./evidence_config.js')
 
 const args = process.argv.slice(2)
 const opt = (name, dflt = null) => { const i = args.indexOf(name); return i >= 0 && i + 1 < args.length ? args[i + 1] : dflt }
@@ -94,7 +94,7 @@ async function main () {
         byOid.get(String(r.oid)).definition = d ? d.def : null
         defs++
       } catch (e) {
-        byOid.get(String(r.oid)).definitionError = String(e.message || e).slice(0, 200)
+        byOid.get(String(r.oid)).definitionError = redact(String(e.message || e)).slice(0, 200)
         defFailures++
       }
     }
@@ -106,7 +106,7 @@ async function main () {
           const e = relations[`${m.schema}.${m.name}`]
           if (e) { e.kind = 'materialized view'; e.mvState = m.state }
         }
-      } catch (e) { mvInfo = {error: String(e.message || e).slice(0, 200)} }
+      } catch (e) { mvInfo = {error: redact(String(e.message || e)).slice(0, 200)} }
     }
     const doc = {
       version: '1.0', kind: 'catalog', warehouse, generatedAt,
@@ -122,4 +122,4 @@ async function main () {
   }
 }
 
-main().catch(err => { console.error(`snapshot_catalog: ${err.message || err}`); process.exit(1) })
+main().catch(err => { console.error(`snapshot_catalog: ${redact(String(err.message || err))}`); process.exit(1) })

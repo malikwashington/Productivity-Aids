@@ -62,4 +62,15 @@ function loadDsns () {
   return {servers: out, path: cfgPath}
 }
 
-module.exports = {CONFIG_NAME, findUp, loadConfig, loadDsns}
+/**
+ * Mask the password in anything DSN-shaped before it is printed, logged or written.
+ *
+ * The password runs to the LAST @ of the token, because an unencoded @ in a password is common and
+ * stopping at the first one prints the rest. The user may be empty (postgres://:pw@host).
+ */
+function redact (s) {
+  if (s === null || s === undefined) return s
+  return String(s).replace(/\S+/g, (tok) => tok.replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^:/\s]*):([^\s]*)@(?=[^@\s]+(?::\d+)?(?:\/|$))/, '$1$2:***@'))
+}
+
+module.exports = {CONFIG_NAME, findUp, loadConfig, loadDsns, redact}

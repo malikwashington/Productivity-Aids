@@ -97,6 +97,11 @@
  *                                prints, and this script's job is to run the metric query, not a
  *                                plan.
  *
+ * These are text checks on SQL this file does not parse, so they are not the only barrier. Anything
+ * the scanner and the server could read differently is refused (scanSql), every query goes out in
+ * extended mode so the server takes one statement only, and the caller's SQL runs in a READ ONLY
+ * transaction (probeReadOnly). A read-only role is still the right credential to give it.
+ *
  * A trailing semicolon is refused too, not stripped. "One statement per call" is checked
  * syntactically here rather than by parsing SQL, and the moment this code starts editing the
  * statement it was asked to run, the artifact stops recording what the caller asked for.
@@ -220,6 +225,7 @@
 
 const fs = require('fs')
 const path = require('path')
+const {redact} = require('./evidence_config.js')
 
 const SCHEMA_VERSION = 1
 const PRODUCER = 'validate_metric.js'
@@ -367,19 +373,6 @@ const MEASURED_FACTS = [
 // PURE HELPERS - the functions --selftest exercises most heavily. No connection.
 // ==============================================================================================
 
-/**
- * Collapse the password out of anything DSN-shaped before it can be printed, logged or written to
- * the artifact.
- *
- * Applied to EVERY string this script emits, including driver error messages, because a connection
- * error is exactly the kind of message a client library decorates with the connection string it was
- * handed.
- */
-function redact (s) {
-  if (s === null || s === undefined) return s
-  return String(s).replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^:/@\s]+):([^@\s]*)@/g, '$1$2:***@')
-}
-
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_$]{0,62}$/
 // A quoted identifier may hold anything except a quote - that is what the quoting is for - so it
 // gets its own, looser test. What both forms have in common is the thing that matters: no double
@@ -504,65 +497,88 @@ function trimPadded (v) {
 }
 
 /**
- * Comments out, string literals emptied, QUOTED IDENTIFIERS PRESERVED.
+ * Comments out, string literals emptied, QUOTED IDENTIFIERS PRESERVED, plus every construct this
+ * scanner and the server could read differently.
  *
  * WHY EACH: a comment is where a write verb hides from a leading-keyword check, and a string
  * literal is where a semicolon hides from a one-statement check. A double-quoted identifier is
  * NEITHER - it is the object being read, and the relation scanner needs it, so it survives intact.
  *
- * WHAT THIS IS NOT: a SQL parser. Two known limits, both of which fail CLOSED:
- *   - block comments do not nest (Postgres's do). A nested comment leaves stray text behind, which
- *     can only ADD an apparent violation, never hide one.
- *   - dollar-quoted strings ($$...$$) are not recognised, so a write verb inside one is refused.
- *     A metric query has no business carrying one.
+ * NOT A SQL PARSER, so `ambiguous` matters as much as `text`. Once the two disagree on where a
+ * string or comment ends, `text` says nothing about what runs: a quote inside $$...$$, inside a
+ * nested comment, or after a backslash can hide a second statement. callerSqlViolations refuses
+ * all of them.
  */
-function stripSqlNoise (sql) {
+function scanSql (sql) {
   const s = String(sql === null || sql === undefined ? '' : sql)
+  const ambiguous = new Set()
   let out = ''
   let i = 0
   while (i < s.length) {
     const ch = s[i]
     const nxt = s[i + 1]
     if (ch === '-' && nxt === '-') {
-      while (i < s.length && s[i] !== '\n') i++
+      // Postgres ends the comment at a carriage return too
+      while (i < s.length && s[i] !== '\n' && s[i] !== '\r') i++
       out += ' '
       continue
     }
     if (ch === '/' && nxt === '*') {
       i += 2
-      while (i < s.length && !(s[i] === '*' && s[i + 1] === '/')) i++
+      while (i < s.length && !(s[i] === '*' && s[i + 1] === '/')) {
+        if (s[i] === '/' && s[i + 1] === '*') ambiguous.add('a comment inside a comment')
+        i++
+      }
+      if (i >= s.length) ambiguous.add('a comment that is never closed')
       i += 2
       out += ' '
       continue
     }
     if (ch === "'") {
       i++
+      let closed = false
+      let slashes = 0
       while (i < s.length) {
-        if (s[i] === "'" && s[i + 1] === "'") { i += 2; continue }
-        if (s[i] === "'") { i++; break }
+        if (s[i] === "'") {
+          // Redshift and E'' strings read \' as a quote character; a standard Postgres string ends there
+          if (slashes % 2 === 1) ambiguous.add("a backslash before a quote in a string (use chr(92) for a backslash)")
+          slashes = 0
+          if (s[i + 1] === "'") { i += 2; continue }
+          i++
+          closed = true
+          break
+        }
+        slashes = s[i] === '\\' ? slashes + 1 : 0
         i++
       }
+      if (!closed) ambiguous.add('a string that is never closed')
       out += "''"
       continue
     }
     if (ch === '"') {
+      if (/(?:^|[^\w$])U&$/i.test(out)) ambiguous.add('a U&"..." identifier, which can spell any name in escapes')
       out += ch
       i++
       while (i < s.length && s[i] !== '"') { out += s[i]; i++ }
-      if (i < s.length) { out += '"'; i++ }
+      if (i < s.length) { out += '"'; i++ } else ambiguous.add('a quoted identifier that is never closed')
       continue
     }
+    if (ch === '$' && /^\$(?:[^\s$'"\d][^\s$'"]*)?\$/.test(s.slice(i, i + 130))) ambiguous.add('a dollar-quoted string')
     out += ch
     i++
   }
-  return out
+  return {text: out, ambiguous: [...ambiguous]}
+}
+
+function stripSqlNoise (sql) {
+  return scanSql(sql).text
 }
 
 // Every verb that could change state, plus the three that read but must not be issued here. SET is
 // on the list for the same reason fetch_object_ddl.js keeps it there: a session-scoped write is
 // still a write, and no statement_timeout is set from this file.
 const WRITE_VERBS =
-  /\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|GRANT|REVOKE|TRUNCATE|COPY|UNLOAD|MERGE|UPSERT|REFRESH|VACUUM|ANALYZE|REINDEX|CLUSTER|LOCK|CALL|DO|SET|RESET|DISCARD|BEGIN|COMMIT|ROLLBACK|PREPARE|EXECUTE|DEALLOCATE|LISTEN|NOTIFY|INTO|FOR\s+(?:NO\s+KEY\s+)?UPDATE|FOR\s+(?:KEY\s+)?SHARE)\b|(?:nextval|setval|pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|lo_export|lo_import|pg_cancel_backend|pg_terminate_backend|pg_reload_conf|pg_advisory_lock|pg_sleep[a-z_]*|dblink[a-z_]*)\s*\(/i
+  /\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|GRANT|REVOKE|TRUNCATE|COPY|UNLOAD|MERGE|UPSERT|REFRESH|VACUUM|ANALYZE|REINDEX|CLUSTER|LOCK|CALL|DO|SET|RESET|DISCARD|BEGIN|COMMIT|ROLLBACK|PREPARE|EXECUTE|DEALLOCATE|LISTEN|NOTIFY|INTO|FOR\s+(?:NO\s+KEY\s+)?UPDATE|FOR\s+(?:KEY\s+)?SHARE)\b|(?:nextval|setval|pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|lo_export|lo_import|pg_cancel_backend|pg_terminate_backend|pg_reload_conf|pg_rotate_logfile|pg_switch_wal|pg_notify|set_config|pg_(?:try_)?advisory_[a-z_]+|lo_[a-z_]+|lowrite|pg_sleep[a-z_]*|dblink[a-z_]*)"?\s*\(/i
 
 /**
  * Every way the CALLER'S statement could stop being a single read-only metric query, as a list.
@@ -585,7 +601,13 @@ function callerSqlViolations (sql) {
     return out
   }
 
-  const stripped = stripSqlNoise(sql)
+  const {text: stripped, ambiguous} = scanSql(sql)
+  for (const what of ambiguous) {
+    out.push(
+      `the statement contains ${what}. This check cannot be sure the server reads it the same way, ` +
+      'so a second statement could be hidden behind it. Rewrite the statement without it.'
+    )
+  }
   const bare = stripped.trim()
   if (bare === '') {
     out.push('the SQL contains nothing but comments and whitespace')
@@ -1247,7 +1269,9 @@ function findRepoRoot () {
 /** Run one query, recording its outcome instead of throwing. Every probe is independent. */
 async function probe (client, label, sql, params, diagnostics) {
   try {
-    const r = await client.query(sql, params)
+    // EXTENDED PROTOCOL, ALWAYS. With no parameters node-postgres would send a simple query, and the
+    // server runs every statement in one of those. In extended mode it refuses more than one.
+    const r = await client.query({text: sql, values: params, queryMode: 'extended'})
     diagnostics.push({probe: label, status: 'ok', rows: r.rows.length})
     return {ok: true, rows: r.rows, fields: r.fields || []}
   } catch (e) {
@@ -1267,6 +1291,19 @@ async function probe (client, label, sql, params, diagnostics) {
       missingCatalogRelation: isMissingCatalogRelation(e)
     }
   }
+}
+
+/**
+ * Run caller SQL inside a READ ONLY transaction that is always rolled back, so the server refuses a
+ * write even when callerSqlViolations missed it and the role happens to allow it. If the transaction
+ * cannot be opened, the SQL is not run.
+ */
+async function probeReadOnly (client, label, sql, diagnostics) {
+  const begun = await probe(client, `${label}:begin`, 'BEGIN READ ONLY', [], diagnostics)
+  if (!begun.ok) return begun
+  const r = await probe(client, label, sql, [], diagnostics)
+  await probe(client, `${label}:rollback`, 'ROLLBACK', [], diagnostics)
+  return r
 }
 
 /**
@@ -1585,7 +1622,7 @@ async function validateMetric (opts) {
     }
 
     // ---- 4. THE METRIC ------------------------------------------------------------------------
-    const metricRun = await probe(client, 'metric', opts.sql, [], diagnostics)
+    const metricRun = await probeReadOnly(client, 'metric', opts.sql, diagnostics)
     if (!metricRun.ok) {
       const cls = metricRun.classification
       const msg = redact(String(metricRun.error && metricRun.error.message))
@@ -1651,7 +1688,7 @@ async function validateMetric (opts) {
       if (!ex.ok) {
         result.explain = {ran: false, note: ex.error}
       } else {
-        const e = await probe(client, 'explain', ex.sql, [], diagnostics)
+        const e = await probeReadOnly(client, 'explain', ex.sql, diagnostics)
         if (e.ok) {
           const planCol = (e.fields && e.fields[0] && e.fields[0].name) || 'QUERY PLAN'
           const plan = e.rows.map(r => String(r[planCol])).join('\n')
@@ -1782,7 +1819,7 @@ function writeArtifact (result) {
 // ==============================================================================================
 // SELFTEST - no connection and no credentials; performs file I/O to scan its own source
 // ==============================================================================================
-function selftest () {
+async function selftest () {
   let passed = 0
   let failed = 0
   const fail = (label, detail) => {
@@ -1842,6 +1879,8 @@ function selftest () {
   eq('a non-DSN string is untouched', redact('plain text'), 'plain text')
   eq('null passes through', redact(null), null)
   eq('undefined passes through', redact(undefined), undefined)
+  eq('an @ in the password does not end it', redact('postgres://u:p@ss@w@rd@host:5432/db'), 'postgres://u:***@host:5432/db')
+  eq('an empty user still hides the password', redact('postgres://:pw@h/db'), 'postgres://:***@h/db')
 
   console.log('--- READ-ONLY REFUSALS on the caller-supplied SQL, one at a time ---')
   const okSql = "SELECT AVG(fte) FROM example_schema.vw_example WHERE d >= '2026-07-01'"
@@ -1880,6 +1919,28 @@ function selftest () {
     callerSqlViolations('SELECT 1 FROM s.t /* then DROP TABLE s.u */').length, 0)
   check('  but the SAME verb after a newline that ENDS a line comment IS refused',
     callerSqlViolations('SELECT 1 FROM s.t -- note\nDROP TABLE s.u').length > 0)
+  // Each of these dropped a table on a real Postgres when sent as a simple query and not refused.
+  const drop = '; DROP TABLE s.u; SELECT '
+  for (const [what, hidden] of [
+    ['an escaped quote', "SELECT E'\\''" + drop + "' '"],
+    ['an escaped quote mid-string', "SELECT E'a\\' , '" + drop + "' '"],
+    ['a dollar-quoted quote', "SELECT $$ ' $$" + drop + "$$ ' $$"],
+    ['a tagged dollar quote', "SELECT $a$ ' $a$" + drop + "$a$ ' $a$"],
+    ['a nested comment', "SELECT 1 /* /* */ ' */" + drop + "1 /* ' */"],
+    ['a carriage return after --', 'SELECT 1 --x\r' + drop + '1']
+  ]) check(`a second statement hidden by ${what} is refused`, callerSqlViolations(hidden).length > 0)
+  check('a quoted function name is refused', callerSqlViolations('SELECT "setval"(\'s\', 1)').length > 0)
+  check('a schema-qualified quoted function is refused', callerSqlViolations('SELECT pg_catalog."setval"(\'s\', 1)').length > 0)
+  check('a unicode-escaped identifier is refused', callerSqlViolations('SELECT U&"s\\0065tval"(\'s\', 1)').length > 0)
+  check('set_config() is refused', callerSqlViolations("SELECT set_config('a.b', 'x', false)").length > 0)
+  check('an unclosed string is refused', callerSqlViolations("SELECT 'abc").length > 0)
+  check('an unclosed comment is refused', callerSqlViolations('SELECT 1 /* abc').length > 0)
+  eq('a backslash that does not touch the closing quote is clean',
+    callerSqlViolations("SELECT count(*) FROM s.t WHERE code ~ '^\\d+$' AND n = 'it''s'").length, 0)
+  eq('an even run of backslashes before the quote is clean',
+    callerSqlViolations("SELECT count(*) FROM s.t WHERE p LIKE 'a\\\\'").length, 0)
+  eq('a dollar sign in a string or a name is clean',
+    callerSqlViolations("SELECT sum(cost$usd) FROM s.t WHERE c = '$5 $$'").length, 0)
   check('empty SQL is refused', callerSqlViolations('').length > 0)
   check('undefined SQL is refused', callerSqlViolations(undefined).length > 0)
   check('comments-only SQL is refused', callerSqlViolations('-- nothing here').length > 0)
@@ -1921,6 +1982,33 @@ function selftest () {
   check('pg_reload_conf() is refused', callerSqlViolations('SELECT pg_reload_conf()').length > 0)
   check('pg_advisory_lock() is refused', callerSqlViolations('SELECT pg_advisory_lock(1)').length > 0)
   eq('INTO inside an identifier is not a violation', callerSqlViolations('SELECT into_count FROM t').length, 0)
+
+  console.log('--- what reaches the server ---')
+  const sent = []
+  class FakeClient {
+    async connect () {}
+    async end () {}
+    async query (q) {
+      sent.push(q)
+      if (q.text === 'SELECT 41 AS m') return {rows: [{m: 41}], fields: [{name: 'm'}]}
+      return {rows: [], fields: []}
+    }
+  }
+  const fakeRun = (Client) => validateMetric({Client, dsn: 'postgres://u:p@h/d', metric: 'm',
+    warehouse: 'postgres', sql: 'SELECT 41 AS m', relations: [], timeoutMs: 1000})
+  const ran = await fakeRun(FakeClient)
+  const texts = sent.map(q => q.text)
+  const at = texts.indexOf('SELECT 41 AS m')
+  eq('the metric is computed through the fake client', ran.computed, 41)
+  check('every query uses the extended protocol', sent.length > 0 && sent.every(q => q.queryMode === 'extended'))
+  check('the metric runs in a READ ONLY transaction that is rolled back',
+    texts[at - 1] === 'BEGIN READ ONLY' && texts[at + 1] === 'ROLLBACK')
+  class NoReadOnly extends FakeClient {
+    async query (q) { if (/^BEGIN/.test(q.text)) throw new Error('no'); return super.query(q) }
+  }
+  sent.length = 0
+  await fakeRun(NoReadOnly)
+  check('without a READ ONLY transaction the metric is not run', !sent.some(q => q.text === 'SELECT 41 AS m'))
 
   console.log("--- READ-ONLY REFUSALS on this file's OWN SQL (the same function main() runs) ---")
   const internal = internalReadOnlyViolations()
@@ -2566,6 +2654,7 @@ module.exports = {
   engineFromVersion,
   relkindToKind,
   trimPadded,
+  scanSql,
   stripSqlNoise,
   callerSqlViolations,
   internalReadOnlyViolations,
