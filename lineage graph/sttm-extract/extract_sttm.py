@@ -10,7 +10,9 @@ Each tab is classified by its header row:
     header contains "Report Name"  -> query tab: report name | backend SQL (one report per row)
     header contains "Source Field" -> row-layout mapping tab: Field Name (Business) | Source Field |
                                       Transformation Logic | Data Type | Table Name
-    anything else                  -> wide-layout tab: one column per table, field names below
+    anything else                  -> wide-layout tab (one column per table, field names below) if at least half its cells
+                                      are column names or the tab is in tab_to_package; otherwise skipped and listed in
+                                      sttm_issues.csv as unrecognised_tab
 
 Config (optional, see sttm.example.json; tab names are matched case-insensitively):
     tab_to_package     {"<tab name>": "<package / model name>"}   joins mapping tabs to your BI model names;
@@ -117,7 +119,16 @@ def classify(header: list[str]) -> str:
         return "query"
     if any("source field" in x for x in h):
         return "row_mapping"
-    return "wide"
+    return "other"
+
+
+FIELD_NAME_RE = re.compile(r"[A-Za-z_#$][\w#$]*")
+
+
+def looks_like_table_list(wide_rows: list[dict]) -> bool:
+    """At least half the cells under the headers are column names; a change log or cover sheet fails this."""
+    named = sum(1 for r in wide_rows if FIELD_NAME_RE.fullmatch(r["field_name"]))
+    return bool(wide_rows) and named * 2 >= len(wide_rows)
 
 
 def header_index(header: list[str], *needles: str) -> int | None:
@@ -153,6 +164,8 @@ def extract_row_mapping(ws, tab, package):
 
 def extract_wide(ws, tab, package):
     rows = list(ws.iter_rows(values_only=True))
+    if not rows:
+        return []
     header = [clean(c) for c in rows[0]]
     out = []
     for ci, tbl in enumerate(header):
@@ -1137,8 +1150,17 @@ def main(argv=None):
             rows = extract_row_mapping(ws, ws.title, package)
             mappings += rows
             tab_summary[ws.title] = {"kind": "project (row layout)", "package": package, "rows": len(rows)}
-        elif kind == "wide":
+        elif kind == "other":
             rows = extract_wide(ws, ws.title, package)
+            # a tab named in the config is a table list because someone said so; any other has to look like one
+            if not package and not looks_like_table_list(rows):
+                tab_summary[ws.title] = {"kind": "unrecognised" if rows else "empty", "cells": len(rows)}
+                if rows:
+                    issues.append({"tab": ws.title, "report_seq": "", "report_name": "", "issue": "unrecognised_tab",
+                                   "detail": "not a query, mapping or table-list tab; if it lists tables, "
+                                             "add it to tab_to_package in --config"})
+                print(f"[SKIP] {ws.title}: {tab_summary[ws.title]}")
+                continue
             wide += rows
             tab_summary[ws.title] = {"kind": "project (wide layout)" if package else "inventory (wide layout)",
                                      "package": package, "tables": len({r["table_name"] for r in rows}),

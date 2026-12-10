@@ -124,6 +124,48 @@ def tables(sql, dialect=None):
 
 
 @unittest.skipUnless(HAVE_DEPS, "needs openpyxl and sqlglot")
+class TabShapeTest(unittest.TestCase):
+    def run_tabs(self, tabs, config=None):
+        import openpyxl
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        wb = openpyxl.Workbook()
+        wb.remove(wb.active)
+        for title, rows in tabs.items():
+            ws = wb.create_sheet(title)
+            for row in rows:
+                ws.append(row)
+        wb.save(root / "acme.xlsx")
+        args = ["--workbook", str(root / "acme.xlsx"), "--out-dir", str(root / "out"), "--no-sql-files"]
+        if config:
+            (root / "c.json").write_text(json.dumps(config), encoding="utf-8")
+            args += ["--config", str(root / "c.json")]
+        with redirect_stdout(io.StringIO()):
+            load_module().main(args)
+        fields = {(r["tab"], r["table_name"], r["field_name"]) for r in read(root / "out", "sttm_table_fields.csv")}
+        issues = [(r["tab"], r["issue"]) for r in read(root / "out", "sttm_issues.csv")]
+        return fields, issues
+
+    LOG = [["Version", "Date", "Author", "Notes"], ["1.0", "2026-01-05", "Jane Example", "First draft, see mail"],
+           ["1.1", "2026-02-01", "Jane Example", "approved"]]
+    TABLES = [["warehouse.orders", "warehouse.items"], ["order_id", "item_id"], ["amount", None]]
+
+    def test_only_a_tab_shaped_like_a_table_list_becomes_tables(self):
+        fields, issues = self.run_tabs({"Change log": self.LOG, "Tables": self.TABLES, "Blank": []})
+        self.assertEqual(fields, {("Tables", "warehouse.orders", "order_id"), ("Tables", "warehouse.orders", "amount"),
+                                  ("Tables", "warehouse.items", "item_id")})
+        self.assertEqual(issues, [("Change log", "unrecognised_tab")])
+
+    def test_a_tab_named_in_the_config_is_taken_at_its_word(self):
+        rows = [["orders"], ["Order Id"], ["Net Amount"]]
+        self.assertEqual(self.run_tabs({"Model": rows})[0], set())
+        fields, issues = self.run_tabs({"Model": rows}, {"tab_to_package": {"Model": "Sales"}})
+        self.assertEqual(fields, {("Model", "orders", "Order Id"), ("Model", "orders", "Net Amount")})
+        self.assertEqual(issues, [])
+
+
+@unittest.skipUnless(HAVE_DEPS, "needs openpyxl and sqlglot")
 class ColumnTracingTest(unittest.TestCase):
     def test_simple_queries_keep_their_refs(self):
         self.assertEqual(refs("select o.id, sum(o.amt) as t from acme.orders o"),

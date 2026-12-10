@@ -79,6 +79,7 @@ class Graph:
         return n
 
     def edge(self, src, dst, etype, evidence, **attrs):
+        src, dst = src.strip(), dst.strip()  # ids are trimmed everywhere, or an edge misses its node
         key = (src, dst, etype)
         e = self.edges.get(key)
         if e is None:
@@ -93,15 +94,18 @@ class Graph:
 
     def column(self, target_table, target_column, source_refs, expression, via, evidence):
         """One column-level mapping. source_refs = 'a.b.c;d.e.f' (semicolon separated)."""
+        target_table = target_table.strip()
+        source_refs = ";".join(x.strip() for x in source_refs.split(";"))
         self.column_lineage.append(dict(target_table=target_table, target_column=target_column, expression=expression,
                                         source_refs=source_refs, via=via, evidence=evidence))
 
     def inventory(self, table_id, columns):
         """Column inventory for a table node: list of {name, type?, comment?, known_from?[]}."""
-        self.columns[table_id] = columns
+        self.columns[table_id.strip()] = columns
 
     def merge_inventory(self, table_id, columns):
         """Add a later folder's columns to an existing inventory. Matches by name, ignoring case; first spelling and order stay."""
+        table_id = table_id.strip()
         have = self.columns.get(table_id)
         if have is None:
             self.columns[table_id] = columns
@@ -408,7 +412,7 @@ def load_csv_inputs(in_dir, G):
                 c[k] = r[k]
         if r.get("known_from"):
             c["known_from"] = [x for x in r["known_from"].split(";") if x]
-        inv[r["table_id"]].append(c)
+        inv[r["table_id"].strip()].append(c)
     for tid, cols in inv.items():
         if tid in G.columns:
             G.merge_inventory(tid, cols)

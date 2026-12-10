@@ -98,6 +98,25 @@ class MergeTest(TmpCase):
         self.assertEqual(G.edges[("a", "b", "reads")]["certainty"], "exact")
 
 
+class IdWhitespaceTest(unittest.TestCase):
+    def test_ids_are_trimmed_wherever_they_are_used(self):
+        G = bl.Graph()
+        G.node("pkg:Sales ", "report_package")
+        G.node(" acme.orders", "table")
+        G.edge("acme.orders ", "pkg:Sales ", "package_uses", "tab")
+        G.edge("acme.orders", "pkg:Sales", "package_uses", "tab 2")
+        G.column("pkg:Sales ", "Amt", "acme.orders.amt; acme.orders.tax ", "", "x", "")
+        G.inventory("acme.orders ", [dict(name="amt")])
+        G.merge_inventory(" acme.orders", [dict(name="tax")])
+        self.assertEqual(set(G.nodes), {"pkg:Sales", "acme.orders"})
+        self.assertEqual(list(G.edges), [("acme.orders", "pkg:Sales", "package_uses")])
+        edge = G.edges[("acme.orders", "pkg:Sales", "package_uses")]
+        self.assertEqual((edge["source"], edge["target"], edge["evidence"]), ("acme.orders", "pkg:Sales", ["tab", "tab 2"]))
+        row = G.column_lineage[0]
+        self.assertEqual((row["target_table"], row["source_refs"]), ("pkg:Sales", "acme.orders.amt;acme.orders.tax"))
+        self.assertEqual([c["name"] for c in G.columns["acme.orders"]], ["amt", "tax"])
+
+
 class InventoryTest(TmpCase):
     def test_columns_merge_by_name_ignoring_case(self):
         a = folder(self.tmp, "a", columns=[["acme.orders", "Order_ID", "int", "", "job1"], ["acme.orders", "amount", "", "", ""]])
