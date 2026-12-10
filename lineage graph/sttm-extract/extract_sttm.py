@@ -37,6 +37,8 @@ CTE names only where they are visible. sttm_report_tables.csv lists tables the s
 table it writes to, not temp tables or tables created by an earlier statement in the cell.
 sttm_reports.csv ends with not_analysed: empty when the whole statement was analysed, else the reasons (extra
 statements, set operation, no tables, SELECT *, ...), each also listed in sttm_issues.csv as not_fully_analysed.
+A tab that raises an error is left out whole and listed in sttm_issues.csv as tab_error; the rest is still written
+and the exit code is 1.
 The workbook is opened read-only.
 
 Requires: openpyxl, sqlglot.
@@ -1140,7 +1142,9 @@ def main(argv=None):
     wb = openpyxl.load_workbook(a.workbook, read_only=True, data_only=True)
     mappings, wide, reports, rcols, rtabs, rjoins, rfilters, issues = [], [], [], [], [], [], [], []
     tab_summary = {}
-    for ws in wb.worksheets:
+
+    def read_tab(ws):
+        nonlocal mappings, wide, rcols, rtabs, rjoins, rfilters
         first = next(ws.iter_rows(values_only=True, max_row=1), ())
         header = [clean(c) for c in first]
         kind = classify(header)
@@ -1160,7 +1164,7 @@ def main(argv=None):
                                    "detail": "not a query, mapping or table-list tab; if it lists tables, "
                                              "add it to tab_to_package in --config"})
                 print(f"[SKIP] {ws.title}: {tab_summary[ws.title]}")
-                continue
+                return
             wide += rows
             tab_summary[ws.title] = {"kind": "project (wide layout)" if package else "inventory (wide layout)",
                                      "package": package, "tables": len({r["table_name"] for r in rows}),
@@ -1204,6 +1208,21 @@ def main(argv=None):
             tab_summary[ws.title] = {"kind": "query", "dialect": dialect, "reports": n, "sql_status": dict(st)}
         print(f"[OK] {ws.title}: {tab_summary[ws.title]}")
 
+    failed = 0
+    for ws in wb.worksheets:
+        collected = (mappings, wide, reports, rcols, rtabs, rjoins, rfilters, issues)
+        before = [len(x) for x in collected]
+        try:
+            read_tab(ws)
+        except Exception as e:  # one unreadable tab must not cost the rest of the workbook
+            for rows, n in zip(collected, before):
+                del rows[n:]  # no half-read tab in the output
+            failed += 1
+            detail = f"{type(e).__name__}: {e}"[:500]
+            tab_summary[ws.title] = {"kind": "error", "detail": detail}
+            issues.append({"tab": ws.title, "report_seq": "", "report_name": "", "issue": "tab_error", "detail": detail})
+            print(f"[ERROR] {ws.title}: not read, left out of every output ({detail})", file=sys.stderr)
+
     for t, s in tab_summary.items():
         if s["kind"].startswith("project") and not s["package"]:
             issues.append({"tab": t, "report_seq": "", "report_name": "", "issue": "unmapped_tab",
@@ -1232,7 +1251,10 @@ def main(argv=None):
                           "issues": dict(Counter(i["issue"] for i in issues))}}
     long_path(out / "sttm_extract_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(json.dumps(summary["totals"], indent=2))
+    if failed:
+        print(f"[ERROR] {failed} of {len(wb.worksheets)} tabs could not be read; the others were written", file=sys.stderr)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

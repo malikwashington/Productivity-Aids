@@ -311,6 +311,9 @@ def main(argv=None):
         if not any(os.path.exists(os.path.join(folder, n)) for n in main_files):
             fail(f'{folder} has none of {", ".join(main_files)}; is it an extract_sttm.py output folder?')
         wb = workbook_name(folder)
+        for r in read(folder, 'sttm_issues.csv') or []:
+            if r['issue'] == 'tab_error':
+                print(f"tab not read by the extractor: {norm(r['tab'])} ({r['detail']})", file=sys.stderr)
         do_reports(feed, fi, folder, wb)
         do_mappings(feed, folder, wb)
         do_table_fields(feed, folder, wb)

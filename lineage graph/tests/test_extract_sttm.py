@@ -181,6 +181,40 @@ class TabShapeTest(unittest.TestCase):
             self.assertEqual([r["name"] for r in read(root / "l", "columns.csv")], ["region"])
             self.assertIn("wide-tab field names that are not plain identifiers", run.stdout + run.stderr)
 
+    def test_a_tab_that_fails_is_reported_and_the_others_are_kept(self):
+        import openpyxl
+        from contextlib import redirect_stderr
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wb = openpyxl.Workbook()
+            wb.active.title = "Good"
+            wb.create_sheet("Bad"); wb.create_sheet("Last")
+            for tab, sql in (("Good", "select id from acme.a"), ("Bad", "select id from acme.b"), ("Last", "select id from acme.c")):
+                wb[tab].append(["Report Name", "SQL"])
+                wb[tab].append([f"{tab} one", sql])
+                wb[tab].append([f"{tab} two", sql])
+            wb.save(root / "acme.xlsx")
+            mod = load_module()
+            real = mod.analyse_report
+
+            def fails_on_second_bad(tab, name, *rest):
+                if name == "Bad two":
+                    raise RuntimeError("invented failure")
+                return real(tab, name, *rest)
+            mod.analyse_report = fails_on_second_bad
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                code = mod.main(["--workbook", str(root / "acme.xlsx"), "--out-dir", str(root / "x"), "--no-sql-files"])
+            self.assertEqual(code, 1)
+            self.assertIn("Bad", err.getvalue())
+            for name in ("sttm_reports", "sttm_report_tables", "sttm_report_columns"):
+                self.assertEqual({r["tab"] for r in read(root / "x", f"{name}.csv")}, {"Good", "Last"}, name)
+            self.assertEqual([(r["tab"], r["issue"], r["detail"]) for r in read(root / "x", "sttm_issues.csv")],
+                             [("Bad", "tab_error", "RuntimeError: invented failure")])
+            run = subprocess.run([sys.executable, str(SCRIPT.with_name("sttm_to_lineage.py")), "--sttm", str(root / "x"),
+                                  "--out", str(root / "l")], capture_output=True, text=True, check=True)
+            self.assertIn("tab not read by the extractor: Bad (RuntimeError: invented failure)", run.stdout + run.stderr)
+
     def test_a_tab_named_in_the_config_is_taken_at_its_word(self):
         rows = [["orders"], ["Order Id"], ["Net Amount"]]
         self.assertEqual(self.run_tabs({"Model": rows})[0], set())
