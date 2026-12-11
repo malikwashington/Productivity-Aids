@@ -578,7 +578,7 @@ function stripSqlNoise (sql) {
 // on the list for the same reason fetch_object_ddl.js keeps it there: a session-scoped write is
 // still a write, and no statement_timeout is set from this file.
 const WRITE_VERBS =
-  /\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|GRANT|REVOKE|TRUNCATE|COPY|UNLOAD|MERGE|UPSERT|REFRESH|VACUUM|ANALYZE|REINDEX|CLUSTER|LOCK|CALL|DO|SET|RESET|DISCARD|BEGIN|COMMIT|ROLLBACK|PREPARE|EXECUTE|DEALLOCATE|LISTEN|NOTIFY|INTO|FOR\s+(?:NO\s+KEY\s+)?UPDATE|FOR\s+(?:KEY\s+)?SHARE)\b|(?:nextval|setval|pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|lo_export|lo_import|pg_cancel_backend|pg_terminate_backend|pg_reload_conf|pg_rotate_logfile|pg_switch_wal|pg_notify|set_config|pg_(?:try_)?advisory_[a-z_]+|lo_[a-z_]+|lowrite|pg_sleep[a-z_]*|dblink[a-z_]*)"?\s*\(/i
+  /\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|GRANT|REVOKE|TRUNCATE|COPY|UNLOAD|MERGE|UPSERT|REFRESH|VACUUM|ANALYZE|REINDEX|CLUSTER|LOCK|CALL|DO|SET|RESET|DISCARD|BEGIN|COMMIT|ROLLBACK|PREPARE|EXECUTE|DEALLOCATE|LISTEN|NOTIFY|INTO|FOR\s+(?:NO\s+KEY\s+)?UPDATE|FOR\s+(?:KEY\s+)?SHARE)\b|(?:nextval|setval|pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|lo_export|lo_import|pg_cancel_backend|pg_terminate_backend|pg_reload_conf|pg_rotate_logfile|pg_switch_wal|pg_notify|set_config|pg_(?:try_)?advisory_[a-z_]+|lo_[a-z_]+|lowrite|pg_sleep[a-z_]*|dblink[a-z_]*|ts_stat|ts_rewrite|query_to_xml[a-z_]*|crosstab[a-z0-9_]*|connectby)"?\s*\(/i
 
 /**
  * Every way the CALLER'S statement could stop being a single read-only metric query, as a list.
@@ -1932,6 +1932,10 @@ async function selftest () {
   check('a quoted function name is refused', callerSqlViolations('SELECT "setval"(\'s\', 1)').length > 0)
   check('a schema-qualified quoted function is refused', callerSqlViolations('SELECT pg_catalog."setval"(\'s\', 1)').length > 0)
   check('a unicode-escaped identifier is refused', callerSqlViolations('SELECT U&"s\\0065tval"(\'s\', 1)').length > 0)
+  check('SQL passed to ts_stat() as a string is refused',
+    callerSqlViolations("SELECT * FROM ts_stat('select setval(1, 2)')").length > 0)
+  check('SQL passed to query_to_xml() as a string is refused',
+    callerSqlViolations("SELECT query_to_xml('select setval(1, 2)', true, true, '')").length > 0)
   check('set_config() is refused', callerSqlViolations("SELECT set_config('a.b', 'x', false)").length > 0)
   check('an unclosed string is refused', callerSqlViolations("SELECT 'abc").length > 0)
   check('an unclosed comment is refused', callerSqlViolations('SELECT 1 /* abc').length > 0)

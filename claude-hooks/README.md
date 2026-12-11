@@ -69,7 +69,9 @@ powershell -NoProfile -File claude-hooks/kit/install-kit.ps1 -ProjectDir <projec
 
 That copies the kit to `<project>/.claude/hooks/kit/` and creates the config files. Fill in their placeholders, then merge what you want from `kit/settings.example.json` into the project's `.claude/settings.json`. Each script's header says what it blocks and how to wire it.
 
-The kit and `guard.py` overlap on secrets and sends. The kit has no tests, and the PowerShell hooks have not been run on this Mac, which has no PowerShell.
+The kit and `guard.py` overlap on secrets and sends. Only `guards/guard-sql.ps1` has tests. They were run with PowerShell 7.7.1 on macOS, not with Windows PowerShell 5. The other PowerShell hooks have not been run here.
+
+`guard-sql.ps1` refuses SQL it might read differently from the server, such as `$$` strings, a backslash before a quote (including `ESCAPE '\'`) and nested comments. It only reads the text, so a function with an ordinary name can still write. Give the MCP server a read-only role as well.
 
 ## Tests
 
@@ -77,7 +79,7 @@ The kit and `guard.py` overlap on secrets and sends. The kit has no tests, and t
 python3 -m unittest discover -s claude-hooks/tests
 ```
 
-9 tests that run both hooks as subprocesses against the example configs.
+16 tests that run the hooks as subprocesses. 7 of them cover `guard-sql.ps1` and are skipped without PowerShell; set `PWSH` to its path if it is not on `PATH`.
 
 ## Differences from the copies these came from
 
