@@ -127,7 +127,7 @@ if ($first -notin @('SELECT', 'WITH', 'EXPLAIN', 'SHOW')) {
 }
 
 $deny_pattern = '\b(INSERT|UPDATE|DELETE|MERGE|UPSERT|TRUNCATE|DROP|ALTER|CREATE|GRANT|REVOKE|VACUUM|REINDEX|CLUSTER|COPY|CALL|DO|LOCK|INTO|REFRESH\s+MATERIALIZED|FOR\s+(?:NO\s+KEY\s+)?UPDATE|FOR\s+(?:KEY\s+)?SHARE|pg_cancel_backend|pg_terminate_backend|pg_reload_conf|pg_advisory_lock|lo_export|lo_import|pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|nextval|setval|pg_sleep[a-z_]*|dblink[a-z_]*)\b|\bUNLOAD\s*\(' +
-    '|\b(?:set_config|pg_notify|pg_switch_wal|pg_rotate_logfile|pg_(?:try_)?advisory_[a-z_]+|lo_[a-z_]+|lowrite|ts_stat|ts_rewrite|query_to_xml[a-z_]*|crosstab[a-z0-9_]*|connectby)"?\s*\('
+    '|\b(?:set_config|pg_notify|pg_switch_wal|pg_rotate_logfile|pg_(?:try_)?advisory_[a-z_]+|lo_[a-z_]+|lowrite|ts_stat|ts_rewrite|query_to_xml[a-z_]*|crosstab[a-z0-9_]*|connectby|xpath_table)"?\s*\('
 if ($noLiterals -imatch $deny_pattern) {
     $hit = [regex]::Match($noLiterals, $deny_pattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase).Value
     [Console]::Error.WriteLine("${GATE}: BLOCKED. Denylisted token detected: $hit")

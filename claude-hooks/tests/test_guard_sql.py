@@ -41,6 +41,7 @@ WRITES_OR_UNREADABLE = [
     "SELECT lo_unlink(1)",
     "SELECT * FROM ts_stat('select 1') LIMIT 1",
     "SELECT query_to_xml('select 1', true, true, '')",
+    "SELECT * FROM xpath_table('id', 'x', 't', '/a', 'true') AS t(id int) LIMIT 1",
     "SELECT 'abc",
     "SELECT 1 AS \"abc",
     "SELECT 1 /* abc",
@@ -112,7 +113,7 @@ class GuardSqlTest(unittest.TestCase):
         for sql, tool in (("SELECT a FROM s.t WHERE " + "1" * 99000, "mcp__postgres__query"),
                           ("SELECT a FROM stv_mv_info WHERE " + "a" * 99000, "mcp__redshift__query")):
             started = time.monotonic()
-            run(sql, tool=tool)
+            self.assertEqual(run(sql, tool=tool), ALLOW)
             self.assertLess(time.monotonic() - started, 10)
 
     def test_an_error_in_the_guard_blocks(self):

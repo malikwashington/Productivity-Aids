@@ -578,7 +578,7 @@ function stripSqlNoise (sql) {
 // on the list for the same reason fetch_object_ddl.js keeps it there: a session-scoped write is
 // still a write, and no statement_timeout is set from this file.
 const WRITE_VERBS =
-  /\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|GRANT|REVOKE|TRUNCATE|COPY|UNLOAD|MERGE|UPSERT|REFRESH|VACUUM|ANALYZE|REINDEX|CLUSTER|LOCK|CALL|DO|SET|RESET|DISCARD|BEGIN|COMMIT|ROLLBACK|PREPARE|EXECUTE|DEALLOCATE|LISTEN|NOTIFY|INTO|FOR\s+(?:NO\s+KEY\s+)?UPDATE|FOR\s+(?:KEY\s+)?SHARE)\b|(?:nextval|setval|pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|lo_export|lo_import|pg_cancel_backend|pg_terminate_backend|pg_reload_conf|pg_rotate_logfile|pg_switch_wal|pg_notify|set_config|pg_(?:try_)?advisory_[a-z_]+|lo_[a-z_]+|lowrite|pg_sleep[a-z_]*|dblink[a-z_]*|ts_stat|ts_rewrite|query_to_xml[a-z_]*|crosstab[a-z0-9_]*|connectby)"?\s*\(/i
+  /\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|GRANT|REVOKE|TRUNCATE|COPY|UNLOAD|MERGE|UPSERT|REFRESH|VACUUM|ANALYZE|REINDEX|CLUSTER|LOCK|CALL|DO|SET|RESET|DISCARD|BEGIN|COMMIT|ROLLBACK|PREPARE|EXECUTE|DEALLOCATE|LISTEN|NOTIFY|INTO|FOR\s+(?:NO\s+KEY\s+)?UPDATE|FOR\s+(?:KEY\s+)?SHARE)\b|(?:nextval|setval|pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|lo_export|lo_import|pg_cancel_backend|pg_terminate_backend|pg_reload_conf|pg_rotate_logfile|pg_switch_wal|pg_notify|set_config|pg_(?:try_)?advisory_[a-z_]+|lo_[a-z_]+|lowrite|pg_sleep[a-z_]*|dblink[a-z_]*|ts_stat|ts_rewrite|query_to_xml[a-z_]*|crosstab[a-z0-9_]*|connectby|xpath_table)"?\s*\(/i
 
 /**
  * Every way the CALLER'S statement could stop being a single read-only metric query, as a list.
