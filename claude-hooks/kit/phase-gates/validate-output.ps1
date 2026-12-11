@@ -18,12 +18,15 @@
 # After one block in a cycle the gate reports and steps aside instead of looping (see _HookPayload.ps1).
 
 $ErrorActionPreference = 'Continue'
-. (Join-Path $PSScriptRoot '..\common\_HookPayload.ps1')
-
 $GATE = 'validate-output'
 trap {
+    if (-not (Get-Command Deny-Subagent -ErrorAction SilentlyContinue)) {
+        [Console]::Error.WriteLine("validate-output: BLOCKED. The check could not load ($($_.Exception.Message)).")
+        exit 2
+    }
     Deny-Subagent -GateName $GATE -Failures @("the check itself failed: $($_.Exception.Message)") -Remediation 'Report this to the main session; the hook or its gates.json needs fixing.'
 }
+. (Join-Path $PSScriptRoot '..\common\_HookPayload.ps1')
 $payload = Read-SubagentPayload -GateName $GATE
 $agent = $payload.AgentType
 

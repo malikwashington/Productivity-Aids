@@ -81,7 +81,7 @@ The kit and `guard.py` overlap on secrets and sends. `guards/guard-sql.ps1` has 
 python3 -m unittest discover -s claude-hooks/tests
 ```
 
-21 tests that run the hooks as subprocesses and check that every guard in the examples has `onFailure` set. 9 need PowerShell and are skipped without it; set `PWSH` to its path if it is not on `PATH`.
+23 tests that run the hooks as subprocesses and check that every guard in the examples has `onFailure` set. 9 need PowerShell and are skipped without it; set `PWSH` to its path if it is not on `PATH`.
 
 ## Differences from the copies these came from
 

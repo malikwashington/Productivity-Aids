@@ -85,15 +85,16 @@ def is_self(path: str) -> bool:
 
 
 def content_of(tool: str, ti: dict) -> str:
+    """The text a call writes. Raises when it cannot be found, so the write is blocked, not passed unread."""
     if tool == "Write":
-        return str(ti.get("content") or "")
+        return str(ti["content"] or "")
     if tool == "Edit":
-        return str(ti.get("new_string") or "")
+        return str(ti["new_string"] or "")
     if tool == "MultiEdit":
-        return "\n".join(str(e.get("new_string") or "") for e in (ti.get("edits") or []) if isinstance(e, dict))
+        return "\n".join(str(e["new_string"] or "") for e in ti["edits"])
     if tool == "NotebookEdit":
-        return str(ti.get("new_source") or "")
-    return ""
+        return "" if ti.get("edit_mode") == "delete" else str(ti["new_source"] or "")
+    raise ValueError(f"no rule for reading what {tool or 'this tool'} writes")
 
 
 def hook_main() -> None:

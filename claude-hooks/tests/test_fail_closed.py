@@ -41,12 +41,38 @@ class SettingsTest(unittest.TestCase):
 
 
 class PythonGuardTest(unittest.TestCase):
+    SIDE_EFFECT = "sql-and-write-gates/side_effect_gate.py"
+    SECRETS = "secrets-scan/secrets_scan.py"
+
+    def run_guard(self, name, payload):
+        raw = payload if isinstance(payload, str) else json.dumps(payload)
+        proc = subprocess.run([sys.executable, os.path.join(KIT, name)], input=raw.encode(),
+                              capture_output=True, timeout=30)
+        return proc.returncode, proc.stdout
+
     def test_unreadable_payload_is_blocked(self):
-        for name in ("sql-and-write-gates/side_effect_gate.py", "secrets-scan/secrets_scan.py"):
-            with self.subTest(name):
-                proc = subprocess.run([sys.executable, os.path.join(KIT, name)], input=b"not json",
-                                      capture_output=True, timeout=30)
-                self.assertEqual(proc.returncode, BLOCK)
+        for name in (self.SIDE_EFFECT, self.SECRETS):
+            for payload in ("not json", "[]", "{}", '{"tool_input": {}}'):
+                with self.subTest(name, payload=payload):
+                    self.assertEqual(self.run_guard(name, payload)[0], BLOCK)
+
+    def test_a_write_whose_text_cannot_be_found_is_blocked(self):
+        for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit", "mcp__fs__write"):
+            with self.subTest(tool):
+                event = {"tool_name": tool, "tool_input": {"file_path": "a.txt"}}
+                self.assertEqual(self.run_guard(self.SECRETS, event)[0], BLOCK)
+
+    def test_ordinary_calls_pass(self):
+        for name, tool, given in (
+                (self.SIDE_EFFECT, "mcp__x__list", {}),
+                (self.SIDE_EFFECT, "Bash", {"command": "ls"}),
+                (self.SECRETS, "Write", {"file_path": "a.txt", "content": ""}),
+                (self.SECRETS, "Edit", {"file_path": "a.txt", "old_string": "a", "new_string": "b"}),
+                (self.SECRETS, "MultiEdit", {"file_path": "a.txt", "edits": [{"old_string": "a", "new_string": "b"}]}),
+                (self.SECRETS, "NotebookEdit", {"notebook_path": "a.ipynb", "new_source": "x = 1"}),
+                (self.SECRETS, "NotebookEdit", {"notebook_path": "a.ipynb", "edit_mode": "delete"})):
+            with self.subTest(tool, given=given):
+                self.assertEqual(self.run_guard(name, {"tool_name": tool, "tool_input": given}), (0, b""))
 
 
 @unittest.skipUnless(PWSH, "needs PowerShell")
@@ -55,15 +81,19 @@ class PowerShellGuardTest(unittest.TestCase):
               "phase-gates/gate-phase-handoff.ps1", "phase-gates/gate-preflight.ps1")
 
     def run_guard(self, path, payload):
-        return subprocess.run([PWSH, "-NoProfile", "-File", path], input=payload.encode(),
-                              capture_output=True, timeout=60).returncode
+        proc = subprocess.run([PWSH, "-NoProfile", "-File", path], input=payload.encode(),
+                              capture_output=True, timeout=60)
+        return proc.returncode, proc.stderr.decode()
 
     def test_missing_helpers_block(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for name in self.GUARDS:
+            for name in self.GUARDS + ("phase-gates/validate-output.ps1",):
                 with self.subTest(name):
                     alone = shutil.copy(os.path.join(KIT, name), tmp)
-                    self.assertEqual(self.run_guard(alone, "{}"), BLOCK)
+                    code, err = self.run_guard(alone, "{}")
+                    self.assertEqual(code, BLOCK)
+                    # The guard's own error trap has to be what stopped it, not a later check.
+                    self.assertRegex(err, "The check (itself failed|could not load)")
 
     def test_payload_without_its_subject_blocks(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -74,7 +104,7 @@ class PowerShellGuardTest(unittest.TestCase):
             for name in self.GUARDS:
                 for payload in ("", "not json", "{}", '{"tool_input": {}}'):
                     with self.subTest(name, payload=payload):
-                        self.assertEqual(self.run_guard(os.path.join(kit, name), payload), BLOCK)
+                        self.assertEqual(self.run_guard(os.path.join(kit, name), payload)[0], BLOCK)
 
 
 if __name__ == "__main__":

@@ -67,6 +67,10 @@ def main() -> None:
         sys.stderr.write("side-effect-gate: BLOCKED. hook payload is not valid JSON, so the call was not judged.\n")
         sys.exit(2)
 
+    if not isinstance(payload, dict) or not payload.get("tool_name") or not isinstance(payload.get("tool_input"), dict):
+        sys.stderr.write("side-effect-gate: BLOCKED. payload has no tool_name or tool_input, so the call was not judged.\n")
+        sys.exit(2)
+
     cfg = load_config()
     sql_mutation = re.compile(cfg["sqlMutation"])
     sql_cli = re.compile(cfg["sqlCli"])
