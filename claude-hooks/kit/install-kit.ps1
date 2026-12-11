@@ -9,7 +9,9 @@
 # 3. Next, by hand: replace every <placeholder> in the new .json files, then merge the entries you
 #    want from settings.example.json into <project>/.claude/settings.json. Each script's header says
 #    what it blocks and how to wire it.
-# Requirements: PowerShell 5+, node (guard-bash), bash (Git Bash on Windows), python 3 (+ sqlglot for sql_guardrail.py).
+#    Keep "onFailure": "block" on every guard. Without it, a hook that times out or cannot start
+#    lets the call through.
+# Requirements: Claude Code 2.1.295+ (older versions do not support onFailure), PowerShell 5+, node (guard-bash), bash (Git Bash on Windows), python 3 (+ sqlglot for sql_guardrail.py).
 
 param([Parameter(Mandatory)] [string] $ProjectDir)
 

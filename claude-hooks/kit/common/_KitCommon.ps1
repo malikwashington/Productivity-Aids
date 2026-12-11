@@ -45,7 +45,8 @@ function Get-KitProp {
 }
 
 # Reads stdin as UTF-8 with a size ceiling. A PreToolUse hook that runs past its timeout is killed
-# and the tool call PROCEEDS, so an oversized payload is refused rather than parsed.
+# and the tool call PROCEEDS unless its settings entry has "onFailure": "block", so an oversized
+# payload is refused rather than parsed.
 function Read-KitStdin {
     param([Parameter(Mandatory)] [string] $GateName, [int] $MaxChars = 1000000)
     try {

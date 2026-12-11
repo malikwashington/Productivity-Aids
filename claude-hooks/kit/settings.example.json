@@ -11,45 +11,45 @@
       {
         "matcher": "Bash",
         "hooks": [
-          { "type": "command", "timeout": 10, "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/kit/guards/guard-bash.sh\"" },
-          { "type": "command", "timeout": 10, "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"$CLAUDE_PROJECT_DIR/.claude/hooks/kit/guards/prevent-auto-publish.ps1\"" }
+          { "type": "command", "onFailure": "block", "timeout": 10, "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/kit/guards/guard-bash.sh\"" },
+          { "type": "command", "onFailure": "block", "timeout": 10, "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"$CLAUDE_PROJECT_DIR/.claude/hooks/kit/guards/prevent-auto-publish.ps1\"" }
         ]
       },
       {
         "matcher": "Write|Edit|MultiEdit|NotebookEdit",
         "hooks": [
-          { "type": "command", "timeout": 10, "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"$CLAUDE_PROJECT_DIR/.claude/hooks/kit/guards/guard-write.ps1\"" },
-          { "type": "command", "timeout": 10, "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/kit/secrets-scan/secrets_scan.py\"" }
+          { "type": "command", "onFailure": "block", "timeout": 10, "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"$CLAUDE_PROJECT_DIR/.claude/hooks/kit/guards/guard-write.ps1\"" },
+          { "type": "command", "onFailure": "block", "timeout": 10, "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/kit/secrets-scan/secrets_scan.py\"" }
         ]
       },
       {
         "matcher": "mcp__<pg-server>__query|mcp__<redshift-server>__query",
         "hooks": [
-          { "type": "command", "timeout": 10, "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"$CLAUDE_PROJECT_DIR/.claude/hooks/kit/guards/guard-sql.ps1\"" }
+          { "type": "command", "onFailure": "block", "timeout": 10, "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"$CLAUDE_PROJECT_DIR/.claude/hooks/kit/guards/guard-sql.ps1\"" }
         ]
       },
       {
         "matcher": "mcp__<sql-server>__run_query",
         "hooks": [
-          { "type": "command", "timeout": 10, "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/kit/sql-and-write-gates/sql_guardrail.py\"" }
+          { "type": "command", "onFailure": "block", "timeout": 10, "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/kit/sql-and-write-gates/sql_guardrail.py\"" }
         ]
       },
       {
         "matcher": ".*",
         "hooks": [
-          { "type": "command", "timeout": 10, "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/kit/sql-and-write-gates/side_effect_gate.py\"" }
+          { "type": "command", "onFailure": "block", "timeout": 10, "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/kit/sql-and-write-gates/side_effect_gate.py\"" }
         ]
       },
       {
         "matcher": "Skill",
         "hooks": [
-          { "type": "command", "timeout": 120, "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"$CLAUDE_PROJECT_DIR/.claude/hooks/kit/phase-gates/gate-preflight.ps1\"" }
+          { "type": "command", "onFailure": "block", "timeout": 120, "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"$CLAUDE_PROJECT_DIR/.claude/hooks/kit/phase-gates/gate-preflight.ps1\"" }
         ]
       },
       {
         "matcher": "Workflow",
         "hooks": [
-          { "type": "command", "timeout": 5, "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"$CLAUDE_PROJECT_DIR/.claude/hooks/kit/phase-gates/gate-phase-handoff.ps1\"" }
+          { "type": "command", "onFailure": "block", "timeout": 10, "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"$CLAUDE_PROJECT_DIR/.claude/hooks/kit/phase-gates/gate-phase-handoff.ps1\"" }
         ]
       }
     ],

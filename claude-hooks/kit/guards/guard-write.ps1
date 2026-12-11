@@ -20,6 +20,11 @@
 # cannot move the boundary. Every failure to compute the boundary BLOCKS.
 
 $ErrorActionPreference = 'Continue'
+# An error in this script has to block: left alone, it could run on to exit 0.
+trap {
+    [Console]::Error.WriteLine("guard-write: BLOCKED. The check itself failed ($($_.Exception.Message)), so the call was not judged.")
+    exit 2
+}
 . (Join-Path $PSScriptRoot '..\common\_KitCommon.ps1')
 . (Join-Path $PSScriptRoot '..\common\_DevMode.ps1')
 

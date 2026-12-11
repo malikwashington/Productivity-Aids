@@ -2,7 +2,7 @@
 # arguments absent or empty. Exit 0 = allow, 2 = block.
 #
 # Wire (settings.json -> hooks.PreToolUse, matcher "Workflow"):
-#   powershell -NoProfile -ExecutionPolicy Bypass -File "$CLAUDE_PROJECT_DIR/.claude/hooks/kit/phase-gates/gate-phase-handoff.ps1"   (timeout 5)
+#   powershell -NoProfile -ExecutionPolicy Bypass -File "$CLAUDE_PROJECT_DIR/.claude/hooks/kit/phase-gates/gate-phase-handoff.ps1"   (timeout 10)
 # Config: gates.json "phaseHandoff" (see gates.example.json):
 #   phases.<leaf>.required          args that must be present and non-empty
 #   phases.<leaf>.anyOf             groups: at least one arg in each group must be present and non-empty
@@ -20,6 +20,11 @@
 # previous phase produced. Fails CLOSED on unreadable or oddly shaped payloads.
 
 $ErrorActionPreference = 'Continue'
+# An error in this script has to block: left alone, it could run on to exit 0.
+trap {
+    [Console]::Error.WriteLine("gate-phase-handoff: BLOCKED. The check itself failed ($($_.Exception.Message)), so the call was not judged.")
+    exit 2
+}
 . (Join-Path $PSScriptRoot '..\common\_KitCommon.ps1')
 
 $GATE = 'gate-phase-handoff'

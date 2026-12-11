@@ -11,6 +11,11 @@
 # Fails CLOSED on an unreadable payload or config: a publish cannot be withdrawn once it exists.
 
 $ErrorActionPreference = 'Continue'
+# An error in this script has to block: left alone, it could run on to exit 0.
+trap {
+    [Console]::Error.WriteLine("prevent-auto-publish: BLOCKED. The check itself failed ($($_.Exception.Message)), so the call was not judged.")
+    exit 2
+}
 . (Join-Path $PSScriptRoot '..\common\_KitCommon.ps1')
 
 $GATE = 'prevent-auto-publish'
@@ -25,7 +30,10 @@ if ($patterns.Count -eq 0) {
 $guidance = [string] (Get-KitProp $pcfg 'guidance' 'Publishing needs a human to run the sanctioned command after review.')
 
 $bash_command = [string] (Get-KitProp (Get-KitProp $input_json 'tool_input') 'command' '')
-if (-not $bash_command) { exit 0 }
+if (-not $bash_command) {
+    [Console]::Error.WriteLine("${GATE}: BLOCKED. The payload has no tool_input.command, so the call could not be judged.")
+    exit 2
+}
 
 # agent_type is present only for SUBAGENT tool calls; absent for the main session.
 $agent_type = [string] (Get-KitProp $input_json 'agent_type' '')

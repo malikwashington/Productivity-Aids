@@ -12,6 +12,11 @@
 # Fails CLOSED: missing config, missing checks script or any failed check blocks.
 
 $ErrorActionPreference = 'Continue'
+# An error in this script has to block: left alone, it could run on to exit 0.
+trap {
+    [Console]::Error.WriteLine("gate-preflight: BLOCKED. The check itself failed ($($_.Exception.Message)), so the call was not judged.")
+    exit 2
+}
 . (Join-Path $PSScriptRoot '..\common\_KitCommon.ps1')
 
 $GATE = 'gate-preflight'
@@ -29,8 +34,8 @@ if ($payloadObj) {
     $sessionId = [string] (Get-KitProp $payloadObj 'session_id' '')
     $skillName = ([string] (Get-KitProp (Get-KitProp $payloadObj 'tool_input') 'skill' '')).Trim()
     if (-not $skillName) {
-        Write-Host "! ${GATE}: Skill call with no readable tool_input.skill; cannot tell whether a run is starting, so preflight did NOT run."
-        exit 0
+        [Console]::Error.WriteLine("${GATE}: BLOCKED. Skill call with no readable tool_input.skill, so it cannot tell whether a run is starting.")
+        exit 2
     }
     $armed = $false
     foreach ($t in $triggers) {

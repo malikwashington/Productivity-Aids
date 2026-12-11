@@ -9,8 +9,8 @@
 # Rules:
 #   0. SQL this script and the server could read differently is refused: a backslash before a quote,
 #      $$ strings, nested comments, U&"..." names, anything left unclosed. Any of these can hide a
-#      second statement. SQL over 100,000 characters is refused too: a hook that times out is
-#      killed and the call goes through.
+#      second statement. SQL over 100,000 characters is refused too, so a check stays well
+#      inside the hook timeout.
 #   1. One statement per call (a chained second statement is how UNLOAD / REFRESH slip past a
 #      first-keyword check). Strings, quoted names and comments are read in ONE leftmost-wins pass,
 #      so none of them can hide a chained statement from the multi-statement rule.
@@ -28,7 +28,7 @@
 # still write. Give the MCP server a read-only role as well.
 
 $ErrorActionPreference = 'Continue'
-# Any exit code but 2 lets the call through, so an error in this script has to block.
+# An error in this script has to block: left alone, it could run on to exit 0.
 trap {
     [Console]::Error.WriteLine("guard-sql: BLOCKED. The check itself failed ($($_.Exception.Message)), so the SQL was not judged.")
     exit 2

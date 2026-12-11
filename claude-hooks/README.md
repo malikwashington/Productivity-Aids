@@ -38,7 +38,7 @@ Edit the two configs for the deployment, then add to `<project>/.claude/settings
   "hooks": {
     "PreToolUse": [
       { "matcher": "Bash|Read|Write|Edit|MultiEdit|NotebookEdit|mcp__.*",
-        "hooks": [{ "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/hooks/guard.py\"", "timeout": 5 }] }
+        "hooks": [{ "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/hooks/guard.py\"", "timeout": 5, "onFailure": "block" }] }
     ],
     "Stop": [
       { "hooks": [{ "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/hooks/gate.py\"", "timeout": 5 }] }
@@ -46,6 +46,8 @@ Edit the two configs for the deployment, then add to `<project>/.claude/settings
   }
 }
 ```
+
+Keep `"onFailure": "block"` on every guard. By default Claude Code lets the call through when a hook times out, crashes or cannot start; this setting blocks it instead. It needs Claude Code 2.1.295 or later, so on an older version a guard that fails still lets calls through. `gate.py` does not need it, and the setting has no effect on `Stop` or `SubagentStop` hooks.
 
 Leave `Read` out of the matcher if spawning Python on every read is too slow. You then lose the secret-read check, but writes and Bash are still covered. `$GUARD_CONFIG` and `$GATE_CONFIG` override where the configs are read from.
 
@@ -69,7 +71,7 @@ powershell -NoProfile -File claude-hooks/kit/install-kit.ps1 -ProjectDir <projec
 
 That copies the kit to `<project>/.claude/hooks/kit/` and creates the config files. Fill in their placeholders, then merge what you want from `kit/settings.example.json` into the project's `.claude/settings.json`. Each script's header says what it blocks and how to wire it.
 
-The kit and `guard.py` overlap on secrets and sends. Only `guards/guard-sql.ps1` has tests. They were run with PowerShell 7.7.1 on macOS, not with Windows PowerShell 5. The other PowerShell hooks have not been run here.
+The kit and `guard.py` overlap on secrets and sends. `guards/guard-sql.ps1` has full tests; the other guards are only tested for blocking when they cannot read their input. The PowerShell tests were run with PowerShell 7.7.1 on macOS, not with Windows PowerShell 5.
 
 `guard-sql.ps1` refuses SQL it might read differently from the server, such as `$$` strings, a backslash before a quote (including `ESCAPE '\'`) and nested comments. It only reads the text, so a function with an ordinary name can still write. Give the MCP server a read-only role as well.
 
@@ -79,7 +81,7 @@ The kit and `guard.py` overlap on secrets and sends. Only `guards/guard-sql.ps1`
 python3 -m unittest discover -s claude-hooks/tests
 ```
 
-16 tests that run the hooks as subprocesses. 7 of them cover `guard-sql.ps1` and are skipped without PowerShell; set `PWSH` to its path if it is not on `PATH`.
+21 tests that run the hooks as subprocesses and check that every guard in the examples has `onFailure` set. 9 need PowerShell and are skipped without it; set `PWSH` to its path if it is not on `PATH`.
 
 ## Differences from the copies these came from
 

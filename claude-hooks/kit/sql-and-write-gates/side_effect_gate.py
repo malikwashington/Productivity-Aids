@@ -17,8 +17,7 @@ Config (optional): side-effect-gate.json beside this file overrides any pattern 
 (copy side-effect-gate.example.json). There is no env-var bypass.
 
 Output contract: deny -> permissionDecision JSON on stdout, exit 0; allow -> no output, exit 0.
-An unparseable payload passes (nothing suspicious was read); an internal error on a parsed
-payload fails CLOSED (exit 2).
+An unparseable payload and an internal error both fail CLOSED (exit 2).
 """
 from __future__ import annotations
 
@@ -64,8 +63,9 @@ def deny(reason: str) -> None:
 def main() -> None:
     try:
         payload = json.load(sys.stdin)
-    except (json.JSONDecodeError, ValueError):
-        sys.exit(0)
+    except ValueError:
+        sys.stderr.write("side-effect-gate: BLOCKED. hook payload is not valid JSON, so the call was not judged.\n")
+        sys.exit(2)
 
     cfg = load_config()
     sql_mutation = re.compile(cfg["sqlMutation"])

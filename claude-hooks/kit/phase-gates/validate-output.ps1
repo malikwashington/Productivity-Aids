@@ -21,6 +21,9 @@ $ErrorActionPreference = 'Continue'
 . (Join-Path $PSScriptRoot '..\common\_HookPayload.ps1')
 
 $GATE = 'validate-output'
+trap {
+    Deny-Subagent -GateName $GATE -Failures @("the check itself failed: $($_.Exception.Message)") -Remediation 'Report this to the main session; the hook or its gates.json needs fixing.'
+}
 $payload = Read-SubagentPayload -GateName $GATE
 $agent = $payload.AgentType
 
