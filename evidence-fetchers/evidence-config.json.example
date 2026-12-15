@@ -3,7 +3,6 @@
     "baseUrl": "<your-jira-base-url>",
     "projectKeys": ["<PROJECT_KEY>"],
     "tokenEnv": "JIRA_PERSONAL_TOKEN",
-    "emailEnv": "JIRA_EMAIL",
     "sslVerify": true
   },
   "aws": {

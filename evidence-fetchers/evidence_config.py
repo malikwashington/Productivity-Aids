@@ -62,7 +62,6 @@ def jira_credentials():
         verify = verify.strip().lower() != 'false'
     return {
         'url': os.environ.get('JIRA_URL') or jira.get('baseUrl'),
-        'email': os.environ.get(jira.get('emailEnv') or 'JIRA_EMAIL'),
         'token': os.environ.get(token_env),
         'verify_ssl': bool(verify),
         'token_env': token_env,

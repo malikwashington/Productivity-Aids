@@ -558,18 +558,12 @@ function resolveWarehouse (registry, {workspace, warehouse}) {
 }
 
 /**
- * Match a warehouse key to a configured warehouse name. 'redshift' is tested first because 'postgres' would otherwise match a
- * server named e.g. 'redshift-postgres'.
+ * The configured warehouse whose name is exactly `warehouse`, or null. No fuzzy match: the
+ * warehouse comes from resolveWarehouse, which already requires an exact key of the same
+ * config, and guessing a near name would query the wrong server.
  */
 function pickServerForWarehouse (servers, warehouse) {
-  const names = Object.keys(servers)
-  const exact = names.find(n => n.toLowerCase() === warehouse.toLowerCase())
-  if (exact) return exact
-  if (warehouse === 'redshift') return names.find(n => /redshift/i.test(n)) || null
-  if (warehouse === 'postgres') {
-    return names.find(n => /postgres/i.test(n) && !/redshift/i.test(n)) || null
-  }
-  return names.find(n => n.toLowerCase().includes(warehouse.toLowerCase())) || null
+  return Object.prototype.hasOwnProperty.call(servers, warehouse) ? warehouse : null
 }
 
 /** Redshift CHAR columns come back space-padded. TRIM() in SQL, and belt-and-braces here. */
@@ -1345,10 +1339,11 @@ function selftest () {
   const SERVERS = {postgres: {}, redshift: {}}
   eq('postgres -> postgres', pickServerForWarehouse(SERVERS, 'postgres'), 'postgres')
   eq('redshift -> redshift', pickServerForWarehouse(SERVERS, 'redshift'), 'redshift')
-  eq('redshift is not matched by the postgres arm',
+  eq('a near name is not matched for postgres',
     pickServerForWarehouse({'redshift-postgres': {}}, 'postgres'), null)
-  eq('  but IS matched by the redshift arm',
-    pickServerForWarehouse({'redshift-postgres': {}}, 'redshift'), 'redshift-postgres')
+  eq('  nor for redshift (no guessing)',
+    pickServerForWarehouse({'redshift-postgres': {}}, 'redshift'), null)
+  eq('  nor by case', pickServerForWarehouse({Redshift: {}}, 'redshift'), null)
   eq('no server -> null', pickServerForWarehouse({}, 'postgres'), null)
 
   console.log('--- trimPadded (stv_mv_info CHAR padding) ---')
@@ -1551,23 +1546,23 @@ async function main () {
   if (!wh.ok) return bad(wh.error)
 
   let servers
-  let mcpPath
+  let configPath
   try {
     const loaded = loadDsns()
     servers = loaded.servers
-    mcpPath = loaded.path
+    configPath = loaded.path
   } catch (e) { return bad(e.message) }
 
   const serverName = pickServerForWarehouse(servers, wh.warehouse)
   if (!serverName) {
     return bad(
-      `no warehouse in ${mcpPath} matches warehouse '${wh.warehouse}'. Servers running ` +
-      `server-postgres: ${Object.keys(servers).join(', ') || '(none)'}. Set the env var named by warehouses.<name>.dsnEnv in evidence-config.json`
+      `no warehouse in ${configPath} is named '${wh.warehouse}'. Declared warehouses: ` +
+      `${Object.keys(servers).join(', ') || '(none)'}.`
     )
   }
   if (!servers[serverName].dsn) {
     return bad(
-      `warehouse '${serverName}' in ${mcpPath} carries no usable DSN ` +
+      `warehouse '${serverName}' in ${configPath} carries no usable DSN ` +
       `(${servers[serverName].source}). Set the env var named by warehouses.<name>.dsnEnv in evidence-config.json`
     )
   }

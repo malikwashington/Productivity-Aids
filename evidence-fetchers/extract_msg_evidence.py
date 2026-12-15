@@ -46,7 +46,6 @@ from pathlib import Path
 # extract-msg is the parser. Imported lazily in extract_msg_file() so that merely
 # importing this module (e.g. from fetch_jira.py) cannot fail on a machine that has
 # not installed it. ImportError is reported via result['error'] with success=False.
-_IMPORT_ERROR = None
 
 # Cap on total bytes written from embedded attachments, across the whole extraction.
 EXTRACT_MAX_TOTAL_BYTES = 10 * 1024 * 1024   # 10 MB
@@ -56,8 +55,7 @@ EXTRACT_MAX_TOTAL_BYTES = 10 * 1024 * 1024   # 10 MB
 MAX_NEST_DEPTH = 3
 
 # Body text cap. An email chain can be enormous; the agent needs the substance, and an
-# unbounded body would dominate its context. Top-level truncation is REPORTED; _extract_nested
-# truncates silently.
+# unbounded body would dominate its context. Truncation is reported in `notes`, at every level.
 BODY_MAX_CHARS = 200_000
 
 IMAGE_EXTS = ('.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp')
@@ -326,7 +324,7 @@ def extract_msg_file(path, attachments_dir=None, _depth=0, _budget=None):
                     else:
                         entry['type'] = 'nested_msg'
                         entry['nested'] = _extract_nested(
-                            inner, dest, index, _depth + 1, _budget)
+                            inner, dest, index, _depth + 1, _budget, result['images'])
                     result['attachments'].append(entry)
                     continue
 
@@ -377,12 +375,14 @@ def extract_msg_file(path, attachments_dir=None, _depth=0, _budget=None):
     return result
 
 
-def _extract_nested(inner_msg, dest, parent_index, depth, budget):
+def _extract_nested(inner_msg, dest, parent_index, depth, budget, images):
     """
     Extract a .msg embedded inside another .msg.
 
     Takes an already-open Message object (extract-msg hands us the object, not bytes),
-    so it cannot reuse extract_msg_file's path-based open.
+    so it cannot reuse extract_msg_file's path-based open. `parent_index` is this message's
+    path of indexes (3, 3n0, 3n0n1), so files at different depths get different names.
+    Images written at any depth are appended to `images`, the top-level list.
     """
     nested = {
         'metadata': _header_metadata(inner_msg),
@@ -399,7 +399,10 @@ def _extract_nested(inner_msg, dest, parent_index, depth, budget):
             body, note = _html_to_text(html or '')
             if note:
                 nested['notes'].append(note)
-        nested['body'] = clean_text(body or '')[:BODY_MAX_CHARS]
+        body = clean_text(body or '')
+        if len(body) > BODY_MAX_CHARS:
+            nested['notes'].append(f'body truncated from {len(body)} to {BODY_MAX_CHARS} chars')
+        nested['body'] = body[:BODY_MAX_CHARS]
 
         for j, att in enumerate(getattr(inner_msg, 'attachments', []) or []):
             entry = {'index': j, 'written': False}
@@ -415,7 +418,7 @@ def _extract_nested(inner_msg, dest, parent_index, depth, budget):
                     else:
                         entry['type'] = 'nested_msg'
                         entry['nested'] = _extract_nested(
-                            data, dest, parent_index, depth + 1, budget)
+                            data, dest, f'{parent_index}n{j}', depth + 1, budget, images)
                     nested['attachments'].append(entry)
                     continue
 
@@ -433,6 +436,9 @@ def _extract_nested(inner_msg, dest, parent_index, depth, budget):
                     budget['written'] += len(data)
                     entry['written'] = True
                     entry['local_path'] = target.as_posix()
+                    if target.suffix.lower() in IMAGE_EXTS:
+                        entry['type'] = 'image'
+                        images.append(target.as_posix())
             except Exception as exc:
                 entry['skip_reason'] = f'{type(exc).__name__}: {exc}'
             nested['attachments'].append(entry)

@@ -27,8 +27,9 @@ Fill in `evidence-config.json`. It names the environment variables that hold tok
 python3 fetch_glue_job_runs.py --selftest
 node fetch_object_ddl.js --selftest
 node validate_metric.js --selftest
+node snapshot_catalog.js --selftest
 ```
 
-These need no connection, though the first needs `boto3` installed. The other three scripts have no self-test.
+These need no connection, though the first needs `boto3` installed. `python3 -m unittest discover -s evidence-fetchers/tests` (from the repo root) covers `fetch_jira.py`, `extract_msg_evidence.py` and the parts of the Glue fetcher its self-test cannot reach; it needs neither `requests` nor JIRA.
 
 The comments mention a `guard-postgres` hook. The nearest one in this repo is `claude-hooks/kit/guards/guard-sql.ps1`. No hook sees the queries these scripts send, so each script enforces read-only itself. `validate_metric.js` is the only one that runs SQL you give it. It refuses anything it cannot read with certainty, such as `$$` strings or a backslash before a quote, and runs the rest in a read-only transaction. Still give it a read-only role: a transaction does not stop functions that act outside the database.

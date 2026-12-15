@@ -415,10 +415,32 @@ function artifactPathFor (outPath, metric) {
   return {ok: true, dir, leaf: `computed-${stem}.json`, path: path.join(dir, `computed-${stem}.json`), stem}
 }
 
-/** Case-insensitive on win32, because that is what the filesystem is. */
+/**
+ * The path with symlinks resolved, for a path that may not exist yet: the deepest existing
+ * ancestor goes through realpath and the rest is appended.
+ */
+function realResolve (p) {
+  let head = path.resolve(p)
+  const rest = []
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync(head), ...rest)
+    } catch (e) {
+      const up = path.dirname(head)
+      if (up === head) return path.resolve(p)
+      rest.unshift(path.basename(head))
+      head = up
+    }
+  }
+}
+
+/**
+ * Case-insensitive on win32, because that is what the filesystem is. Symlinks are resolved on
+ * both sides, so a link inside the repo that points outside it does not count as inside.
+ */
 function isInside (parent, child) {
-  const p = path.resolve(parent)
-  const c = path.resolve(child)
+  const p = realResolve(parent)
+  const c = realResolve(child)
   const norm = (s) => (process.platform === 'win32' ? s.toLowerCase() : s)
   return norm(c) === norm(p) || norm(c).startsWith(norm(p) + path.sep)
 }
@@ -841,6 +863,36 @@ function renderRelation (parts) {
 }
 
 /**
+ * Whether the FROM at `at` starts a FROM clause. SQL also writes FROM inside expressions:
+ * `EXTRACT(YEAR FROM t.d)`, `SUBSTRING(s FROM 2)`, `TRIM(LEADING '0' FROM c)` and
+ * `a IS [NOT] DISTINCT FROM b.col`. Reading `t.d` there as schema `t`, relation `d` would
+ * report it ABSENT and stop a valid metric. A FROM clause always follows a SELECT at the same
+ * parenthesis depth; the expression forms never do, except IS DISTINCT FROM, checked by name.
+ * `s` is the text after stripSqlNoise, so strings and comments are already gone.
+ */
+function isTableFrom (s, at) {
+  if (/\bIS\s+(?:NOT\s+)?DISTINCT\s*$/i.test(s.slice(0, at))) return false
+  let depth = 0
+  for (let i = at - 1; i >= 0; i--) {
+    const ch = s[i]
+    if (ch === '"') {                           // a quoted identifier may hold a paren or a keyword
+      i = s.lastIndexOf('"', i - 1)
+      if (i < 0) return true
+      continue
+    }
+    if (ch === ')') depth++
+    else if (ch === '(') {
+      if (depth === 0) return false             // the enclosing paren, and no SELECT inside it
+      depth--
+    } else if (depth === 0 && /^SELECT$/i.test(s.slice(Math.max(0, i - 5), i + 1)) &&
+      !/[\w$]/.test(s[i - 6] || '') && !/[\w$]/.test(s[i + 1] || '')) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
  * Every table reference the statement names, split into the checkable and the not.
  *
  * Returns {relations: [{schema, name, parts, text}], unverified: [{text, reason}]}.
@@ -901,6 +953,7 @@ function extractRelations (sql) {
   let m
   while ((m = kw.exec(s)) !== null) {
     const isFrom = m[1].toUpperCase() === 'FROM'
+    if (isFrom && !isTableFrom(s, m.index)) continue
     let i = kw.lastIndex
     for (;;) {
       const ref = readTableRef(s, i)
@@ -1218,11 +1271,11 @@ function loadDsn (warehouse) {
   if (!wh.ok) return {ok: false, error: wh.error}
 
   let servers
-  let mcpPath
+  let configPath
   try {
     const loaded = shared.loadDsns()
     servers = loaded.servers
-    mcpPath = loaded.path
+    configPath = loaded.path
   } catch (e) { return {ok: false, error: redact(e.message)} }
 
   const serverName = shared.pickServerForWarehouse(servers, wh.warehouse)
@@ -1230,15 +1283,15 @@ function loadDsn (warehouse) {
     return {
       ok: false,
       error:
-        `no MCP server in ${mcpPath} matches warehouse '${wh.warehouse}'. Servers running ` +
-        `server-postgres: ${Object.keys(servers).join(', ') || '(none)'}. Set the env var named by warehouses.<name>.dsnEnv in evidence-config.json`
+        `no warehouse in ${configPath} is named '${wh.warehouse}'. Declared warehouses: ` +
+        `${Object.keys(servers).join(', ') || '(none)'}.`
     }
   }
   if (!servers[serverName].dsn) {
     return {
       ok: false,
       error:
-        `MCP server '${serverName}' in ${mcpPath} carries no usable DSN ` +
+        `warehouse '${serverName}' in ${configPath} carries no usable DSN ` +
         `(${servers[serverName].source}). Set the env var named by warehouses.<name>.dsnEnv in evidence-config.json`
     }
   }
@@ -2091,6 +2144,26 @@ async function selftest () {
   eq('a LEFT JOIN is matched', extractRelations('SELECT 1 FROM s.a LEFT JOIN s.b ON true').relations.length, 2)
   eq('nothing extractable yields an empty list, not an error',
     extractRelations('SELECT 1').relations.length, 0)
+  for (const [label, sql] of [
+    ['EXTRACT(... FROM x.ts)', 'SELECT EXTRACT(epoch FROM x.ts) FROM s.a x'],
+    ['SUBSTRING(... FROM 2)', 'SELECT SUBSTRING(x.code FROM 2) FROM s.a x'],
+    ['TRIM(LEADING ... FROM x.code)', "SELECT TRIM(LEADING '0' FROM x.code) FROM s.a x"],
+    ['OVERLAY(... FROM 2)', "SELECT OVERLAY(x.c PLACING 'y' FROM 2) FROM s.a x"],
+    ['IS DISTINCT FROM x.b', 'SELECT 1 FROM s.a x WHERE x.a IS DISTINCT FROM x.b'],
+    ['IS NOT DISTINCT FROM x.b', 'SELECT 1 FROM s.a x WHERE x.a IS NOT DISTINCT FROM x.b'],
+    ['EXTRACT inside a subquery', 'SELECT (SELECT max(EXTRACT(year FROM y.d)) FROM s.b y) FROM s.a']
+  ]) {
+    const r = extractRelations(sql)
+    check(`a FROM inside ${label} is not read as a table`,
+      r.relations.every(x => x.schema === 's') && r.unverified.length === 0,
+      JSON.stringify(r.relations.map(x => x.text)))
+  }
+  eq('  and the real relations around them are still found',
+    extractRelations('SELECT (SELECT max(EXTRACT(year FROM y.d)) FROM s.b y) FROM s.a').relations.length, 2)
+  eq('a FROM in a subquery under IN is still read', extractRelations(
+    'SELECT 1 FROM s.a WHERE i IN (SELECT i FROM s.b)').relations.length, 2)
+  eq('a FROM under EXISTS is still read', extractRelations(
+    'SELECT 1 FROM s.a WHERE EXISTS (SELECT 1 FROM s.b)').relations.length, 2)
 
   console.log('--- buildNonEmptyProbe: interpolation, re-validated ---')
   const b1 = buildNonEmptyProbe({schema: 's', name: 't'})
@@ -2254,6 +2327,22 @@ async function selftest () {
   check('a parent is not inside', !isInside(root, path.resolve('/')))
   check('.. escaping is resolved before comparing',
     !isInside(root, path.join(root, '..', 'elsewhere', 'x.json')))
+  {
+    const os = require('os')
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-inside-'))
+    try {
+      const inner = path.join(tmp, 'repo')
+      const outer = path.join(tmp, 'outside')
+      fs.mkdirSync(inner)
+      fs.mkdirSync(outer)
+      fs.symlinkSync(outer, path.join(inner, 'link'))
+      check('a symlink inside the repo that points outside is NOT inside',
+        !isInside(inner, path.join(inner, 'link', 'x.json')))
+      check('  while a real child still is', isInside(inner, path.join(inner, 'state', 'x.json')))
+    } finally {
+      fs.rmSync(tmp, {recursive: true, force: true})
+    }
+  }
 
   console.log('--- classifyPgError: the timeout rule and the three data states ---')
   eq('57014 query_canceled -> RESOLVER_ERROR', classifyPgError({code: '57014'}), OUTCOME.RESOLVER_ERROR)

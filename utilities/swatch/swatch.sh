@@ -2,94 +2,80 @@
 # Watch a file, re-rendering every N seconds. j/k or arrows scroll (prefix a count, e.g. 10j), g/G top/bottom, q quits.
 # Usage: ./swatch.sh 30 /path/to/file.txt
 #
-#
-INTERVAL=${1:-30}
-FILE=$2
+# TOP is a FILE line (1 = the first line shown); HEADER_ROWS is SCREEN rows. They are kept apart.
+
+HEADER_ROWS=4
+TOP=1
 COUNT=""
-HEADER_SIZE=4
-MOVE=0
-MULTIPLIER=1
+BODY_ROWS=1
 
-# hide cursor
-tput civis
-trap "tput cnorm; exit" INT TERM EXIT
+# The TOP that shows the last page of the file.
+last_top() {
+	local total t
+	total=$(awk 'END { print NR }' "$FILE" 2>/dev/null)
+	t=$(( ${total:-0} - BODY_ROWS + 1 ))
+	(( t < 1 )) && t=1
+	echo "$t"
+}
 
-if [ -z "$FILE" ]; then
-	echo "Usage: $0 [interval_seconds] <filename>"
-	exit 1
-fi
-
-LINES=$(tput lines)
-START_LINE=$(($HEADER_SIZE + 1))
-
-while true; do
-	clear
-
-	# Display header
-	echo "----------------------------------------"
-	echo "--- $FILE (Updating every $INTERVAL s) -Line $START_LINE ==="
-	echo "Controls: j/k to scroll, Ctrl+C to exit"
-	echo "----------------------------------------"
-
-
-	# Display chunk of file
-	tail -n +$START_LINE "$FILE" | head -n $((LINES - 4))
-
-	# Wait for input or timeout
-	read -t $INTERVAL -s -n 1 key
-
-	# handle count input
+# Apply one key (and the rest of an escape sequence) to TOP and COUNT. Returns 1 to quit.
+handle_key() {
+	local key=$1 seq=$2 n max
+	[[ -z "$key" ]] && return 0                    # timeout: refresh, keep a half-typed count
 	if [[ "$key" =~ ^[0-9]$ ]]; then
 		COUNT="${COUNT}${key}"
-		continue
+		return 0
+	fi
+	n=$(( 10#${COUNT:-1} ))
+	(( n < 1 )) && n=1
+	COUNT=""                                       # a count applies to one motion only
+	case "$key$seq" in
+		k|K|$'\x1b[A') TOP=$(( TOP - n )) ;;
+		j|J|$'\x1b[B') TOP=$(( TOP + n )) ;;
+		g) TOP=1 ;;
+		G) TOP=$(last_top) ;;
+		q|Q) return 1 ;;
+	esac
+	max=$(last_top)
+	(( TOP > max )) && TOP=$max
+	(( TOP < 1 )) && TOP=1
+	return 0
+}
+
+render() {
+	clear
+	echo "----------------------------------------"
+	echo "--- $FILE (updating every $INTERVAL s) - line $TOP ---"
+	echo "Controls: [count]j/k or arrows scroll, g/G top/bottom, q quits"
+	echo "----------------------------------------"
+	tail -n +"$TOP" "$FILE" | head -n "$BODY_ROWS"
+}
+
+main() {
+	INTERVAL=${1:-30}
+	FILE=$2
+	if [ -z "$FILE" ]; then
+		echo "Usage: $0 [interval_seconds] <filename>"
+		exit 1
 	fi
 
+	tput civis                                     # hide cursor
+	trap "tput cnorm; exit" INT TERM EXIT
 
-	# determine multiplier
-	if [ -n "$COUNT" ]; then
-		MULTIPLIER=$COUNT
-		COUNT=""
-	fi
+	local key seq
+	while true; do
+		BODY_ROWS=$(( $(tput lines) - HEADER_ROWS ))
+		(( BODY_ROWS < 1 )) && BODY_ROWS=1
+		render
+		key=""
+		seq=""
+		read -t "$INTERVAL" -s -n 1 key
+		[[ "$key" == $'\x1b' ]] && read -s -n 2 -t 0.01 seq
+		handle_key "$key" "$seq" || break
+	done
+}
 
-
-	# Hnadle excape seq and normal keys
-	if [[ "$key" == $'\x1b' ]]; then
-		read -s -n 2 -t 0.01 seq
-		if [[ "$seq" == "[A" ]]; then # up arrow
-			((START_LINE -= MULTIPLIER))
-			((START_LINE < (HEADER_SIZE + 1))) && START_LINE=1
-			MOVE=1
-		elif [[ "$seq" == "[B" ]]; then # down arrow
-			((START_LINE++))
-			MOVE=1
-		fi
-	elif [[ "$key" == "k" || "$key" == "K" ]]; then
-		((START_LINE -= MULTIPLIER))
-		((START_LINE < (HEADER_SIZE + 1))) && START_LINE=1
-		MOVE=1
-	elif [[ "$key" == "j" || "$key" == "J" ]]; then # down arrow
-		((START_LINE += MULTIPLIER))
-		MOVE=1
-	elif [[ "$key" == "q" || "$key" == "Q" ]]; then
-		break
-	elif [[ "$key" == "g" || "$key" == "G" ]]; then
-		if [[ "$key" == "g" ]]; then START_LINE=1; else START_LINE=999999; fi
-		MOVE=1
-	fi
-
-
-
-	((START_LINE < (HEADER_SIZE + 1))) && START_LINE=$((HEADER_SIZE + 1))
-
-	#reset count
-	if [[ $MOVE -eq 1 ]]; then
-		COUNT=""
-		MOVE=0
-	fi
-
-	if [[ -n "$key" && $MOVE -eq 0 && ! "$key" =~ ^[0-9]$ ]]; then
-		COUNT=""
-	fi
-done
-
-tput cnorm
+# Sourcing the file (as the tests do) defines the functions without starting the loop.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+	main "$@"
+fi

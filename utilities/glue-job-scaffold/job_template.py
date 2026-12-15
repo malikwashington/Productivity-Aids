@@ -12,8 +12,10 @@ JOB_RUN_ID is auto-populated by Glue and does not need requesting.
 
 Conventions this skeleton bakes in:
   - Logs go to stdout; Glue ships them to CloudWatch Logs.
-  - Every method re-raises; the entry point prints the traceback and sys.exit(1), which is what
-    marks a Glue run FAILED. A swallowed exception reports SUCCEEDED.
+  - Methods do not catch. The entry point alone prints the traceback, once, and sys.exit(1), which
+    is what marks a Glue run FAILED. A swallowed exception reports SUCCEEDED.
+  - The written row count is taken once, before the write, from a cached source: a count()
+    after the write would re-run the whole lineage, Redshift read included.
   - The preaction is DELETE, not TRUNCATE: Redshift TRUNCATE commits implicitly, so a failed COPY
     would leave the table empty. DELETE rolls back with the COPY. Never pass an empty preaction;
     use "select 1;" for a true append.
@@ -59,30 +61,23 @@ class transform:
         self.job_run_id = a["JOB_RUN_ID"]
 
     def read_query(self, query):
-        try:
-            return glueContext.create_dynamic_frame.from_options(
-                connection_type="redshift",
-                connection_options={"useConnectionProperties": "true", "connectionName": self.conn,
-                                    "sampleQuery": query, "redshiftTmpDir": self.temp_dir,
-                                    "aws_iam_role": self.iam_role},
-            ).toDF()
-        except Exception:
-            print(traceback.format_exc())
-            raise
+        return glueContext.create_dynamic_frame.from_options(
+            connection_type="redshift",
+            connection_options={"useConnectionProperties": "true", "connectionName": self.conn,
+                                "sampleQuery": query, "redshiftTmpDir": self.temp_dir,
+                                "aws_iam_role": self.iam_role},
+        ).toDF()
 
     def write_table(self, df, pre_sql_query):
-        try:
-            assert pre_sql_query.strip(), "preaction must be non-empty; use 'select 1;' for append"
-            glueContext.write_dynamic_frame.from_options(
-                frame=DynamicFrame.fromDF(df, glueContext, self.dbt_name.split(".")[-1]),
-                connection_type="redshift",
-                connection_options={"useConnectionProperties": "true", "connectionName": self.conn,
-                                    "dbtable": self.dbt_name, "redshiftTmpDir": self.temp_dir,
-                                    "aws_iam_role": self.iam_role, "preactions": pre_sql_query},
-            )
-        except Exception:
-            print(traceback.format_exc())
-            raise
+        if not pre_sql_query.strip():
+            raise ValueError("preaction must be non-empty; use 'select 1;' for append")
+        glueContext.write_dynamic_frame.from_options(
+            frame=DynamicFrame.fromDF(df, glueContext, self.dbt_name.split(".")[-1]),
+            connection_type="redshift",
+            connection_options={"useConnectionProperties": "true", "connectionName": self.conn,
+                                "dbtable": self.dbt_name, "redshiftTmpDir": self.temp_dir,
+                                "aws_iam_role": self.iam_role, "preactions": pre_sql_query},
+        )
 
     def assign_surrogate_key(self, df, max_key):
         # MAX() over an empty table returns one NULL row, not zero rows: guard the value.
@@ -105,17 +100,15 @@ class transform:
         return df
 
     def main_ingestion(self):
-        try:
-            src = self.read_query(f"SELECT * FROM {self.src_dbt_name}")
-            logger.info("Read %s rows from %s", src.count(), self.src_dbt_name)
-            df = self.transform_df(src)
-            # Full reload, so the key restarts from the seed; for an append, read MAX(key) from the target.
-            df = self.add_audit_columns(self.assign_surrogate_key(df, None))
-            self.write_table(df, f"DELETE FROM {self.dbt_name};")
-            logger.info("Wrote %s rows to %s", df.count(), self.dbt_name)
-        except Exception:
-            print(traceback.format_exc())
-            raise
+        # Cached, so the two counts and the write share one Redshift read.
+        src = self.read_query(f"SELECT * FROM {self.src_dbt_name}").cache()
+        logger.info("Read %s rows from %s", src.count(), self.src_dbt_name)
+        df = self.transform_df(src)
+        # Full reload, so the key restarts from the seed; for an append, read MAX(key) from the target.
+        df = self.add_audit_columns(self.assign_surrogate_key(df, None))
+        rows = df.count()
+        self.write_table(df, f"DELETE FROM {self.dbt_name};")
+        logger.info("Wrote %s rows to %s", rows, self.dbt_name)
 
 
 if __name__ == "__main__":

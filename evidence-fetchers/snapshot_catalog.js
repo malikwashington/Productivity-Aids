@@ -14,25 +14,53 @@
  * MCP tools), so the discipline lives here, as in fetch_object_ddl.js.
  *
  * Usage: node snapshot_catalog.js --warehouse <name> --out <file>
- *        [--schemas a,b,c]   restrict to these schemas (default: every non-system schema)
+ *        [--schemas a,b,c]   restrict to these schemas (default: every non-system schema); a name
+ *                            the warehouse does not have is an error, not a smaller snapshot
+ *        node snapshot_catalog.js --selftest   (no connection; pg need not be installed)
+ * Unknown flags are refused. TLS follows the DSN's sslmode; see clientOptions.
  * --warehouse is a key of `warehouses` in evidence-config.json (DSN read from its dsnEnv); Redshift triggers on the literal name OR version() matching /redshift/i.
  * stdout's last line is a JSON summary: {warehouse, generatedAt, schemas, relations, columns, definitions, file}.
  * Exit 1 on a connection or failure in server/schemas/relations/columns queries; pg_get_viewdef and stv_mv_info
- * failures are recorded per view/MV as definitionError/mvInfo.error, file still written, exit 0. Missing --warehouse/--out exits 2.
+ * failures are recorded per view/MV as definitionError/mvInfo.error, file still written, exit 0. A missing or unknown argument exits 2.
  */
 const fs = require('fs')
 const path = require('path')
-const {Client} = require('pg')
 const {loadDsns, redact} = require('./evidence_config.js')
 
-const args = process.argv.slice(2)
-const opt = (name, dflt = null) => { const i = args.indexOf(name); return i >= 0 && i + 1 < args.length ? args[i + 1] : dflt }
-const warehouse = opt('--warehouse')
-const outFile = opt('--out')
-const onlySchemas = (opt('--schemas') || '').split(',').map(s => s.trim()).filter(Boolean)
-if (!warehouse || !outFile) {
-  console.error('usage: node snapshot_catalog.js --warehouse <name> --out <file> [--schemas a,b]')
-  process.exit(2)
+const FLAGS = ['--warehouse', '--out', '--schemas']
+
+/** {warehouse, outFile, onlySchemas} or {error}. An unknown flag is refused, not ignored. */
+function parseArgs (argv) {
+  const got = {}
+  for (let i = 0; i < argv.length; i += 2) {
+    if (!FLAGS.includes(argv[i])) return {error: `unknown argument '${argv[i]}'`}
+    if (i + 1 >= argv.length) return {error: `${argv[i]} needs a value`}
+    got[argv[i]] = argv[i + 1]
+  }
+  if (!got['--warehouse'] || !got['--out']) return {error: '--warehouse and --out are required'}
+  return {
+    warehouse: got['--warehouse'],
+    outFile: got['--out'],
+    onlySchemas: (got['--schemas'] || '').split(',').map(s => s.trim()).filter(Boolean)
+  }
+}
+
+/**
+ * Client options. TLS is left to the DSN, as in the other two scripts: with pg 8, sslmode=require
+ * and verify-full verify the certificate, and sslmode=no-verify is the explicit opt-out.
+ */
+function clientOptions (dsn) {
+  return {connectionString: dsn, query_timeout: 120000, connectionTimeoutMillis: 20000}
+}
+
+/** The --schemas names the warehouse does not have, so a typo is refused rather than shrinking the snapshot. */
+function unknownSchemas (requested, available) {
+  return requested.filter(s => !available.includes(s))
+}
+
+/** stv_mv_info covers the whole cluster; only rows for the connected database describe our relations. */
+function mvRowsForDatabase (rows, db) {
+  return rows.filter(m => m.db === db)
 }
 
 /** The DSN for one warehouse name, from the env var evidence-config.json names for it. */
@@ -62,15 +90,19 @@ const Q = {
 }
 const KIND = {r: 'table', v: 'view', m: 'materialized view', p: 'partitioned table', f: 'foreign table'}
 
-async function main () {
-  const dsn = dsnFor(warehouse)
-  const client = new Client({connectionString: dsn, ssl: /sslmode=(no-verify|require)/.test(dsn) ? {rejectUnauthorized: false} : undefined, query_timeout: 120000, connectionTimeoutMillis: 20000})
+async function main ({warehouse, outFile, onlySchemas}) {
+  const {Client} = require('pg')
+  const client = new Client(clientOptions(dsnFor(warehouse)))
   await client.connect()
   const generatedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
   try {
     const server = (await client.query(Q.server)).rows[0]
     let schemas = (await client.query(Q.schemas, [SYSTEM_SCHEMAS])).rows.map(r => r.nspname)
-    if (onlySchemas.length) schemas = schemas.filter(s => onlySchemas.includes(s))
+    if (onlySchemas.length) {
+      const missing = unknownSchemas(onlySchemas, schemas)
+      if (missing.length) throw new Error(`--schemas names schemas that ${server.db} does not have (or that are system schemas): ${missing.join(', ')}`)
+      schemas = schemas.filter(s => onlySchemas.includes(s))
+    }
     const rels = (await client.query(Q.relations, [schemas])).rows
     const cols = (await client.query(Q.columns, [schemas])).rows
     const byOid = new Map()
@@ -101,7 +133,7 @@ async function main () {
     let mvInfo = null
     if (warehouse === 'redshift' || /redshift/i.test(server.ver || '')) {
       try {
-        mvInfo = (await client.query(Q.mvInfo)).rows
+        mvInfo = mvRowsForDatabase((await client.query(Q.mvInfo)).rows, server.db)
         for (const m of mvInfo) {
           const e = relations[`${m.schema}.${m.name}`]
           if (e) { e.kind = 'materialized view'; e.mvState = m.state }
@@ -122,4 +154,40 @@ async function main () {
   }
 }
 
-main().catch(err => { console.error(`snapshot_catalog: ${redact(String(err.message || err))}`); process.exit(1) })
+function selftest () {
+  let failed = 0
+  let passed = 0
+  const check = (label, cond) => {
+    if (cond) { passed++; console.log(`  ok    ${label}`) } else { failed++; console.log(`  FAIL  ${label}`) }
+  }
+  check('an unknown flag is refused', !!parseArgs(['--warehouse', 'w', '--out', 'o', '--schema', 'a']).error)
+  check('a flag with no value is refused', !!parseArgs(['--warehouse', 'w', '--out']).error)
+  check('--warehouse and --out are required', !!parseArgs(['--out', 'o']).error)
+  const a = parseArgs(['--warehouse', 'w', '--out', 'o', '--schemas', 'a, b'])
+  check('the known flags parse', !a.error && a.warehouse === 'w' && a.outFile === 'o' && a.onlySchemas.join() === 'a,b')
+  check('a --schemas typo is reported', unknownSchemas(['sales', 'slaes'], ['sales', 'hr']).join() === 'slaes')
+  for (const mode of ['require', 'verify-full', 'no-verify']) {
+    check(`sslmode=${mode}: TLS is left to the DSN, verification is not turned off here`,
+      clientOptions(`postgres://u:p@h/db?sslmode=${mode}`).ssl === undefined)
+  }
+  const mv = mvRowsForDatabase([{db: 'dev', schema: 's', name: 'm'}, {db: 'other', schema: 's', name: 'm2'}], 'dev')
+  check('an MV in another database on the cluster is not matched', mv.length === 1 && mv[0].name === 'm')
+  const verbs = /\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|GRANT|REVOKE|TRUNCATE|COPY|UNLOAD|SET|INTO|CALL|DO)\b/i
+  check('every query is a constant SELECT with no write verb',
+    Object.values(Q).every(q => /^\s*SELECT\b/i.test(q) && !verbs.test(q) && !q.includes(';')))
+  console.log(failed ? `\nFAILED: ${failed} of ${passed + failed} checks failed.` : `\nAll ${passed} checks passed.`)
+  return failed ? 1 : 0
+}
+
+module.exports = {parseArgs, clientOptions, unknownSchemas, mvRowsForDatabase, Q, selftest}
+
+if (require.main === module) {
+  const argv = process.argv.slice(2)
+  if (argv.length === 1 && argv[0] === '--selftest') process.exit(selftest())
+  const parsed = parseArgs(argv)
+  if (parsed.error) {
+    console.error(`snapshot_catalog: ${parsed.error}\nusage: node snapshot_catalog.js --warehouse <name> --out <file> [--schemas a,b] | --selftest`)
+    process.exit(2)
+  }
+  main(parsed).catch(err => { console.error(`snapshot_catalog: ${redact(String(err.message || err))}`); process.exit(1) })
+}

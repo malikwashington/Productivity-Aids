@@ -23,6 +23,8 @@ def main():
     path = sys.argv[1]
     here = os.path.dirname(os.path.abspath(path))
     cfg = json.load(open(path, encoding="utf-8"))
+    if not cfg.get("jobs"):
+        sys.exit(f"{path} lists no jobs")
     notes = cfg.get("notes", {})
     params = {j["name"]: json.load(open(os.path.join(here, j["params"]), encoding="utf-8"))
               for j in cfg["jobs"]}

@@ -11,7 +11,8 @@ Checks every .md under the given roots:
                    invisible to plain broken-link counting.
 Matching is case-sensitive on the basename even on case-insensitive filesystems, so a wrong-case
 link that works on Windows/macOS but breaks on Linux/GitHub is reported.
-Skipped: external URLs, mailto:, #anchors, {{placeholders}}, absolute paths, *.template files.
+Skipped: URLs with any scheme (https:, mailto:, tel:, ...), #anchors, {{placeholders}}, absolute paths, *.template files,
+and anything inside a fenced code block (``` or ~~~).
 Files under any directory named in --warn-only-dir (e.g. append-only history) report WARN, not BROKEN.
 
 Usage: check-body-links.py [--warn-only-dir NAME ...] <root> [<root> ...]
@@ -22,12 +23,33 @@ import argparse
 import os
 import re
 import sys
+from urllib.parse import unquote
 
 MD_LINK = re.compile(r"\]\(([^)\s]+)\)")
 TICK_PATH = re.compile(r"`((?:\.\./|\./)[A-Za-z0-9_./-]+\.md|(?:\.\./|\./)[A-Za-z0-9_./-]+/)`")
 MANGLED = re.compile(r"\*\*\[[A-Za-z0-9_.-]+\.md[^\]\n]*\*\*")
 
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+
 _LISTDIR_CACHE: dict = {}
+
+
+def without_fenced_code(text: str) -> str:
+    """The text with every line inside a fenced code block blanked, so line numbers hold."""
+    out, fence = [], None
+    for line in text.split("\n"):
+        m = FENCE.match(line)
+        if fence is None and m:
+            fence = m.group(1)
+            out.append("")
+        elif fence is not None:
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) \
+                    and not line.strip().strip(fence[0]):
+                fence = None
+            out.append("")
+        else:
+            out.append(line)
+    return "\n".join(out)
 
 
 def exists_case_sensitive(base: str, rel: str) -> bool:
@@ -66,7 +88,7 @@ def main() -> int:
                 fp = os.path.join(dirpath, n)
                 parts = fp.replace("\\", "/").split("/")
                 warn_only = any(w in parts[:-1] for w in args.warn_only_dir)
-                text = open(fp, encoding="utf-8", errors="ignore").read()
+                text = without_fenced_code(open(fp, encoding="utf-8", errors="ignore").read())
 
                 if not warn_only:
                     for i, line in enumerate(text.split("\n"), 1):
@@ -77,11 +99,9 @@ def main() -> int:
                 targets = [m.group(1) for m in MD_LINK.finditer(text)]
                 targets += [m.group(1) for m in TICK_PATH.finditer(text)]
                 for raw in targets:
-                    t = raw.split("#", 1)[0].strip()
-                    if (not t or t.startswith(("http://", "https://", "mailto:", "#"))
-                            or "{{" in t):
-                        continue
-                    if "/" not in t and not t.endswith(".md"):
+                    t = unquote(raw.split("#", 1)[0].strip())   # lineage%20graph/ is a real path
+                    if (not t or t.startswith("#") or "{{" in t
+                            or re.match(r"^[A-Za-z][A-Za-z0-9+.-]+:", t)):   # any URL scheme
                         continue
                     if t.startswith("/") or re.match(r"^[A-Za-z]:", t):
                         continue

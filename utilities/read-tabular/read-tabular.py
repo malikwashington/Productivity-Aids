@@ -85,13 +85,19 @@ def read_csv(path, delim=","):
         err("      Reading it as utf-8/latin-1 would silently mangle every cell. Re-export/convert")
         err("      it as UTF-8 CSV (e.g. `iconv -f UTF-16 -t UTF-8 in.csv > out.csv`), then re-run.")
         sys.exit(2)
-    for enc in ("utf-8-sig", "utf-8", "latin-1"):
+    # cp1252, not latin-1: a Windows export's curly quotes, dashes and euro sign are bytes
+    # 0x80-0x9F, which latin-1 "decodes" into invisible C1 control characters with exit 0.
+    # latin-1 accepts every byte, so it can never be the fallback that says "this is wrong".
+    for enc in ("utf-8-sig", "cp1252"):
         try:
             with open(path, newline="", encoding=enc) as f:
-                return [tuple(r) for r in csv.reader(f, delimiter=delim)], None
+                rows = [tuple(r) for r in csv.reader(f, delimiter=delim)]
         except UnicodeDecodeError:
             continue
-    err("  ✖ read-tabular: could not decode CSV with utf-8/latin-1."); sys.exit(2)
+        if enc != "utf-8-sig":
+            err(f"      encoding       : not UTF-8; read as {enc}")
+        return rows, None
+    err("  ✖ read-tabular: could not decode CSV as utf-8 or cp1252. Convert it to UTF-8 and re-run."); sys.exit(2)
 
 def main():
     ap = argparse.ArgumentParser(add_help=True)

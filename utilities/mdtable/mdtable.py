@@ -12,7 +12,8 @@ import textwrap
 
 def table(headers, rows, widths):
     budget = 80 - 4 - 3 * (len(widths) - 1)
-    assert sum(widths) <= budget, f"column widths sum to {sum(widths)}, max {budget} for {len(widths)} columns"
+    if sum(widths) > budget:
+        raise ValueError(f"column widths sum to {sum(widths)}, max {budget} for {len(widths)} columns")
 
     def wrap(cell, w):
         lines = []
@@ -30,7 +31,8 @@ def table(headers, rows, widths):
         for i in range(max(len(c) for c in cols)):
             out.append(line([c[i] if i < len(c) else '' for c in cols]))
     text = '\n'.join(out)
-    assert all(len(l) <= 80 for l in out), max(len(l) for l in out)
+    if any(len(l) > 80 for l in out):
+        raise ValueError(f"a row is {max(len(l) for l in out)} characters, more than 80")
     return text
 
 

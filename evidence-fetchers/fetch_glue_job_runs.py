@@ -57,10 +57,14 @@ try:
     import boto3
     from botocore.exceptions import ClientError, NoCredentialsError
 except ImportError:
-    print(json.dumps({
+    # On stdout as well, like the CLI-error path, so a caller reading only stdout gets an answer.
+    _payload = json.dumps({
         'success': False,
-        'error': 'boto3 not installed. Run: pip install boto3'
-    }), file=sys.stderr)
+        'error': 'boto3 not installed. Run: pip install boto3',
+        'fault_class': 'CONFIG'
+    })
+    print(_payload)
+    print(_payload, file=sys.stderr)
     sys.exit(2)  # environment fault, not "no data" - see EXIT_* below
 
 def _region():
@@ -121,6 +125,9 @@ MAX_GLUE_PAGES = 5            # hard stop on pagination; a no-op while
 # ---------------------------------------------------------------------------
 MAX_LOG_FETCH_RUNS = 6        # 5 failures + 1 success baseline
 MAX_STREAMS_PER_GROUP = 2     # the most recently active streams by lastEventTimestamp, this many
+STREAM_PAGE_SIZE = 50         # describe_log_streams maximum
+MAX_STREAM_PAGES = 10         # with a name prefix the API orders by NAME, so every page is read
+                              # (up to this many) before the newest streams are picked
 MAX_EVENTS_PER_STREAM = 50    # tail only - the failure is at the end
 LOG_EVENT_FETCH_LIMIT = 100   # ask for 100, keep the last MAX_EVENTS_PER_STREAM
 MAX_EVENTS_PER_RUN = 100      # per-run share of the global budget. Without it one
@@ -548,12 +555,22 @@ def fetch_run_logs(logs_client, run_id, base_group, events_budget, log_fetch_err
                            'note': 'event budget exhausted before this group was read'})
             continue
 
+        listing_capped = False
         try:
-            streams = logs_client.describe_log_streams(
-                logGroupName=log_group,
-                logStreamNamePrefix=run_id,
-                limit=10
-            ).get('logStreams', [])
+            streams = []
+            token = None
+            for _page in range(MAX_STREAM_PAGES):
+                kwargs = {'logGroupName': log_group, 'logStreamNamePrefix': run_id,
+                          'limit': STREAM_PAGE_SIZE}
+                if token:
+                    kwargs['nextToken'] = token
+                page = logs_client.describe_log_streams(**kwargs)
+                streams.extend(page.get('logStreams', []))
+                token = page.get('nextToken')
+                if not token:
+                    break
+            else:
+                listing_capped = True
         except ClientError as log_err:
             code = log_err.response.get('Error', {}).get('Code')
             if code == 'ResourceNotFoundException':
@@ -608,6 +625,11 @@ def fetch_run_logs(logs_client, run_id, base_group, events_budget, log_fetch_err
         # describe_log_streams cannot sort by LastEventTime while a logStreamNamePrefix is given
         # (the API rejects the combination), so sort client-side over the cheap metadata we already
         # have.
+        if listing_capped:
+            detail.append({'log_group': log_group, 'outcome': LOG_SKIPPED_BUDGET,
+                           'note': (f'more than {MAX_STREAM_PAGES * STREAM_PAGE_SIZE} streams '
+                                    f'match {run_id}; the newest were picked from the first '
+                                    f'{len(streams)} by name, and the rest were not listed')})
         streams = sorted(streams, key=lambda s: s.get('lastEventTimestamp') or 0,
                          reverse=True)[:MAX_STREAMS_PER_GROUP]
 
@@ -890,6 +912,7 @@ def fetch_glue_job_runs(job_name, date_range_str, glue_client=None, logs_client=
                 'glue_version': run.get('GlueVersion'),
                 'log_fetch_status': preset_statuses.get(i, LOG_SKIPPED_BUDGET),
                 'log_fetch_detail': [],
+                'log_fetch_partial': False,
                 'cloudwatch_logs': []
             }
 
@@ -932,6 +955,10 @@ def fetch_glue_job_runs(job_name, date_range_str, glue_client=None, logs_client=
             run_details_by_index[i]['cloudwatch_logs'] = logs
             run_details_by_index[i]['log_fetch_status'] = status
             run_details_by_index[i]['log_fetch_detail'] = detail
+            # OK outranks SKIPPED_BUDGET in the status, so say separately that some group or
+            # stream of this run was left unread.
+            run_details_by_index[i]['log_fetch_partial'] = any(
+                d.get('outcome') == LOG_SKIPPED_BUDGET for d in detail)
 
         result['runs'] = [run_details_by_index[i] for i in range(len(selected))]
 
@@ -1376,6 +1403,44 @@ def _selftest():
         bad = write_out(res, os.path.join(target, 'cannot', 'nest', 'under', 'a', 'file.json'))
         check('C11 an unwritable path returns an error string instead of raising',
               isinstance(bad, str) and bad, str(bad))
+
+    print('\n=== CASE 12: stream listing pages by name; partial reads are flagged ===')
+
+    class _PagedLogs(_StubLogs):
+        """15 streams, returned in NAME order a page at a time, as the API does with a
+        prefix. The newest stream sorts last by name."""
+
+        def describe_log_streams(self, **kwargs):
+            prefix = kwargs['logStreamNamePrefix']
+            names = [f'{prefix}_g-{n:02d}' for n in range(15)]
+            start = int(kwargs.get('nextToken') or 0)
+            limit = kwargs.get('limit') or 50
+            page = [{'logStreamName': n, 'lastEventTimestamp': 100 + k}
+                    for k, n in enumerate(names)][start:start + limit]
+            out = {'logStreams': page}
+            if start + limit < len(names):
+                out['nextToken'] = str(start + limit)
+            return out
+
+    logs12, status12, detail12, _ = fetch_run_logs(_PagedLogs(), 'jr_x', '/aws-glue/jobs', 100, [])
+    read12 = [entry['log_stream'] for entry in logs12]
+    check('C12 the newest stream is read even when it sorts past the first page',
+          'jr_x_g-14' in read12, str(read12))
+
+    class _ManyPages(_StubLogs):
+        def describe_log_streams(self, **kwargs):
+            start = int(kwargs.get('nextToken') or 0)
+            return {'logStreams': [{'logStreamName': f'jr_y_{start}', 'lastEventTimestamp': start}],
+                    'nextToken': str(start + 1)}
+
+    _, _, detail12b, _ = fetch_run_logs(_ManyPages(), 'jr_y', '/aws-glue/jobs', 100, [])
+    check('C12 a listing cut at MAX_STREAM_PAGES is recorded, not silent',
+          any(d.get('outcome') == LOG_SKIPPED_BUDGET and 'were not listed' in d.get('note', '')
+              for d in detail12b), str(detail12b[:2]))
+    first = res['runs'][0]
+    check('C12 a run whose /output group was budget-skipped is OK but flagged partial',
+          first['log_fetch_status'] == LOG_OK and first.get('log_fetch_partial') is True,
+          str((first['log_fetch_status'], first.get('log_fetch_partial'))))
 
     print('\n' + ('ALL SELFTESTS PASSED' if not failures
                   else f'{len(failures)} FAILED: {failures}'))

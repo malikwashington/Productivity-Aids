@@ -182,6 +182,9 @@ _TICKET_PATTERN_CACHE = _UNSET
 # no-silent-truncation rule `comments_truncated` follows.
 LINKED_ISSUE_MAX = 5
 
+# Cap on the response body quoted into an error message. An HTML error page can be large.
+ERROR_BODY_MAX_CHARS = 500
+
 # Per-file size cap. JIRA reports `size` before download, so an oversized file is
 # skipped without ever being fetched.
 ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024   # 10 MB
@@ -327,6 +330,7 @@ def download_attachments(attachments, creds, dest_dir):
             resp = requests.get(url, headers=headers, verify=creds['verify_ssl'],
                                 timeout=60, stream=True)
             if resp.status_code != 200:
+                resp.close()
                 att['downloaded'] = False
                 att['skip_reason'] = f'HTTP {resp.status_code}'
                 continue
@@ -342,6 +346,7 @@ def download_attachments(attachments, creds, dest_dir):
                         over_cap = True
                         break
                     fh.write(chunk)
+            resp.close()                            # also after a break at the cap
 
             if over_cap:
                 target.unlink(missing_ok=True)
@@ -647,7 +652,10 @@ def fetch_jira_issue(ticket_id, creds, retry_timeout=False):
                 )
 
         if issue_resp.status_code != 200:
-            result['error'] = f"JIRA API error: {issue_resp.status_code} - {issue_resp.text}"
+            body = issue_resp.text
+            if len(body) > ERROR_BODY_MAX_CHARS:
+                body = body[:ERROR_BODY_MAX_CHARS] + f'... [{len(body)} chars, truncated]'
+            result['error'] = f"JIRA API error: {issue_resp.status_code} - {body}"
             return result
 
         issue_data = issue_resp.json()
@@ -881,6 +889,13 @@ def fetch_linked_issues(result, creds, dest_dir=None, limit=LINKED_ISSUE_MAX):
                 # Metadata is still evidence; degrade this ticket's bytes only.
                 linked['attachments_error'] = f'{type(exc).__name__}: {exc}'
 
+        elif linked.get('success') and not dest_dir:
+            # Said per attachment, as main() does for the primary ticket.
+            for a in linked.get('attachments') or []:
+                a['downloaded'] = False
+                a['skip_reason'] = ('no attachment directory: --no-attachments was passed, '
+                                    'or no output location was given')
+
         linked['linked_from'] = result.get('ticket_id')
         result['linked_issues'].append(linked)
 
@@ -922,6 +937,28 @@ def clean_text(value):
 USAGE = ('Usage: fetch_jira.py <TICKET-ID> --evidence-root <dir> --run-stamp <stamp> '
          '[--no-attachments]\n'
          '   or: fetch_jira.py <TICKET-ID> [--out <path>] [--no-attachments]')
+
+
+def inline_image_refs(result):
+    """
+    ({name: local_path}, {name: [local_path, ...]}) for the !name! references in the
+    description and comments. A name two downloaded attachments share goes in the second map
+    with every candidate, because the reference alone does not say which file it means.
+    """
+    by_name = {}
+    for a in result.get('attachments') or []:
+        if a.get('downloaded'):
+            by_name.setdefault(a.get('filename'), []).append(a.get('local_path'))
+    refs, ambiguous = {}, {}
+    for text in [(result.get('issue') or {}).get('description') or ''] + \
+                [c.get('body') or '' for c in result.get('comments') or []]:
+        for name in re.findall(r'!([^!|\n]+?)(?:\|[^!\n]*)?!', text):
+            paths = by_name.get(name)
+            if paths and len(paths) == 1:
+                refs[name] = paths[0]
+            elif paths:
+                ambiguous[name] = paths
+    return refs, ambiguous
 
 
 def _fail(error):
@@ -1037,6 +1074,12 @@ def main():
     # same reason - one ticket, one spelling, one directory.
     ticket_id = args[0].strip().upper()
 
+    # Refused, not cleaned, like --run-stamp below: the id becomes a directory name and a REST
+    # path segment, so '/', '..' or '?' would reach both.
+    if not re.fullmatch(r'[A-Z][A-Z0-9_]*-\d+', ticket_id):
+        _fail(f'ticket id {args[0]!r} is not a JIRA key (letters, digits or _, a hyphen, '
+              f'then digits, e.g. PROJ-2899).\n' + USAGE)
+
     # --out AND --evidence-root ARE MUTUALLY EXCLUSIVE, not ranked.
     #
     # Ranking them (`if evidence_root and not out_path`) silently prefers --out: the caller
@@ -1136,18 +1179,11 @@ def main():
         # Resolve inline !image.png! refs to the files actually on disk, so an
         # agent reading the description can open what it is looking at instead of
         # seeing a bare filename.
-        by_name = {
-            a.get('filename'): a.get('local_path')
-            for a in result['attachments'] if a.get('downloaded')
-        }
-        refs = {}
-        for text in [(result.get('issue') or {}).get('description') or ''] + \
-                    [c.get('body') or '' for c in result.get('comments') or []]:
-            for name in re.findall(r'!([^!|\n]+?)(?:\|[^!\n]*)?!', text):
-                if name in by_name:
-                    refs[name] = by_name[name]
+        refs, ambiguous = inline_image_refs(result)
         if refs:
             result['inline_image_paths'] = refs
+        if ambiguous:
+            result['inline_image_ambiguous'] = ambiguous
     elif no_attachments or not att_dir:
         # SAID OUT LOUD, per attachment, rather than left as an absent key. A reader of
         # this document must be able to tell "this ticket has no attachments" from "its
