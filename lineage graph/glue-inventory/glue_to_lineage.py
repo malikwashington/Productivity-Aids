@@ -6,9 +6,10 @@ Usage:
 
 Nodes : wf:<workflow> (workflow), job:<job> (job), tables as named in the scripts (table),
         called procedures (procedure), refreshed materialized views (materialized_view).
+        Standalone jobs (in no workflow) get no workflow node.
 Edges : workflow -> job contains   (certainty "workflow definition")
-        table -> job    reads      (certainty "script")
-        job -> table    writes     (certainty "script")
+        table -> job    reads      (certainty "script", or "job argument" with evidence --key=value when the
+        job -> table    writes      name comes only from the last run's arguments, not from the script)
         job -> proc     calls      (certainty "script")
         job -> mview    refreshes  (certainty "script")
 Table names are kept exactly as the scripts reference them (often unqualified). Jobs that call procedures are
@@ -41,19 +42,24 @@ def main(argv=None):
     for path in a.dag:
         dag = json.load(open(path, encoding='utf-8'))
         env = (dag.get('environment') or '').lower()
+        # workflow_list leaves out the standalone-jobs folder; a DAG without the key is read as before
+        workflows = dag.get('workflow_list')
         for job in dag.get('all_jobs', []):
             j, wf = f"job:{job['name']}", job.get('workflow') or ''
             node(j, 'job', workflow=wf, environment=env, job_type=job.get('job_type'),
                  last_state=job.get('last_state'), has_unresolved_writes=job.get('has_unresolved_writes'),
                  note=job.get('lineage_note'))
             script = f"{env}/{wf}/{job['name']}.py"
-            if wf:
+            if wf and (workflows is None or wf in workflows):
                 node(f'wf:{wf}', 'workflow', environment=env)
                 edge(f'wf:{wf}', j, 'contains', 'workflow definition', f'{env}/{wf}/dependency_graph.json')
+            from_args = {(x['role'], x['table']): x['argument'] for x in job.get('argument_tables', [])}
             for t in job.get('source_tables', []):
-                node(t, 'table'); edge(t, j, 'reads', 'script', script)
+                arg = from_args.get(('sources', t))
+                node(t, 'table'); edge(t, j, 'reads', 'job argument' if arg else 'script', arg or script)
             for t in job.get('target_tables', []):
-                node(t, 'table'); edge(j, t, 'writes', 'script', script)
+                arg = from_args.get(('targets', t))
+                node(t, 'table'); edge(j, t, 'writes', 'job argument' if arg else 'script', arg or script)
             for p in job.get('procedures_called', []):
                 node(p, 'procedure'); edge(j, p, 'calls', 'script', script)
             for v in job.get('refreshed_views', []):

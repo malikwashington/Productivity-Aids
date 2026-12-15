@@ -128,10 +128,14 @@ class Graph:
 
 # ----------------------------------------------------------------------------- derived attributes
 def finalize(G, cfg):
+    lanes, off_lane = sorted(float(l[0]) for l in cfg["lanes"]), []
     for n in G.nodes.values():
         if n.get("layer") in (None, ""):
             n["layer"] = cfg["layers"].get(n["type"], 5)
         n["layer"] = float(n["layer"])
+        if lanes and n["layer"] not in lanes:  # the viewer only draws nodes that sit on a lane
+            off_lane.append(f"{n['id']} ({n['layer']:g})")
+            n["layer"] = min(lanes, key=lambda x: (abs(x - n["layer"]), x))
         if str(n.get("scope_anchor", "")).lower() in ("true", "1", "yes", "y"):
             n["scope_anchor"] = True
         elif n.get("scope_anchor") is not True:
@@ -175,6 +179,8 @@ def finalize(G, cfg):
     G.say(f"[graph] {len(G.nodes)} nodes, {len(G.edges)} edges; {len(scoped)} scope anchors, {len(reach)} nodes within {cfg['scope_hops']} hops; {len(no_writer)} consumed tables with no writer")
     G.say("[graph] nodes by type: " + ", ".join(f"{k}={v}" for k, v in sorted(Counter(n["type"] for n in G.nodes.values()).items())))
     G.say("[graph] edges by type: " + ", ".join(f"{k}={v}" for k, v in sorted(Counter(e["type"] for e in G.edges.values()).items())))
+    if off_lane:
+        G.say(f"[warn] {len(off_lane)} node(s) have a layer that is not one of the lanes; moved to the nearest lane (first: {off_lane[:5]})")
     missing = sorted({x for (s, t, _) in G.edges for x in (s, t) if x not in G.nodes})
     if missing:
         G.say(f"[warn] {len(missing)} edge endpoints have no node row (first: {missing[:5]})")
@@ -184,7 +190,8 @@ def finalize(G, cfg):
 def _slug(nid):
     s = re.sub(r"[^A-Za-z0-9._-]+", "_", nid).strip("_")
     h = hashlib.sha1(nid.encode("utf-8")).hexdigest()[:8]
-    return (s[:90] + "_" + h) if (len(s) > 90 or s != nid) else s
+    # a hash also when the id has capitals: ids that differ only in case are one file on macOS and Windows
+    return (s[:90] + "_" + h) if (len(s) > 90 or s != nid or s != s.lower()) else s
 
 
 def write_outputs(G, out_dir, cfg, template_path):

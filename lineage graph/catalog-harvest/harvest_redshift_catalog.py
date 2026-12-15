@@ -39,11 +39,18 @@ def load_connection(env_file):
         e.setdefault('REDSHIFT_USER', sec.get('username') or sec.get('user')); e['REDSHIFT_PASSWORD'] = sec.get('password')
     if e.get('REDSHIFT_JDBC_URL'):
         m = re.search(r'jdbc:redshift://([^:/]+):(\d+)/([A-Za-z0-9_]+)', e['REDSHIFT_JDBC_URL'])
+        if not m:
+            sys.exit('REDSHIFT_JDBC_URL is not of the form jdbc:redshift://<host>:<port>/<database>')
         e.setdefault('REDSHIFT_HOST', m.group(1)); e.setdefault('REDSHIFT_PORT', m.group(2)); e.setdefault('REDSHIFT_DATABASE', m.group(3))
     missing = [k for k in ('REDSHIFT_HOST', 'REDSHIFT_DATABASE', 'REDSHIFT_USER', 'REDSHIFT_PASSWORD') if not e.get(k)]
     if missing:
         sys.exit(f'missing connection settings: {", ".join(missing)}')
     return e
+
+
+def guess_env(host):
+    """dev / uat / prod when a part of the host name starts with it ("acme-dev.x", "uat2.x"), else unknown."""
+    return next((env for env in ('dev', 'uat', 'prod') if re.search(r'(?:^|[^a-z0-9])' + env, host.lower())), 'unknown')
 
 
 def main(argv=None):
@@ -62,7 +69,7 @@ def main(argv=None):
 
     e = load_connection(a.env_file)
     host, db = e['REDSHIFT_HOST'], e['REDSHIFT_DATABASE']
-    env = a.label or ('dev' if '-dev' in host else 'uat' if 'uat' in host else 'prod' if '-prod' in host else 'unknown')
+    env = a.label or guess_env(host)
     OUT = os.path.join(a.out, f'redshift_{env}_catalog'); os.makedirs(OUT, exist_ok=True)
 
     c = redshift_connector.connect(host=host, port=int(e.get('REDSHIFT_PORT') or 5439), database=db,

@@ -11,6 +11,7 @@ from tqdm import tqdm
 from . import config
 from .classification import get_complete_job_lineage
 from .glue_assets import (
+    GlueAccessError,
     dl_job_script,
     get_workflow_details,
     save_crawler_definition,
@@ -34,7 +35,9 @@ def process_workflows(session, env: str, scripts_path: str = "./scripts/", regio
             - "interactive": Ask user what to do
 
     Returns:
-        Dict with statistics: {"total": int, "successful": int, "not_found": int, "errors": int}
+        Dict with statistics: {"total": int, "successful": int, "not_found": int, "errors": int,
+        "failed_downloads": int, "written_folders": [folders whose dependency_graph.json this run wrote]}
+        A workflow AWS says does not exist counts as not_found; any other failure to read it counts as an error.
     """
     # Build list of output paths (primary + secondary if configured)
     output_paths = [scripts_path]
@@ -65,8 +68,11 @@ def process_workflows(session, env: str, scripts_path: str = "./scripts/", regio
     successful = 0
     not_found = 0
     errors = 0
+    failed_downloads = 0
 
     not_found_workflows = []
+    error_workflows = []
+    written_folders = []  # this run's dependency graphs, for create_master_dag
 
     # Create progress bar for workflows (only in normal mode)
     if config.show_progress():
@@ -86,7 +92,13 @@ def process_workflows(session, env: str, scripts_path: str = "./scripts/", regio
 
         logger.info(f"Processing workflow: {workflow_name}")
 
-        metadata = get_workflow_details(workflow_name, session, region)
+        try:
+            metadata = get_workflow_details(workflow_name, session, region)
+        except GlueAccessError:
+            # Not a finding about the workflow (expired login, wrong region, throttling): no placeholder
+            errors += 1
+            error_workflows.append(workflow_name)
+            continue
 
         if metadata is None:
             not_found += 1
@@ -97,6 +109,7 @@ def process_workflows(session, env: str, scripts_path: str = "./scripts/", regio
         if metadata.get("jobs"):
             logger.info(f"Writing job scripts and extracting table lineage...")
             written_count = 0
+            failed_count = 0
 
             # Progress bar for jobs (only in normal mode)
             if config.show_progress():
@@ -107,20 +120,22 @@ def process_workflows(session, env: str, scripts_path: str = "./scripts/", regio
             for job in job_iterator:
                 job_name = job["name"]
                 # Write to all output paths
-                for folder_path in folder_paths:
-                    if dl_job_script(job_name, folder_path, session, region):
-                        written_count += 1
+                downloaded = [dl_job_script(job_name, folder_path, session, region) for folder_path in folder_paths]
+                written_count += downloaded.count(True)
+                failed_count += downloaded.count(False)
 
                 # Extract complete lineage (static + runtime + classification)
-                # Use the first folder path for reading back the script
+                # Use the first folder path for reading back the script, and only a copy downloaded
+                # in this run: after a failed download the file on disk is from an earlier run
                 script_path = os.path.join(folder_paths[0], job_name + ".py")
-                if os.path.exists(script_path):
+                if downloaded[0]:
                     try:
                         complete_lineage = get_complete_job_lineage(session, job_name, script_path, region)
                         job["source_tables"] = complete_lineage["source_tables"]
                         job["target_tables"] = complete_lineage["target_tables"]
                         job["procedures_called"] = complete_lineage.get("procedures_called", [])
                         job["refreshed_views"] = complete_lineage.get("refreshed_views", [])
+                        job["argument_tables"] = complete_lineage.get("argument_tables", [])
                         job["has_unresolved_writes"] = complete_lineage.get("has_unresolved_writes", False)
                         job["job_type"] = complete_lineage["job_type"]
                         job["job_classification"] = complete_lineage["job_classification"]
@@ -150,16 +165,19 @@ def process_workflows(session, env: str, scripts_path: str = "./scripts/", regio
                     job["refreshed_views"] = []
                     job["has_unresolved_writes"] = False
                     job["job_type"] = "unknown"
+                    job["lineage_note"] = "Job script could not be downloaded in this run; lineage not extracted"
 
             if written_count > 0:
                 logger.info(f"  Written {written_count} job script(s)")
-            else:
-                logger.info(f"  All job scripts already present")
+            if failed_count > 0:
+                logger.error(f"  {failed_count} job script download(s) failed for {workflow_name}")
+                failed_downloads += failed_count
 
         # Write trigger definitions to local files
         if metadata.get("triggers"):
             logger.info(f"Writing trigger definitions...")
             written_count = 0
+            failed_count = 0
 
             # Progress bar for triggers (only in normal mode)
             if config.show_progress():
@@ -173,16 +191,20 @@ def process_workflows(session, env: str, scripts_path: str = "./scripts/", regio
                 for folder_path in folder_paths:
                     if save_trigger_definition(trigger_name, folder_path, session, region):
                         written_count += 1
+                    else:
+                        failed_count += 1
 
             if written_count > 0:
                 logger.info(f"  Written {written_count} trigger definition(s)")
-            else:
-                logger.info(f"  All trigger definitions already present")
+            if failed_count > 0:
+                logger.error(f"  {failed_count} trigger definition download(s) failed for {workflow_name}")
+                failed_downloads += failed_count
 
         # Write crawler definitions to local files
         if metadata.get("crawlers"):
             logger.info(f"Writing crawler definitions...")
             written_count = 0
+            failed_count = 0
 
             # Progress bar for crawlers (only in normal mode)
             if config.show_progress():
@@ -196,13 +218,17 @@ def process_workflows(session, env: str, scripts_path: str = "./scripts/", regio
                 for folder_path in folder_paths:
                     if save_crawler_definition(crawler_name, folder_path, session, region):
                         written_count += 1
+                    else:
+                        failed_count += 1
 
             if written_count > 0:
                 logger.info(f"  Written {written_count} crawler definition(s)")
-            else:
-                logger.info(f"  All crawler definitions already present")
+            if failed_count > 0:
+                logger.error(f"  {failed_count} crawler definition download(s) failed for {workflow_name}")
+                failed_downloads += failed_count
 
-        # Write dependency_graph.json to all output paths
+        # Write dependency_graph.json to all output paths; the workflow counts once, as written or as an error
+        write_failed = False
         for folder_path in folder_paths:
             output_file = os.path.join(folder_path, "dependency_graph.json")
 
@@ -211,11 +237,15 @@ def process_workflows(session, env: str, scripts_path: str = "./scripts/", regio
                     json.dump(metadata, f, indent=2)
 
                 logger.info(f"Written dependency graph to: {output_file}")
-                successful += 1
 
             except Exception as e:
                 logger.error(f"Failed to write file for '{workflow_name}' to {output_file}: {e}")
-                errors += 1
+                write_failed = True
+        if write_failed:
+            errors += 1
+        else:
+            successful += 1
+            written_folders.append(folder)
 
     logger.warning("\n" + "="*60)
     logger.warning(f"Processing Complete!")
@@ -223,7 +253,13 @@ def process_workflows(session, env: str, scripts_path: str = "./scripts/", regio
     logger.warning(f"Successfully processed: {successful}")
     logger.warning(f"Not found in AWS: {not_found}")
     logger.warning(f"Errors: {errors}")
+    logger.warning(f"Failed downloads: {failed_downloads}")
     logger.warning("="*60)
+
+    if error_workflows:
+        logger.error(f"\nWorkflows that could not be read from AWS Glue (an error, not 'not found'; see above):")
+        for wf in error_workflows:
+            logger.error(f"  - {wf}")
 
     if not_found_workflows:
         logger.warning(f"\nWorkflows not found in AWS Glue:")
@@ -265,6 +301,7 @@ def process_workflows(session, env: str, scripts_path: str = "./scripts/", regio
                         json.dump(placeholder, f, indent=2)
 
                     logger.info(f"Created placeholder for: {wf} at {output_file}")
+                written_folders.append(wf)
 
         elif user_input == "list-only":
             logger.info("No action taken. Only listed missing workflows.")
@@ -277,5 +314,7 @@ def process_workflows(session, env: str, scripts_path: str = "./scripts/", regio
         "total": total_workflows,
         "successful": successful,
         "not_found": not_found,
-        "errors": errors
+        "errors": errors,
+        "failed_downloads": failed_downloads,
+        "written_folders": written_folders,
     }

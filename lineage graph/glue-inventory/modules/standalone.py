@@ -25,10 +25,12 @@ def process_standalone_jobs(session, job_names: List[str], folder_name: str, env
     Write standalone jobs (not part of any workflow) to a dedicated folder
     Also extracts table lineage and writes a dependency_graph.json so these jobs
     are picked up by the master DAG
+
+    Returns {"failed_downloads": int, "written": bool (dependency_graph.json written to every output path)}
     """
     if not job_names:
         logger.info("No standalone jobs to process")
-        return
+        return {"failed_downloads": 0, "written": False}
 
     # Build list of output paths (primary + secondary if configured)
     output_paths = [scripts_path]
@@ -52,6 +54,7 @@ def process_standalone_jobs(session, job_names: List[str], folder_name: str, env
     logger.info(f"Processing {len(unique_job_names)} standalone jobs into '{folder_name}' for environment '{env}'")
 
     written_count = 0
+    failed_count = 0
     jobs = []
 
     # Progress bar for standalone jobs (only in normal mode)
@@ -62,22 +65,24 @@ def process_standalone_jobs(session, job_names: List[str], folder_name: str, env
 
     for job_name in job_iterator:
         # Write to all output paths
-        for folder_path in folder_paths:
-            if dl_job_script(job_name, folder_path, session, region):
-                written_count += 1
+        downloaded = [dl_job_script(job_name, folder_path, session, region) for folder_path in folder_paths]
+        written_count += downloaded.count(True)
+        failed_count += downloaded.count(False)
 
         job = {"name": job_name, "last_state": "N/A"}
 
         # Extract complete lineage (static + runtime + classification)
-        # Use the first folder path for reading back the script
+        # Use the first folder path for reading back the script, and only a copy downloaded
+        # in this run: after a failed download the file on disk is from an earlier run
         script_path = os.path.join(folder_paths[0], job_name + ".py")
-        if os.path.exists(script_path):
+        if downloaded[0]:
             try:
                 complete_lineage = get_complete_job_lineage(session, job_name, script_path, region)
                 job["source_tables"] = complete_lineage["source_tables"]
                 job["target_tables"] = complete_lineage["target_tables"]
                 job["procedures_called"] = complete_lineage.get("procedures_called", [])
                 job["refreshed_views"] = complete_lineage.get("refreshed_views", [])
+                job["argument_tables"] = complete_lineage.get("argument_tables", [])
                 job["has_unresolved_writes"] = complete_lineage.get("has_unresolved_writes", False)
                 job["job_type"] = complete_lineage["job_type"]
                 job["job_classification"] = complete_lineage["job_classification"]
@@ -108,10 +113,13 @@ def process_standalone_jobs(session, job_names: List[str], folder_name: str, env
             job["refreshed_views"] = []
             job["has_unresolved_writes"] = False
             job["job_type"] = "unknown"
+            job["lineage_note"] = "Job script could not be downloaded in this run; lineage not extracted"
 
         jobs.append(job)
 
     logger.info(f"Written {written_count} standalone job script(s)")
+    if failed_count:
+        logger.error(f"{failed_count} standalone job script download(s) failed")
 
     # Write a dependency graph so create_master_dag() can aggregate these jobs.
     # Standalone jobs have no orchestration, so there are no triggers, crawlers,
@@ -130,6 +138,7 @@ def process_standalone_jobs(session, job_names: List[str], folder_name: str, env
     }
 
     # Write dependency graph to all output paths
+    written = True
     for folder_path in folder_paths:
         output_file = os.path.join(folder_path, "dependency_graph.json")
 
@@ -139,3 +148,5 @@ def process_standalone_jobs(session, job_names: List[str], folder_name: str, env
             logger.info(f"Written standalone dependency graph to: {output_file}")
         except Exception as e:
             logger.error(f"Failed to write standalone dependency graph to {output_file}: {e}")
+            written = False
+    return {"failed_downloads": failed_count, "written": written}

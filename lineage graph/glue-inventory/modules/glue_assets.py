@@ -13,10 +13,14 @@ from botocore.exceptions import ClientError
 logger = logging.getLogger("glue_docs")
 
 
+class GlueAccessError(RuntimeError):
+    """AWS could not be asked (expired login, no permission, wrong region, throttling): not the same as "not found"."""
+
+
 def save_trigger_definition(trigger_name: str, local_path: str, session, region: str = "us-east-1") -> bool:
     """
     Fetch trigger definition from AWS Glue and save as JSON file
-    Returns True if saved, False if already exists or error
+    Returns True if saved, False on any error (an existing file is overwritten)
     """
     try:
         glue_client = session.client("glue", region_name=region)
@@ -61,7 +65,7 @@ def save_trigger_definition(trigger_name: str, local_path: str, session, region:
 def save_crawler_definition(crawler_name: str, local_path: str, session, region: str = "us-east-1") -> bool:
     """
     Fetch crawler definition from AWS Glue and save as JSON file
-    Returns True if saved, False if already exists or error
+    Returns True if saved, False on any error (an existing file is overwritten)
     """
     try:
         glue_client = session.client("glue", region_name=region)
@@ -106,7 +110,7 @@ def save_crawler_definition(crawler_name: str, local_path: str, session, region:
 def dl_job_script(job_name: str, local_path: str, session, region: str = "us-east-1") -> bool:
     """
     Download a glue job script to local directory
-    Returns True if downloaded, False if already exists or error
+    Returns True if downloaded, False on any error (an existing file is overwritten)
     """
     try:
         glue_client = session.client("glue", region_name=region)
@@ -156,7 +160,8 @@ def dl_job_script(job_name: str, local_path: str, session, region: str = "us-eas
 
 def get_workflow_details(workflow_name: str, session, region: str = "us-east-1") -> Optional[Dict[str, Any]]:
     """
-    Fetch full workflow metadata from AWS Glue including triggers, jobs, crawlers, and dependencies
+    Fetch full workflow metadata from AWS Glue including triggers, jobs, crawlers, and dependencies.
+    Returns None only when AWS says the workflow does not exist; raises GlueAccessError for any other failure.
     """
     try:
         glue_client = session.client("glue", region_name=region)
@@ -254,8 +259,8 @@ def get_workflow_details(workflow_name: str, session, region: str = "us-east-1")
             return None
         else:
             logger.error(f"AWS Error fetching workflow '{workflow_name}': {e}")
-            return None
+            raise GlueAccessError(f"{workflow_name}: {e}") from e
 
     except Exception as e:
         logger.error(f"Unexpected error fetching workflow '{workflow_name}': {e}")
-        return None
+        raise GlueAccessError(f"{workflow_name}: {e}") from e

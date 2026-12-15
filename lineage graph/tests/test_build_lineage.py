@@ -291,6 +291,60 @@ class ViewerTest(unittest.TestCase):
         self.assertEqual(json.loads(res.stdout), [True, False, True, False, "feeds 2 downstream column(s), 1 not verified",
                                                   "feeds 1 downstream column(s), not verified", "feeds 1 downstream column(s)", False])
 
+    def test_tooltips_and_chips_escape_every_text_value(self):
+        def placeholders(line):  # every ${...} in a template literal, nested braces included
+            out, i = [], line.find("${")
+            while i >= 0:
+                depth, j = 1, i + 2
+                while depth:
+                    depth += {"{": 1, "}": -1}.get(line[j], 0); j += 1
+                out.append(line[i + 2:j - 1]); i = line.find("${", j)
+            return out
+        with open(TEMPLATE, encoding="utf-8") as f:
+            lines = [ln for ln in f if "=>tip(ev," in ln or "el.className='chip'" in ln]
+        self.assertEqual(len(lines), 3)  # the type chips, the edge tooltip, the node tooltip
+        numbers = {"e.evidence.length", "n.degree||0", "n"}
+        raw = [p for ln in lines for p in placeholders(ln) if p not in numbers and "esc(" not in p]
+        self.assertEqual(raw, [])
+
+    @unittest.skipUnless(NODE, "needs node")
+    def test_table_view_says_when_it_shows_only_the_first_rows(self):
+        with open(TEMPLATE, encoding="utf-8") as f:
+            text = f.read()
+        start = text.index("function tableView")
+        body = text[start:text.index("\n", text.index("getElementById('tableview').innerHTML", start))]
+        code = "\n".join([
+            template_line("function esc"),
+            "const box = {}; const document = {getElementById: () => box};",
+            "const es = Array.from({length: 3005}, (_, i) => ({source: 's'+i, target: 't', type: 'reads', evidence: []}));",
+            "const visible = () => [{id: 't'}].concat(es.map(e => ({id: e.source}))); const visEdges = () => es;",
+            body, "tableView();",
+            "const h = box.innerHTML; console.log(JSON.stringify([h.split('<tr><td>s').length - 1, h.includes('first 3000 of 3005'), h.includes('5 more')]));"])
+        res = subprocess.run([NODE, "-e", code], capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(res.stdout), [3000, True, True])
+
+
+class LayoutAndFileNameTest(TmpCase):
+    def test_a_layer_that_is_not_a_lane_moves_to_the_nearest_lane_with_a_warning(self):
+        G = bl.Graph()
+        G.node("a", "table", layer="2.7"); G.node("b", "table", layer="4")
+        with contextlib.redirect_stderr(io.StringIO()):
+            bl.finalize(G, bl.load_config(None))
+        self.assertEqual((G.nodes["a"]["layer"], G.nodes["b"]["layer"]), (2.5, 4.0))
+        warns = [m for m in G.log if m.startswith("[warn]")]
+        self.assertEqual(len(warns), 1)
+        self.assertIn("a (2.7)", warns[0])
+
+    def test_ids_that_differ_only_in_case_get_different_file_names(self):
+        a = folder(self.tmp, "a", nodes=[["warehouse.Dim_Account", "table", "", ""], ["warehouse.dim_account", "table", "", ""]])
+        out = os.path.join(self.tmp, "out")
+        with contextlib.redirect_stderr(io.StringIO()):
+            bl.main(["build", "--in", a, "--out", out])
+        with open(os.path.join(out, "graph", "paths.json"), encoding="utf-8") as f:
+            paths = json.load(f)
+        self.assertEqual(len({p.lower() for p in paths.values()}), 2, paths)
+        self.assertEqual(paths["warehouse.dim_account"], "nodes/table/warehouse.dim_account.json")
+
 
 if __name__ == "__main__":
     unittest.main()

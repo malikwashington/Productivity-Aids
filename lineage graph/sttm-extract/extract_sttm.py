@@ -29,7 +29,8 @@ SQL gets a partial analysis (output labels + schema-qualified tables seen before
 Outputs (--out-dir): sttm_field_mappings.csv, sttm_table_fields.csv, sttm_reports.csv (sql_status ok / truncated /
 no_sql / missing / parse_error), sttm_report_columns.csv (report_label, expression, source_columns, aggregations,
 unresolved), sttm_report_tables.csv, sttm_report_joins.csv, sttm_report_filters.csv, sttm_issues.csv,
-report_sql/<tab prefix>/NNN_<report>.sql, sttm_extract_summary.json.
+report_sql/<tab name>_<hash>/NNN_<report>.sql, sttm_extract_summary.json. is_direct_mapping is empty when the
+transformation cell is blank.
 Report ids (report_seq) count the named reports on the query tab, so inserting rows renumbers reports. The four
 per-report CSVs carry tab and report_seq (right after tab) so two same-named reports on a tab stay apart.
 Source refs the extractor is not sure of start with '?'; columns are traced in the SELECT scope they sit in, and
@@ -47,6 +48,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import os
 import re
@@ -158,7 +160,8 @@ def extract_row_mapping(ws, tab, package):
             continue
         out.append({
             "tab": tab, "package": package, "excel_row": n, "business_name": biz, "source_field": src,
-            "transformation": tr, "is_direct_mapping": tr.lower() in ("direct mapping", "direct", ""),
+            # blank = nobody said: written as an empty cell, not as a direct mapping
+            "transformation": tr, "is_direct_mapping": tr.lower() in ("direct mapping", "direct") if tr else "",
             "data_type": dt, "table_name": tb,
         })
     return out
@@ -1173,7 +1176,8 @@ def main(argv=None):
             dialect, fallbacks = query_tab_dialect.get(tab_l, default_dialect)
             irep = header_index(header, "report name")
             isql = next((i for i, h in enumerate(header) if i != irep and h), 1)
-            sql_dir = out / "report_sql" / slug(ws.title.split()[0].lower(), 10)
+            # the whole tab name plus a hash: tabs that share a first word must not share a folder
+            sql_dir = out / "report_sql" / f"{slug(ws.title.lower(), 40)}_{hashlib.sha1(ws.title.encode('utf-8')).hexdigest()[:6]}"
             if not a.no_sql_files:
                 long_path(sql_dir).mkdir(parents=True, exist_ok=True)
             n = 0

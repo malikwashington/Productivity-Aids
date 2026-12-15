@@ -1,11 +1,28 @@
 """
 Static table lineage extraction from Glue job scripts.
 """
+import ast
 import re
 import logging
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("glue_docs")
+
+
+def string_literals(script_content: str) -> Optional[List[str]]:
+    """Text of every string literal in a Python script except docstrings; None when the script does not parse."""
+    try:
+        tree = ast.parse(script_content)
+    except (SyntaxError, ValueError):
+        return None
+    docstrings = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+            first = node.body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                docstrings.add(id(first.value))
+    return [n.value for n in ast.walk(tree)
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docstrings]
 
 
 def extract_table_lineage(script_path: str) -> Dict[str, Any]:
@@ -176,19 +193,25 @@ def extract_table_lineage(script_path: str) -> Dict[str, Any]:
 
         # SQL embedded in strings - extract table names from SQL
         # Pattern: SELECT ... FROM table_name or INSERT INTO table_name
-        sql_read_pattern = r'["\'].*?(?:FROM|JOIN)\s+([a-z_][a-z0-9_.]*)'
-        matches = re.finditer(sql_read_pattern, script_content, re.IGNORECASE | re.DOTALL)
-        for match in matches:
-            table_name = match.group(1).strip()
-            if is_valid_table_name(table_name):
-                sources.add(table_name)
-
-        sql_write_pattern = r'["\'].*?(?:INSERT\s+INTO|UPDATE|MERGE\s+INTO)\s+([a-z_][a-z0-9_.]*)'
-        matches = re.finditer(sql_write_pattern, script_content, re.IGNORECASE | re.DOTALL)
-        for match in matches:
-            table_name = match.group(1).strip()
-            if is_valid_table_name(table_name):
-                targets.add(table_name)
+        # Searched inside each string literal, so code such as "from x_y import z" after a
+        # docstring is not read as SQL. A script that does not parse falls back to the whole text.
+        literals = string_literals(script_content)
+        if literals is None:
+            logger.warning(f"{script_path} does not parse as Python; embedded SQL searched in the whole text")
+            sql_texts, start = [script_content], r'["\'].*?'
+        else:
+            sql_texts, start = literals, r'\b'
+        sql_read_pattern = start + r'(?:FROM|JOIN)\s+([a-z_][a-z0-9_.]*)'
+        sql_write_pattern = start + r'(?:INSERT\s+INTO|UPDATE|MERGE\s+INTO)\s+([a-z_][a-z0-9_.]*)'
+        for text in sql_texts:
+            for match in re.finditer(sql_read_pattern, text, re.IGNORECASE | re.DOTALL):
+                table_name = match.group(1).strip()
+                if is_valid_table_name(table_name):
+                    sources.add(table_name)
+            for match in re.finditer(sql_write_pattern, text, re.IGNORECASE | re.DOTALL):
+                table_name = match.group(1).strip()
+                if is_valid_table_name(table_name):
+                    targets.add(table_name)
 
         # Stored procedure calls: CALL schema.sp_name()
         # Recorded by name only. A procedure is not a table, and what its body

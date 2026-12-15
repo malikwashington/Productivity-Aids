@@ -21,8 +21,9 @@ not catalog objects are ignored; references across harvests resolve when several
 import argparse, csv, json, os, re, sys
 from collections import OrderedDict
 
-REF_RE = re.compile(r'"?([A-Za-z_][\w$]*)"?\s*\.\s*"?([A-Za-z_][\w$]*)"?')
-WRITE_RE = re.compile(r'\b(?:insert\s+into|update|merge\s+into|delete\s+from|truncate(?:\s+table)?|copy)\s+"?([A-Za-z_][\w$]*)"?\s*\.\s*"?([A-Za-z_][\w$]*)"?', re.I)
+NAME = r'"?([A-Za-z_][\w$]*)"?'
+REF_RE = re.compile(NAME + r'\s*\.\s*' + NAME + r'(?:\s*\.\s*' + NAME + ')?')  # schema.object or db.schema.object
+WRITE_RE = re.compile(r'\b(?:insert\s+into|update|merge\s+into|delete\s+from|truncate(?:\s+table)?|copy)\s+', re.I)
 DDL = 'catalog DDL (deployed)'
 META = 'catalog metadata'
 
@@ -46,7 +47,7 @@ def main(argv=None):
     ap.add_argument('--out', required=True, help='folder for nodes.csv, edges.csv, columns.csv')
     a = ap.parse_args(argv)
 
-    nodes, columns, bodies = OrderedDict(), [], []
+    nodes, columns, bodies = OrderedDict(), OrderedDict(), []
     edges = OrderedDict()
 
     def node(i, typ, **attrs):
@@ -86,24 +87,29 @@ def main(argv=None):
                 node(r['location'], 'source_file', label=r['location'].rstrip('/').rsplit('/', 1)[-1])
                 edge(r['location'], i, 'reads', META, f'{src} svv_external_tables {i}')
         for r in read(folder, 'columns.csv'):
-            columns.append(dict(table_id=oid(r['table_schema'], r['table_name']), name=r['column_name'],
-                                type=r.get('data_type', ''), comment='', known_from=src))
+            key = (oid(r['table_schema'], r['table_name']), r['column_name'].lower())
+            c = columns.setdefault(key, dict(table_id=key[0], name=r['column_name'], type=r.get('data_type', ''),
+                                             comment='', known_from=src))
+            if src not in c['known_from'].split(';'):  # the same column in another catalog: listed once
+                c['known_from'] += ';' + src
         for r in read(folder, 'table_comments.csv'):
             i = oid(r['table_schema'], r['table_name'])
             if i in nodes:
                 nodes[i].setdefault('comment', r.get('description') or '')
 
     for i, kind, body, ev in bodies:
-        writes = {oid(m.group(1), m.group(2)) for m in WRITE_RE.finditer(body)}
+        write_at = {m.end() for m in WRITE_RE.finditer(body)}  # where a written name starts
         for m in REF_RE.finditer(body):
-            ref = oid(m.group(1), m.group(2))
+            a_, b_, c_ = m.group(1, 2, 3)
+            # three parts: db.schema.object when that is a known object, else schema.object.column
+            ref = oid(b_, c_) if c_ and oid(b_, c_) in nodes else oid(a_, b_)
             if ref not in nodes or ref == i:
                 continue
             if kind == 'view':
                 edge(ref, i, 'feeds_view', DDL, ev)
-            elif ref in writes:
+            elif m.start() in write_at:
                 edge(i, ref, 'writes', DDL, ev)
-            else:
+            else:  # a procedure that also reads a table it writes gets both edges
                 edge(ref, i, 'reads', DDL, ev)
 
     os.makedirs(a.out, exist_ok=True)
@@ -115,7 +121,7 @@ def main(argv=None):
         for e in edges.values():
             w.writerow(dict(e, n_columns='', evidence=' | '.join(e['evidence'])))
     with open(os.path.join(a.out, 'columns.csv'), 'w', encoding='utf-8-sig', newline='') as f:
-        w = csv.DictWriter(f, fieldnames=['table_id', 'name', 'type', 'comment', 'known_from']); w.writeheader(); w.writerows(columns)
+        w = csv.DictWriter(f, fieldnames=['table_id', 'name', 'type', 'comment', 'known_from']); w.writeheader(); w.writerows(columns.values())
     print(f'{len(nodes)} nodes, {len(edges)} edges, {len(columns)} columns -> {a.out}')
 
 

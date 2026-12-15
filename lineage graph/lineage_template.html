@@ -141,7 +141,7 @@ const state = { types:new Set(TYPES.map(t=>t[0])), scope:true, args:true, sel:nu
 // ---- controls
 const chips = document.getElementById('chips');
 TYPES.forEach(([k,l,c,s])=>{ const n = nodes.filter(x=>x.type===k).length; if(!n) return;
-  const el=document.createElement('span'); el.className='chip'+(s==='circle'?' shape':''); el.innerHTML=`<span class="sw" style="background:var(--${c})"></span>${l} <span style="color:var(--ink-3)">${n}</span>`;
+  const el=document.createElement('span'); el.className='chip'+(s==='circle'?' shape':''); el.innerHTML=`<span class="sw" style="background:var(--${esc(c)})"></span>${esc(l)} <span style="color:var(--ink-3)">${n}</span>`;
   el.onclick=()=>{ state.types.has(k)?state.types.delete(k):state.types.add(k); el.classList.toggle('off'); render(); }; chips.appendChild(el); });
 document.getElementById('scopeTog').onchange=e=>{state.scope=e.target.checked; render();};
 document.getElementById('argTog').onchange=e=>{state.args=e.target.checked; render();};
@@ -189,12 +189,12 @@ function render(){
   const eg=el('g',{},root);
   es.forEach(e=>{ const a=byId[e.source], b=byId[e.target]; if(!a||!b) return; const x1=a.x+150, y1=a.y, x2=b.x-6, y2=b.y; const mx=(x1+x2)/2;
     const p=el('path',{d:`M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`, class:'edge'+(edgeDashed(e)?' dashed':'')+(hi?(hi.edges.has(e)?' hi':' dim'):'')},eg); p._e=e;
-    p.onmouseenter=ev=>tip(ev, `<b>${e.type}</b>${a.label} → ${b.label}<br><span style="color:var(--ink-2)">${e.certainty||''} · ${e.evidence.length} evidence item(s)</span>`); p.onmouseleave=hideTip; });
+    p.onmouseenter=ev=>tip(ev, `<b>${esc(e.type)}</b>${esc(a.label)} → ${esc(b.label)}<br><span style="color:var(--ink-2)">${esc(e.certainty||'')} · ${e.evidence.length} evidence item(s)</span>`); p.onmouseleave=hideTip; });
   const ng=el('g',{},root);
   vs.forEach(n=>{ const T=TYPE[n.type]||{color:'var(--other)',shape:'rect'}; const g=el('g',{class:'node'+(hi?(hi.nodes.has(n.id)?'':' dim'):'')+(state.sel===n.id?' sel':'')+((n.scope_anchor||(n.type===CFG.report_type&&/^(keep|in)/i.test(n.scope||'')))?' scope':''), transform:`translate(${n.x},${n.y})`},ng);
     if(T.shape==='circle') el('circle',{cx:0,cy:0,r:6,fill:T.color},g); else if(T.shape==='poly') el('polygon',{points:'-7,0 0,-7 7,0 0,7',fill:T.color},g); else el('rect',{x:-6,y:-6,width:12,height:12,rx:3,fill:T.color},g);
     const t=el('text',{x:10,y:4},g); t.textContent = n.label.length>34? n.label.slice(0,33)+'…' : n.label; if(match(n)) t.setAttribute('font-weight','700');
-    g.onclick=()=>select(n.id); g.ondblclick=()=>centre(n); g.onmouseenter=ev=>tip(ev, `<b>${n.label}</b>${(TYPE[n.type]||{}).label||n.type}${n.schema?' · '+n.schema:''}${n.workflow?' · '+n.workflow:''}<br><span style="color:var(--ink-2)">${n.degree||0} connection(s)${n.scope_anchor?' · '+CFG.scope_flag_label:''}</span>`); g.onmouseleave=hideTip; });
+    g.onclick=()=>select(n.id); g.ondblclick=()=>centre(n); g.onmouseenter=ev=>tip(ev, `<b>${esc(n.label)}</b>${esc((TYPE[n.type]||{}).label||n.type)}${n.schema?' · '+esc(n.schema):''}${n.workflow?' · '+esc(n.workflow):''}<br><span style="color:var(--ink-2)">${n.degree||0} connection(s)${n.scope_anchor?' · '+esc(CFG.scope_flag_label):''}</span>`); g.onmouseleave=hideTip; });
 }
 function reach(id, es){ const up=new Set([id]), down=new Set([id]), E=new Set(); let ch=true;
   while(ch){ ch=false; es.forEach(e=>{ if(down.has(e.source)&&!down.has(e.target)){down.add(e.target);ch=true;} if(up.has(e.target)&&!up.has(e.source)){up.add(e.source);ch=true;} }); }
@@ -215,7 +215,7 @@ function panel(id){ const n=byId[id]; const p=document.getElementById('panel'); 
   let h=`<h2>${esc(n.label)}</h2><div class="type">${esc((TYPE[n.type]||{}).label||n.type)} · <span class="ev">${esc(n.id)}</span></div><table>`;
   Object.keys(n).filter(k=>!skip.has(k)&&n[k]!==''&&n[k]!==null&&n[k]!==undefined).forEach(k=>h+=`<tr><th>${esc(k)}</th><td>${esc(n[k])}</td></tr>`); h+='</table>';
   const inE=edges.filter(e=>e.target===id), outE=edges.filter(e=>e.source===id);
-  const list=(arr,dir)=>arr.map(e=>{ const o=byId[dir==='in'?e.source:e.target]; return `<tr><td><a class="link" data-id="${esc(o?o.id:'')}">${esc(o?o.label:'?')}</a><br><span class="ev">${esc((TYPE[o?.type]||{}).label||'')}</span></td><td><span class="badge">${esc(e.type)}</span>${e.n_columns?`<span class="badge">${e.n_columns} col</span>`:''}<br><span class="ev">${esc(e.certainty||'')}</span><br><span class="ev">${e.evidence.map(esc).join('<br>')}</span></td></tr>`; }).join('');
+  const list=(arr,dir)=>arr.map(e=>{ const o=byId[dir==='in'?e.source:e.target]; return `<tr><td><a class="link" data-id="${esc(o?o.id:'')}">${esc(o?o.label:'?')}</a><br><span class="ev">${esc((TYPE[o?.type]||{}).label||'')}</span></td><td><span class="badge">${esc(e.type)}</span>${e.n_columns?`<span class="badge">${esc(e.n_columns)} col</span>`:''}<br><span class="ev">${esc(e.certainty||'')}</span><br><span class="ev">${e.evidence.map(esc).join('<br>')}</span></td></tr>`; }).join('');
   if(inE.length) h+=`<h3>Upstream (${inE.length})</h3><table>${list(inE,'in')}</table>`;
   if(outE.length) h+=`<h3>Downstream (${outE.length})</h3><table>${list(outE,'out')}</table>`;
   h += columnsSection(id, n);
@@ -277,8 +277,10 @@ function renderColRows(id, n){ const box=document.getElementById('colrows'); con
 
 // ---- table view (accessibility / export)
 function tableView(){ const vs=visible(); const ids=new Set(vs.map(n=>n.id)); const es=visEdges().filter(e=>ids.has(e.source)&&ids.has(e.target));
-  let h=`<p class="ev">${es.length} edges shown (same filters as the graph). Columns: source, type, target, certainty, evidence.</p><table><tr><th>source</th><th>edge</th><th>target</th><th>certainty</th><th>evidence</th></tr>`;
-  es.slice(0,3000).forEach(e=>h+=`<tr><td>${esc(e.source)}</td><td>${esc(e.type)}</td><td>${esc(e.target)}</td><td>${esc(e.certainty||'')}</td><td class="ev">${e.evidence.map(esc).join('<br>')}</td></tr>`);
+  const MAX=3000, shown=es.length>MAX? `first ${MAX} of ${es.length}` : `${es.length}`;
+  let h=`<p class="ev">${shown} edges shown (same filters as the graph). Columns: source, type, target, certainty, evidence.</p><table><tr><th>source</th><th>edge</th><th>target</th><th>certainty</th><th>evidence</th></tr>`;
+  es.slice(0,MAX).forEach(e=>h+=`<tr><td>${esc(e.source)}</td><td>${esc(e.type)}</td><td>${esc(e.target)}</td><td>${esc(e.certainty||'')}</td><td class="ev">${e.evidence.map(esc).join('<br>')}</td></tr>`);
+  if(es.length>MAX) h+=`<tr><td colspan="5" class="ev">… ${es.length-MAX} more; narrow the filter</td></tr>`;
   document.getElementById('tableview').innerHTML=h+'</table>'; }
 
 render();

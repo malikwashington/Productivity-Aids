@@ -58,6 +58,23 @@ logger = logging.getLogger("glue_docs")
 LOG_DIR = "logs"
 
 
+def env_status(stats) -> str:
+    """Summary status of one processed environment."""
+    if stats['errors'] > 0 or stats.get('failed_downloads', 0) > 0:
+        return "COMPLETED WITH ERRORS"
+    if stats['not_found'] > 0:
+        return "COMPLETED (some not found)"
+    if stats['successful'] > 0:
+        return "SUCCESS"
+    return "NO WORKFLOWS PROCESSED"
+
+
+def exit_code(env_stats) -> int:
+    """1 when any processed environment had errors or failed downloads, else 0."""
+    return int(any(not isinstance(s.get("status"), str) and env_status(s) == "COMPLETED WITH ERRORS"
+                   for s in env_stats.values()))
+
+
 if __name__ == "__main__":
     import sys
     import argparse
@@ -256,11 +273,12 @@ Examples:
 
             # Process standalone jobs first
             standalone_count = 0
+            standalone_result = {"failed_downloads": 0, "written": False}
             if standalone_jobs:
                 logger.info("\n" + "-"*60)
                 logger.info(f"Processing Standalone Jobs for {env}")
                 logger.info("-"*60)
-                process_standalone_jobs(session, standalone_jobs, standalone_folder, env=env, scripts_path=args.out, region=REGION)
+                standalone_result = process_standalone_jobs(session, standalone_jobs, standalone_folder, env=env, scripts_path=args.out, region=REGION)
                 standalone_count = len(standalone_jobs)
 
             # Process workflows from CSV
@@ -277,14 +295,21 @@ Examples:
                     "successful": 0,
                     "not_found": 0,
                     "errors": 0,
+                    "failed_downloads": 0,
+                    "written_folders": [],
                     "standalone_jobs": standalone_count
                 }
+            env_stats[env]["failed_downloads"] = env_stats[env].get("failed_downloads", 0) + standalone_result["failed_downloads"]
+            if standalone_jobs and not standalone_result["written"]:
+                env_stats[env]["errors"] += 1
 
             # Create master DAG for this environment
             logger.info("\n" + "-"*60)
             logger.info(f"Creating Master DAG for {env}")
             logger.info("-"*60)
-            create_master_dag(env, scripts_path=args.out)
+            # Only what this run wrote: folders from earlier runs or dropped from the CSV stay out
+            this_run = env_stats[env]["written_folders"] + ([standalone_folder] if standalone_result["written"] else [])
+            create_master_dag(env, scripts_path=args.out, folders=this_run)
 
     # Print final summary
     print("\n")
@@ -310,20 +335,13 @@ Examples:
             print(f"  Successfully Written: {stats['successful']}")
             print(f"  Not Found in AWS:     {stats['not_found']}")
             print(f"  Errors:               {stats['errors']}")
+            print(f"  Failed downloads:     {stats.get('failed_downloads', 0)}")
             if "standalone_jobs" in stats:
                 print(f"  Standalone Jobs:      {stats['standalone_jobs']}")
 
-            # Status indicator
-            if stats['errors'] > 0:
-                status = "COMPLETED WITH ERRORS"
-            elif stats['not_found'] > 0:
-                status = "COMPLETED (some not found)"
-            elif stats['successful'] > 0:
-                status = "SUCCESS"
-            else:
-                status = "NO WORKFLOWS PROCESSED"
-            print(f"  Status: {status}")
+            print(f"  Status: {env_status(stats)}")
 
     print("\n" + "="*70)
     print("DONE")
     print("="*70)
+    sys.exit(exit_code(env_stats))

@@ -9,13 +9,15 @@ from . import config
 logger = logging.getLogger("glue_docs")
 
 
-def create_master_dag(env: str, scripts_path: str = "./scripts/") -> bool:
+def create_master_dag(env: str, scripts_path: str = "./scripts/", folders=None) -> bool:
     """
     Create a master DAG file that consolidates all workflows for an environment
 
     Args:
         env: Environment name (dev, uat, prod)
         scripts_path: Base scripts directory
+        folders: workflow folders to aggregate, normally the ones this run wrote. None = every folder
+            under <scripts_path>/<env>, which also picks up folders left by earlier runs.
 
     Returns:
         True if successful, False otherwise
@@ -41,7 +43,7 @@ def create_master_dag(env: str, scripts_path: str = "./scripts/") -> bool:
         workflow_names = []
         standalone_job_count = 0
 
-        for folder in os.listdir(env_scripts_path):
+        for folder in (os.listdir(env_scripts_path) if folders is None else list(dict.fromkeys(folders))):
             folder_path = os.path.join(env_scripts_path, folder)
 
             if not os.path.isdir(folder_path):
@@ -85,6 +87,7 @@ def create_master_dag(env: str, scripts_path: str = "./scripts/") -> bool:
                             "target_tables": job.get("target_tables", []),
                             "procedures_called": job.get("procedures_called", []),
                             "refreshed_views": job.get("refreshed_views", []),
+                            "argument_tables": job.get("argument_tables", []),
                             "has_unresolved_writes": job.get("has_unresolved_writes", False),
                             "job_type": job.get("job_type", "unknown")
                         }

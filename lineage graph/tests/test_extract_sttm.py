@@ -670,5 +670,40 @@ class MissingReportNameTest(unittest.TestCase):
                          [("missing_report_name", "Excel row 3 has SQL but no report name")])
 
 
+@unittest.skipUnless(HAVE_DEPS, "needs openpyxl and sqlglot")
+class WorkbookOutputTest(unittest.TestCase):
+    def run_workbook(self, tabs, *extra):
+        import openpyxl
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        wb = openpyxl.Workbook()
+        wb.remove(wb.active)
+        for title, rows in tabs.items():
+            ws = wb.create_sheet(title)
+            for row in rows:
+                ws.append(row)
+        wb.save(root / "acme.xlsx")
+        with redirect_stdout(io.StringIO()):
+            load_module().main(["--workbook", str(root / "acme.xlsx"), "--out-dir", str(root / "out"), *extra])
+        return root / "out"
+
+    def test_blank_transformation_is_not_a_direct_mapping(self):
+        out = self.run_workbook({"Map": [["Field Name", "Source Field", "Transformation"],
+                                         ["Order Id", "acme.orders.id", "Direct"],
+                                         ["Net", "acme.orders.amount", "amount - tax"],
+                                         ["Region", "acme.orders.region", None]]}, "--no-sql-files")
+        got = {r["business_name"]: r["is_direct_mapping"] for r in read(out, "sttm_field_mappings.csv")}
+        self.assertEqual(got, {"Order Id": "True", "Net": "False", "Region": ""})
+
+    def test_tabs_with_the_same_first_word_keep_their_own_sql_files(self):
+        out = self.run_workbook({"Sales daily": [["Report Name", "SQL"], ["Totals", "select id from acme.a"]],
+                                 "Sales monthly": [["Report Name", "SQL"], ["Totals", "select id from acme.b"]]})
+        files = sorted((out / "report_sql").glob("*/*.sql"))
+        self.assertEqual(len(files), 2, files)
+        self.assertEqual(sorted(f.read_text(encoding="utf-8") for f in files),
+                         ["select id from acme.a", "select id from acme.b"])
+
+
 if __name__ == "__main__":
     unittest.main()

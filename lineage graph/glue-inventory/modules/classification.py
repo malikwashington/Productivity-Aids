@@ -10,6 +10,11 @@ from .lineage import extract_table_lineage
 
 logger = logging.getLogger("glue_docs")
 
+# Words of a job-argument key (split on "_", "-" and camelCase) that make its value a table name
+TABLE_WORDS = {'table', 'tables', 'tbl', 'dbtable', 'tablename'}
+SOURCE_WORDS = {'source', 'src', 'input', 'read', 'from'}
+TARGET_WORDS = {'target', 'tgt', 'output', 'write', 'to', 'dest', 'destination'}
+
 
 def classify_job_type(script_path: str, job_name: str) -> Dict[str, Any]:
     """
@@ -123,21 +128,23 @@ def get_runtime_table_lineage(session, job_name: str, region: str = "us-east-1")
         }
 
         arguments = last_run.get('Arguments', {})
-        table_arg_patterns = [
-            'table', 'source_table', 'target_table', 'input_table', 'output_table',
-            'glue_table', 'dbtable', 'database', 'schema'
-        ]
+        runtime_info['table_arguments'] = []
 
         for arg_key, arg_value in arguments.items():
             clean_key = arg_key.lstrip('-')
-            if any(pattern in clean_key.lower() for pattern in table_arg_patterns):
-                runtime_info['arguments'][clean_key] = arg_value
-                if any(x in clean_key.lower() for x in ['source', 'input', 'read', 'from']):
-                    runtime_info['tables']['sources'].append(arg_value)
-                elif any(x in clean_key.lower() for x in ['target', 'output', 'write', 'to', 'dest']):
-                    runtime_info['tables']['targets'].append(arg_value)
-                else:
-                    runtime_info['tables']['sources'].append(arg_value)
+            # Whole words of the key, not substrings: "custom_table" must not read as "to"
+            words = set(re.split(r'[^a-z0-9]+', re.sub(r'([a-z0-9])([A-Z])', r'\1_\2', clean_key).lower()))
+            if words & TABLE_WORDS:
+                role = 'targets' if words & TARGET_WORDS and not words & SOURCE_WORDS else 'sources'
+            elif words & {'database', 'db', 'schema'}:
+                role = None  # recorded, but a database or schema name is not a table
+            else:
+                continue
+            runtime_info['arguments'][clean_key] = arg_value
+            if role:
+                runtime_info['tables'][role].append(arg_value)
+                runtime_info['table_arguments'].append(
+                    {'table': arg_value, 'role': role, 'argument': f'--{clean_key}={arg_value}'})
 
         return runtime_info
 
@@ -170,6 +177,9 @@ def get_complete_job_lineage(session, job_name: str, script_path: str, region: s
         'target_tables': list(set(static_lineage['targets'] + runtime_lineage['tables']['targets'])),
         'procedures_called': static_lineage.get('procedures_called', []),
         'refreshed_views': static_lineage.get('refreshed_views', []),
+        # Names found only in the last run's arguments, kept apart so they are not labelled as read from the script
+        'argument_tables': [a for a in runtime_lineage.get('table_arguments', [])
+                            if a['table'] not in static_lineage[a['role']]],
         'runtime_info': runtime_lineage,
         'has_complete_lineage': True
     }
