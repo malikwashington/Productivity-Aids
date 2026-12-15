@@ -44,9 +44,20 @@ python3 -m unittest discover -s xlkit/tests -t .
 python3 -m unittest discover -s claude-hooks/tests
 python3 -m unittest discover -s devtools/tests -t .
 python3 -m unittest discover -s "lineage graph/tests"
+python3 -m unittest discover -s evidence-fetchers/tests
+python3 -m unittest discover -s utilities/tests
 ```
 
-Run them from the repo root. All six pass on Python 3.9.6 and 3.14.8 (1017 tests; those needing numpy, mcp, openpyxl, sqlglot or PowerShell are skipped when it is missing). `python3 devtools/run_tests.py <suite>/tests --fail-on-resource-warning` runs a suite the strict way. `reports/md2docx/` has its own Node tests (`npm test` in that folder, 13 tests). 84 of the 130 `lineage graph/` tests need openpyxl and sqlglot, and one needs Node.js. The HTML report generators have no automated tests yet; see the roadmap. Nor does most of the hook kit (`guard-sql.ps1` is the exception), nor do the new report tools or `utilities/`. Three of the `evidence-fetchers/` scripts have a `--selftest`.
+Run them from the repo root. Tests that need numpy, mcp, openpyxl, sqlglot, boto3 or PowerShell are skipped when it is missing. `python3 devtools/run_tests.py <suite>/tests --fail-on-resource-warning` runs a suite the strict way. 
+
+Other test commands, each run from the folder named:
+
+- `claude-hooks/`: 46 tests; 13 need PowerShell, and the guard-bash tests need bash 4.4+ and Node.js.
+- `lineage graph/`: 149 tests; most need openpyxl and sqlglot, and one needs Node.js.
+- `evidence-fetchers/`: `node fetch_object_ddl.js --selftest`, `node validate_metric.js --selftest`, `node snapshot_catalog.js --selftest` and `python3 fetch_glue_job_runs.py --selftest`.
+- `reports/root-cause/` and `reports/finance/`: `npm test`.
+- `reports/md2docx/`: `npm test`, 13 tests.
+- `reports/reference-compare/`, `reports/report-profile/` and `reports/report-registry/`: `python3 -m unittest discover -s tests -t tests`. These need openpyxl and sqlglot.
 
 ## Optional dependencies
 

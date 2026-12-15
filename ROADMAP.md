@@ -34,7 +34,7 @@ Shape: text extraction with page positions kept, so `cite` can point at a page, 
 
 ## 6. One command to check the whole repo
 
-Each part has its own test command, and both report generators, `claude-hooks/kit`, the other report tools and `utilities/` have no tests at all. `devtools/templates` holds CI workflows that this repo does not use itself.
+Each part has its own test command; the README lists them. The PowerShell tests in `claude-hooks/` have only been run where PowerShell is installed. `devtools/templates` holds CI workflows that this repo does not use itself.
 
 Shape: one entry point that runs every suite (llmkit, finkit, claude-hooks, devtools, plus a render check of both report generators and the lineage example), and a CI workflow for this repo built from the templates.
 
