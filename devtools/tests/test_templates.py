@@ -27,8 +27,10 @@ class WorkflowTemplateTests(unittest.TestCase):
                 self.assertIn("cancel-in-progress: true", text)
                 self.assertIn("timeout-minutes:", text)
                 self.assertEqual(text.count("actions/checkout@"), text.count("persist-credentials: false"))
-                for action in re.findall(r"uses: (\S+)", text):
-                    self.assertRegex(action, r"@v\d")
+                # A tag can be moved to other code (the 2025 tj-actions compromise did
+                # exactly that); a full commit SHA cannot. The comment names the release.
+                for line in re.findall(r"uses: .*", text):
+                    self.assertRegex(line, r"^uses: [\w.-]+/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$")
                 self.assertNotIn("\t", text)
 
     def test_jobs_that_run_project_code_check_the_tree_is_unchanged(self):
