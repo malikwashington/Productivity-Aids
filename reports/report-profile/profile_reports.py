@@ -32,6 +32,9 @@ Safety:
     - Notes live between <!-- ANALYST-NOTES:START --> and <!-- ANALYST-NOTES:END -->. If a report is renumbered,
       notes follow it by report name. After writing, the run fails if any non-empty notes block is missing.
 
+Exit code: 0 when every selected report was profiled and written (and, on a full run, INDEX.md and the CSV);
+1 when any report failed to profile or to write, or analyst notes went missing.
+
 Requires: python -m pip install sqlglot
 """
 from __future__ import annotations
@@ -53,7 +56,7 @@ MARK = "<!-- generated-by: report-profile -->"
 NOTES_START, NOTES_END = "<!-- ANALYST-NOTES:START -->", "<!-- ANALYST-NOTES:END -->"
 TIME_WORDS = re.compile(r"previous|prior|last|month|monthly|week|ytd|year|quarter|daily|today|current", re.I)
 TIME_FILTER = re.compile(r"current_date|getdate|sysdate|now\(|date_trunc|add_months|dateadd|datediff|"
-                         r"trunc\(|:\w+|\?|current_timestamp|extract\s*\(", re.I)
+                         r"trunc\(|:\w+|\?|%\(\w+\)s|\$\{?\w+\}?|current_timestamp|extract\s*\(", re.I)
 FILE_RE = re.compile(r"^(\d+)[_\- ]+(.+)$")
 
 
@@ -212,19 +215,22 @@ def analyse_structure(tree):
         if not q:
             continue
         q = resolve_alias(c, q)
-        role = "column"
-        p = c.parent
+        role, null_test = "column", False
+        child, p = c, c.parent
         while p is not None:
+            if (isinstance(p, exp.Is) and child is p.this and isinstance(p.expression, exp.Null)
+                    and not isinstance(p.parent, exp.Not)):
+                null_test = True   # col IS NULL: with a LEFT JOIN this is an anti-join, not a row filter
             if isinstance(p, exp.Join):
                 role = "join key"
                 break
             if isinstance(p, (exp.Where, exp.Having)):
-                role = "filter"
+                role = "null filter" if null_test else "filter"
                 break
             if isinstance(p, exp.Select):
                 role = "output"
                 break
-            p = p.parent
+            child, p = p, p.parent
         usage[q][c.name].add(role)
     return ents, edges, usage
 
@@ -490,6 +496,7 @@ EMPTY_NOTES = (f"{NOTES_START}\n## Analyst notes\n\n*Add owner answers, interpre
                f"This block survives re-generation.*\n{NOTES_END}")
 NOTES_RE = re.compile(re.escape(NOTES_START) + r".*?" + re.escape(NOTES_END), re.S)
 TITLE_RE = re.compile(r"^# Report profile: (.*)$", re.M)
+PROFILE_NAME_RE = re.compile(r"^[^-]+-\d{3,}_.*\.md$")   # <PREFIX>-<NNN or more digits>_<slug>.md
 
 
 def has_content(notes: str) -> bool:
@@ -499,8 +506,8 @@ def has_content(notes: str) -> bool:
 def existing_notes(out_dir: Path) -> dict[str, dict]:
     """Analyst-notes blocks of the generated profiles already on disk, by file name (with title and prefix)."""
     found = {}
-    for p in sorted(long_path(out_dir).glob("*-[0-9][0-9][0-9]_*.md")):
-        if p.name.endswith(".generated.md"):
+    for p in sorted(long_path(out_dir).glob("*.md")):
+        if p.name.endswith(".generated.md") or not PROFILE_NAME_RE.match(p.name):
             continue
         text = p.read_text(encoding="utf-8")
         m, t = NOTES_RE.search(text), TITLE_RE.search(text)
@@ -571,7 +578,7 @@ def main(argv=None):
             for _, vals in in_lists(tree):
                 shared.append((r["id"], vals))
 
-    summaries = []
+    summaries, failed, targets = [], [], set()
     for r in selected:
         rid = r["id"]
         fname = f"{rid}_{fslug(r['name'])}.md"
@@ -581,6 +588,8 @@ def main(argv=None):
             print(f"[ERROR] {rid} {r['name']}: {e}", file=sys.stderr)
             summaries.append({"report_id": rid, "report_name": r["name"], "sql_status": "profile_error",
                               "finding_types": str(e)[:200], "file": ""})
+            failed.append(f"{rid} (profile error)")
+            targets.add(fname)
             continue
         if summ["sql_status"] in ("no_sql", "missing"):
             summ["file"] = ""
@@ -592,8 +601,13 @@ def main(argv=None):
         out_name = fname if target == "main" else fname.replace(".md", ".generated.md")
         if target != "main":
             print(f"[WARN] {fname} is hand-written (no generator marker); wrote {out_name} instead", file=sys.stderr)
+        targets.add(out_name)
         if not write_text_safely(a.out_dir / out_name, text):
-            print(f"[WARN] could not write {out_name} (file locked)", file=sys.stderr)
+            print(f"[ERROR] could not write {out_name} (file locked)", file=sys.stderr)
+            summ["file"], summ["sql_status"] = "", "write_error"
+            failed.append(f"{rid} ({out_name} not written)")
+            summaries.append(summ)
+            continue
         summ["file"] = out_name
         summaries.append(summ)
         print(f"[OK] {rid} {r['name'][:50]}: {summ['sql_status']}, {summ['n_findings']} findings")
@@ -601,10 +615,14 @@ def main(argv=None):
     fields = ["report_id", "report_seq", "report_name", "sql_status", "n_tables", "n_output_columns", "grain",
               "n_findings", "finding_types", "file"]
     if not a.report:   # full run: rebuild the summary CSV and the index
-        with long_path(a.out_dir / "report_profiles.csv").open("w", newline="", encoding="utf-8-sig") as f:
-            w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
-            w.writeheader()
-            w.writerows(summaries)
+        try:
+            with long_path(a.out_dir / "report_profiles.csv").open("w", newline="", encoding="utf-8-sig") as f:
+                w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+                w.writeheader()
+                w.writerows(summaries)
+        except OSError as e:
+            print(f"[ERROR] could not write report_profiles.csv: {e}", file=sys.stderr)
+            failed.append("report_profiles.csv not written")
         idx = ["# Report profiles", "",
                "Generated by profile_reports.py. Open a profile for its tables, joins, ER diagram and findings.", "",
                "Status: " + ", ".join(f"{k_}: {v}" for k_, v in Counter(s["sql_status"] for s in summaries).items()), "",
@@ -613,22 +631,39 @@ def main(argv=None):
             link = f"[{md(s['report_name'])}]({s['file']})" if s.get("file") else md(s["report_name"])
             idx.append(f"| {s['report_id']} | {link} | {s['sql_status']} | {s.get('n_tables', '')} | "
                        f"{s.get('n_output_columns', '')} | {md(s.get('finding_types', ''))} |")
-        write_text_safely(a.out_dir / "INDEX.md", "\n".join(idx) + "\n")
+        if not write_text_safely(a.out_dir / "INDEX.md", "\n".join(idx) + "\n"):
+            print("[ERROR] could not write INDEX.md (file locked)", file=sys.stderr)
+            failed.append("INDEX.md not written")
     print(f"Profiled {sum(1 for s in summaries if s.get('file'))} of {len(summaries)} reports -> {a.out_dir}")
 
     # every analyst-notes block with content must still be on disk, in its own file or the one it moved to
+    # Count copies, not distinct texts: two profiles with the same notes must both still have them.
     after = existing_notes(a.out_dir)
-    kept = {v["notes"] for v in after.values()}
-    lost = [f for f, v in before.items() if has_content(v["notes"]) and v["notes"] not in kept]
-    written = {s.get("file") for s in summaries}
-    stale = [f for f in before if f not in written and not a.report]
+    pool = Counter(v["notes"] for v in after.values())
+    in_place = {f for f, v in before.items() if f in after and after[f]["notes"] == v["notes"]}
+    for f in in_place:
+        pool[before[f]["notes"]] -= 1
+    lost = []
+    for f, v in before.items():
+        if not has_content(v["notes"]) or f in in_place:
+            continue
+        if pool[v["notes"]] > 0:
+            pool[v["notes"]] -= 1   # moved with a renumbered report
+        else:
+            lost.append(f)
+    stale = [f for f in before if f not in targets and not a.report]
     n_notes = sum(1 for v in after.values() if has_content(v["notes"]))
     print(f"Analyst notes: {n_notes} profiles with notes, {len(before)} blocks before, {len(after)} after")
     for f in stale:
         print(f"[WARN] {f} was not regenerated (report gone or renamed); left in place, delete it by hand",
               file=sys.stderr)
+    errors = []
     if lost:
-        sys.exit(f"[ERROR] analyst notes missing after the run: {', '.join(lost)}")
+        errors.append(f"analyst notes missing after the run: {', '.join(lost)}")
+    if failed:
+        errors.append(f"not profiled or not written: {', '.join(failed)}")
+    if errors:
+        sys.exit("[ERROR] " + "; ".join(errors))
 
 
 if __name__ == "__main__":

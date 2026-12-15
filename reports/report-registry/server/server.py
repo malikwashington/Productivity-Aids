@@ -8,6 +8,10 @@ user_config in ../manifest.json):
   REPORTS_EXPORT_DIR    export folder (default ~/Documents/Reports)
   REPORTS_AUTH          'external-browser' (default) or 'profile:<databricks-cli-profile>'
   REPORTS_REGISTRY      registry JSON (default server/reports.json; start from reports.example.json)
+  REPORTS_QUERY_TIMEOUT seconds before a running query is cancelled (default 600)
+
+The registry is read on the first tool call, not at start-up, so a missing or invalid reports.json comes back
+to Claude as a tool error that says how to fix it, instead of stopping the server.
 
 Registry: {"output_catalog", "output_schema", "output_prefix", "access_contact",
            "reports": [{"id", "name", "output", "source_views", "notes"}]}
@@ -48,13 +52,21 @@ Rules:
 - If a tool returns an error about access, pass on the error text: it names who grants access.
 """
 
-svc = ReportRegistry()
+_svc: ReportRegistry | None = None
 mcp = FastMCP('report-registry', instructions=INSTRUCTIONS)
 
 
-def _safe(fn, *a, **k):
+def registry() -> ReportRegistry:
+    """The registry, loaded on first use; a failed load is retried on the next call."""
+    global _svc
+    if _svc is None:
+        _svc = ReportRegistry()
+    return _svc
+
+
+def _safe(fn):
     try:
-        return fn(*a, **k)
+        return fn()
     except ReportError as e:
         return {'error': str(e)}
 
@@ -63,15 +75,17 @@ def _safe(fn, *a, **k):
 async def list_reports(search: Optional[str] = None) -> dict:
     """List the registered reports: id, name, the Databricks object that holds it, the source views and notes.
     search: part of a report name or id, e.g. 'Sales' or 'RPT-001'."""
-    reports = svc.list_reports(search)
-    return {'count': len(reports), 'reports': reports}
+    def go():
+        reports = registry().list_reports(search)
+        return {'count': len(reports), 'reports': reports}
+    return _safe(go)
 
 
 @mcp.tool(annotations=READ_ONLY)
 async def describe_report(report: str) -> dict:
     """Columns of one report with their business definitions and lineage, read from Databricks. report: id, name
     or object name. Call this before filtering, to use the exact column names."""
-    return await anyio.to_thread.run_sync(lambda: _safe(svc.describe_report, report))
+    return await anyio.to_thread.run_sync(lambda: _safe(lambda: registry().describe_report(report)))
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -82,7 +96,7 @@ async def run_report(report: str, filters: Optional[dict[str, Any]] = None, colu
     range, {column: {'contains': 'text'}} for text search, {column: null} for empty values.
     columns: optional subset of columns. For the full result use export_report."""
     def go():
-        r = svc.run_report(report, filters, columns, limit)
+        r = registry().run_report(report, filters, columns, limit)
         return {'report': r.report, 'columns': r.columns, 'rows': r.rows, 'rows_returned': len(r.rows),
                 'total_rows': r.total_rows if r.total_rows is not None else f'more than {len(r.rows)}',
                 'truncated': r.truncated, 'sql': r.sql}
@@ -94,7 +108,8 @@ async def export_report(report: str, filters: Optional[dict[str, Any]] = None, c
                         format: Literal['xlsx', 'csv'] = 'xlsx') -> dict:
     """Export the FULL result of one report (same filters as run_report) to Excel or CSV in the user's
     export folder and return the file path, row and column counts."""
-    return await anyio.to_thread.run_sync(lambda: _safe(svc.export_report, report, filters, columns, format))
+    return await anyio.to_thread.run_sync(
+        lambda: _safe(lambda: registry().export_report(report, filters, columns, format)))
 
 
 def main():

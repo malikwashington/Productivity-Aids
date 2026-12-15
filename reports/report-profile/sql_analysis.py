@@ -18,7 +18,12 @@ except ImportError as e:  # pragma: no cover
     raise SystemExit(f"Missing dependency: {e}. Run: python -m pip install --user sqlglot")
 
 EXCEL_CELL_LIMIT = 32767   # SQL copied out of a spreadsheet cell is cut off here
-ORACLE_PSEUDO_COLUMNS = {"rownum", "rowid", "sysdate", "systimestamp", "level", "user"}
+# Unqualified names that are not columns in the source dialect. Redshift reads like postgres when it falls back.
+PSEUDO_COLUMNS = {
+    "oracle": {"rownum", "rowid", "sysdate", "systimestamp", "level", "user"},
+    "postgres": {"user"},
+    "redshift": {"user", "sysdate"},
+}
 
 
 def long_path(p: Path) -> Path:
@@ -46,46 +51,67 @@ def write_text_safely(path: Path, text: str, attempts: int = 4) -> bool:
 LABEL_PREFIX_RE = re.compile(r"^\s*([A-Za-z][\w \-]{0,60}?)\s*:\s*(?=(select|with)\b)", re.I)
 
 
-def balance(sql: str) -> tuple[int, bool]:
-    """(open-paren excess, inside-a-quote-at-end) ignoring parens inside quotes."""
-    depth, quote = 0, None
-    for ch in sql:
+def code_only(sql: str, blank_quotes: bool = True) -> tuple[str, bool]:
+    """(sql with -- / /* */ comments and, unless blank_quotes is False, quoted text blanked to spaces,
+    inside-a-quote-at-end).
+
+    Same length as the input, so positions carry over. The newline that ends a -- comment is kept."""
+    out, quote, i, n = list(sql), None, 0, len(sql)
+    while i < n:
+        ch = sql[i]
         if quote:
+            if blank_quotes:
+                out[i] = " "
             if ch == quote:
                 quote = None
         elif ch in ("'", '"'):
             quote = ch
-        elif ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-    return depth, quote is not None
+            if blank_quotes:
+                out[i] = " "
+        elif sql.startswith("--", i):
+            end = sql.find("\n", i)
+            end = n if end < 0 else end
+            out[i:end] = " " * (end - i)
+            i = end
+            continue
+        elif sql.startswith("/*", i):
+            end = sql.find("*/", i + 2)
+            end = n if end < 0 else end + 2
+            out[i:end] = " " * (end - i)
+            i = end
+            continue
+        i += 1
+    return "".join(out), quote is not None
+
+
+def balance(sql: str) -> tuple[int, bool]:
+    """(open-paren excess, inside-a-quote-at-end) ignoring parens inside quotes and comments."""
+    code, open_quote = code_only(sql)
+    return code.count("(") - code.count(")"), open_quote
 
 
 def split_statements(sql: str) -> list[str]:
     """Split SQL pasted back-to-back without ';' at top-level lines that start with SELECT / WITH."""
-    parts, start, depth, quote, i = [], 0, 0, None, 0
-    while i < len(sql):
-        ch = sql[i]
-        if quote:
-            quote = None if ch == quote else quote
-        elif ch in ("'", '"'):
-            quote = ch
-        elif ch == "(":
+    code, _ = code_only(sql)
+    parts, start, depth = [], 0, 0
+    for i, ch in enumerate(code):
+        if ch == "(":
             depth += 1
         elif ch == ")":
             depth -= 1
-        elif ch == "\n" and depth == 0 and re.match(r"\s*(select|with)\b", sql[i + 1:i + 12], re.I):
+        elif ch == "\n" and depth == 0 and re.match(r"\s*(select|with)\b", code[i + 1:i + 12], re.I):
             if sql[start:i].strip():
                 parts.append(sql[start:i])
                 start = i + 1
-        i += 1
     parts.append(sql[start:])
     return [p for p in parts if p.strip()]
 
 
-def prepare_sql(raw: str) -> tuple[str, str, list[str]]:
-    """Returns (status, sql_to_parse, notes). Status: missing | no_sql | truncated | ok."""
+def prepare_sql(raw: str, from_spreadsheet: bool = False) -> tuple[str, str, list[str]]:
+    """Returns (status, sql_to_parse, notes). Status: missing | no_sql | truncated | ok.
+
+    `truncated` is only given to SQL copied out of a spreadsheet cell (from_spreadsheet=True), which is cut
+    at 32,767 characters; a .sql file has no such limit, and SQL that does not parse gets parse_error."""
     notes = []
     if not raw:
         return "missing", "", ["empty cell"]
@@ -96,6 +122,8 @@ def prepare_sql(raw: str) -> tuple[str, str, list[str]]:
     if m:
         sql = sql[m.end():]
         notes.append(f"removed leading label '{m.group(1)}:'")
+    if not from_spreadsheet:
+        return "ok", sql, notes
     depth, open_quote = balance(sql)
     if len(raw) >= EXCEL_CELL_LIMIT - 10 or (len(raw) >= 30000 and (depth > 0 or open_quote)):
         notes.append(f"length {len(raw)} at the Excel 32,767-char cell limit"
@@ -136,8 +164,9 @@ def branches(node) -> list:
 
 
 class Analyzer:
-    def __init__(self, tree):
+    def __init__(self, tree, dialect: str | None = None):
         self.tree = tree
+        self.pseudo_columns = PSEUDO_COLUMNS.get(dialect or "", set())
         self.ctes = {}
         for cte in tree.find_all(exp.CTE):
             self.ctes[cte.alias_or_name.lower()] = cte.this
@@ -170,7 +199,7 @@ class Analyzer:
             return []
         srcs = self.sources(sel)
         q = (col.table or "").lower()
-        if not q and col.name.lower() in ORACLE_PSEUDO_COLUMNS:
+        if not q and col.name.lower() in self.pseudo_columns:
             return [f"(pseudo-column) {col.name.upper()}"]
         if q:
             src = srcs.get(q)
@@ -229,14 +258,11 @@ def partial_analysis(tab, report, sql, dialect):
     """For SQL that cannot be parsed (usually truncated): the outer SELECT list up to its first
     top-level FROM still gives the report labels; regex finds physical tables seen before the cut."""
     cols, tables = [], []
-    depth, quote, cut = 0, None, None
-    for m in re.finditer(r"""[()'"]|\bfrom\b""", sql, re.I):
+    depth, cut = 0, None
+    code, _ = code_only(sql)
+    for m in re.finditer(r"[()]|\bfrom\b", code, re.I):
         tok = m.group(0)
-        if quote:
-            quote = None if tok == quote else quote
-        elif tok in ("'", '"'):
-            quote = tok
-        elif tok == "(":
+        if tok == "(":
             depth += 1
         elif tok == ")":
             depth -= 1
@@ -257,7 +283,7 @@ def partial_analysis(tab, report, sql, dialect):
         except Exception:
             pass
     seen = set()
-    for t in TABLE_REF_RE.findall(sql):
+    for t in TABLE_REF_RE.findall(code_only(sql, blank_quotes=False)[0]):
         full = ".".join(p.strip().strip('"') for p in t.split("."))
         full = ".".join(full.split(".")[-2:])
         if full.lower() not in seen:
@@ -266,8 +292,8 @@ def partial_analysis(tab, report, sql, dialect):
     return cols, tables
 
 
-def analyse_report(tab, report, raw, dialect, fallbacks):
-    status, sql, notes = prepare_sql(raw)
+def analyse_report(tab, report, raw, dialect, fallbacks, from_spreadsheet: bool = False):
+    status, sql, notes = prepare_sql(raw, from_spreadsheet)
     rec = {"tab": tab, "report_name": report, "sql_status": status, "status_note": "; ".join(notes),
            "sql_length": len(raw), "dialect_used": "", "statements": 0, "parse_error": "",
            "has_union": False, "has_subquery": False, "has_cte": False, "n_tables": 0,
@@ -293,7 +319,7 @@ def analyse_report(tab, report, raw, dialect, fallbacks):
             rec["n_output_columns"], rec["n_tables"] = len(cols), len({t["table"].lower() for t in tables})
             rec["tables"] = "; ".join(sorted({t["table"] for t in tables}))
         return rec, cols, tables, joins, filters
-    an = Analyzer(tree)
+    an = Analyzer(tree, dialect)
     rec["has_union"] = bool(list(tree.find_all(exp.Union)))
     rec["has_subquery"] = bool(list(tree.find_all(exp.Subquery)))
     rec["has_cte"] = bool(an.ctes)

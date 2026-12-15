@@ -3,7 +3,9 @@
 Answers "does the new report return what the old one did?": row counts, keys only on one side, duplicate keys,
 cell-by-cell value differences on matched keys, and per-column numeric sums. Every difference is a row in the
 diffs CSV with a `classification` column to fill in (logic | timing | data) and a `note`. Pass the filled-in
-file back with --classified and its tags carry over to the same differences on the next run.
+file back with --classified and its tags carry over to the same differences on the next run. A tag carries
+over only while both values of its difference are unchanged; if either value changes, the difference must be
+classified again. A classification other than logic, timing or data is refused as bad input.
 
 Usage:
     python reference_compare.py --actual new.csv --reference old.xlsx --keys order_id[,line_no] [options]
@@ -20,11 +22,14 @@ Options:
     --classified            an earlier diffs CSV with classification / note filled in
     --max-diffs             cap on value-difference rows written (default 100000)
 
-Values are normalised before comparing: trimmed, empty = NULL, numbers to 6 decimals, dates / timestamps to ISO
-with a midnight time dropped.
+Values are normalised before comparing: trimmed, empty = NULL, numbers to 6 decimals (a comma is read as a
+thousands separator only in groups of three, and a number with a leading zero such as 007 stays text),
+Excel dates and ISO date-time strings to ISO with a midnight time dropped. Other date spellings
+(e.g. 05/01/2024) are compared as text.
 
 Exit code: 0 when there are no differences or every difference is classified, 1 when unclassified differences
-remain, 2 on bad input. Requires openpyxl only for .xlsx files.
+remain, 2 on bad input (missing or empty file, unknown sheet, unreadable file, bad --map / --keys, a --classified
+file with an unknown classification). Requires openpyxl only for .xlsx files.
 """
 from __future__ import annotations
 
@@ -39,8 +44,18 @@ from pathlib import Path
 
 CLASSES = ("logic", "timing", "data")
 NUM_RE = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
+THOUSANDS_RE = re.compile(r"^[+-]?\d{1,3}(,\d{3})+(\.\d*)?$")
+LEADING_ZERO_RE = re.compile(r"^[+-]?0\d")   # 007, 0123: an ID or code, not a number
 DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(\.\d+)?$")
 FIELDS = ["kind", "key", "column", "actual", "reference", "classification", "note"]
+
+
+class InputError(Exception):
+    """Bad input: main() reports it and exits 2, so that 1 keeps meaning "unclassified differences"."""
+
+
+def is_number(s: str) -> bool:
+    return bool(s) and bool(NUM_RE.match(s)) and not LEADING_ZERO_RE.match(s)
 
 
 def norm_header(h: str) -> str:
@@ -57,9 +72,10 @@ def norm(v) -> str:
     s = str(v).strip()
     if s.lower() in ("", "null", "none", "nan"):
         return ""
-    if NUM_RE.match(s.replace(",", "")):
+    t = s.replace(",", "") if THOUSANDS_RE.match(s) else s
+    if is_number(t):
         try:
-            d = Decimal(s.replace(",", "")).quantize(Decimal("0.000001"))
+            d = Decimal(t).quantize(Decimal("0.000001"))
             return format(d.normalize(), "f") if d != 0 else "0"
         except InvalidOperation:
             return s
@@ -71,26 +87,39 @@ def norm(v) -> str:
 
 def as_num(s: str):
     try:
-        return Decimal(s) if s and NUM_RE.match(s) else None
+        return Decimal(s) if is_number(s) else None
     except InvalidOperation:
         return None
 
 
 def read_table(path: Path, sheet: str | None) -> tuple[list[str], list[list]]:
     if not path.is_file():
-        raise SystemExit(f"[ERROR] file not found: {path}")
+        raise InputError(f"file not found: {path}")
     if path.suffix.lower() in (".xlsx", ".xlsm"):
-        import openpyxl
-        wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
-        ws = wb[sheet] if sheet else wb.worksheets[0]
-        rows = [list(r) for r in ws.iter_rows(values_only=True)]
-        wb.close()
+        try:
+            import openpyxl
+        except ImportError:
+            raise InputError(f"{path} is an Excel file: install openpyxl (python -m pip install openpyxl)")
+        try:
+            wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+        except Exception as e:  # noqa: BLE001 - corrupt or not really a workbook
+            raise InputError(f"cannot read {path}: {e}")
+        try:
+            if sheet and sheet not in wb.sheetnames:
+                raise InputError(f"no sheet '{sheet}' in {path}; sheets: {', '.join(wb.sheetnames)}")
+            ws = wb[sheet] if sheet else wb.worksheets[0]
+            rows = [list(r) for r in ws.iter_rows(values_only=True)]
+        finally:
+            wb.close()
     else:
-        with path.open(encoding="utf-8-sig", newline="") as f:
-            rows = list(csv.reader(f))
+        try:
+            with path.open(encoding="utf-8-sig", newline="") as f:
+                rows = list(csv.reader(f))
+        except (UnicodeDecodeError, csv.Error) as e:
+            raise InputError(f"cannot read {path} as UTF-8 CSV: {e}")
     rows = [r for r in rows if any(c not in (None, "") for c in r)]
     if not rows:
-        raise SystemExit(f"[ERROR] {path} is empty")
+        raise InputError(f"{path} is empty")
     header = ["" if h is None else str(h).strip() for h in rows[0]]
     return header, [[norm(c) for c in r] + [""] * (len(header) - len(r)) for r in rows[1:]]
 
@@ -127,7 +156,42 @@ def main(argv=None) -> int:
     ap.add_argument("--classified", type=Path)
     ap.add_argument("--max-diffs", type=int, default=100_000)
     a = ap.parse_args(argv)
+    try:
+        return compare(a)
+    except InputError as e:
+        print(f"[ERROR] {e}", file=sys.stderr)
+        return 2
 
+
+def read_classified(path: Path) -> dict:
+    """Tags from an earlier diffs CSV, keyed on the difference and both of its values."""
+    if not path.is_file():
+        raise InputError(f"--classified file not found: {path}")
+    tags, bad = {}, []
+    try:
+        with path.open(encoding="utf-8-sig", newline="") as f:
+            reader = csv.DictReader(f)
+            if not {"kind", "classification"} <= set(reader.fieldnames or []):
+                raise InputError(f"{path} has no kind / classification columns; pass a diffs CSV written by this script")
+            for line, r in enumerate(reader, start=2):
+                label = (r.get("classification") or "").strip().lower()
+                if not label:
+                    continue
+                if label not in CLASSES:
+                    bad.append(f"line {line}: '{r['classification']}'")
+                    continue
+                key = tuple(r.get(f) or "" for f in ("kind", "key", "column", "actual", "reference"))
+                tags[key] = (label, r.get("note") or "")
+    except (UnicodeDecodeError, csv.Error) as e:
+        raise InputError(f"cannot read {path} as UTF-8 CSV: {e}")
+    if bad:
+        raise InputError(f"unknown classification in {path} ({'; '.join(bad[:10])}"
+                         + (f"; {len(bad) - 10} more" if len(bad) > 10 else "")
+                         + f"); use {' | '.join(CLASSES)}")
+    return tags
+
+
+def compare(a) -> int:
     mapping = {}
     for m in a.map:
         if "=" not in m:
@@ -214,17 +278,16 @@ def main(argv=None) -> int:
         if abs(sa - sr) > a.tolerance:
             diffs.append({"kind": "column_sum", "column": name, "actual": sa, "reference": sr})
 
-    tags = {}
-    if a.classified:
-        with a.classified.open(encoding="utf-8-sig", newline="") as f:
-            for r in csv.DictReader(f):
-                if r.get("classification"):
-                    tags[(r["kind"], r.get("key", ""), r.get("column", ""))] = (r["classification"], r.get("note", ""))
+    tags = read_classified(a.classified) if a.classified else {}
+    used = set()
     for d in diffs:
-        d["classification"], d["note"] = tags.get((d["kind"], str(d.get("key", "")), str(d.get("column", ""))), ("", ""))
-    bad = sorted({d["classification"] for d in diffs if d["classification"] and d["classification"] not in CLASSES})
-    if bad:
-        print(f"[WARN] unknown classification(s) {', '.join(bad)}; use {' | '.join(CLASSES)}", file=sys.stderr)
+        k = tuple(str(d.get(f, "")) for f in ("kind", "key", "column", "actual", "reference"))
+        d["classification"], d["note"] = tags.get(k, ("", ""))
+        if k in tags:
+            used.add(k)
+    if len(used) < len(tags):
+        print(f"[INFO] {len(tags) - len(used):,} earlier classification(s) not carried over: the difference is gone "
+              "or one of its values changed", file=sys.stderr)
 
     a.out.parent.mkdir(parents=True, exist_ok=True)
     with a.out.open("w", encoding="utf-8-sig", newline="") as f:

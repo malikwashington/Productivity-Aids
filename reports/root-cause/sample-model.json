@@ -167,7 +167,7 @@
       "label": "Hostile input is neutralised, not rendered",
       "fileRef": "demonstration only",
       "code": "<script>alert(1)</script> <img src=x onerror=alert(1)> <a href=\"javascript:alert(1)\">x</a> <iframe src=\"data:text/html,hi\"></iframe>",
-      "noteMd": "Without `escape`, active content is still made inert: tags lose their `<`, `on*=` is entity-broken, scheme words are `<wbr>`-split."
+      "noteMd": "Without `escape`, raw code keeps only the syntax-highlight spans and simple emphasis; every other tag is shown as text and loses its attributes."
     }
   ],
 

@@ -1,0 +1,220 @@
+"""report-registry: polling deadline, boolean filters, typed Excel export, export names, lazy registry.
+
+Databricks, mcp and anyio are replaced by fakes; nothing here touches the network.
+"""
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import enum
+import importlib
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import types
+import unittest
+from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest import mock
+
+SERVER_DIR = Path(__file__).resolve().parents[1] / "server"
+sys.path.insert(0, str(SERVER_DIR))
+import report_core as rc  # noqa: E402
+
+HAVE_OPENPYXL = importlib.util.find_spec("openpyxl") is not None
+
+
+class StatementState(enum.Enum):
+    PENDING = "PENDING"
+    RUNNING = "RUNNING"
+    SUCCEEDED = "SUCCEEDED"
+    FAILED = "FAILED"
+    CANCELED = "CANCELED"
+
+
+@dataclass
+class StatementParameterListItem:
+    name: str
+    value: str | None = None
+    type: str | None = None
+
+
+def fake_sdk_modules() -> dict:
+    sql = types.ModuleType("databricks.sdk.service.sql")
+    sql.StatementState = StatementState
+    sql.StatementParameterListItem = StatementParameterListItem
+    sql.Disposition = NS(INLINE="INLINE")
+    sql.Format = NS(JSON_ARRAY="JSON_ARRAY")
+    mods = {name: types.ModuleType(name) for name in ("databricks", "databricks.sdk", "databricks.sdk.service")}
+    mods["databricks.sdk.service.sql"] = sql
+    return mods
+
+
+class FakeStatements:
+    """statement_execution: answers with `states` in turn, then the result."""
+
+    def __init__(self, columns: list[tuple[str, str]], rows: list[list], states=("SUCCEEDED",), max_polls=50):
+        self.columns, self.rows, self.states = columns, rows, list(states)
+        self.calls, self.cancelled, self.polls, self.max_polls = [], [], 0, max_polls
+
+    def _resp(self):
+        state = StatementState[self.states[min(self.polls, len(self.states) - 1)]]
+        return NS(statement_id="stmt-1", status=NS(state=state, error=None),
+                  manifest=NS(schema=NS(columns=[NS(name=n, type_name=NS(value=t)) for n, t in self.columns]),
+                              total_row_count=len(self.rows)),
+                  result=NS(data_array=self.rows, next_chunk_index=None))
+
+    def execute_statement(self, **kw):
+        self.calls.append(kw)
+        return self._resp()
+
+    def get_statement(self, statement_id):
+        self.polls += 1
+        if self.polls > self.max_polls:
+            raise AssertionError(f"polled {self.max_polls} times with no deadline")
+        return self._resp()
+
+    def cancel_execution(self, statement_id):
+        self.cancelled.append(statement_id)
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.registry = self.dir / "reports.json"
+        self.registry.write_text(json.dumps({
+            "output_catalog": "cat", "output_schema": "sch", "output_prefix": "", "access_contact": "the data team",
+            "reports": [{"id": "RPT-001", "name": "Orders", "output": "orders", "source_views": [], "notes": ""}],
+        }), encoding="utf-8")
+        patcher = mock.patch.dict(sys.modules, fake_sdk_modules())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def service(self, sx: FakeStatements, **settings) -> rc.ReportRegistry:
+        s = rc.Settings(registry=str(self.registry), warehouse_id="wh", export_dir=str(self.dir / "exports"),
+                        **settings)
+        return rc.ReportRegistry(s, client=NS(statement_execution=sx))
+
+
+class PollingDeadlineTest(Case):
+    def test_running_statement_is_cancelled_at_the_deadline(self):
+        sx = FakeStatements([("id", "INT")], [], states=("RUNNING",))
+        svc = self.service(sx, query_timeout=30)
+        clock = [1000.0]
+        with mock.patch.object(rc.time, "monotonic", side_effect=lambda: clock[0]), \
+                mock.patch.object(rc.time, "sleep", side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
+            with self.assertRaises(rc.ReportError) as ctx:
+                svc.run_report("RPT-001")
+        self.assertIn("cancelled", str(ctx.exception))
+        self.assertEqual(sx.cancelled, ["stmt-1"])
+        self.assertLessEqual(sx.polls, 30 // rc.POLL_SECONDS + 1)
+
+    def test_statement_that_finishes_in_time_returns_rows(self):
+        sx = FakeStatements([("id", "INT")], [["1"]], states=("RUNNING", "RUNNING", "SUCCEEDED"))
+        with mock.patch.object(rc.time, "sleep"):
+            r = self.service(sx).run_report("RPT-001")
+        self.assertEqual(r.rows, [["1"]])
+        self.assertEqual(sx.cancelled, [])
+
+
+class BooleanFilterTest(Case):
+    def params(self, filters: dict) -> dict:
+        sx = FakeStatements([("id", "INT")], [])
+        self.service(sx).run_report("RPT-001", filters)
+        return {p.name: p.value for p in sx.calls[0]["parameters"]}
+
+    def test_boolean_is_sent_as_spark_writes_it(self):
+        self.assertEqual(self.params({"active": True}), {"p0": "true"})
+        self.assertEqual(self.params({"active": [True, False]}), {"p0_0": "true", "p0_1": "false"})
+
+    def test_other_values_are_unchanged(self):
+        self.assertEqual(self.params({"country": "Japan", "qty": 3}), {"p0": "Japan", "p1": "3"})
+
+
+@unittest.skipUnless(HAVE_OPENPYXL, "needs openpyxl")
+class ExcelTypesTest(Case):
+    def test_numbers_are_written_as_numbers(self):
+        import openpyxl
+        sx = FakeStatements([("id", "LONG"), ("amount", "DECIMAL"), ("ratio", "DOUBLE"), ("code", "STRING")],
+                            [["1", "12.50", "0.25", "007"], [None, None, "NaN", None]])
+        out = self.service(sx).export_report("RPT-001", fmt="xlsx")
+        ws = openpyxl.load_workbook(out["path"]).worksheets[0]
+        row = [c.value for c in ws[2]]
+        self.assertEqual(row[:3], [1, 12.5, 0.25])
+        self.assertEqual([ws.cell(2, i).data_type for i in (1, 2, 3)], ["n", "n", "n"])
+        self.assertEqual(row[3], "007")
+        self.assertEqual(ws.cell(3, 3).value, "NaN")
+
+
+class ExportNameTest(Case):
+    def test_two_exports_in_the_same_second_do_not_overwrite(self):
+        fixed = dt.datetime(2026, 12, 15, 9, 30, 0)
+        sx = FakeStatements([("id", "INT")], [["1"]])
+        svc = self.service(sx)
+        with mock.patch.object(rc, "dt", NS(datetime=NS(now=lambda: fixed))):
+            first = svc.export_report("RPT-001", fmt="csv")["path"]
+            second = svc.export_report("RPT-001", fmt="csv")["path"]
+        self.assertNotEqual(first, second)
+        self.assertTrue(Path(first).is_file() and Path(second).is_file())
+
+
+def fake_server_deps() -> dict:
+    fastmcp = types.ModuleType("mcp.server.fastmcp")
+
+    class FastMCP:
+        def __init__(self, name, instructions=None):
+            self.name = name
+
+        def tool(self, annotations=None):
+            return lambda fn: fn
+
+        def run(self):
+            pass
+
+    fastmcp.FastMCP = FastMCP
+    mcp_types = types.ModuleType("mcp.types")
+    mcp_types.ToolAnnotations = lambda **k: k
+    anyio = types.ModuleType("anyio")
+
+    async def run_sync(fn):
+        return fn()
+
+    anyio.to_thread = NS(run_sync=run_sync)
+    return {"mcp": types.ModuleType("mcp"), "mcp.server": types.ModuleType("mcp.server"),
+            "mcp.server.fastmcp": fastmcp, "mcp.types": mcp_types, "anyio": anyio}
+
+
+class ServerStartTest(unittest.TestCase):
+    def import_server(self, registry: Path):
+        mods = {k: v for k, v in sys.modules.items() if k not in ("server", "report_core")}
+        mods.update(fake_server_deps())
+        with mock.patch.dict(sys.modules, mods, clear=True), \
+                mock.patch.dict(os.environ, {"REPORTS_REGISTRY": str(registry)}):
+            server = importlib.import_module("server")
+            listed = asyncio.run(server.list_reports())
+            described = asyncio.run(server.describe_report("RPT-001"))
+        return listed, described
+
+    def test_missing_registry_is_a_tool_error_not_a_crash(self):
+        with tempfile.TemporaryDirectory() as d:
+            listed, described = self.import_server(Path(d) / "missing.json")
+        self.assertIn("Registry not found", listed["error"])
+        self.assertIn("reports.example.json", described["error"])
+
+    def test_invalid_registry_is_a_tool_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            bad = Path(d) / "reports.json"
+            bad.write_text("{not json", encoding="utf-8")
+            listed, _ = self.import_server(bad)
+        self.assertIn("not valid", listed["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()

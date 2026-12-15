@@ -45,7 +45,7 @@ Values must be strings and may not contain `{ } < > ;`.
 |---|---|
 | `brand.name` | Prefix of the nav logo and the footer line (`<name> <toolName> — <reportLabel>`). May be empty. |
 | `brand.reportLabel` | Suffix of the nav logo, the `<title>`, and the footer line. |
-| `brand.logoSvg` | Optional inline SVG (must start with `<svg`) shown in the nav bar in place of `brand.name`. It is markup, so it is exempt from the character rule above, but the finished page is still checked for scripts and event handlers and nothing is written if any survive. |
+| `brand.logoSvg` | Optional inline SVG (must start with `<svg`) shown in the nav bar in place of `brand.name`. It is markup, so it is exempt from the character rule above; instead it goes through an SVG allowlist (shapes, paths, text, gradients and their presentation attributes). Scripts, event handlers, links, images, `foreignObject`, animation and `url()` references outside the SVG are dropped. |
 | `brand.logoHeight` | Height of that logo, as a CSS length. Default `20px`. |
 | `fonts.body`, `fonts.mono` | Page text; `<pre>` and inline `<code>`. |
 | `fonts.heading` | h1 to h3. Falls back to `fonts.body`. |
@@ -143,21 +143,27 @@ Conventions used throughout:
 
 `sample-model.json` uses the header cards, verdict, findings and appended `sections` with tables, which is what a financial brief mostly needs. `../root-cause/sample-model.json` exercises every key above with placeholder content.
 
-## Safety: model text is neutralised, not trusted
+## Safety: model text goes through an allowlist
 
-Markdown and raw code blocks pass HTML through (that is what lets the syntax spans and the
-flow boxes work), so the generator makes model-derived markup inert instead of escaping it:
+Markdown and raw code blocks may contain HTML (that is what lets the syntax spans and simple
+formatting work), so the generator rebuilds model-derived markup from an allowlist in
+`safe-html.js` instead of copying it through:
 
-- `<script>`, `<iframe>`, `<object>`, `<embed>`, `<form>` tags lose their leading `<` and
-  display as text.
-- `on*=` event-handler attributes are entity-broken (`onerror&#61;…`).
-- A tag whose `src`/`href` carries a `javascript:` or `data:` URL — in any entity spelling a
-  browser would decode — loses its leading `<`.
-- A scheme word in running text is split from its colon with an invisible `<wbr>`.
+- Markdown keeps common text, list, table and link elements (`p`, `em`, `code`, `table`, `a`,
+  `img`, `details`, ...) with a few attributes each (`class`, `title`, `href`, `src`, `align`, ...).
+  Raw code blocks keep only `span` (the `kw`/`fn`/`str`/... classes) and simple emphasis.
+- Every kept attribute is decoded and written back quoted and escaped; `on*` handlers and
+  `style` are never kept. `href`/`src` are kept only when relative or `http(s)`, `mailto` or `tel`.
+- Any other tag (`<script>`, `<iframe>`, `<svg>`, ...) is shown as text; comments are dropped.
 
-After rendering, the finished page is checked again (raw bytes and the browser-decoded view);
-if any construct survived, nothing is written and the process exits 5. This check also covers
-`brand.logoSvg`: a logo with an `onload=` attribute is refused.
+After rendering, the finished page is parsed again on its own, the way a browser splits tags
+and attributes, and nothing is written (exit 5) if it holds an event-handler attribute, a
+`javascript:`/`data:` URL, a script-capable or raw-text element outside `<head>`, a comment,
+or markup a browser could read two ways (such as an attribute straight after a closing quote).
+This check does not reuse the allowlist, so a gap in one is not a gap in the other.
+
+The check also covers `brand.logoSvg`. `safe-html.js` is a copy of `../root-cause/safe-html.js`;
+`npm test` fails if the two differ.
 
 ## What this generator does not do
 

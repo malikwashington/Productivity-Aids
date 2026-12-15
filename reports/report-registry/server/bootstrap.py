@@ -1,7 +1,8 @@
 """Entry point of the Claude Desktop extension.
 
 On first launch installs requirements.txt (binary wheels only, from the pip index configured on the laptop) into a
-per-user folder, %LOCALAPPDATA%\\report-registry\\lib-<python>, records a marker, then starts the MCP server.
+per-user folder, %LOCALAPPDATA%\\report-registry\\lib-<python> on Windows or
+~/.local/share/report-registry/lib-<python> elsewhere, records a marker, then starts the MCP server.
 Later launches reuse the folder. Logs go to stderr (Claude Desktop's extension log).
 """
 import hashlib

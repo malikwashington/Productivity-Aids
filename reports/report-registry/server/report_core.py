@@ -13,6 +13,7 @@ import os
 import re
 import time
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -20,10 +21,20 @@ HERE = Path(__file__).resolve().parent
 IDENT = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
 MAX_ROWS_INLINE = 1000          # rows returned to Claude by run_report
 MAX_ROWS_EXPORT = 1_000_000     # safety cap for export_report
+POLL_SECONDS = 3
+INT_TYPES = {'BYTE', 'SHORT', 'INT', 'LONG'}
+FLOAT_TYPES = {'FLOAT', 'DOUBLE'}
 
 
 class ReportError(Exception):
     """A user-facing error (bad report name, bad filter, no access)."""
+
+
+def _seconds(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name) or default)
+    except ValueError:
+        return default
 
 
 @dataclass
@@ -34,6 +45,8 @@ class Settings:
     export_dir: str = os.environ.get('REPORTS_EXPORT_DIR') or str(Path.home() / 'Documents' / 'Reports')
     auth: str = os.environ.get('REPORTS_AUTH', 'external-browser')  # 'external-browser' or 'profile:<name>'
     registry: str = os.environ.get('REPORTS_REGISTRY') or str(HERE / 'reports.json')
+    # a statement still running after this many seconds is cancelled on the warehouse
+    query_timeout: float = _seconds('REPORTS_QUERY_TIMEOUT', 600)
 
 
 @dataclass
@@ -53,8 +66,12 @@ class ReportRegistry:
         if not Path(self.s.registry).is_file():
             raise ReportError(f"Registry not found: {self.s.registry}. Copy reports.example.json to reports.json "
                               "or set REPORTS_REGISTRY.")
-        self.reg = json.load(open(self.s.registry, encoding='utf-8'))
-        self.output = self.s.output or f"{self.reg['output_catalog']}.{self.reg['output_schema']}"
+        try:
+            with open(self.s.registry, encoding='utf-8') as f:
+                self.reg = json.load(f)
+            self.output = self.s.output or f"{self.reg['output_catalog']}.{self.reg['output_schema']}"
+        except (ValueError, KeyError, TypeError) as e:
+            raise ReportError(f"Registry {self.s.registry} is not valid: {e!r}. Start from reports.example.json.")
         self._w = client
 
     def _obj(self, r: dict) -> str:
@@ -108,11 +125,23 @@ class ReportRegistry:
                 self._w = WorkspaceClient(host=self.s.host, auth_type='external-browser')
         return self._w
 
-    def _execute(self, sql: str, params: list[tuple[str, Any]], row_cap: int) -> tuple[list[str], list[list[Any]], int]:
+    @staticmethod
+    def _param(v: Any) -> str | None:
+        """Parameter text as Spark writes the value with CAST(... AS STRING): booleans are lower case."""
+        if v is None:
+            return None
+        if isinstance(v, bool):
+            return 'true' if v else 'false'
+        return str(v)
+
+    def _execute(self, sql: str, params: list[tuple[str, Any]], row_cap: int
+                 ) -> tuple[list[str], list[list[Any]], int, list[str]]:
+        """(column names, rows as strings, total, column type names such as INT, DECIMAL, STRING)."""
         from databricks.sdk.service.sql import (Disposition, Format, StatementParameterListItem, StatementState)
         w = self._client()
         sx = w.statement_execution
-        plist = [StatementParameterListItem(name=n, value=None if v is None else str(v)) for n, v in params]
+        plist = [StatementParameterListItem(name=n, value=self._param(v)) for n, v in params]
+        deadline = time.monotonic() + self.s.query_timeout
         try:
             resp = sx.execute_statement(statement=sql, warehouse_id=self.s.warehouse_id, parameters=plist or None,
                                         disposition=Disposition.INLINE, format=Format.JSON_ARRAY,
@@ -120,12 +149,20 @@ class ReportRegistry:
         except Exception as e:  # noqa: BLE001 - surface a readable message
             raise self._readable(e)
         while resp.status and resp.status.state in (StatementState.PENDING, StatementState.RUNNING):
-            time.sleep(3)
+            if time.monotonic() >= deadline:
+                try:
+                    sx.cancel_execution(resp.statement_id)
+                except Exception:  # noqa: BLE001 - the timeout is the error to report
+                    pass
+                raise ReportError(f'The query was still running after {self.s.query_timeout:g} seconds and was '
+                                  'cancelled. Add filters to read less data, or try again when the warehouse is less busy.')
+            time.sleep(POLL_SECONDS)
             resp = sx.get_statement(resp.statement_id)
         if resp.status.state != StatementState.SUCCEEDED:
             msg = resp.status.error.message if resp.status and resp.status.error else str(resp.status.state)
             raise self._readable(Exception(msg))
         cols = [c.name for c in resp.manifest.schema.columns]
+        types = [str(getattr(c.type_name, 'value', c.type_name) or '').upper() for c in resp.manifest.schema.columns]
         rows = list(resp.result.data_array or []) if resp.result else []
         chunk = resp.result.next_chunk_index if resp.result else None
         while chunk is not None and len(rows) <= row_cap:
@@ -133,7 +170,7 @@ class ReportRegistry:
             rows.extend(part.data_array or [])
             chunk = part.next_chunk_index
         total = resp.manifest.total_row_count or len(rows)
-        return cols, rows, total
+        return cols, rows, total, types
 
     def _readable(self, e: Exception) -> ReportError:
         m = str(e)
@@ -189,7 +226,7 @@ class ReportRegistry:
     # ---------------------------------------------------------------- tools
     def describe_report(self, report: str) -> dict:
         r = self._find(report)
-        cols, rows, _ = self._execute(f"DESCRIBE TABLE {self._obj(r)}", [], 2000)
+        cols, rows, _, _ = self._execute(f"DESCRIBE TABLE {self._obj(r)}", [], 2000)
         fields = [dict(column=x[0], type=x[1], comment=(x[2] if len(x) > 2 else None)) for x in rows
                   if x and x[0] and not str(x[0]).startswith('#')]
         return dict(id=r['id'], name=r['name'], object=f"{self._obj(r)}", source_views=r['source_views'],
@@ -200,7 +237,7 @@ class ReportRegistry:
         r = self._find(report)
         limit = max(1, min(int(limit or 200), MAX_ROWS_INLINE))
         sql, params = self._select(r, filters, columns)
-        cols, rows, _ = self._execute(sql, params, limit)
+        cols, rows, _, _ = self._execute(sql, params, limit)
         truncated = len(rows) > limit
         # with a row limit the warehouse cannot report the full count: total is known only when not truncated
         return Result(r['name'], cols, rows[:limit], None if truncated else len(rows), truncated, sql)
@@ -212,13 +249,13 @@ class ReportRegistry:
         if fmt not in ('xlsx', 'csv'):
             raise ReportError("format must be 'xlsx' or 'csv'")
         sql, params = self._select(r, filters, columns)
-        cols, rows, _ = self._execute(sql, params, MAX_ROWS_EXPORT)
+        cols, rows, _, types = self._execute(sql, params, MAX_ROWS_EXPORT)
         total = len(rows)
         if total > MAX_ROWS_EXPORT:
             raise ReportError(f'More than {MAX_ROWS_EXPORT:,} rows: add filters to export a smaller part of the report.')
         Path(self.s.export_dir).mkdir(parents=True, exist_ok=True)
         stamp = dt.datetime.now().strftime('%Y%m%d_%H%M%S')
-        path = Path(self.s.export_dir) / f"{r['output']}_{stamp}.{fmt}"
+        path = self._new_file(Path(self.s.export_dir), f"{r['output']}_{stamp}", fmt)
         if fmt == 'csv':
             with open(path, 'w', newline='', encoding='utf-8-sig') as f:
                 wr = csv.writer(f); wr.writerow(cols); wr.writerows(rows)
@@ -231,7 +268,7 @@ class ReportRegistry:
             for c in ws[1]:
                 c.font = Font(bold=True)
             for row in rows:
-                ws.append(row)
+                ws.append([_typed(v, t) for v, t in zip(row, types)] if types else row)
             ws.freeze_panes = 'A2'
             info = wb.create_sheet('About')
             for k, v in (('Report', r['name']), ('Report ID', r['id']), ('Source object', f"{self._obj(r)}"),
@@ -241,3 +278,32 @@ class ReportRegistry:
             wb.save(path)
         return dict(report=r['name'], path=str(path), rows=len(rows), columns=len(cols),
                     complete=len(rows) >= total, sql=sql)
+
+    @staticmethod
+    def _new_file(folder: Path, stem: str, ext: str) -> Path:
+        """Claim a file name no other export has used: two exports in the same second get _2, _3, ..."""
+        n = 1
+        while True:
+            path = folder / (f"{stem}.{ext}" if n == 1 else f"{stem}_{n}.{ext}")
+            try:
+                open(path, 'x').close()
+                return path
+            except FileExistsError:
+                n += 1
+
+
+def _typed(v: Any, type_name: str) -> Any:
+    """A JSON_ARRAY value (always a string) as the number its column type says it is, for Excel."""
+    if v is None or not isinstance(v, str):
+        return v
+    try:
+        if type_name in INT_TYPES:
+            return int(v)
+        if type_name in FLOAT_TYPES:
+            f = float(v)
+            return f if f == f and f not in (float('inf'), float('-inf')) else v   # NaN / Infinity stay text
+        if type_name == 'DECIMAL':
+            return Decimal(v)
+    except (ValueError, InvalidOperation):
+        pass
+    return v

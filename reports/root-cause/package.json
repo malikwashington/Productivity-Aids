@@ -7,6 +7,7 @@
     "rca-report": "rca-report-generator.js"
   },
   "scripts": {
+    "test": "node --test test/*.test.js",
     "sample": "node rca-report-generator.js sample-model.json sample-report.html --open"
   },
   "dependencies": {

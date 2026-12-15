@@ -5,13 +5,16 @@ JSON **theme** (brand name, fonts, colours), and the generator turns the two int
 self-contained `report.html`. The HTML is never hand-written: fix the model, re-render.
 
 ```
-tbc/
+root-cause/
   rca-report-generator.js   the renderer (CLI + module)
+  safe-html.js              the markup allowlist and the finished-page check
   theme.json                brand + palette; edit this to re-skin
   sample-model.json         a model exercising every section; copy it to start a report
   package.json              declares the one dependency (marked)
-  node_modules/marked/      vendored so no install step is needed
+  test/                     `npm test` (node --test; no extra dependencies)
 ```
+
+Run `npm install` once to fetch `marked` into `node_modules/` (it is not committed).
 
 ## Running it
 
@@ -148,21 +151,26 @@ Conventions used throughout:
 `sample-model.json` contains every key above with placeholder content that names the field it
 is exercising; the quickest way to start a report is to copy it and replace the content.
 
-## Safety: model text is neutralised, not trusted
+## Safety: model text goes through an allowlist
 
-Markdown and raw code blocks pass HTML through (that is what lets the syntax spans and the
-flow boxes work), so the generator makes model-derived markup inert instead of escaping it:
+Markdown and raw code blocks may contain HTML (that is what lets the syntax spans and simple
+formatting work), so the generator rebuilds model-derived markup from an allowlist in
+`safe-html.js` instead of copying it through:
 
-- `<script>`, `<iframe>`, `<object>`, `<embed>`, `<form>` tags lose their leading `<` and
-  display as text.
-- `on*=` event-handler attributes are entity-broken (`onerror&#61;…`).
-- A tag whose `src`/`href` carries a `javascript:` or `data:` URL — in any entity spelling a
-  browser would decode — loses its leading `<`.
-- A scheme word in running text is split from its colon with an invisible `<wbr>`.
+- Markdown keeps common text, list, table and link elements (`p`, `em`, `code`, `table`, `a`,
+  `img`, `details`, ...) with a few attributes each (`class`, `title`, `href`, `src`, `align`, ...).
+  Raw code blocks keep only `span` (the `kw`/`fn`/`str`/... classes) and simple emphasis.
+- Every kept attribute is decoded and written back quoted and escaped; `on*` handlers and
+  `style` are never kept. `href`/`src` are kept only when relative or `http(s)`, `mailto` or `tel`.
+- Any other tag (`<script>`, `<iframe>`, `<svg>`, ...) is shown as text; comments are dropped.
 
-After rendering, the finished page is checked again (raw bytes and the browser-decoded view);
-if any construct survived, nothing is written and the process exits 5. The last block of
-`sample-model.json`'s Code Analysis demonstrates the result.
+After rendering, the finished page is parsed again on its own, the way a browser splits tags
+and attributes, and nothing is written (exit 5) if it holds an event-handler attribute, a
+`javascript:`/`data:` URL, a script-capable or raw-text element outside `<head>`, a comment,
+or markup a browser could read two ways (such as an attribute straight after a closing quote).
+This check does not reuse the allowlist, so a gap in one is not a gap in the other.
+
+The last block of `sample-model.json`'s Code Analysis shows hostile input rendered as text.
 
 ## What this generator does not do
 

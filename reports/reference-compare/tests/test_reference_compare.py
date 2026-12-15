@@ -1,0 +1,168 @@
+"""reference_compare: carried-over tags, label checks, exit codes and number normalisation."""
+from __future__ import annotations
+
+import csv
+import importlib.util
+import io
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import reference_compare as rc  # noqa: E402
+
+HAVE_OPENPYXL = importlib.util.find_spec("openpyxl") is not None
+
+
+def write_csv(path: Path, rows: list[list]) -> Path:
+    with path.open("w", encoding="utf-8", newline="") as f:
+        csv.writer(f).writerows(rows)
+    return path
+
+
+def read_diffs(path: Path) -> list[dict]:
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def tag_all(path: Path, label: str, note: str = "checked") -> None:
+    rows = read_diffs(path)
+    for r in rows:
+        r["classification"], r["note"] = label, note
+    with path.open("w", encoding="utf-8-sig", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=rc.FIELDS)
+        w.writeheader()
+        w.writerows(rows)
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.out = self.dir / "diffs.csv"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_main(self, *args: str) -> tuple[int, str]:
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = rc.main([*args, "--out", str(self.out)])
+        return code, err.getvalue()
+
+    def files(self, actual: list[list], reference: list[list]) -> tuple[str, str]:
+        return (str(write_csv(self.dir / "actual.csv", actual)),
+                str(write_csv(self.dir / "reference.csv", reference)))
+
+
+class CarryOverTest(Case):
+    def test_tag_carries_over_while_values_are_unchanged(self):
+        act, ref = self.files([["id", "amt"], ["1", "10"]], [["id", "amt"], ["1", "12"]])
+        self.assertEqual(self.run_main("--actual", act, "--reference", ref, "--keys", "id")[0], 1)
+        tag_all(self.out, "data")
+        code, _ = self.run_main("--actual", act, "--reference", ref, "--keys", "id", "--classified", str(self.out))
+        self.assertEqual(code, 0)
+        self.assertEqual({r["classification"] for r in read_diffs(self.out)}, {"data"})
+
+    def test_tag_is_dropped_when_a_value_changes(self):
+        act, ref = self.files([["id", "amt"], ["1", "10"]], [["id", "amt"], ["1", "12"]])
+        self.run_main("--actual", act, "--reference", ref, "--keys", "id")
+        tag_all(self.out, "data")
+        act, ref = self.files([["id", "amt"], ["1", "999"]], [["id", "amt"], ["1", "12"]])
+        code, err = self.run_main("--actual", act, "--reference", ref, "--keys", "id", "--classified", str(self.out))
+        self.assertEqual(code, 1)
+        self.assertEqual({r["classification"] for r in read_diffs(self.out)}, {""})
+        self.assertIn("not carried over", err)
+
+    def test_row_count_tag_does_not_approve_a_different_count(self):
+        act, ref = self.files([["id"], ["1"], ["2"]], [["id"], ["1"]])
+        self.run_main("--actual", act, "--reference", ref)
+        tag_all(self.out, "timing")
+        act, _ = self.files([["id"], ["1"], ["2"], ["3"], ["4"]], [["id"], ["1"]])
+        code, _ = self.run_main("--actual", act, "--reference", ref, "--classified", str(self.out))
+        self.assertEqual(code, 1)
+        counts = [r for r in read_diffs(self.out) if r["kind"] == "row_count"]
+        self.assertEqual(counts[0]["classification"], "")
+
+
+class LabelTest(Case):
+    def test_unknown_label_is_refused_and_the_file_is_left_alone(self):
+        act, ref = self.files([["id", "amt"], ["1", "10"]], [["id", "amt"], ["1", "12"]])
+        self.run_main("--actual", act, "--reference", ref, "--keys", "id")
+        tag_all(self.out, "timming", "my note")
+        before = self.out.read_bytes()
+        code, err = self.run_main("--actual", act, "--reference", ref, "--keys", "id", "--classified", str(self.out))
+        self.assertEqual(code, 2)
+        self.assertIn("timming", err)
+        self.assertEqual(self.out.read_bytes(), before)
+
+    def test_label_case_and_spaces_are_ignored(self):
+        act, ref = self.files([["id", "amt"], ["1", "10"]], [["id", "amt"], ["1", "12"]])
+        self.run_main("--actual", act, "--reference", ref, "--keys", "id")
+        tag_all(self.out, " Timing ")
+        code, _ = self.run_main("--actual", act, "--reference", ref, "--keys", "id", "--classified", str(self.out))
+        self.assertEqual(code, 0)
+        self.assertEqual({r["classification"] for r in read_diffs(self.out)}, {"timing"})
+
+
+class InputErrorTest(Case):
+    def test_missing_file_exits_2(self):
+        _, ref = self.files([["id"]], [["id"], ["1"]])
+        code, err = self.run_main("--actual", str(self.dir / "nope.csv"), "--reference", ref)
+        self.assertEqual(code, 2)
+        self.assertIn("not found", err)
+
+    def test_empty_file_exits_2(self):
+        (self.dir / "empty.csv").write_text("", encoding="utf-8")
+        _, ref = self.files([["id"]], [["id"], ["1"]])
+        code, err = self.run_main("--actual", str(self.dir / "empty.csv"), "--reference", ref)
+        self.assertEqual(code, 2)
+        self.assertIn("empty", err)
+
+    def test_missing_classified_file_exits_2(self):
+        act, ref = self.files([["id"], ["1"]], [["id"], ["2"]])
+        code, _ = self.run_main("--actual", act, "--reference", ref, "--classified", str(self.dir / "nope.csv"))
+        self.assertEqual(code, 2)
+
+    @unittest.skipUnless(HAVE_OPENPYXL, "needs openpyxl")
+    def test_unknown_sheet_exits_2(self):
+        import openpyxl
+        wb = openpyxl.Workbook()
+        wb.active.title = "Data"
+        wb.active.append(["id"])
+        wb.active.append([1])
+        wb.save(self.dir / "ref.xlsx")
+        act, _ = self.files([["id"], ["1"]], [["id"]])
+        code, err = self.run_main("--actual", act, "--reference", str(self.dir / "ref.xlsx"),
+                                  "--reference-sheet", "Dta")
+        self.assertEqual(code, 2)
+        self.assertIn("Data", err)
+
+
+class NormaliseTest(unittest.TestCase):
+    def test_leading_zero_is_kept(self):
+        self.assertNotEqual(rc.norm("007"), rc.norm("7"))
+        self.assertIsNone(rc.as_num(rc.norm("007")))
+
+    def test_comma_decimal_is_not_a_thousands_separator(self):
+        self.assertNotEqual(rc.norm("1,5"), rc.norm("15"))
+
+    def test_thousands_separator_and_plain_numbers_still_match(self):
+        self.assertEqual(rc.norm("1,234.50"), rc.norm("1234.5"))
+        self.assertEqual(rc.norm("0.50"), "0.5")
+        self.assertEqual(rc.norm("0"), "0")
+        self.assertEqual(rc.norm("-0.25"), "-0.25")
+
+
+class LeadingZeroKeyTest(Case):
+    def test_lost_leading_zero_is_reported(self):
+        act, ref = self.files([["id", "code"], ["1", "7"]], [["id", "code"], ["1", "007"]])
+        code, _ = self.run_main("--actual", act, "--reference", ref, "--keys", "id")
+        self.assertEqual(code, 1)
+        self.assertEqual([r["kind"] for r in read_diffs(self.out)], ["value"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -32,8 +32,10 @@
  *   sections       [{id, heading, bodyMd, table?, code?: [{label, fileRef, code}], notices: []}]   (extra sections, appended)
  *   footerNote, footerExtraMd
  *
- * Model text is neutralised, never trusted: <script>/<iframe>/<object>/<embed>/<form> tags, on*= handlers
- * and javascript:/data: URLs are made inert before they reach the page, and the finished page is checked again.
+ * Model text is never trusted. Markdown output and raw code go through an allowlist (safe-html.js): only
+ * listed elements and attributes are written back, values escaped, URLs limited to relative and
+ * http(s)/mailto/tel; any other tag is shown as text. The finished page is then parsed on its own and nothing
+ * is written if it holds an event handler, an unsafe URL or a script-capable element.
  *
  * Programmatic use:  const {render, generateHTML, loadTheme} = require('./rca-report-generator');
  */
@@ -42,6 +44,7 @@ const fs = require('fs');
 const path = require('path');
 const {spawn} = require('child_process');
 const marked = require('marked');
+const {sanitiseHtml, sanitiseCode, sanitiseSvg, checkPage} = require('./safe-html');
 
 const EXIT = {ok: 0, args: 1, notFound: 2, parse: 3, generate: 4, unsafe: 5};
 
@@ -98,7 +101,7 @@ const assertThemeValues = (theme) => {
       else if (typeof v !== 'string' || /[{}<>;]/.test(v)) bad.push(`${trail}${k}=${JSON.stringify(v)}`);
     }
   };
-  // brand.logoHeight lands in the stylesheet too; brand.logoSvg is markup and is checked by assertInert instead.
+  // brand.logoHeight lands in the stylesheet too; brand.logoSvg is markup and goes through sanitiseSvg instead.
   const logoHeight = theme.brand && theme.brand.logoHeight !== undefined ? {logoHeight: theme.brand.logoHeight} : {};
   walk({fonts: theme.fonts, colors: theme.colors, tones: theme.tones, code: theme.code, brand: logoHeight}, '');
   if (bad.length) throw new Error(`theme values must be strings without { } < > ; : ${bad.join(', ')}`);
@@ -180,78 +183,15 @@ const FLOW_BOX_KINDS = {app: 'app', ext: 'ext', db: 'db', bug: 'bug', '': ''};
 const TONES = new Set(['red', 'green', 'amber', 'blue']);
 
 // ---------------------------------------------------------------------------
-// Escaping and neutralisation
+// Escaping and the allowlist
 // ---------------------------------------------------------------------------
 
 const esc = (v) => String(v === null || v === undefined ? '' : v)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
-const COLON = '(?::|&#0*58;?|&#x0*3a;?|&colon;)';
-const JS_URL = new RegExp(`javascript\\s*${COLON}`, 'i');
-const DATA_URL = new RegExp(`(src|href)\\s*=\\s*["']?\\s*data\\s*${COLON}`, 'i');
-const ACTIVE_CONTENT_PATTERNS = [
-  ['<script>', /<\s*script\b/i],
-  ['<iframe>/<object>/<embed>', /<\s*(iframe|object|embed)\b/i],
-  ['event-handler attribute', /[\s/]on[a-z]{3,}\s*=/i],
-  ['javascript: URL', JS_URL],
-  ['data: URL in a src/href', DATA_URL],
-  ['<form>', /<\s*form\b/i]
-];
-
-const NAMED_REFS = {colon: ':', tab: '\t', newline: '\n', lt: '<', gt: '>', amp: '&', quot: '"', apos: "'", nbsp: ' '};
-const codePoint = (n) => (Number.isFinite(n) && n >= 0 && n <= 0x10ffff) ? String.fromCodePoint(n) : '';
-const SYNTAX_CHARS = new Set(['<', '>', '=', '"', "'", '&']);
-const decodedView = (s) => s
-  .replace(/&#x([0-9a-f]+);?|&#(\d+);?|&([a-z]+);/gi, (m, h, d, n) => {
-    const c = h !== undefined ? codePoint(parseInt(h, 16)) : d !== undefined ? codePoint(Number(d)) : (NAMED_REFS[n.toLowerCase()] ?? '');
-    return (!c || SYNTAX_CHARS.has(c)) ? m : c;
-  })
-  .replace(/[\t\n\r]/g, '');
-
-const TAG = /<[a-z][a-z0-9]*\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
-const GREEDY_TAG = /<[a-z][a-z0-9]*\b[^>]*>/gi;
-const liveUrlTag = (tag) => {
-  const decoded = decodedView(tag);
-  return JS_URL.test(tag) || DATA_URL.test(tag)
-    || /javascript\s*:/i.test(decoded) || /(src|href)\s*=\s*["']?\s*data\s*:/i.test(decoded);
-};
-const escapeLiveUrlTags = (s, re) => s.replace(re, (tag) => liveUrlTag(tag) ? `&lt;${tag.slice(1)}` : tag);
-const SCHEME_IN_TEXT = [/javascript\s*:/gi, /(?:src|href)\s*=\s*["']?\s*data\s*:/gi];
-const REF_OR_CHAR = /&#x([0-9a-f]+);?|&#(\d+);?|&([a-z]+);|[\s\S]/gi;
-const breakSchemeWords = (text) => {
-  const rawIndexOf = [];
-  let decoded = '';
-  for (const m of text.matchAll(REF_OR_CHAR)) {
-    let out = m[0];
-    if (m[1] !== undefined || m[2] !== undefined || m[3] !== undefined) {
-      const c = m[1] !== undefined ? codePoint(parseInt(m[1], 16)) : m[2] !== undefined ? codePoint(Number(m[2])) : (NAMED_REFS[m[3].toLowerCase()] ?? '');
-      out = (!c || SYNTAX_CHARS.has(c)) ? m[0] : c;
-    }
-    if (out === '\t' || out === '\n' || out === '\r') continue;
-    for (let i = 0; i < out.length; i++) rawIndexOf.push(m.index);
-    decoded += out;
-  }
-  const cuts = new Set();
-  for (const re of SCHEME_IN_TEXT) for (const m of decoded.matchAll(re)) cuts.add(rawIndexOf[m.index + m[0].length - 1]);
-  let s = text;
-  for (const at of [...cuts].sort((a, b) => b - a)) s = `${s.slice(0, at)}<wbr>${s.slice(at)}`;
-  return s
-    .replace(new RegExp(`(javascript)(\\s*)(${COLON})`, 'gi'), '$1$2<wbr>$3')
-    .replace(new RegExp(`((?:src|href)\\s*=\\s*["']?\\s*data)(\\s*)(${COLON})`, 'gi'), '$1$2<wbr>$3');
-};
-const outsideTags = (s, fn) => s.split(/(<[a-z][a-z0-9]*\b[^>]*>)/gi).map((piece, i) => (i % 2 ? piece : fn(piece))).join('');
-
-const neutralise = (v) => {
-  let s = escapeLiveUrlTags(String(v === null || v === undefined ? '' : v), TAG);
-  s = escapeLiveUrlTags(s, GREEDY_TAG)
-    .replace(/<(?=\s*\/?\s*(?:script|iframe|object|embed|form)\b)/gi, '&lt;')
-    .replace(/([\s/]on[a-z]{3,}\s*)=/gi, '$1&#61;');
-  return outsideTags(s, breakSchemeWords);
-};
-
-const md = (v) => (v === null || v === undefined || v === '') ? '' : neutralise(marked.parse(String(v)));
-const mdInline = (v) => (v === null || v === undefined || v === '') ? '' : neutralise(marked.parseInline(String(v)));
-const pre = (code, escape) => `<pre>${escape ? esc(code) : neutralise(code)}</pre>`;
+const md = (v) => (v === null || v === undefined || v === '') ? '' : sanitiseHtml(marked.parse(String(v)));
+const mdInline = (v) => (v === null || v === undefined || v === '') ? '' : sanitiseHtml(marked.parseInline(String(v)));
+const pre = (code, escape) => `<pre>${escape ? esc(code) : sanitiseCode(code)}</pre>`;
 
 // ---------------------------------------------------------------------------
 // Shared widgets
@@ -449,7 +389,7 @@ function buildFlow(f) {
 function buildLineage(l) {
   const list = arr(l);
   if (!list.length) return '';
-  const cell = (v) => neutralise(esc(v));
+  const cell = (v) => esc(v);
   const rows = list.map(e => {
     const k = isObj(e) ? e : {};
     const writers = arr(k.writers).map(w => isObj(w) ? (w.name || w.job || w.path || '') : w).filter(Boolean);
@@ -595,8 +535,9 @@ function buildNav(theme, toolName, present, custom) {
     ...NAV_LABELS.filter(([id]) => present.has(id)),
     ...custom.map(s => [s.id, s.heading])
   ].map(([id, label]) => `<a href="#${esc(id)}">${esc(label)}</a>`);
-  // brand.logoSvg is inline SVG from the theme file (trusted, like the rest of the theme); it replaces the name.
-  const mark = typeof theme.brand.logoSvg === 'string' && theme.brand.logoSvg.trim().startsWith('<svg') ? theme.brand.logoSvg : '';
+  // brand.logoSvg is inline SVG from the theme file; it replaces the name. It goes through the SVG allowlist
+  // (shapes, gradients, presentation attributes), so a script, handler or external reference is dropped.
+  const mark = typeof theme.brand.logoSvg === 'string' && theme.brand.logoSvg.trim().startsWith('<svg') ? sanitiseSvg(theme.brand.logoSvg) : '';
   const logo = [mark ? '' : theme.brand.name, toolName, '—', theme.brand.reportLabel].filter(Boolean).join(' ');
   return `<nav>\n  <span class="logo">${mark}${esc(logo)}</span>\n  ${links.join('\n  ')}\n</nav>`;
 }
@@ -605,17 +546,8 @@ function buildNav(theme, toolName, present, custom) {
 // Assembly and safety check
 // ---------------------------------------------------------------------------
 
-function assertInert(html) {
-  const failures = [];
-  const views = [['raw', html], ['decoded', decodedView(html)]];
-  for (const [name, pattern] of ACTIVE_CONTENT_PATTERNS) {
-    for (const [view, text] of views) {
-      const m = text.match(pattern);
-      if (m) { failures.push(`${name}: matched ${JSON.stringify(m[0])} in the ${view} view`); break; }
-    }
-  }
-  return failures;
-}
+// The finished page, parsed as a browser would; independent of the allowlist that built it.
+const assertInert = (html) => checkPage(html);
 
 function generateHTML(model, theme = DEFAULT_THEME) {
   if (!isObj(model)) throw Object.assign(new Error('model must be a JSON object'), {exitCode: EXIT.parse});
@@ -669,7 +601,7 @@ function render({modelPath, outPath, themePath}) {
   const theme = loadTheme(themePath);
   const html = generateHTML(model, theme);
   const unsafe = assertInert(html);
-  if (unsafe.length) throw Object.assign(new Error(`refusing to write: active content survived neutralisation - ${unsafe.join('; ')}`), {exitCode: EXIT.unsafe});
+  if (unsafe.length) throw Object.assign(new Error(`refusing to write: the page holds active content - ${unsafe.join('; ')}`), {exitCode: EXIT.unsafe});
   const target = outPath || path.join(path.dirname(modelPath), 'report.html');
   fs.writeFileSync(target, html, 'utf8');
   return {outPath: target, bytes: Buffer.byteLength(html, 'utf8')};
@@ -688,19 +620,25 @@ function openInBrowser(file) {
 // CLI
 // ---------------------------------------------------------------------------
 
+const USAGE = [
+  'Usage: node rca-report-generator.js <model.json> [output.html] [--theme <theme.json>] [--open]',
+  '  output.html defaults to report.html beside the model; theme defaults to theme.json beside this script.',
+  '  The model contract is in the header comment of this file; sample-model.json exercises every section.'
+].join('\n');
+
 function main(argv) {
   const positional = [];
   let themePath = null, open = false;
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--theme') themePath = argv[++i];
-    else if (argv[i] === '--open') open = true;
-    else if (argv[i] === '-h' || argv[i] === '--help') positional.length = 9;
+    if (argv[i] === '--theme') {
+      themePath = argv[++i];
+      if (themePath === undefined || themePath.startsWith('--')) { console.error(`ERROR: --theme needs a file\n${USAGE}`); process.exit(EXIT.args); }
+    } else if (argv[i] === '--open') open = true;
+    else if (argv[i] === '-h' || argv[i] === '--help') { console.log(USAGE); process.exit(EXIT.ok); }
     else positional.push(argv[i]);
   }
   if (positional.length < 1 || positional.length > 2) {
-    console.error('Usage: node rca-report-generator.js <model.json> [output.html] [--theme <theme.json>] [--open]');
-    console.error('  output.html defaults to report.html beside the model; theme defaults to theme.json beside this script.');
-    console.error('  The model contract is in the header comment of this file; sample-model.json exercises every section.');
+    console.error(USAGE);
     process.exit(EXIT.args);
   }
   const [modelPath, outPath] = positional;
