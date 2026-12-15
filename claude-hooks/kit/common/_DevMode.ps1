@@ -23,7 +23,9 @@ try {
     if (Test-Path -LiteralPath $cfgPath) {
         $cfg = Get-Content -LiteralPath $cfgPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
         $agents = @(Get-KitProp $cfg 'pipelineAgents' @())
-        $script:DevPipelineAgents = [string[]] @($agents | Where-Object { $_ -is [string] -and $_.Trim() })
+        # <placeholder> entries left from guards.example.json are not agents; guard-write.ps1 and
+        # guard_context.js drop them too, so a half-filled config still counts as "no list".
+        $script:DevPipelineAgents = [string[]] @($agents | Where-Object { $_ -is [string] -and $_.Trim() -and -not $_.StartsWith('<') })
         $dm = Get-KitProp $cfg 'devMode'
         $rel = [string] (Get-KitProp $dm 'markerPath' '')
         if ($rel) { $script:DevMarkerRel = $rel }

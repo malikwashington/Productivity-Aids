@@ -55,7 +55,7 @@ def scan(cfg, base):
         pattern = os.path.join(base, g.get("records_glob", "records/*.json"))
         field = g.get("status_field", "status")
         statuses = set(g.get("pending_statuses", []) or [])
-        for f in glob.glob(pattern):
+        for f in glob.glob(pattern, recursive=True):
             try:
                 with open(f) as fh:
                     rec = json.load(fh)

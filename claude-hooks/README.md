@@ -8,11 +8,11 @@ Two hooks to drop into a client project: `guard.py` (PreToolUse) blocks or asks 
 
 | Check | Fires on | Default |
 |---|---|---|
-| floor | a tool named like `send_message`/`send_email`/`send_mail`; a `claude-in-chrome` action whose input mentions a submit control | deny, even with no config |
+| floor | a tool with `send` as a segment of its name (`send_email`, `send_chat_message`), a `post_message` tool, or one whose action is exactly `reply` or `forward`; a `claude-in-chrome` action whose input mentions a submit control | deny, even with no config |
 | `confined_agents` | a named subagent calling a tool outside its list | deny |
-| `secret_guard` | Read/Write/Edit of, or a Bash command naming, a protected file (`.env`, `*.pem`, `*service-account*.json`, …) | deny |
+| `secret_guard` | Read/Write/Edit of, a Grep whose `path` or `glob` names, or a Bash command naming, a protected file (`.env`, `*.pem`, `*service-account*.json`, …) | deny |
 | `send_guard` | listed send tools (drafts allowed), Bash matching a listed regex | deny |
-| `browser_guard` | page-changing browser tools; `touch claude-hooks/.browser-guard-off` silences it for `snooze_minutes` | ask |
+| `browser_guard` | page-changing browser tools; `touch <project>/hooks/.browser-guard-off` (the file sits beside `guard.py`), run by you in your own terminal, silences it for `snooze_minutes`. The agent touching that file is denied | ask |
 | `data_guard` | editing human-authored files (golden sets, hand-curated mappings) | ask |
 
 It fails closed: an unparseable event or an error while evaluating config denies the call. A missing or broken config leaves only the floor running and prints a warning, so a bad config never locks the session.
@@ -37,7 +37,7 @@ Edit the two configs for the deployment, then add to `<project>/.claude/settings
 {
   "hooks": {
     "PreToolUse": [
-      { "matcher": "Bash|Read|Write|Edit|MultiEdit|NotebookEdit|mcp__.*",
+      { "matcher": "Bash|Read|Grep|Write|Edit|MultiEdit|NotebookEdit|mcp__.*",
         "hooks": [{ "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/hooks/guard.py\"", "timeout": 5, "onFailure": "block" }] }
     ],
     "Stop": [
@@ -49,7 +49,7 @@ Edit the two configs for the deployment, then add to `<project>/.claude/settings
 
 Keep `"onFailure": "block"` on every guard. By default Claude Code lets the call through when a hook times out, crashes or cannot start; this setting blocks it instead. It needs Claude Code 2.1.295 or later, so on an older version a guard that fails still lets calls through. `gate.py` does not need it, and the setting has no effect on `Stop` or `SubagentStop` hooks.
 
-Leave `Read` out of the matcher if spawning Python on every read is too slow. You then lose the secret-read check, but writes and Bash are still covered. `$GUARD_CONFIG` and `$GATE_CONFIG` override where the configs are read from.
+Leave `Read` and `Grep` out of the matcher if spawning Python on every read is too slow. You then lose the secret-read check, but writes and Bash are still covered. `$GUARD_CONFIG` and `$GATE_CONFIG` override where the configs are read from.
 
 `confined_agents` keys on the `agent_type` the harness sends for subagent calls. It is empty on the main thread, so it cannot confine a plain `claude -p` session; run those with `--tools ""`, as `llmkit.runners.claude_cli` does.
 
@@ -71,7 +71,7 @@ powershell -NoProfile -File claude-hooks/kit/install-kit.ps1 -ProjectDir <projec
 
 That copies the kit to `<project>/.claude/hooks/kit/` and creates the config files. Fill in their placeholders, then merge what you want from `kit/settings.example.json` into the project's `.claude/settings.json`. Each script's header says what it blocks and how to wire it.
 
-The kit and `guard.py` overlap on secrets and sends. `guards/guard-sql.ps1` has full tests; the other guards are only tested for blocking when they cannot read their input. The PowerShell tests were run with PowerShell 7.7.1 on macOS, not with Windows PowerShell 5.
+The kit and `guard.py` overlap on secrets and sends. `guards/guard-sql.ps1` and `guards/guard-bash.sh` have their own tests, and the dev-mode, write and output-validator rules have a few; the other guards are only tested for blocking when they cannot read their input. The PowerShell tests were run with PowerShell 7.7.1 on macOS, not with Windows PowerShell 5.
 
 `guard-sql.ps1` refuses SQL it might read differently from the server, such as `$$` strings, a backslash before a quote (including `ESCAPE '\'`) and nested comments. It only reads the text, so a function with an ordinary name can still write. Give the MCP server a read-only role as well.
 
@@ -81,7 +81,7 @@ The kit and `guard.py` overlap on secrets and sends. `guards/guard-sql.ps1` has 
 python3 -m unittest discover -s claude-hooks/tests
 ```
 
-23 tests that run the hooks as subprocesses and check that every guard in the examples has `onFailure` set. 9 need PowerShell and are skipped without it; set `PWSH` to its path if it is not on `PATH`.
+46 tests that run the hooks as subprocesses and check that every guard in the examples has `onFailure` set. 13 need PowerShell and are skipped without it; set `PWSH` to its path if it is not on `PATH`. The `guard-bash.sh` tests need bash 4.4+ and node; set `BASH_FOR_TESTS` if the first bash on `PATH` is older.
 
 ## Differences from the copies these came from
 

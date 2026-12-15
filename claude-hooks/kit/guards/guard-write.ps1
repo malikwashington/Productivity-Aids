@@ -71,6 +71,14 @@ $extension = [System.IO.Path]::GetExtension($leaf).ToLowerInvariant()
 
 function Block([string] $msg) { [Console]::Error.WriteLine("${GATE}: BLOCKED. $msg"); exit 2 }
 
+# 0. The dev-mode marker and the preflight cache are written by hooks for the person. An agent that
+#    wrote them could turn dev mode on, stretch its TTL, or skip preflight. guard-bash.sh protects them too.
+$marker = Get-DevMarkerPath
+$preflightCache = [System.IO.Path]::GetFullPath((Join-Path $repo_root '.claude/preflight-cache'))
+if (($marker -and (Test-KitUnder -Path $abs -Prefix ([System.IO.Path]::GetFullPath($marker)))) -or (Test-KitUnder -Path $abs -Prefix $preflightCache)) {
+    Block "This file is written by the dev-mode and preflight hooks, never by a tool call.`n  target: $abs`nType /dev to turn dev mode on."
+}
+
 # 1. Per-agent file allow-list.
 $allowFiles = Get-KitProp $wcfg 'agentAllowFiles'
 if ($agent_type -and $allowFiles -and ($allowFiles.PSObject.Properties.Name -contains $agent_type)) {

@@ -15,7 +15,8 @@ Placeholders are exempt only when the MATCHED value itself is one (REDACTED, <yo
 example/sample/dummy...) - surrounding prose exempts nothing. A credential assignment whose value
 reads as a pointer to a secret store ("managed via vault") or is code (getenv(...), obj.attr) passes.
 Optional config secrets-scan.json beside this file: {"exemptPathPatterns": ["(?i)/tests/fixtures/"]}.
-This file itself is exempt: its pattern source matches its own patterns.
+This file itself is exempt (its pattern source matches its own patterns), by full path: another file
+with the same name is scanned.
 """
 from __future__ import annotations
 
@@ -77,11 +78,13 @@ def exempt_patterns() -> list:
         return [re.compile(p) for p in json.load(fh).get("exemptPathPatterns", [])]
 
 
-SELF_NAME = os.path.basename(os.path.abspath(__file__)).lower()
+SELF_PATH = os.path.normcase(os.path.realpath(__file__))
 
 
-def is_self(path: str) -> bool:
-    return os.path.basename(path.replace("\\", "/")).lower() == SELF_NAME
+def is_self(path: str, base: str = "") -> bool:
+    if not path:
+        return False
+    return os.path.normcase(os.path.realpath(os.path.join(base or os.getcwd(), path))) == SELF_PATH
 
 
 def content_of(tool: str, ti: dict) -> str:
@@ -106,7 +109,7 @@ def hook_main() -> None:
     tool = payload.get("tool_name", "") or ""
     ti = payload.get("tool_input", {}) or {}
     path = str(ti.get("file_path") or ti.get("notebook_path") or "").replace("\\", "/")
-    if is_self(path) or any(p.search(path) for p in exempt_patterns()):
+    if is_self(path, str(payload.get("cwd") or "")) or any(p.search(path) for p in exempt_patterns()):
         sys.exit(0)
     findings = scan_text(content_of(tool, ti), os.path.basename(path) or "content")
     if findings:
@@ -125,7 +128,7 @@ def scan_main(targets: list) -> None:
         files = [t] if os.path.isfile(t) else [os.path.join(d, f) for d, _, fs in os.walk(t) for f in fs]
         for f in files:
             norm = f.replace("\\", "/")
-            if is_self(norm) or any(p.search(norm) for p in exempt) or "/.git/" in norm or "/node_modules/" in norm:
+            if is_self(f) or any(p.search(norm) for p in exempt) or "/.git/" in norm or "/node_modules/" in norm:
                 continue
             try:
                 with open(f, encoding="utf-8", errors="ignore") as fh:

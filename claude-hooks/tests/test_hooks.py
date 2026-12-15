@@ -38,6 +38,17 @@ class GuardFloorTest(unittest.TestCase):
                                   config=self.NO_CONFIG), "deny")
         self.assertEqual(bash("ls", config=self.NO_CONFIG), "allow")
 
+    def test_floor_catches_sends_by_name_segment(self):
+        for tool in ("mcp__claude_ai_ClickUp__clickup_send_chat_message", "mcp__x__send_draft",
+                     "mcp__slack__slack_post_message", "mcp__x__chat_postMessage",
+                     "mcp__mail__reply", "mcp__mail__forward", "mcp__x__resend_email"):
+            with self.subTest(tool):
+                self.assertEqual(decision(tool, config=self.NO_CONFIG), "deny")
+        for tool in ("SendMessage", "mcp__claude-artifacts__reply_comment", "mcp__x__create_draft",
+                     "mcp__x__sender_lookup"):
+            with self.subTest(tool):
+                self.assertEqual(decision(tool, config=self.NO_CONFIG), "allow")
+
     def test_json_api_calls_are_not_blocked(self):
         self.assertEqual(bash('curl -H "Content-Type: application/json" https://api.x/v1'),
                          "allow")
@@ -56,17 +67,37 @@ class GuardConfigTest(unittest.TestCase):
         self.assertEqual(bash("python -c 'import os; print(os.environ)'"), "allow")
         self.assertEqual(decision("Read", {"file_path": "/proj/environment.md"}), "allow")
 
+    def test_grep_of_a_secret_is_denied(self):
+        self.assertEqual(decision("Grep", {"pattern": "KEY", "path": "/proj/.env"}), "deny")
+        self.assertEqual(decision("Grep", {"pattern": "KEY", "glob": "*.pem"}), "deny")
+        self.assertEqual(decision("Grep", {"pattern": "KEY", "path": "/proj/src"}), "allow")
+
+    def test_the_readme_matcher_sends_grep_to_the_guard(self):
+        with open(os.path.join(HERE, "README.md"), encoding="utf-8") as fh:
+            self.assertIn("|Grep|", fh.read())
+
     def test_send(self):
         self.assertEqual(decision("mcp__plugin_small-business_gmail__reply"), "deny")
         self.assertEqual(decision("mcp__plugin_small-business_gmail__create_draft"), "allow")
         self.assertEqual(bash("git push --force origin main"), "deny")
         self.assertEqual(bash("git push origin feature"), "allow")
+        self.assertEqual(bash("git push origin +main"), "deny")
+        self.assertEqual(bash("git push -uf origin main"), "deny")
+        self.assertEqual(bash("git push --force-with-lease origin main"), "deny")
+        self.assertEqual(bash("git push origin fix-f"), "allow")
+        self.assertEqual(bash("git push --follow-tags origin main"), "allow")
 
     def test_confined_agent(self):
         self.assertEqual(decision("Read", agent_type="provenance-judge"), "allow")
         self.assertEqual(decision("Bash", {"command": "ls"}, agent_type="provenance-judge"),
                          "deny")
         self.assertEqual(decision("Bash", {"command": "ls"}, agent_type="other"), "allow")
+
+    def test_the_agent_cannot_snooze_the_browser_guard(self):
+        self.assertEqual(bash("touch hooks/.browser-guard-off"), "deny")
+        self.assertEqual(decision("Write", {"file_path": "/p/hooks/.browser-guard-off",
+                                            "content": ""}), "deny")
+        self.assertEqual(bash("ls hooks"), "allow")
 
     def test_browser_ask_and_data_ask(self):
         self.assertEqual(decision("mcp__claude-in-chrome__computer",
@@ -102,6 +133,16 @@ class GateTest(unittest.TestCase):
         out, err = self.stop(stop_hook_active=True)
         self.assertEqual(out, "")
         self.assertIn("still pending", err)
+
+    def test_double_star_recurses(self):
+        with open(self.config, "w") as fh:
+            json.dump({"gates": [{"name": "check", "records_glob": "records/**/*.json",
+                                  "pending_statuses": ["generated"], "remediation": "make check"}]}, fh)
+        os.makedirs(os.path.join(self.cwd, "records", "a", "b"))
+        with open(os.path.join(self.cwd, "records", "a", "b", "deep.json"), "w") as fh:
+            json.dump({"status": "generated"}, fh)
+        out, _ = self.stop()
+        self.assertIn("deep.json", out)
 
     def test_clear_and_broken_config_allow(self):
         self.write_record("a.json", "checked")

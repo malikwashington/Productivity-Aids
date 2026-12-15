@@ -5,7 +5,8 @@
 #   bash "$CLAUDE_PROJECT_DIR/.claude/hooks/kit/guards/guard-bash.sh"      (timeout 10)
 # Needs: node on PATH, guard_context.js + guards.json + hard-deny.json beside this file.
 #
-# For EVERY caller it refuses: a hard-deny.json match; `$`, backticks, <( >( and here-strings;
+# For EVERY caller it refuses: a hard-deny.json match; `$`, backticks, <( >( (all three outside a quoted
+# heredoc body, which bash does not expand) and here-strings;
 # subshells, grouping and comments; more than one heredoc or an unquoted heredoc delimiter;
 # a word whose resolved file name is a credential file (guards.json credentialFileNames, plus
 # their dotted/dashed/prefixed/suffixed forms); xargs/eval/exec/source; find with an action flag;
@@ -22,7 +23,7 @@
 # (powershellScriptDirs, shellScriptDirs, reviewedScriptDirs); git -c/config-write/submodule/
 # remote-add are refused; subagents may not add/commit/stash/tag; rm/mv/cp/mkdir/touch must stay
 # inside the project and never touch the project root or protectedPaths; file redirects and
-# git add/commit need dev mode (see dev-mode.ps1).
+# git add/commit need dev mode (see dev-mode.ps1), and a redirect obeys the same containment.
 
 CEILING=1000000
 LINE_CEILING=16000
@@ -125,25 +126,50 @@ read_context() {
   [[ -d $CWD ]] || refuse "the working directory $CWD does not exist" "Run from a directory that exists."
 }
 
-check_text() {
+# Runs on the whole command, heredoc body included.
+check_raw_text() {
   [[ -n ${CTX[GUARD_HARD_DENY_HIT]} ]] && refuse "matches the hard-deny pattern ${CTX[GUARD_HARD_DENY_HIT]}" "Do not run this; hard-deny.json beside this guard names what it stops."
-  [[ $CMD == *'$('* || $CMD == *'`'* || $CMD == *'<('* || $CMD == *'>('* ]] && refuse "command substitution is refused: the guard expands the command itself and a substitution would run code" "Run the inner command first and paste its result as a literal."
-  [[ $CMD == *'$'* ]] && refuse '`$` is refused for every caller: write the literal value instead' "Replace every variable and expansion with its value."
   [[ $CMD == *'<<<'* ]] && refuse "here-strings are refused" "Use a quoted heredoc (<<'TAG') or pass the text as an argument."
   return 0
+}
+
+# Runs after extract_heredoc: bash does not expand a quoted heredoc body, so `$` and backticks there are text.
+check_text() {
+  [[ $CMD == *'$('* || $CMD == *'`'* || $CMD == *'<('* || $CMD == *'>('* ]] && refuse "command substitution is refused: the guard expands the command itself and a substitution would run code" "Run the inner command first and paste its result as a literal."
+  [[ $CMD == *'$'* ]] && refuse '`$` is refused for every caller: write the literal value instead' "Replace every variable and expansion with its value."
+  return 0
+}
+
+# Prints the quote state at the end of $1: 0 = outside quotes, as split_segments counts it.
+quote_state() {
+  local s=$1 n=${#1} i c st=0
+  for ((i = 0; i < n; i++)); do
+    c=${s:i:1}
+    case $st in
+      1) [[ $c == "'" ]] && st=0 ;;
+      2) if [[ $c == '\' ]]; then st=4; elif [[ $c == '"' ]]; then st=0; fi ;;
+      3) st=0 ;;
+      4) st=2 ;;
+      *) case $c in '\') st=3 ;; "'") st=1 ;; '"') st=2 ;; esac ;;
+    esac
+  done
+  printf '%s' "$st"
 }
 
 extract_heredoc() {
   [[ $CMD == *'<<'* ]] || return 0
   local first rest='' tmp count tag line found=0
   local re="^(.*)<<('([A-Za-z_][A-Za-z0-9_]*)'|\"([A-Za-z_][A-Za-z0-9_]*)\")(.*)$"
-  tmp=${CMD//<</}; count=$(( (${#CMD} - ${#tmp}) / 2 ))
   first=${CMD%%$'\n'*}
+  # counted on the first line only: the body is text, and nothing but blank lines may follow the terminator
+  tmp=${first//<</}; count=$(( (${#first} - ${#tmp}) / 2 ))
   [[ $CMD == *$'\n'* ]] && rest=${CMD#*$'\n'}
-  (( count == 1 )) && [[ $first == *'<<'* ]] || refuse "a heredoc is permitted once and only on the first line" "Put one <<'TAG' on the first line and nothing else after the terminator."
+  (( count == 1 )) || refuse "a heredoc is permitted once and only on the first line" "Put one <<'TAG' on the first line and nothing else after the terminator."
   [[ $first =~ $re ]] || refuse "an unquoted heredoc delimiter lets bash expand the body" "Write <<'TAG' or <<\"TAG\", not <<TAG or <<-TAG."
   tag=${BASH_REMATCH[3]}${BASH_REMATCH[4]}
   CMD=${BASH_REMATCH[1]}${BASH_REMATCH[5]}
+  # a << inside quotes or after a backslash is text to bash, and the lines below it are commands
+  [[ $(quote_state "${BASH_REMATCH[1]}") == 0 ]] || refuse "the << is quoted or escaped, so bash would run the lines below it as commands" "Put one unquoted <<'TAG' on the first line."
   while IFS= read -r line || [[ -n $line ]]; do
     if (( found )); then
       [[ $line =~ ^[[:space:]]*$ ]] || refuse "more than one line remains outside the heredoc" "Run the extra command separately." "segment: $line"
@@ -196,7 +222,7 @@ split_segments() {
 strip_redirects() {
   local s=$1
   local n=${#s} i c st=0 out='' fd sym tgt q
-  RTARGETS=()
+  RTARGETS=() WTARGETS=()
   for ((i = 0; i < n; i++)); do
     c=${s:i:1}
     case $st in
@@ -215,11 +241,13 @@ strip_redirects() {
     fd=''
     if [[ $out =~ ^(.*[[:space:]])?([0-9]+)$ ]]; then fd=${BASH_REMATCH[2]}; out=${BASH_REMATCH[1]}; fi
     sym=$c
-    if [[ $c == '>' && ${s:i+1:1} == '>' ]]; then sym='>>'; ((i++)); fi
+    if [[ $c == '>' && ${s:i+1:1} == '>' ]]; then sym='>>'; ((i++))
+    elif [[ $c == '<' && ${s:i+1:1} == '>' ]]; then sym='<>'; ((i++)); fi
     ((i++))
     if [[ ${s:i:1} == '&' ]]; then
       tgt='&'; ((i++))
       while [[ ${s:i:1} == [0-9-] ]]; do tgt+=${s:i:1}; ((i++)); done
+      [[ $tgt == '&' ]] && refuse "\`>&file\` is refused: it writes a file the guard would read as an argument" "Write > file 2>&1." "segment: $1"
     else
       while [[ ${s:i:1} == [[:space:]] ]]; do ((i++)); done
       tgt=''; q=''
@@ -240,7 +268,12 @@ strip_redirects() {
     [[ $sym$tgt == '>/dev/null' ]] && continue
     (( IS_PIPELINE )) && refuse "pipeline agents may redirect only to 2>&1, >&2 or /dev/null" "Let the script write its own output under $OUTPUT_ROOT/." "segment: $1"
     (( DEV_ACTIVE )) || refuse "file redirects are refused; use the Write tool" "Write the file with the Write tool, or turn dev mode on." "segment: $1"
-    [[ -n $tgt && $tgt != '&'* ]] && RTARGETS+=("$tgt")
+    # an empty target is `>|` (split off as a pipe) or a dangling operator; bash would still write a file
+    [[ -n $tgt ]] || refuse "a redirect names no file" "Write > file with the file name right after it; >| is refused." "segment: $1"
+    if [[ $tgt != '&'* ]]; then
+      RTARGETS+=("$tgt")
+      [[ $sym == '<' ]] || WTARGETS+=("$tgt")
+    fi
   done
   STRIPPED=$out
 }
@@ -250,7 +283,8 @@ split_words() {
   local i n sep=0
   WORDS=() NOGLOB=()
   # safe to eval here: check_text already refused $, backticks, <( and >(, so expansion cannot execute
-  mapfile -d '' -t all < <(cd "$CWD" 2>/dev/null || exit 3; eval "w=( $1 )" 2>/dev/null || exit 3; [ "${#w[@]}" -eq 0 ] || printf '%s\0' "${w[@]}"; printf '\037\0'; set -f; set +B; eval "v=( $1 )" 2>/dev/null || exit 3; [ "${#v[@]}" -eq 0 ] || printf '%s\0' "${v[@]}")
+  # the CPU limit stops a brace range such as {1..99999999} from running the guard into its timeout
+  mapfile -d '' -t all < <(ulimit -t 2 2>/dev/null; cd "$CWD" 2>/dev/null || exit 3; eval "w=( $1 )" 2>/dev/null || exit 3; [ "${#w[@]}" -eq 0 ] || printf '%s\0' "${w[@]}"; printf '\037\0'; set -f; set +B; eval "v=( $1 )" 2>/dev/null || exit 3; [ "${#v[@]}" -eq 0 ] || printf '%s\0' "${v[@]}")
   wait "$!" || return 1
   n=${#all[@]}
   for ((i = 0; i < n; i++)); do
@@ -395,6 +429,8 @@ check_interpreters() {
         fi ;;
       powershell|pwsh|powershell.exe|pwsh.exe)
         if (( n == j + 2 )) && [[ $lt == -version || $lt == -help || $lt == '-?' || $lt == '/?' ]]; then continue; fi
+        # with no -File, powershell runs whatever arrives on stdin (echo '...' | pwsh, or a heredoc body)
+        (( n > j + 1 )) || refuse "powershell runs only a -File script from a reviewed directory; it would run its stdin as code" "Put the code in a .ps1 under a reviewed directory and run it with -File." "word: $w"
         for ((k = j + 1; k < n; k++)); do
           case ${WORDS[k],,} in
             -noprofile|-nologo|-noninteractive|-executionpolicy|bypass) ;;
@@ -460,11 +496,24 @@ check_containment() {
   done
 }
 
+# Dev mode lets the orchestrator redirect into files; like the Write tool in dev mode, only inside the project.
+check_redirect_targets() {
+  local t p
+  for t in "${WTARGETS[@]}"; do
+    [[ $t == /dev/null ]] && continue
+    [[ $t == *[*?[]* ]] && refuse "a redirect target may not be a glob" "Name the exact file." "target: $t"
+    resolve_path "$CWD" "$t"; p=$REPLY_LC
+    { [[ $p == "$REPO_LC" ]] || is_protected "$p"; } && refuse "a redirect may not write the project root or the guard's own enforcement" "Leave $(list_words "$PROTECTED") alone." "target: $t"
+    under "$p" "$REPO_LC" || refuse "a redirect writes only inside the repository, even in dev mode" "Name a path under the repo root." "target: $t"
+  done
+}
+
 judge_orchestrator() {
   local si n_seg=${#SEGS[@]}
   for ((si = 0; si < n_seg; si++)); do
-    STRIPPED=${SEGS[si]}; RTARGETS=()
+    STRIPPED=${SEGS[si]}; RTARGETS=() WTARGETS=()
     (( SEG_REDIR[si] )) && strip_redirects "${SEGS[si]}"
+    check_redirect_targets
     split_words "$STRIPPED" || refuse "the guard could not parse this segment as bash words" "Balance the quotes and avoid shell syntax." "segment: ${SEGS[si]}"
     if (( ${#WORDS[@]} == 0 )); then
       [[ -z ${SEGS[si]} ]] || refuse "the guard could not parse this segment" "Balance the quotes and avoid shell syntax." "segment: ${SEGS[si]}"
@@ -480,8 +529,9 @@ judge_orchestrator() {
 
 read_payload
 read_context
-check_text
+check_raw_text
 extract_heredoc
+check_text
 (( ${#CMD} > LINE_CEILING )) && refuse "the command line exceeds $LINE_CEILING characters; the guard walks it character by character, so put the payload in a quoted heredoc or in a script" "Move the payload into a heredoc body or a reviewed script."
 split_segments
 if (( IS_PIPELINE )); then judge_pipeline; else judge_orchestrator; fi

@@ -95,10 +95,17 @@ function positiveInt(value) {
   return Number.isInteger(n) && n > 0 ? n : null;
 }
 
-function devModeActive(projectRoot, sessionId, devCfg) {
+function devMarkerRel(devCfg) {
+  return (devCfg && typeof devCfg.markerPath === 'string' && devCfg.markerPath) || DEFAULT_MARKER;
+}
+
+// Same rule as Test-DevMode in common/_DevMode.ps1: pipeline agents never get dev mode, and when no
+// pipeline list is configured no subagent gets it either, since the list cannot tell them apart.
+function devModeActive(projectRoot, sessionId, agentType, pipelineAgents, devCfg) {
+  if (agentType && (pipelineAgents.length === 0 || pipelineAgents.includes(agentType))) return false;
   try {
     const markerPath = process.env.GUARD_DEV_MARKER_PATH ||
-      path.join(projectRoot, (devCfg && devCfg.markerPath) || DEFAULT_MARKER);
+      path.join(projectRoot, devMarkerRel(devCfg));
     if (!fs.existsSync(markerPath)) return false;
     const marker = parseJsonFileWithRetry(markerPath);
     if (!isPlainObject(marker)) return false;
@@ -147,13 +154,20 @@ function main() {
   try { hardDeny = parseJsonFileWithRetry(path.join(__dirname, 'hard-deny.json')); } catch (err) { fail(3, `hard-deny.json could not be read: ${err.message}`); }
   hardDeny = stringList(hardDeny, 'hard-deny.json', { allowEmpty: false });
 
-  const pipelineAgents = stringList(cfg.pipelineAgents, 'pipelineAgents');
+  // <placeholder> entries left from guards.example.json are not agents (guard-write.ps1 drops them too)
+  const pipelineAgents = stringList(cfg.pipelineAgents, 'pipelineAgents').filter(s => !s.startsWith('<'));
   const outputRoot = relDir(typeof cfg.outputRoot === 'string' ? cfg.outputRoot : 'out', 'outputRoot');
   const dirs = (key, dflt) => stringList(cfg[key] === undefined ? dflt : cfg[key], key).map(d => relDir(d, key));
   const scriptDirs = dirs('reviewedScriptDirs', ['.claude/scripts', 'scripts', 'tests']);
   const shDirs = dirs('shellScriptDirs', ['.claude', 'scripts', 'tests']);
   const psDirs = dirs('powershellScriptDirs', ['.claude/hooks', '.claude/scripts', 'scripts', 'tests']);
   const protectedPaths = dirs('protectedPaths', ['.git', '.claude/hooks']);
+  // The dev-mode marker and the preflight cache are written by hooks for the person; an agent that
+  // could copy a file onto them could turn dev mode on or skip preflight. Protected whatever the config says.
+  for (const rel of [devMarkerRel(cfg.devMode), '.claude/preflight-cache']) {
+    const p = path.relative(projectRoot, path.resolve(projectRoot, rel)).replace(/\\/g, '/');
+    if (p && !p.startsWith('..') && !path.isAbsolute(p) && !protectedPaths.includes(p)) protectedPaths.push(p);
+  }
   const credNames = stringList(cfg.credentialFileNames === undefined ? ['.mcp.json', '.env'] : cfg.credentialFileNames, 'credentialFileNames')
     .map(s => s.toLowerCase());
   const posOut = isPlainObject(cfg.pipelinePositionalOutputs) ? cfg.pipelinePositionalOutputs : {};
@@ -170,7 +184,7 @@ function main() {
     ['GUARD_CWD', cwd ? toPosixPath(cwd) : ''],
     ['GUARD_REPO_ROOT', toPosixPath(projectRoot)],
     ['GUARD_IS_PIPELINE', pipelineAgents.includes(agentType) ? '1' : '0'],
-    ['GUARD_DEV_ACTIVE', devModeActive(projectRoot, sessionId, cfg.devMode) ? '1' : '0'],
+    ['GUARD_DEV_ACTIVE', devModeActive(projectRoot, sessionId, agentType, pipelineAgents, cfg.devMode) ? '1' : '0'],
     ['GUARD_HARD_DENY_HIT', firstHardDenyHit(command, hardDeny)],
     ['GUARD_OUTPUT_ROOT', outputRoot],
     ['GUARD_SCRIPT_DIRS', scriptDirs.join('\n')],

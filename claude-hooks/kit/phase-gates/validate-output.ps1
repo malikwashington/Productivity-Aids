@@ -34,8 +34,10 @@ $root = Get-KitProjectRoot -StartDir $PSScriptRoot
 if (-not $root) { Deny-Subagent -GateName $GATE -Failures @("no directory above $PSScriptRoot contains a .claude folder") -Remediation 'Fix the hook install location.' }
 $cfg = Read-KitConfig -Path (Join-Path $PSScriptRoot 'gates.json') -GateName $GATE
 $validators = Get-KitProp $cfg 'validators'
+# The settings matcher picked this hook for this agent, so a missing rule is a registration error
+# (a typo in gates.json, a renamed agent), not a pass.
 if (-not $agent -or -not $validators -or ($validators.PSObject.Properties.Name -notcontains $agent)) {
-    Approve-Subagent -GateName $GATE -Notes @("no validator configured for agent '$agent'")
+    Deny-Subagent -GateName $GATE -Failures @("no validator for agent '$agent' in gates.json validators") -Remediation 'Report this to the main session: fix gates.json or the SubagentStop matcher. Your output was not checked.'
 }
 $rule = $validators.$agent
 $failures = New-Object System.Collections.Generic.List[string]

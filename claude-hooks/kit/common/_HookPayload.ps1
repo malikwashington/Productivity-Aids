@@ -30,9 +30,16 @@ function Read-SubagentPayload {
         (New-Object System.Text.UTF8Encoding($false, $false)),
         $false)
     $raw = $stdinReader.ReadToEnd()
+    $maxChars = 1000000
 
     if ([string]::IsNullOrWhiteSpace($raw)) {
         [Console]::Error.WriteLine("${GateName}: BLOCKED - no hook payload on stdin. This gate grades a subagent's output and received nothing to grade; it fails closed. Check that it is registered on SubagentStop.")
+        exit 2
+    }
+
+    # Same ceiling as Read-KitStdin: a SubagentStop hook that times out lets the agent stop unchecked.
+    if ($raw.Length -gt $maxChars) {
+        [Console]::Error.WriteLine("${GateName}: BLOCKED - hook payload is $($raw.Length) chars, over the $maxChars ceiling; refused rather than parsed. Shorten your final message.")
         exit 2
     }
 

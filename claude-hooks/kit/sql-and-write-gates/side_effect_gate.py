@@ -29,7 +29,10 @@ import sys
 DEFAULTS = {
     "sqlMutation": r"(?is)\b(insert\s+into|update\s+\S+\s+set|delete\s+from|drop\s+(table|index|view|schema|database)|"
                    r"alter\s+(table|index|view|schema|database)|truncate\s+table|truncate\s+\S+|create\s+(table|index|view|schema|database)|"
-                   r"merge\s+into|grant\s+|revoke\s+)",
+                   r"merge\s+into|grant\s+|revoke\s+)|"
+                   # statement-initial verbs that run or move data: at the start, after ; or after the
+                   # quote that opens a CLI's -c/-Q argument
+                   r"(?:\A|\n|[;\"'])\s*(?:exec|execute|call|copy|unload|refresh)\b",
     "sqlCli": r"(?i)\b(psql|mysql|sqlplus|sqlcmd|db2|snowsql|bcp|clickhouse-client|sqlite3)\b",
     "sqlMcpTool": r"(?i)(execute_sql|run_sql|sql_exec|_sql_exec|run_query|__query$)",
     "sqlFields": ["sql", "query", "statement", "command_text"],
@@ -58,6 +61,26 @@ def deny(reason: str) -> None:
         "permissionDecisionReason": f"[side-effect-gate] {reason}",
     }}))
     sys.exit(0)
+
+
+INTERPRETERS = {"python", "python3", "py", "node", "bash", "sh", "zsh", "pwsh", "powershell", "perl", "ruby",
+                "deno", "bun", "npx", "uv", "uvx"}
+
+
+def command_words(cmd: str) -> list:
+    """The program each shell segment runs, plus the script an interpreter is given. Rough on purpose:
+    it splits on whitespace and shell operators and only strips quotes at the ends of a word."""
+    words = []
+    for seg in re.split(r"[;&|\n()]+", cmd):
+        toks = [t.strip("'\"") for t in seg.split()]
+        while toks and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", toks[0]) or toks[0] in ("sudo", "env", "time", "nohup", "exec")):
+            toks.pop(0)
+        if not toks:
+            continue
+        words.append(toks[0])
+        if re.sub(r"\.exe$", "", os.path.basename(toks[0]).lower()) in INTERPRETERS:
+            words += [t for t in toks[1:] if not t.startswith("-")][:1]
+    return words
 
 
 def main() -> None:
@@ -102,7 +125,9 @@ def main() -> None:
         cmd = str(ti.get("command", "") or "")
         if sql_cli.search(cmd) and sql_mutation.search(cmd):
             deny("SELECT-only: a SQL CLI invocation carrying a mutation verb was refused.")
-        if comms_send.search(cmd) and not comms_draft.search(cmd):
+        # Send patterns name tools, so they are matched against what runs, not the whole text:
+        # `grep -rn send_email src/` only mentions one.
+        if any(comms_send.search(w) and not comms_draft.search(w) for w in command_words(cmd)):
             deny("comms are DRAFTS-ONLY: write the draft; a human sends it.")
         sys.exit(0)
 

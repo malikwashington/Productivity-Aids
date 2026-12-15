@@ -28,7 +28,7 @@
       "mcp__plugin_small-business_gmail__forward"
     ],
     "blocked_bash_patterns": [
-      "\\bgit\\s+push\\b[^\\n]*(--force|-f)\\b",
+      "\\bgit\\s+push\\b[^\\n]*\\s(--force|-[a-z]*f[a-z]*(\\s|$)|\\+\\S)",
       "\\b(curl|wget)\\b[^\\n]*/(apply|submit)\\b"
     ]
   },
@@ -39,7 +39,7 @@
   },
 
   "browser_guard": {
-    "_comment": "Ask before page-changing browser actions. `touch claude-hooks/.browser-guard-off` silences this for snooze_minutes; the submit floor never snoozes. 0 disables snoozing.",
+    "_comment": "Ask before page-changing browser actions. A person running `touch <project>/hooks/.browser-guard-off` (beside guard.py) in their own terminal silences this for snooze_minutes; the guard denies the agent touching that file, and the submit floor never snoozes. 0 disables snoozing.",
     "decision": "ask",
     "snooze_minutes": 90,
     "snooze_file": ".browser-guard-off",

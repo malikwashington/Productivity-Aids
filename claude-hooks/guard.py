@@ -23,7 +23,12 @@ import re
 import sys
 import time
 
-FLOOR_TOOL_SUBSTRINGS = ("send_message", "send_email", "send_mail")
+# A tool is a send if `send` (or `resend`) is a segment of its name (send_email, send_chat_message,
+# send_draft), if it posts a chat message (post_message, chat.postMessage), or if its action, the part
+# after the last "__", is exactly reply or forward. Segments, not substrings: SendMessage, the agent
+# tool, and reply_comment are not sends here.
+FLOOR_SEND_NAME = re.compile(r"(?:^|_|re)send(?:_|$)|(?:^|_)post_?message(?:_|$)")
+FLOOR_SEND_ACTIONS = ("reply", "forward")
 FILE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 
 # A browser-automation tool whose input carries submit-shaped content (click by the text
@@ -55,9 +60,8 @@ def warn(msg):
 
 def floor_check(tool, inp):
     low = tool.lower()
-    for s in FLOOR_TOOL_SUBSTRINGS:
-        if s in low:
-            return "[floor] '%s' looks like a send action; a human sends." % tool
+    if FLOOR_SEND_NAME.search(low) or low.rsplit("__", 1)[-1] in FLOOR_SEND_ACTIONS:
+        return "[floor] '%s' looks like a send action; a human sends." % tool
     if FLOOR_BROWSER_MARKER in low:
         if FLOOR_BROWSER_SUBMIT.search(json.dumps(inp, ensure_ascii=False)):
             return ("[floor] browser action references a submit control ('%s'); "
@@ -163,7 +167,7 @@ def _bash_refs(cmd, patterns):
 
 def evaluate(cfg, tool, inp, agent_type=""):
     """First hit wins: confined (deny) -> secret (deny) -> send (deny) ->
-    browser (ask) -> data (ask)."""
+    browser snooze file (deny) -> browser (ask) -> data (ask)."""
     hit = _confined_check(cfg, tool, agent_type)
     if hit:
         return ("deny", hit)
@@ -178,6 +182,12 @@ def evaluate(cfg, tool, inp, agent_type=""):
             if hit:
                 return (dec, "[secret_guard] %s touches a protected secret matching '%s'."
                         % (tool, hit))
+        if tool == "Grep":
+            # Grep prints matching lines, so a search of a secret file reads it.
+            hit = _path_hits(inp.get("path", ""), pats) or _path_hits(inp.get("glob", ""), pats)
+            if hit:
+                return (dec, "[secret_guard] Grep searches a protected secret matching '%s'."
+                        % hit)
         if tool == "Bash":
             hit = _bash_refs(inp.get("command", ""), pats)
             if hit:
@@ -197,6 +207,15 @@ def evaluate(cfg, tool, inp, agent_type=""):
                     return (dec, "[send_guard] Bash command matches blocked pattern '%s'." % p)
 
     brz = cfg.get("browser_guard")
+    if isinstance(brz, dict):
+        # The snooze is for the person. An agent that could touch the file could silence the ask
+        # it is subject to.
+        name = brz.get("snooze_file", ".browser-guard-off")
+        target = inp.get("file_path", "") or inp.get("notebook_path", "")
+        if name and ((tool in FILE_TOOLS and os.path.basename(target) == name) or
+                     (tool == "Bash" and _bare_pat_re(name).search(inp.get("command", "") or ""))):
+            return ("deny", "[browser_guard] only a person may snooze the browser guard; "
+                            "they touch %s from their own terminal." % name)
     if isinstance(brz, dict) and not _browser_snoozed(brz):
         for t in (brz.get("interaction_tools", []) or []):
             if t and t in tool:
