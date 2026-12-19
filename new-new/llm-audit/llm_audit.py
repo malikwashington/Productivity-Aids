@@ -144,9 +144,16 @@ class _Lock:
     A held lock is broken only when it names this host and a pid that is no longer alive; age alone
     never breaks it. A lock file that is empty or unparseable (a writer crashed between create and
     write, or is mid-create) is left alone until its mtime is older than GRACE seconds. Release
-    removes the file only if it still carries this holder's token."""
+    removes the file only if it still carries this holder's token.
+
+    Breaking is serialised through <lock>.break, which carries its own token and is released only
+    by its owner. Assumption: a breaker never stalls inside the guard for longer than GUARD_GRACE
+    (it does one read and one unlink); a guard older than that is presumed abandoned.
+    Liveness: os.kill(pid, 0) on POSIX; OpenProcess/GetExitCodeProcess via ctypes on Windows,
+    where os.kill would terminate the process."""
 
     GRACE = 5.0
+    GUARD_GRACE = 60.0
 
     def __init__(self, path: Path, timeout: float = 10.0):
         self.path, self.timeout = Path(path), timeout
@@ -180,28 +187,59 @@ class _Lock:
                 return None
         if holder.get("host") != socket.gethostname():
             return None
+        return None if self._pid_alive(holder["pid"]) else raw
+
+    @staticmethod
+    def _pid_alive(pid: int) -> bool:
+        if pid <= 0:
+            return True                       # never signal a process group; never break on it
+        if os.name == "nt":
+            return _Lock._pid_alive_windows(pid)
         try:
-            os.kill(holder["pid"], 0)
+            os.kill(pid, 0)
         except ProcessLookupError:
-            return raw
+            return False
         except OSError:
-            return None                       # PermissionError: alive, owned by another user
-        return None
+            return True                       # PermissionError: alive, owned by another user
+        return True
+
+    @staticmethod
+    def _pid_alive_windows(pid: int) -> bool:
+        import ctypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = ctypes.c_void_p
+        h = k32.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return ctypes.get_last_error() != 87  # 87 = ERROR_INVALID_PARAMETER: no such pid
+        try:
+            code = ctypes.c_ulong()
+            if not k32.GetExitCodeProcess(ctypes.c_void_p(h), ctypes.byref(code)):
+                return True
+            return code.value == 259              # STILL_ACTIVE
+        finally:
+            k32.CloseHandle(ctypes.c_void_p(h))
 
     def _break(self, observed: str) -> bool:
         """Remove the lock only if it is still exactly the stale file `observed`. Breaking is
         serialised through <lock>.break so a second breaker cannot delete a lock that a first
         breaker's successor has just created."""
         guard = self.path.with_name(self.path.name + ".break")
+        gtoken = uuid.uuid4().hex
         try:
-            os.close(os.open(str(guard), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            fd = os.open(str(guard), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except FileExistsError:
-            try:                              # held for microseconds, so age alone is safe here
-                if time.time() - guard.stat().st_mtime > self.GRACE:
+            try:                              # a live breaker holds it for microseconds
+                if time.time() - guard.stat().st_mtime > self.GUARD_GRACE:
                     guard.unlink()
             except OSError:
                 pass
             return False
+        try:
+            os.write(fd, gtoken.encode("ascii"))
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
         try:
             if self._observe() != observed:
                 return False                  # replaced or gone since we looked
@@ -212,8 +250,9 @@ class _Lock:
             return True
         finally:
             try:
-                guard.unlink()
-            except OSError:
+                if guard.read_text(encoding="ascii") == gtoken:
+                    guard.unlink()            # only our own guard
+            except (OSError, ValueError):
                 pass
 
     def _describe(self) -> str:

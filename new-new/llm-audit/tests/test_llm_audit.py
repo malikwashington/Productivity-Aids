@@ -275,6 +275,61 @@ class LockTests(unittest.TestCase):
                 pass
         a.__exit__(None, None, None)
 
+    def test_young_guard_is_not_broken(self):
+        guard = self.path.with_name(self.path.name + ".break")
+        guard.write_text("other-breaker")
+        t = guard.stat().st_mtime - 30            # older than GRACE, younger than GUARD_GRACE
+        os.utime(guard, (t, t))
+        self.plant(self._dead_pid())
+        b = la._Lock(self.path, timeout=0.1)
+        self.assertFalse(b._break(b._observe()))
+        self.assertTrue(guard.exists())
+        self.assertEqual(guard.read_text(), "other-breaker")
+
+    def test_abandoned_guard_is_broken_after_guard_grace(self):
+        guard = self.path.with_name(self.path.name + ".break")
+        guard.write_text("dead-breaker")
+        t = guard.stat().st_mtime - 120
+        os.utime(guard, (t, t))
+        self.plant(self._dead_pid())
+        with la._Lock(self.path, timeout=1.0):
+            pass
+
+    def test_breaker_does_not_remove_another_breakers_guard(self):
+        guard = self.path.with_name(self.path.name + ".break")
+        self.plant(self._dead_pid())
+        b = la._Lock(self.path, timeout=0.1)
+        observed = b._observe()
+        real = b._observe
+
+        def stalled():
+            guard.write_text("successor-token")   # guard was reclaimed while B stalled
+            return real()
+        b._observe = stalled
+        b._break(observed)
+        self.assertTrue(guard.exists())
+        self.assertEqual(guard.read_text(), "successor-token")
+
+    def _dead_pid(self):
+        proc = subprocess.Popen([sys.executable, "-c", "pass"])
+        proc.wait()
+        return proc.pid
+
+    def test_windows_dispatch_uses_helper_not_os_kill(self):
+        # Cannot run Windows here: only the dispatch is checked, with os.name and the helper stubbed.
+        import unittest.mock as mock
+        calls = []
+        with mock.patch.object(os, "name", "nt"), \
+                mock.patch.object(la._Lock, "_pid_alive_windows", staticmethod(lambda p: calls.append(p) or False)), \
+                mock.patch.object(os, "kill", side_effect=AssertionError("os.kill used on nt")):
+            self.assertFalse(la._Lock._pid_alive(4242))
+        self.assertEqual(calls, [4242])
+
+    def test_posix_pid_alive(self):
+        self.assertTrue(la._Lock._pid_alive(os.getpid()))
+        self.assertFalse(la._Lock._pid_alive(self._dead_pid()))
+        self.assertTrue(la._Lock._pid_alive(0))
+
     def test_timeout_message_names_holder(self):
         self.plant(os.getpid())
         with self.assertRaises(TimeoutError) as cm:
