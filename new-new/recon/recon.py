@@ -422,13 +422,19 @@ def read_classified(path: Path) -> dict:
 
 def finish(diffs: list, out: Path, classified, n_src: int, n_tgt: int, n_buckets: int) -> int:
     tags = read_classified(Path(classified)) if classified else {}
+    used = set()
     for d in diffs:
-        tag = tags.get(tuple(str(d.get(f, "")) for f in TAG_KEY))
+        k = tuple(str(d.get(f, "")) for f in TAG_KEY)
+        tag = tags.get(k)
         if tag:
+            used.add(k)
             d["classification"], d["note"] = tag
         else:
             d.setdefault("classification", "")
             d.setdefault("note", "")
+    if len(used) < len(tags):
+        print(f"[INFO] {len(tags) - len(used):,} earlier classification(s) not carried over: the difference is gone "
+              "or one of its values changed", file=sys.stderr)
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("w", encoding="utf-8-sig", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=FIELDS, extrasaction="ignore")

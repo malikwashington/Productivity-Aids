@@ -156,6 +156,7 @@ class ReconTests(unittest.TestCase):
         value = next(r for r in rows2 if r["kind"] == "value")
         self.assertEqual(value["actual"], "1.30")
         self.assertEqual(value["classification"], "")
+        self.assertIn("[INFO] 4 earlier classification(s) not carried over", text)
 
     def test_unknown_classification_is_error(self):
         _, rows, _ = self.run_recon()

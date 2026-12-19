@@ -304,6 +304,8 @@ def generate(a) -> int:
     unknown = 0
     if a.columns:
         tables, _, ccol = load_catalog(a.columns, a.tables)
+        if ccol is None:
+            raise InputError(f"no comment column found in {a.columns} (looked for: {', '.join(COMMENT_COLS)})")
         kept = []
         for e in entries:
             info = match_table(tables, e["object"])
