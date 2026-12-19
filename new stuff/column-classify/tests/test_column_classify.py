@@ -39,6 +39,11 @@ class ColumnClassifyTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("no DDL read; cannot check gates", out)
 
+    def test_missing_ddl_dir_is_config_error(self):
+        code, out = run("--columns", "cols.csv", "--ddl-dir", "nope", cwd=self.d)
+        self.assertEqual(code, 2, out)
+        self.assertIn("--ddl-dir nope is not a folder", out)
+
     def test_dir_of_empty_sql_files_is_config_error(self):
         (self.d / "ddl").mkdir()
         (self.d / "ddl" / "sales.customer.sql").write_text("  \n", encoding="utf-8")

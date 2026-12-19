@@ -18,7 +18,7 @@ This is about columns in a catalog, not secrets in text: for keys and tokens in 
 use Gates and Hooks/secrets-scan/secrets_scan.py.
 
 Usage:
-    python column_classify.py --columns <columns.csv> [--ddl-dir <dir>] [--config column-classify.json]
+    python column_classify.py --columns <columns.csv> --ddl-dir <dir> [--config column-classify.json]
                               [--out <column_classes.csv>] [--fail-on high|medium|any|never]
 
 Inputs:
@@ -239,7 +239,8 @@ def main(argv=None) -> int:
     if args.ddl_dir:
         ddl_dir = Path(args.ddl_dir)
         if not ddl_dir.is_dir():
-            raise SystemExit(f"--ddl-dir {ddl_dir} is not a folder.")
+            print(f"--ddl-dir {ddl_dir} is not a folder; no DDL read, cannot check gates.", file=sys.stderr)
+            return 2
         ddl = read_ddl(ddl_dir)
     if not ddl:
         print("no DDL read; cannot check gates. Give --ddl-dir a folder of <object>.sql files.",

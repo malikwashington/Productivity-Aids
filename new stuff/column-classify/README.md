@@ -32,7 +32,7 @@ This is about **columns in a catalog**. For keys and tokens in files being writt
 python column_classify.py --columns columns.csv --ddl-dir ./ddl
 python column_classify.py --columns columns.csv --ddl-dir ./ddl \
                           --config column-classify.json --fail-on medium
-python column_classify.py --columns columns.csv --out /tmp/classes.csv --fail-on never
+python column_classify.py --columns columns.csv --ddl-dir ./ddl --out /tmp/classes.csv --fail-on never
 ```
 
 | Flag | Meaning |
