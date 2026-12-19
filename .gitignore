@@ -26,4 +26,5 @@ new-new/**/.env
 new-new/**/.env.local
 
 # Generated outputs (for example new-new/_integration/out/RESULTS.md)
-out/
+/new-new/_integration/out/
+/out/
