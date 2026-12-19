@@ -79,6 +79,10 @@ class StepFailed(Exception):
     pass
 
 
+class StepTimeout(StepFailed):
+    """The attempt was abandoned or killed at its deadline; it may have acted before that."""
+
+
 def utcnow() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -497,6 +501,7 @@ class Runner:
             if row["status"] == "running" and self.effect_started(row["idem_key"]):
                 # the process died after the effect was recorded as started and before it was marked done
                 self.state.set_step(run_id, sid, status="needs_review", error=self.review_message(sid))
+                self.log(f"{sid}: was running with its effect started; now needs_review")
         steps_now = self.state.steps(run_id)
         for sid in sorted(self.force):
             if sid not in steps_now:
@@ -505,7 +510,10 @@ class Runner:
                 raise WorkflowError(f"--force {sid}: step is {steps_now[sid]['status']}, not needs_review")
         for sid, row in self.state.steps(run_id).items():
             if row["status"] == "needs_review":
-                self.state.set_step(run_id, sid, status="pending", error=None)  # re-checked by run_step
+                if sid not in self.force and self.effect_started(row["idem_key"]):
+                    self.log(self.review_message(sid))  # still unresolved: stays needs_review
+                else:  # forced, or another run finished the shared key since: run_step decides
+                    self.state.set_step(run_id, sid, status="pending", error=None)
                 continue
             upstream_skip = row["status"] == "skipped" and (row["error"] or "").startswith(
                 ("an upstream", "handler not triggered"))
@@ -665,6 +673,17 @@ class Runner:
             self.state.set_step(run_id, sid, status="running", attempts=attempts, started_at=utcnow())
             try:
                 output = self.dispatch(step, inputs)
+            except StepTimeout as exc:
+                if cached:  # the attempt may still be running or have acted: keep 'started', no retry
+                    msg = f"{self.review_message(sid)} ({exc})"
+                    self.state.set_step(run_id, sid, status="needs_review", ended_at=utcnow(), error=msg)
+                    self.log(msg)
+                    return "needs_review"
+                last = f"StepTimeout: {exc}"
+                self.log(f"{sid}: attempt {attempts} failed: {last}")
+                if i < max_retries and backoff:
+                    self.sleep(backoff * (2 ** i))
+                continue
             except Exception as exc:  # a failing step is data, not a crash
                 last = f"{type(exc).__name__}: {exc}"
                 self.log(f"{sid}: attempt {attempts} failed: {last}")
@@ -711,7 +730,10 @@ class Runner:
         if t == "cmd":
             env = dict(os.environ, **{k: str(v) for k, v in inp["env"].items()})
             cwd = inp["cwd"] or str(Path(self.wf["_path"]).parent)
-            p = subprocess.run(inp["argv"], capture_output=True, text=True, timeout=timeout, env=env, cwd=cwd)
+            try:
+                p = subprocess.run(inp["argv"], capture_output=True, text=True, timeout=timeout, env=env, cwd=cwd)
+            except subprocess.TimeoutExpired:
+                raise StepTimeout(f"timed out after {timeout}s (process killed)")
             out = {"returncode": p.returncode, "stdout": p.stdout[-20000:], "stderr": p.stderr[-4000:]}
             try:
                 out["json"] = json.loads(p.stdout)
@@ -756,7 +778,7 @@ class Runner:
         th.start()
         th.join(timeout)
         if th.is_alive():
-            raise StepFailed(f"timed out after {timeout}s (thread abandoned)")
+            raise StepTimeout(f"timed out after {timeout}s (thread abandoned)")
         if "e" in box:
             raise box["e"]
         return box["v"]

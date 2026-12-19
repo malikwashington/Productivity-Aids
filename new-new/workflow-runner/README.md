@@ -21,7 +21,7 @@ out without anyone recording who said yes. This runner keeps three promises:
    The effect is written as `started` before the step is dispatched and `done` after. If the process
    dies in between, `resume` marks the step `needs_review`, stops with exit 1 and prints
    `step <id>: side effect may have run; review then re-run with --force <id>`. It is never
-   silently re-run and never silently skipped. Check whether the effect happened, then
+   silently re-run and never silently skipped. A step that times out (python thread abandoned, or cmd killed) gets the same treatment, since it may have acted; it is not retried. A `needs_review` step stays that way across `resume` even if the step is not reached, and the run never ends `succeeded` while one exists. Check whether the effect happened, then
    `resume --run ID --force <id>` runs just that step (repeat `--force` for several).
 3. **Irreversible means approved.** `validate` refuses a workflow in which an `effect: irreversible`
    step has no `approval` among its transitive `needs`. An approval is attributed (`--by`, `--note`),

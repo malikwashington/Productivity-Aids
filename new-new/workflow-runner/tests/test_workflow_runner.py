@@ -219,6 +219,53 @@ class TestRun(Base):
         self.assertEqual(code, 1)
         self.assertEqual(Path(counter).read_text(), "1")
 
+    def test_needs_review_survives_resume_when_step_not_reached(self):
+        counter, flag = str(self.dir / "count.txt"), self.dir / "flag"
+        (self.dir / f"{self.mod}.py").write_text(
+            (self.dir / f"{self.mod}.py").read_text() +
+            "def flip(flag):\n"
+            "    p = pathlib.Path(flag)\n"
+            "    if not p.exists():\n"
+            "        p.write_text('1'); raise RuntimeError('first time')\n"
+            "    return {'ok': True}\n", encoding="utf-8")
+        wf = self.wf([{"id": "a", "type": "python", "target": f"{self.mod}:flip", "args": {"flag": str(flag)},
+                       "effect": "read", "on_fail": "goto:h"},
+                      {"id": "h", "type": "python", "target": f"{self.mod}:bump", "args": {"path": counter},
+                       "handler": True}])
+        self.crash_before_done(wf)
+        self.assertEqual(Path(counter).read_text(), "1")
+        code, _, err = self.cli("resume", "--workflow", wf["_path"], "--run", "r1")
+        self.assertEqual(code, 1)  # a succeeds now, h is not reached, yet the run must not be clean
+        self.assertEqual(self.status("r1")["h"], "needs_review")
+        self.assertEqual(self.state.q("SELECT status FROM runs")[0]["status"], "needs_review")
+        self.assertEqual(self.state.q("SELECT status FROM effects")[0]["status"], "started")
+        self.assertIn("--force h", err)
+        self.assertEqual(Path(counter).read_text(), "1")
+
+    def test_python_timeout_needs_review_not_rerun(self):
+        counter = str(self.dir / "count.txt")
+        (self.dir / f"{self.mod}.py").write_text(
+            (self.dir / f"{self.mod}.py").read_text() +
+            "def slow(path):\n"
+            "    import time; time.sleep(0.4); return bump(path)\n", encoding="utf-8")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:slow", "args": {"path": counter},
+                       "timeout": 0.05, "retry": {"max": 2, "backoff": 0}}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "needs_review")
+        self.assertEqual(self.status("r1")["w"], "needs_review")
+        self.assertEqual(self.state.q("SELECT status FROM effects")[0]["status"], "started")
+        import time
+        time.sleep(0.6)  # the abandoned thread finishes its effect
+        code, _, err = self.cli("resume", "--workflow", wf["_path"], "--run", "r1")
+        self.assertEqual(code, 1)
+        self.assertIn("--force w", err)
+        self.assertEqual(Path(counter).read_text(), "1")  # one execution, not retried or re-run
+
+    def test_cmd_timeout_needs_review(self):
+        wf = self.wf([{"id": "c", "type": "cmd", "argv": [PY, "-c", "import time; time.sleep(5)"],
+                       "timeout": 0.2}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "needs_review")
+        self.assertEqual(self.state.q("SELECT status FROM effects")[0]["status"], "started")
+
     def test_force_reruns_one_step(self):
         counter, other = str(self.dir / "count.txt"), str(self.dir / "other.txt")
         wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:bump", "args": {"path": counter}},
