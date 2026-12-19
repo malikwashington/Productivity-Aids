@@ -483,7 +483,12 @@ class TestPlanGraphExport(Base):
         self.assertIn("publish -. on_fail .-> rollback", g)
 
     def test_example_runs_until_approval(self):
-        wf = dict(self.ex)
+        # The shipped example says `python`; run a copy that uses this interpreter.
+        wf = json.loads(json.dumps(self.ex))
+        for step in wf["steps"]:
+            argv = step.get("argv")
+            if argv and argv[0] == "python":
+                argv[0] = sys.executable
         r = self.runner(wf, clock=Clock(), client=FakeClient())
         self.assertEqual(r.start(run_id="e1", by="requester"), "paused")
         st = self.status("e1")
