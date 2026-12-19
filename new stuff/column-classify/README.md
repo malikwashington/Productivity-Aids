@@ -38,7 +38,7 @@ python column_classify.py --columns columns.csv --out /tmp/classes.csv --fail-on
 | Flag | Meaning |
 |---|---|
 | `--columns` | CSV with headers `table`, `column`, `definition` (renameable in the config) |
-| `--ddl-dir` | folder of `<object>.sql` files; the file stem is the object id. **Omit it and every column is `no_ddl`** |
+| `--ddl-dir` | folder of `<object>.sql` files; the file stem is the object id. **With no DDL read the run exits 2 (`no DDL read; cannot check gates`); an object with no file is `no_ddl`** |
 | `--config` | classes, patterns, gates, allowlist — copy `column-classify.example.json`. Omit for the built-in defaults |
 | `--out` | output CSV (default `column_classes.csv`) |
 | `--fail-on` | `high` (default) \| `medium` \| `any` \| `never` — the severity of `unmasked` that exits 1 |

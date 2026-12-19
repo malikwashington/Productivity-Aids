@@ -25,7 +25,7 @@ Inputs:
                  Lineage/catalog-harvest/harvest_*_catalog.py and the STTM extractor both emit one.
     --ddl-dir    one .sql per object, named "<object>.sql" (the file stem is the object id), as
                  harvested by catalog-harvest or Investigation Tools/evidence-fetchers. Without it
-                 every column is reported `no_ddl`: classified, unverified.
+                 the run is refused (exit 2, "no DDL read; cannot check gates"): a pass with no gate check proves nothing.
     --config     classes, their patterns and severity, the gate patterns, and the allowlist
                  (copy column-classify.example.json). Without one, built-in defaults are used.
 
@@ -34,7 +34,7 @@ Outputs:
                  gate, finding, definition
     stdout       a per-class and per-finding summary, then the unmasked columns in full
 
-Exit codes: 0 nothing at or above --fail-on (default high), 1 findings at that level, 2 bad input.
+Exit codes: 0 nothing at or above --fail-on (default high), 1 findings at that level, 2 bad input (including no DDL read).
 """
 from __future__ import annotations
 
@@ -237,6 +237,10 @@ def main(argv=None) -> int:
         if not ddl_dir.is_dir():
             raise SystemExit(f"--ddl-dir {ddl_dir} is not a folder.")
         ddl = read_ddl(ddl_dir)
+    if not ddl:
+        print("no DDL read; cannot check gates. Give --ddl-dir a folder of <object>.sql files.",
+              file=sys.stderr)
+        return 2
     windows_cache: dict = {}
 
     out_rows, by_class, by_finding = [], {}, {}
@@ -295,7 +299,7 @@ def main(argv=None) -> int:
         writer.writerows(out_rows)
 
     print(f"{len(out_rows)} column(s) in {len({r['object'] for r in out_rows})} object(s)"
-          f"{'' if ddl else '; no --ddl-dir, so no gate was verified'} -> {out_path}\n")
+          f" -> {out_path}\n")
     if by_class:
         print("data classes")
         for name, count in sorted(by_class.items(), key=lambda kv: -kv[1]):

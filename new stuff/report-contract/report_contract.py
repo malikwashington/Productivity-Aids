@@ -34,7 +34,7 @@ Library use:
     binding.named            # {"p_status": "Approved"}  -> pass as statement parameters, never pasted
 
 Registry shape: see report-contract.example.json. Values are validated, never interpolated: resolve()
-returns them for the driver to bind. Exit codes: 0 clean, 1 problems found, 2 bad input.
+returns them for the driver to bind. Exit codes: 0 clean, 1 problems found, 2 bad input (including a column named twice in --columns).
 """
 from __future__ import annotations
 
@@ -61,6 +61,10 @@ NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 class ContractError(Exception):
     """A refused request, with a message that is safe to return to the caller."""
+
+
+class DuplicateColumn(ContractError):
+    """The request names a column twice; malformed input, never labelled."""
 
 
 @dataclass
@@ -384,6 +388,9 @@ class Report:
 
         declared_cols = self.column_names
         if columns:
+            for name in dict.fromkeys(columns):
+                if list(columns).count(name) > 1:
+                    raise DuplicateColumn(f"duplicate column: {name}")
             unknown = [c for c in columns if c not in declared_cols]
             if unknown:
                 raise ContractError(f"Report {self.id} does not return: {', '.join(unknown)}.")
@@ -501,6 +508,9 @@ def cmd_check(args) -> int:
     columns = [c.strip() for c in args.columns.split(",")] if args.columns else None
     try:
         binding = report.resolve(params=params, filters=filters, columns=columns)
+    except DuplicateColumn as e:
+        print(f"REFUSED  {e}", file=sys.stderr)
+        return 2
     except ContractError as e:
         print(f"REFUSED  {e}")
         return 1
