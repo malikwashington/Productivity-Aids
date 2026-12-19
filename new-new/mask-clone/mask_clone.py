@@ -475,6 +475,9 @@ def cmd_run(args) -> int:
         print_plan(entries, gaps)
         print("REFUSED  the plan has gaps; every classified column needs a strategy first")
         return 1
+    if args.apply and not (args.source_env and args.target_env):
+        raise ConfigError("--apply needs --source-env and --target-env (the manifest records the flow "
+                          "segregation-check verifies)")
     tenants = _tenants(args)
     if tenants is None and cfg.get("require_tenant_filter"):
         raise ConfigError("config require_tenant_filter is true; pass --tenant-filter")
@@ -512,7 +515,10 @@ def cmd_run(args) -> int:
         if not args.apply:
             print("preview only; pass --apply to write the target")
             return 0
-        manifest = {"tool": "mask-clone", "version": VERSION, "created_at": now(),
+        manifest = {"kind": "redaction-manifest", "tool": "mask-clone", "version": VERSION,
+                    "created_at": now(),
+                    "flow": {"source_env": args.source_env, "target_env": args.target_env},
+                    "outputs": [{"table": t, "sha256": report[t]["sha256"]} for t in tables],
                     "source": src.describe(), "target": tgt.describe(),
                     "config_sha256": sha256_file(args.config),
                     "classes_sha256": sha256_file(args.classes),
@@ -646,6 +652,8 @@ def main(argv=None) -> int:
             p.add_argument("--apply", action="store_true")
             p.add_argument("--replace", action="store_true")
             p.add_argument("--manifest")
+            p.add_argument("--source-env")
+            p.add_argument("--target-env")
         else:
             p.add_argument("--sample", type=int, default=200)
             p.add_argument("--seed", type=int, default=7)

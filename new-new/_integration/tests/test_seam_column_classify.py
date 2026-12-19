@@ -119,7 +119,7 @@ class ColumnClassifySeam(unittest.TestCase):
         (src / "customer.csv").write_text(DATA, encoding="utf-8", newline="\n")
         env = {"MASK_CLONE_KEY": KEY}
         rc, out = run(MASK, "run", "--classes", "column_classes.csv", "--config", "mask-clone.json",
-                      "--source-dir", src, "--target-dir", tgt, "--apply", "--manifest", "mask-manifest.json",
+                      "--source-dir", src, "--target-dir", tgt, "--apply", "--source-env", "prod", "--target-env", "dev", "--manifest", "mask-manifest.json",
                       cwd=self.d, env=env)
         self.assertEqual(rc, 0, out)
         text = (tgt / "customer.csv").read_text(encoding="utf-8")

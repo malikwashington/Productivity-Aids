@@ -33,7 +33,7 @@ python mask_clone.py plan --classes column_classes.csv --config mask-clone.json 
 # 2. preview, then copy (CSV folder -> CSV folder, or DB-API -> DB-API)
 python mask_clone.py run --classes column_classes.csv --config mask-clone.json \
     --source-db prod_extract.sqlite --target-db dev.sqlite --tenant-filter T-SYNTH-01
-python mask_clone.py run ... --apply
+python mask_clone.py run ... --apply --source-env prod --target-env dev
 
 # 3. prove it
 python mask_clone.py verify --classes column_classes.csv --config mask-clone.json \
@@ -56,6 +56,7 @@ python redshift/redshift_mask_clone.py   --plan plan.json --source-schema prod -
 | `--source-db` / `--target-db` | DB-API mode. `--driver` defaults to `sqlite3` (a file path). Other drivers are imported lazily and get the connect string as-is (qmark/format paramstyles) |
 | `--tenant-filter` | comma list of tenant values to keep |
 | `--apply` | `run` previews without it |
+| `--source-env` / `--target-env` | environment names recorded in the manifest as the flow (`prod`, `dev`, ...). Required with `--apply`, else exit 2. segregation-check compares them with the declared flow |
 | `--replace` | overwrite existing target tables or files |
 | `--sample`, `--seed` | `verify` sample size (default 200) and RNG seed |
 
@@ -91,7 +92,8 @@ Config keys:
 - `mask-clone-manifest.json` (CSV mode: in the target folder; DB mode: `<target>.manifest.json`). It holds
   config and classes sha256, `key_env` and a key **fingerprint** (never the key), the tenant filter,
   rows read and written per table, the strategy per column, counts per strategy, and the sha256 of each
-  output.
+  output. It is also a segregation-check redaction manifest: `kind` is `redaction-manifest`, `flow` holds
+  `source_env`/`target_env`, and `outputs` lists `{table, sha256}` per table.
 - `verify` prints a `PASS`/`FAIL` line per table and join.
 
 Exit codes: 0 clean, 1 gaps / refused / verify failure, 2 bad input or missing key.
