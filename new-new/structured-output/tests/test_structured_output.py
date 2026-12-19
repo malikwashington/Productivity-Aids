@@ -46,6 +46,29 @@ def paths(errs):
 
 
 class Validator(unittest.TestCase):
+    def test_true_is_not_in_enum_of_one(self):
+        self.assertTrue(so.validate(True, {"enum": [1]}))
+        self.assertTrue(so.validate([True], {"enum": [[1]]}))
+        self.assertTrue(so.validate({"a": True}, {"enum": [{"a": 1}]}))
+
+    def test_const_false_rejects_zero(self):
+        self.assertTrue(so.validate(0, {"const": False}))
+        self.assertTrue(so.validate({"a": [0]}, {"const": {"a": [False]}}))
+        self.assertEqual(so.validate(False, {"const": False}), [])
+
+    def test_unique_items_keeps_true_and_one_distinct(self):
+        self.assertEqual(so.validate([True, 1], {"uniqueItems": True}), [])
+        self.assertEqual(so.validate([[True], [1]], {"uniqueItems": True}), [])
+        self.assertEqual(so.validate([{"a": False}, {"a": 0}], {"uniqueItems": True}), [])
+        self.assertTrue(so.validate([1, 1.0], {"uniqueItems": True}))
+
+    def test_one_equals_one_point_zero_in_enum(self):
+        self.assertEqual(so.validate(1.0, {"enum": [1]}), [])
+        self.assertEqual(so.validate([1.0], {"const": [1]}), [])
+
+    def test_required_empty_string_stays_valid(self):
+        self.assertEqual(so.validate({"a": ""}, {"required": ["a"]}), [])
+
     def test_good(self):
         self.assertEqual(so.validate(GOOD, SCHEMA), [])
 

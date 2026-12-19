@@ -40,7 +40,7 @@ result.value, result.attempts, result.error_history
 | `strategy` | `text` (any provider) \| `anthropic-tool` \| `azure-json-schema` |
 | `max_repairs` | re-asks after the first attempt (default 2, so at most 3 calls) |
 
-Supported keywords: `type, required, properties, additionalProperties, enum, const, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, pattern, items, minItems, maxItems, oneOf, anyOf, allOf`, local `$ref` (`#/$defs/...`). The CLI prints a `warning: not enforced:` line for any other keyword, such as `format` or `patternProperties`, so you never assume a check that is not there.
+Supported keywords: `type, required, properties, additionalProperties, enum, const, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, pattern, items, minItems, maxItems, uniqueItems, oneOf, anyOf, allOf`, local `$ref` (`#/$defs/...`). The CLI prints a `warning: not enforced:` line for any other keyword, such as `format` or `patternProperties`, so you never assume a check that is not there.
 
 ## Output
 
