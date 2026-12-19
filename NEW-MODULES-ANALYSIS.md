@@ -250,10 +250,30 @@ None of it should move here.
 | 8 Evaluation runner | Mostly closed by llm-eval. Missing: variants side by side in one run, and a baseline protected by `pins`. |
 | Smaller: shared response cache | Closed inside the kit by llm-client's `cache_dir`. llmkit does not use it. |
 
+## Refactoring queue
+
+Marked for refactoring, not yet done.
+
+- **Rename `new-new/notify`.** It is a Python script (`notify.py`, 557 lines) that sends reviewed team messages: email, webhook, Slack, Teams, SES; drafts unless `--send`. `../cli-tools/go/notify` is a Go binary that posts a macOS notification when a command finishes. The jobs are different, but the shared name will collide as soon as either is installed as a `notify` command, and it confuses anyone reading both. Candidate names are `team-notify` and `notify-reviewed`; this is Malik's call. The rename touches:
+  - the module folder and its `module.json` name;
+  - the `webhook-intake` and `workflow-runner` references, if any;
+  - forge recipes, and the kit README table.
+- **Write a workflow for renaming a module without drift.** Do this before the notify rename and before the layout move, which is many renames at once. It depends on the registry described in "Finding things by name". The steps:
+  1. Change the name in the module's manifest.
+  2. Regenerate the registry. The old name stays as an alias that resolves with a deprecation warning, for one release.
+  3. Run the cross-boundary path lint and the docs link check. Both list every reference still using the old name or path.
+  4. Search for the old name in plain strings the lint cannot see: READMEs, docstrings, config examples, CI files, the pattern library's source citations.
+  5. Fix them all in one commit, which also carries the registry change, so the rename reviews as one unit.
+  6. Run the whole-repo check (`_integration/run_all.py` and every suite) and the forge pack/export.
+  7. Remove the alias in a later commit once nothing resolves through it.
+
+  The workflow belongs in `standards/` as a written procedure. A `rename-module` script that does steps 1–3 and prints step 4's search belongs with the registry tooling in `guardrails/`.
+
 ## Open decisions
 
 - Scaffolding as one source plus an exported flatpack (recommended), or as committed copies.
 - The registry's file name and whether its pre-commit refresh is mandatory or CI-only.
+- The new name for `new-new/notify` (see Refactoring queue).
 - Which side owns column masking: redact or mask-clone.
 - Whether `llm-client` becomes the transport under `llmkit`'s runners, or the two stay separate stacks.
 - Whether to keep the copy-the-helper convention for small helpers, now that modules can find each other by name. Either way, every copied helper needs a drift group.
