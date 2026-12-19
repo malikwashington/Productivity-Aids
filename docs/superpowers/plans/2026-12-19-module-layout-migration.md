@@ -219,6 +219,7 @@ Tasks 0 and 1 only added files, so a baseline taken now still describes the code
   - `config-contract/config_contract.py`
   - in `new stuff/`: `column-classify`, `sql-scope-guard`
 - Modify: `new-new/_integration/golden-drift.json`. Add group `kitpath` with canonical `guardrails/registry/_kitpath.py`, listing every copy.
+- Modify: `new-new/_integration/golden-drift.json`. Add the deferred group `read-classified`: `read_classified` in `new-new/recon/recon.py` duplicates the one in `reports/reference-compare/reference_compare.py`; register both (function-level, so either extract it to a shared copied file or add a function-scoped check).
 - Modify: `new-new/golden-run/golden_run.py`'s drift check so that group paths can be registry names (`<module>:<relative file>`), not just `../` paths. Then convert the three existing groups.
 
 **Interfaces:**
