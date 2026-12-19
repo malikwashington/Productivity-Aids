@@ -19,5 +19,5 @@
   ],
   "deploy": ["<deploy-cli>", "deploy", "--env", "{env}", "--image", "registry.example.com/<app-name>@sha256:{digest}"],
   "smoke":  ["python", "../smoke-probe/smoke_probe.py", "run", "--config", "probes.{env}.json"],
-  "hooks": {"change_window": "required", "change_window_args": ["--config", "../change-window/change-window.json"]}
+  "hooks": {"change_window": "required", "change_window_args": ["--config", "../change-window/change-window.example.json"]}
 }

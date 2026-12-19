@@ -175,6 +175,21 @@ class PromoteTest(unittest.TestCase):
         last = self.ledger()[-1]
         self.assertEqual((last["digest"], last["action"], last["who"]), (GOOD, "rollback", "op"))
 
+    def test_old_change_window_config_only_blocks_hooked_apply(self):
+        self.assertEqual(self.apply(GOOD, "dev")[0], 0)
+        self.assertEqual(self.apply(GOOD2, "dev")[0], 0)
+        self.cfg["hooks"] = {"change_window_args": []}          # old config: required by default, no --config
+        self.write_cfg()
+        rc, out = run("rollback", "--config", self.path, "--env", "dev")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(run("status", "--config", self.path)[0], 0)
+        self.assertEqual(run("plan", "--config", self.path, "--artifact", GOOD, "--to", "dev")[0], 0)
+        self.assertEqual(run("apply", "--config", self.path, "--artifact", GOOD, "--to", "dev")[0], 0)  # preview
+        self.assertEqual(self.apply(GOOD, "dev")[0], 0)                                                # --no-hooks
+        rc, out = run("apply", "--config", self.path, "--artifact", GOOD, "--to", "dev", "--apply")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("--config", out)
+
     def test_rollback_to_never_healthy_refused(self):
         self.apply(GOOD, "dev")
         rc, _ = run("rollback", "--config", self.path, "--env", "dev", "--to", GOOD2, "--apply")
@@ -256,6 +271,29 @@ class HookTest(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("REFUSED: change-window check could not decide (", out)
         self.assertFalse((self.root / "deploy-promote" / "ledger.jsonl").exists())
+
+    def test_change_window_paths_resolve_beside_promote_config(self):
+        seen_file = self.root / "seen.json"
+        body = ("import json,os,sys\n"
+                "a=sys.argv\n"
+                "open(%r,'w').write(json.dumps({'config': a[a.index('--config')+1],"
+                " 'log': a[a.index('--overrides-log')+1]}))\n" % str(seen_file))
+        self.sibling("change-window", "change_window.py", body)
+        (self.root / "deploy-promote" / "cw.json").write_text("{}")
+        self.write_hooks({"change_window": "required",
+                          "change_window_args": ["--config", "cw.json", "--overrides-log", "logs/o.jsonl",
+                                                 "--tz-fallback"]})
+        rc, out = self.run_script()
+        self.assertEqual(rc, 0, out)
+        seen = json.loads(seen_file.read_text())
+        base = (self.root / "deploy-promote").resolve()
+        self.assertEqual(Path(seen["config"]), base / "cw.json")
+        self.assertEqual(Path(seen["log"]), base / "logs" / "o.jsonl")
+
+    def test_example_change_window_config_exists(self):
+        ex = json.loads((MODULE / "promote.example.json").read_text())
+        args = ex["hooks"]["change_window_args"]
+        self.assertTrue((MODULE / args[args.index("--config") + 1]).is_file(), args)
 
     def test_optional_change_window_missing_proceeds_with_note(self):
         rc, out = self.run_script()

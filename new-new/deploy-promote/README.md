@@ -51,7 +51,7 @@ python deploy_promote.py rollback --config promote.json --env prod --to <64-hex>
 | `timeout_seconds` | per command (default 900). |
 | `tenant`, `artifact_name` | copied into the evidence record. |
 | `hooks.change_window` | `"required"` (default) or `"optional"`. Required fails closed: see the hook table below. |
-| `hooks.change_window_args` | list of strings passed to `../change-window`. Must contain `--config` when `change_window` is `required`, else config load exits 2. |
+| `hooks.change_window_args` | list of strings passed to `../change-window`. Relative paths after `--config` and `--overrides-log` resolve beside the promote config (not the change-window folder). The example points at `../change-window/change-window.example.json`, which is right inside this kit; in an installed repo (`deploy/promote.json`, `change-window.json` at the root) set it to `../change-window.json`. Must contain `--config` when `change_window` is `required`, else `apply --apply` (with hooks) exits 2; `plan`, `status`, `rollback` and `--no-hooks` do not check it. |
 | `--artifact` | 64 hex characters, optional `sha256:` prefix; case-insensitive. Anything else is exit 2. |
 | `--approved-by` | `NAME` or `NAME@<ISO-8601 with timezone>`, repeatable. The time may carry any offset; it is recorded as `approved_at` in UTC (`YYYY-MM-DDTHH:MM:SSZ`). |
 | `--who` | deployer; defaults to `$PROMOTE_WHO`, then the OS user. |

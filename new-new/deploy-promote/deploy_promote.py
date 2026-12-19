@@ -125,15 +125,6 @@ def load_config(path: str) -> dict:
     hooks = cfg.get("hooks", {})
     if not isinstance(hooks, dict):
         raise ConfigError("config `hooks` must be an object")
-    mode = hooks.get("change_window", "required")
-    if mode not in ("required", "optional"):
-        raise ConfigError("hooks.change_window must be \"required\" or \"optional\", got %r" % (mode,))
-    cw_args = hooks.get("change_window_args", [])
-    if not isinstance(cw_args, list) or not all(isinstance(x, str) for x in cw_args):
-        raise ConfigError("hooks.change_window_args must be a list of strings")
-    if mode == "required" and "--config" not in cw_args:
-        raise ConfigError("hooks.change_window is \"required\", so hooks.change_window_args must contain "
-                          "--config <change-window config>; or set hooks.change_window to \"optional\"")
     base = p.resolve().parent
     cfg["_base"] = base
     cfg["_ledger"] = base / cfg.get("ledger", "ledger.jsonl")
@@ -275,11 +266,44 @@ def sibling(name: str, script: str) -> Path:
     return HERE.parent / name / script
 
 
+CW_PATH_FLAGS = ("--config", "--overrides-log")   # change-window flags whose value is a file
+
+
+def change_window_settings(cfg: dict) -> tuple:
+    """(mode, argv) for the change-window hook, checked only when `apply --apply` will run hooks,
+    so plan / status / rollback still work on an older config. Relative paths after
+    --config / --overrides-log resolve beside the promote config, not the change-window folder."""
+    hooks = cfg.get("hooks", {})
+    mode = hooks.get("change_window", "required")
+    if mode not in ("required", "optional"):
+        raise ConfigError("hooks.change_window must be \"required\" or \"optional\", got %r" % (mode,))
+    cw_args = hooks.get("change_window_args", [])
+    if not isinstance(cw_args, list) or not all(isinstance(x, str) for x in cw_args):
+        raise ConfigError("hooks.change_window_args must be a list of strings")
+    if mode == "required" and not any(x == "--config" or x.startswith("--config=") for x in cw_args):
+        raise ConfigError("hooks.change_window is \"required\", so hooks.change_window_args must contain "
+                          "--config <change-window config>; or set hooks.change_window to \"optional\"")
+
+    def resolve(value: str) -> str:
+        return value if Path(value).is_absolute() else str(cfg["_base"] / value)
+
+    out = []
+    for i, x in enumerate(cw_args):
+        flag, eq, value = x.partition("=")
+        if eq and flag in CW_PATH_FLAGS:
+            out.append("%s=%s" % (flag, resolve(value)))
+        elif i > 0 and cw_args[i - 1] in CW_PATH_FLAGS:
+            out.append(resolve(x))
+        else:
+            out.append(x)
+    return mode, out
+
+
 def hook_change_window(cfg: dict, env: str) -> bool:
     """True when the deploy may proceed. Only exit 0 from the check proceeds, unless the hook is
     optional, in which case a check that cannot decide is noted and skipped."""
-    hooks = cfg.get("hooks", {})
-    optional = hooks.get("change_window", "required") == "optional"
+    mode, cw_args = change_window_settings(cfg)
+    optional = mode == "optional"
 
     def undecided(reason: str) -> bool:
         if optional:
@@ -291,7 +315,7 @@ def hook_change_window(cfg: dict, env: str) -> bool:
     script = sibling("change-window", "change_window.py")
     if not script.is_file():
         return undecided("../change-window not present")
-    argv = [sys.executable, str(script), "check", "--env", env] + list(hooks.get("change_window_args", []))
+    argv = [sys.executable, str(script), "check", "--env", env] + cw_args
     rc, out = run_argv(argv, 120, script.parent)
     if rc == 0:
         print("change-window: open for %s" % env)
@@ -411,6 +435,8 @@ def cmd_plan(cfg, args) -> int:
 def cmd_apply(cfg, args) -> int:
     digest = normalise_digest(args.artifact)
     approvals = [parse_approval(a) for a in args.approved_by]
+    if args.apply and not args.no_hooks:
+        change_window_settings(cfg)      # a bad hook config is exit 2 before any gate runs
     print("%s: %s -> %s (version %s, by %s)" % ("apply" if args.apply else "apply preview",
                                                  digest[:12], args.to, args.version or "-", args.who))
     gated_at = now()
