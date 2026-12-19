@@ -95,6 +95,11 @@ SQLITE = {
 }
 
 
+# What a sensitive column may be asked: counts only, no value, length or quantile query.
+SENSITIVE_PROFILE = ("SELECT COUNT(*) AS row_count, COUNT({col}) AS non_null, "
+                     "COUNT(DISTINCT {col}) AS distinct_count FROM {table}")
+
+
 class InputError(Exception):
     """Bad input or config: exit 2."""
 
@@ -298,7 +303,12 @@ class ColumnStats:
                 out["min"], out["max"] = self.smin, self.smax
         elif sensitive:
             out["min"] = out["max"] = "suppressed"
-        if numeric:
+        if sensitive:
+            out["length"] = {"min": "suppressed", "max": "suppressed", "mean": "suppressed",
+                             "histogram": "suppressed"}
+            out["patterns"] = "suppressed"
+            out["quantiles"] = "suppressed"
+        elif numeric:
             ordered = sorted(self.sample)
             out["quantiles"] = {f"p{int(round(q * 100)):02d}": quantile(ordered, q) for q in self.cfg["quantiles"]}
             out["quantiles_exact"] = self.n_num <= self.cfg["sample_size"]
@@ -398,10 +408,11 @@ def qtable(spec: dict, table: str) -> str:
 
 def column_sql(spec: dict, table: str, column: str, cfg: dict, sensitive: bool, numeric) -> dict:
     t, c = qtable(spec, table), qident(spec, column)
+    if sensitive:
+        return {"profile": render(SENSITIVE_PROFILE, col=c, table=t)}
     ln = render(spec["length"], col=c)
     out = {"profile": render(spec["profile"], col=c, len=ln, table=t)}
-    if not sensitive:
-        out["top"] = render(spec["top"], col=c, table=t, n=int(cfg["top_n"]))
+    out["top"] = render(spec["top"], col=c, table=t, n=int(cfg["top_n"]))
     if spec.get("quantile_expr") and numeric is not False:
         exprs = ", ".join(render(spec["quantile_expr"], p=q, col=c) + f" AS q{i}"
                           for i, q in enumerate(cfg["quantiles"]))
@@ -434,23 +445,34 @@ def profile_db(conn, spec, table, cfg, rules):
         sens = is_sensitive(rules, table, name)
         sqls = column_sql(spec, table, name, cfg, sens, None)
         cur.execute(sqls["profile"])
+        if sens:
+            rc, nn, dc = cur.fetchone()
+            row_count = rc
+            columns.append({
+                "name": name, "position": pos, "inferred_type": "empty" if not nn else "str",
+                "count": rc, "nulls": rc - nn, "null_pct": round(100.0 * (rc - nn) / rc, 4) if rc else 0.0,
+                "distinct": dc, "distinct_exact": True, "min": "suppressed", "max": "suppressed",
+                "length": {"min": "suppressed", "max": "suppressed", "mean": "suppressed",
+                           "histogram": "suppressed"},
+                "patterns": "suppressed", "quantiles": "suppressed", "sensitive": True,
+                "top_values": "suppressed", "top_values_exact": True})
+            continue
         rc, nn, dc, mn, mx, lmin, lmax, lavg = cur.fetchone()
         row_count = rc
         numeric = isinstance(mn, (int, float, Decimal)) and not isinstance(mn, bool)
         col = {"name": name, "position": pos, "inferred_type": ("decimal" if numeric else "str") if nn else "empty",
                "count": rc, "nulls": rc - nn, "null_pct": round(100.0 * (rc - nn) / rc, 4) if rc else 0.0,
                "distinct": dc, "distinct_exact": True,
-               "min": "suppressed" if sens else (to_number(Decimal(str(mn))) if numeric else mn),
-               "max": "suppressed" if sens else (to_number(Decimal(str(mx))) if numeric else mx),
+               "min": to_number(Decimal(str(mn))) if numeric else mn,
+               "max": to_number(Decimal(str(mx))) if numeric else mx,
                "length": {"min": lmin, "max": lmax, "mean": round(float(lavg), 4) if lavg is not None else None,
                           "histogram": None},
-               "patterns": None, "quantiles": None, "sensitive": sens, "top_values": "suppressed",
+               "patterns": None, "quantiles": None, "sensitive": False, "top_values": "suppressed",
                "top_values_exact": True}
         if numeric and all(isinstance(v, int) for v in (mn, mx)):
             col["inferred_type"] = "int"
-        if not sens:
-            cur.execute(sqls["top"])
-            col["top_values"] = [[v if isinstance(v, (int, float, str)) else str(v), n] for v, n in cur.fetchall()]
+        cur.execute(sqls["top"])
+        col["top_values"] = [[v if isinstance(v, (int, float, str)) else str(v), n] for v, n in cur.fetchall()]
         if numeric and "quantiles" in sqls:
             cur.execute(sqls["quantiles"])
             row = cur.fetchone() or []
@@ -464,7 +486,7 @@ def profile_db(conn, spec, table, cfg, rules):
 
 def compile_sql(spec, table, columns, cfg, rules) -> str:
     lines = [f"-- data_profile.py compile: dialect {spec['dialect']}, table {table}, generated {now()}",
-             "-- read-only SELECTs; run each and save the result. Sensitive columns get no top-value query."]
+             "-- read-only SELECTs; run each and save the result. Sensitive columns get a count-only query: no values, lengths, patterns or quantiles."]
     for name, dtype in columns:
         numeric = None if dtype is None else dtype.lower().split("(")[0].strip() in NUMERIC_TYPES
         sens = is_sensitive(rules, table, name)
@@ -534,8 +556,8 @@ def diff_profiles(base: dict, new: dict, cfg: dict) -> list:
                 score = psi(bc["top_values"], nc["top_values"], bc["count"] - bc["nulls"], nc["count"] - nc["nulls"])
                 if score > d["psi"]:
                     add(name, c, "distribution", "", score, f"top-value PSI above {d['psi']}")
-            bp = {s for s, _ in bc.get("patterns") or []}
-            np_ = {s for s, _ in nc.get("patterns") or []}
+            bp = {s for s, _ in bc["patterns"]} if isinstance(bc.get("patterns"), list) else set()
+            np_ = {s for s, _ in nc["patterns"]} if isinstance(nc.get("patterns"), list) else set()
             if bp and np_ and np_ - bp:
                 add(name, c, "new_patterns", "", ", ".join(sorted(np_ - bp)[:5]))
     return out
@@ -557,11 +579,13 @@ def profile_md(doc: dict) -> str:
         for c in t["columns"]:
             top = c["top_values"] if c["top_values"] == "suppressed" else \
                 ", ".join(f"{v} ({n})" for v, n in c["top_values"][:3])
-            pats = ", ".join(f"{s} ({n})" for s, n in (c["patterns"] or [])[:3])
+            pats = c["patterns"] if isinstance(c["patterns"], str) else \
+                ", ".join(f"{s} ({n})" for s, n in (c["patterns"] or [])[:3])
             dist = f"{c['distinct']}" + ("" if c["distinct_exact"] else "+")
             ln = c["length"]
             lines.append("| " + " | ".join(md_cell(x) for x in (
                 c["position"], c["name"], c["inferred_type"], c["null_pct"], dist, c["min"], c["max"],
+                "suppressed" if ln["min"] == "suppressed" else
                 f"{ln['min']}-{ln['max']}" if ln["min"] is not None else "", top, pats)) + " |")
         lines.append("")
     fks = doc.get("candidate_foreign_keys") or []

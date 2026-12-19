@@ -15,8 +15,10 @@ The second half is drift. A profile saved today is the baseline. Next week's pro
 it, so the day a source starts sending nulls, new code shapes or a doubled row count, you find out
 from the diff and not from a downstream report.
 
-Values stay where they are. For a column marked sensitive, the top values and min / max are never
-written out. In database mode, the top-value query is not even issued.
+Values stay where they are. For a column marked sensitive, the top values, min / max, quantiles,
+patterns and length figures are written as `"suppressed"`; only `count`, `nulls` and `distinct` stay. In database
+mode (and in `compile` output) only a count-only query is issued for it: no top-value, min / max, length or
+quantile SQL.
 
 ## Usage
 
