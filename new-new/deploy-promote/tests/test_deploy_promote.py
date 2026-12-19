@@ -188,6 +188,14 @@ class PromoteTest(unittest.TestCase):
         self.assertIn("| prod | - |", out)
 
 
+class ApprovalTimeTest(unittest.TestCase):
+    def test_offsets_are_normalised_to_utc_z(self):
+        self.assertEqual(dp.parse_approval("alice@2026-01-15T08:00:00-05:00"), ("alice", "2026-01-15T13:00:00Z"))
+        self.assertEqual(dp.parse_approval("alice@2026-01-15T08:00:00+05:30"), ("alice", "2026-01-15T02:30:00Z"))
+        self.assertEqual(dp.parse_approval("alice@2026-01-15T08:00:00.750Z"), ("alice", "2026-01-15T08:00:00Z"))
+        self.assertEqual(dp.parse_approval("bob"), ("bob", None))
+
+
 class HookTest(unittest.TestCase):
     """Copy the script into a temp layout so sibling presence is controlled."""
 

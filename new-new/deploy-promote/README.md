@@ -53,7 +53,7 @@ python deploy_promote.py rollback --config promote.json --env prod --to <64-hex>
 | `hooks.change_window` | `"required"` (default) or `"optional"`. Required fails closed: see the hook table below. |
 | `hooks.change_window_args` | list of strings passed to `../change-window`. Must contain `--config` when `change_window` is `required`, else config load exits 2. |
 | `--artifact` | 64 hex characters, optional `sha256:` prefix; case-insensitive. Anything else is exit 2. |
-| `--approved-by` | `NAME` or `NAME@<ISO-8601 with timezone>`, repeatable. |
+| `--approved-by` | `NAME` or `NAME@<ISO-8601 with timezone>`, repeatable. The time may carry any offset; it is recorded as `approved_at` in UTC (`YYYY-MM-DDTHH:MM:SSZ`). |
 | `--who` | deployer; defaults to `$PROMOTE_WHO`, then the OS user. |
 | `--no-hooks` | skip the sibling hooks. |
 

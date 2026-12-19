@@ -322,7 +322,10 @@ def hook_evidence(cfg: dict, record: dict) -> None:
 
 
 def parse_approval(item: str) -> tuple:
-    """`NAME` or `NAME@<ISO-8601>` -> (name, approved_at or None). The time is kept as given."""
+    """`NAME` or `NAME@<ISO-8601>` -> (name, approved_at or None).
+
+    The time is stored in UTC as YYYY-MM-DDTHH:MM:SSZ, the form `deployed_at` uses, so
+    readers that compare the two (segregation-check, deploy-evidence) see one clock."""
     name, sep, when = item.rpartition("@")
     if not sep or not ISO_DATE_RE.match(when):
         return item.strip(), None
@@ -334,7 +337,8 @@ def parse_approval(item: str) -> tuple:
         raise ConfigError("--approved-by time needs a timezone (e.g. a Z suffix): %r" % item)
     if not name.strip():
         raise ConfigError("--approved-by needs a name before the time: %r" % item)
-    return name.strip(), when.strip()
+    utc = ts.astimezone(dt.timezone.utc).replace(microsecond=0)
+    return name.strip(), utc.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def evidence_record(cfg, args, digest, approvals, result, deployed_at, gated_at=None) -> dict:
