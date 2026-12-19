@@ -268,24 +268,47 @@ def run_step(argv: list, cwd: Path, env: dict, timeout: float, quiet: bool) -> d
     tail = []
 
     # The step runs in its own session, so a SIGTERM/SIGHUP sent to ci.py (a CI job cancel) no longer
-    # reaches it. Turn those signals into SystemExit(128+n); the cleanup below then kills the group.
+    # reaches it. Until the step's pid is registered the handler only records the signal; after that it
+    # raises SystemExit(128+n) and the cleanup below kills the group.
+    term = _term_signals()
+    guarded = term + ([signal.SIGINT] if term else [])
     saved = {}
+    state = {"proc": None, "pending": 0}
 
     def on_signal(signum, _frame):
-        raise SystemExit(128 + signum)
+        state["pending"] = signum
+        if state["proc"] is not None:
+            raise SystemExit(128 + signum)
 
-    for sig in _term_signals():
+    def stop():
+        # Mask every interrupt first so a second one cannot cut the SIGTERM/SIGKILL sequence short.
+        for sig in guarded:
+            try:
+                saved.setdefault(sig, signal.signal(sig, signal.SIG_IGN))
+                signal.signal(sig, signal.SIG_IGN)
+            except ValueError:
+                break
+        _kill_tree(state["proc"])
+        state["proc"].wait()
+
+    for sig in term:
         try:
             saved[sig] = signal.signal(sig, on_signal)
         except ValueError:  # not the main thread: cannot install handlers
             break
     try:
+        if state["pending"]:
+            raise SystemExit(128 + state["pending"])
         try:
             proc = subprocess.Popen([exe] + argv[1:], cwd=str(cwd), env=env, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **_group_kwargs())
         except (FileNotFoundError, PermissionError, OSError) as e:
             return {"code": 127, "seconds": 0.0, "output": f"cannot start {argv[0]!r}: {e}", "timed_out": False}
+        state["proc"] = proc
         try:
+            if state["pending"]:
+                raise SystemExit(128 + state["pending"])
+
             def pump():
                 for raw in proc.stdout:
                     line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
@@ -302,17 +325,13 @@ def run_step(argv: list, cwd: Path, env: dict, timeout: float, quiet: bool) -> d
                 proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
                 timed_out = True
-                _kill_tree(proc)
-                proc.wait()
+                stop()
             t.join(5)
             if not t.is_alive():
                 proc.stdout.close()
         except BaseException:
             # Ctrl-C, SIGTERM or any error: the step is in its own group, so stop it here.
-            for sig in saved:
-                signal.signal(sig, signal.SIG_IGN)  # a second signal must not interrupt the cleanup
-            _kill_tree(proc)
-            proc.wait()
+            stop()
             raise
     finally:
         for sig, old in saved.items():

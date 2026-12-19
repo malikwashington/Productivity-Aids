@@ -246,6 +246,30 @@ class CiTests(unittest.TestCase):
         self.assertEqual(proc.wait(timeout=10), 128 + signal.SIGTERM)
         self.assertTrue(self._gone(pid), "grandchild survived SIGTERM to ci.py")
 
+    @unittest.skipIf(os.name == "nt", "POSIX signals")
+    def test_second_interrupt_during_grace_does_not_spare_group(self):
+        import signal
+        import threading
+        pidfile = self.tmp / "child.pid"
+        self._kill_on_cleanup(pidfile)
+        script = (
+            "import signal, subprocess, sys, time\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "c = subprocess.Popen([sys.executable, '-c', 'import signal, time; "
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)'])\n"
+            f"open({str(pidfile)!r}, 'w').write(str(c.pid))\n"
+            "time.sleep(60)\n"
+        )
+        # timeout 1 s -> SIGTERM (ignored) -> 5 s grace; the second Ctrl-C lands at 2.5 s
+        timer = threading.Timer(2.5, lambda: os.kill(os.getpid(), signal.SIGINT))
+        timer.start()
+        self.addCleanup(timer.cancel)
+        res = ci.run_step([sys.executable, "-c", script], self.tmp, dict(os.environ), 1, True)
+        self.assertTrue(res["timed_out"])
+        pid = self._wait_for_pid(pidfile, 1)
+        self.assertIsNotNone(pid)
+        self.assertTrue(self._gone(pid, 2), "grandchild survived a second interrupt")
+
 
 class WrapperTests(unittest.TestCase):
     """Vendor YAML is not executed here; these line scans pin the properties that matter."""
