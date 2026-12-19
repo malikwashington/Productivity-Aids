@@ -18,7 +18,9 @@ Usage:
     python llm_client.py ask "prompt" [--config cfg.json] [--model M] [--mode mock|live|record|replay]
                                       [--system TEXT] [--max-tokens N] [--budget-usd X] [--json]
     python llm_client.py models [--config cfg.json] [--pricing pricing.json]
-    python llm_client.py cost   --ledger ledger.jsonl
+    python llm_client.py cost   --ledger ledger.jsonl        (settled spend, plus open budget reserves)
+    python llm_client.py release RESERVE_ID --ledger ledger.jsonl [--apply]
+                                      (close a reserve a crashed call left open; preview by default)
     python llm_client.py hash   "prompt" [--config cfg.json] [--model M]   (prints the fixture key)
 
 Inputs:
@@ -429,18 +431,11 @@ class Client:
         return ledger_total(p) if p else Decimal(0)
 
     def _ledger_lock(self, p: Path):
-        # Siblings load this file by path, so its folder may not be on sys.path yet.
-        here = str(Path(__file__).resolve().parent)
-        if here not in sys.path:
-            sys.path.insert(0, here)
-        from _holderlock import HolderLock
-        return HolderLock(p.with_name(p.name + ".lock"))
+        return ledger_lock(p)
 
     @staticmethod
     def _write_line(p: Path, row: dict):
-        p.parent.mkdir(parents=True, exist_ok=True)
-        with p.open("a", encoding="utf-8") as fh:
-            fh.write(canonical(row) + "\n")
+        _write_line(p, row)
 
     def _ledger_append(self, resp: Response, cost: Optional[Decimal], reserve_id: Optional[str] = None):
         p = self._path(self.cfg.get("ledger"))
@@ -520,7 +515,17 @@ class Client:
                 resp.provider, resp.model = resp.provider or self.provider, resp.model or req.model
                 cost = compute_cost(self.pricing, self.provider, req.model, resp.usage)
                 resp.cost_usd = None if cost is None else float(cost)
-                self._ledger_append(resp, cost, rid)
+                try:
+                    self._ledger_append(resp, cost, rid)
+                except Exception as e:
+                    # The call is paid for: never lose the response or its audit record over the
+                    # ledger. An unsettled reserve keeps counting against the budget (fail closed).
+                    ledger = self._path(self.cfg.get("ledger"))
+                    fix = (f"reserve {rid} stays open and counts against the budget; once the cost is "
+                           f"known, run: python llm_client.py release {rid} --ledger {ledger} --apply"
+                           if rid else "this call is missing from the ledger")
+                    print(f"warning: could not write the ledger for request {sha[:12]} "
+                          f"({e.__class__.__name__}: {e}); {fix}", file=sys.stderr)
                 self._cache_put(sha, resp)
         resp.request_sha256 = sha
         resp.provider = resp.provider or self.provider
@@ -689,30 +694,82 @@ def ledger_total(path: Path) -> Decimal:
     return total
 
 
+def _reserve_state(rows: List[dict]):
+    """({id: reserve row}, settled ids, released ids)."""
+    reserves = {r.get("id"): r for r in rows if r.get("kind") == "reserve"}
+    settled = {r.get("reserve_id") for r in rows if "kind" not in r and r.get("reserve_id") in reserves}
+    released = {r.get("id") for r in rows if r.get("kind") == "release"}
+    return reserves, settled, released
+
+
+def open_reserves(path: Path) -> List[dict]:
+    """Reserves neither settled nor released: calls in flight, or left by a process that died."""
+    reserves, settled, released = _reserve_state(_ledger_rows(path))
+    return [r for k, r in reserves.items() if k not in settled and k not in released]
+
+
 def ledger_committed(path: Path) -> Decimal:
     """What the budget counts: the cost of every finished call plus every reserve still open.
     A budgeted call whose cost came back unknown keeps its reserve as its cost (fail closed);
-    so does a reserve whose process died before settling or releasing it."""
-    reserves: Dict[str, Decimal] = {}
-    closed = set()
-    spent = Decimal(0)
+    so does a reserve whose process died before settling or releasing it (see `release`)."""
     rows = _ledger_rows(path)
+    reserves, settled, released = _reserve_state(rows)
+    held = {k: _usd(r.get("reserve_usd")) or Decimal(0) for k, r in reserves.items()}
+    spent = Decimal(0)
     for row in rows:
-        if row.get("kind") == "reserve":
-            reserves[row.get("id")] = _usd(row.get("reserve_usd")) or Decimal(0)
-    for row in rows:
-        kind = row.get("kind")
-        if kind == "release":
-            closed.add(row.get("id"))
-        elif kind is None:
-            rid = row.get("reserve_id")
-            c = _usd(row.get("cost_usd"))
-            if rid in reserves:
-                closed.add(rid)
-                spent += c if c is not None else reserves[rid]
-            elif c is not None:
-                spent += c
-    return spent + sum((v for k, v in reserves.items() if k not in closed), Decimal(0))
+        if "kind" in row:
+            continue
+        rid, c = row.get("reserve_id"), _usd(row.get("cost_usd"))
+        if c is not None:
+            spent += c
+        elif rid in held and rid not in released:
+            spent += held[rid]
+    return spent + sum((v for k, v in held.items() if k not in settled and k not in released), Decimal(0))
+
+
+def ledger_lock(p: Path):
+    """The holder lock that serialises budget reserves and settles on one ledger."""
+    # Siblings load this file by path, so its folder may not be on sys.path yet.
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    from _holderlock import HolderLock
+    return HolderLock(Path(p).with_name(Path(p).name + ".lock"))
+
+
+def _write_line(p: Path, row: dict):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with p.open("a", encoding="utf-8") as fh:
+        fh.write(canonical(row) + "\n")
+
+
+def _age(ts: Any) -> str:
+    try:
+        t = dt.datetime.strptime(str(ts), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+    except ValueError:
+        return "age unknown"
+    return f"age {int((dt.datetime.now(dt.timezone.utc) - t).total_seconds())}s"
+
+
+def release_reserve(path: Path, rid: str, apply: bool) -> str:
+    """Close an open reserve. Raises ConfigError for an unknown, settled or released id."""
+    def check():
+        reserves, settled, released = _reserve_state(_ledger_rows(path))
+        if rid not in reserves:
+            raise ConfigError(f"no reserve {rid!r} in {path}")
+        if rid in settled:
+            raise ConfigError(f"reserve {rid} is already settled; nothing to release")
+        if rid in released:
+            raise ConfigError(f"reserve {rid} is already released")
+        return reserves[rid]
+    r = check()
+    line = f"reserve {rid} ${_usd(r.get('reserve_usd')) or 0} ({_age(r.get('ts'))})"
+    if not apply:
+        return f"would release {line} (preview; add --apply)"
+    with ledger_lock(path):
+        check()                                   # re-check under the lock
+        _write_line(Path(path), {"ts": _now(), "kind": "release", "id": rid})
+    return f"released {line}"
 
 
 # --------------------------------------------------------------------------------------- CLI
@@ -753,10 +810,23 @@ def main(argv=None) -> int:
     m.add_argument("--pricing")
     c = sub.add_parser("cost")
     c.add_argument("--ledger", required=True)
+    r = sub.add_parser("release")
+    r.add_argument("reserve_id")
+    r.add_argument("--ledger", required=True)
+    r.add_argument("--apply", action="store_true")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "cost":
-            print(f"ledger total: ${ledger_total(Path(a.ledger)):.6f}")
+            ledger = Path(a.ledger)
+            print(f"ledger total: ${ledger_total(ledger):.6f}")
+            held = open_reserves(ledger)
+            total = sum((_usd(x.get("reserve_usd")) or Decimal(0) for x in held), Decimal(0))
+            print(f"open reserves: ${total:.6f} ({len(held)})")
+            for x in held:
+                print(f"  {x.get('id')}  ${_usd(x.get('reserve_usd')) or 0}  {_age(x.get('ts'))}")
+            return 0
+        if a.cmd == "release":
+            print(release_reserve(Path(a.ledger), a.reserve_id, a.apply))
             return 0
         if a.cmd == "models":
             cfg = {}
@@ -794,6 +864,12 @@ def main(argv=None) -> int:
     except LLMError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
+    except TimeoutError as e:
+        print(f"ledger lock: {e}", file=sys.stderr)
+        return 2
+    except ValueError as e:
+        print(f"bad input (corrupt ledger or JSON file?): {e}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

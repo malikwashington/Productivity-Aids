@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import os
 import random
@@ -218,6 +220,121 @@ class CostAndBudget(unittest.TestCase):
         t = FakeTransport([OK])
         self.client(t, budget_usd=str(budget)).call(req())   # the failed call's reserve was released
         self.assertEqual(len(t.calls), 1)
+
+
+class ReserveRecovery(unittest.TestCase):
+    """A reserve a crash left open can be seen and released; a failed settle never loses a paid call."""
+
+    def setUp(self):
+        self.env = mock.patch.dict(os.environ, {"K": "secret-value"})
+        self.env.start()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+        self.ledger = self.d / "ledger.jsonl"
+        self.budget = str(lc.estimate_max_cost(PRICING, "anthropic", req()))
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def client(self, transport, **cfg):
+        base = {"mode": "live", "api_key_env": "K", "pricing": PRICING, "ledger": "ledger.jsonl",
+                "budget_usd": self.budget}
+        base.update(cfg)
+        return lc.Client(base, base_dir=self.d, transport=transport, sleep=lambda s: None)
+
+    def cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = lc.main(list(argv))
+        return rc, out.getvalue(), err.getvalue()
+
+    def crash_mid_call(self):
+        """A process that dies while its call is in flight, leaving its reserve open."""
+        script = (
+            "import os, sys, json\n"
+            "from pathlib import Path\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import llm_client as lc\n"
+            "os.environ['K'] = 'x'\n"
+            "cl = lc.Client({'mode': 'live', 'api_key_env': 'K', 'pricing': json.loads(sys.argv[3]),\n"
+            "                'ledger': 'ledger.jsonl', 'budget_usd': sys.argv[4]}, base_dir=Path(sys.argv[2]),\n"
+            "               transport=lambda *a: os._exit(9))\n"
+            "cl.call(lc.Request(model='claude-sonnet-5-5', messages=[{'role': 'user', 'content': 'hi'}]))\n")
+        rc = subprocess.run([sys.executable, "-B", "-c", script, str(HERE.parent), str(self.d),
+                             json.dumps(PRICING), self.budget], capture_output=True, timeout=30).returncode
+        self.assertEqual(rc, 9)
+
+    def test_crashed_reserve_is_listed_and_released(self):
+        self.crash_mid_call()
+        t = FakeTransport([OK])
+        with self.assertRaises(lc.BudgetExceeded):          # the dead call still holds the budget
+            self.client(t).call(req())
+        self.assertEqual(t.calls, [])
+        held = lc.open_reserves(self.ledger)
+        self.assertEqual(len(held), 1)
+        rid = held[0]["id"]
+        rc, out, _ = self.cli("cost", "--ledger", str(self.ledger))
+        self.assertEqual(rc, 0)
+        self.assertIn("open reserves:", out)
+        self.assertIn(rid, out)
+        self.assertIn("age ", out)
+        before = self.ledger.read_text()
+        rc, out, _ = self.cli("release", rid, "--ledger", str(self.ledger))   # preview
+        self.assertEqual((rc, self.ledger.read_text()), (0, before))
+        self.assertIn("preview", out)
+        self.assertEqual(self.cli("release", rid, "--ledger", str(self.ledger), "--apply")[0], 0)
+        self.assertEqual(lc.open_reserves(self.ledger), [])
+        self.client(t).call(req())                          # the budget is usable again
+        self.assertEqual(len(t.calls), 1)
+        self.assertEqual(self.cli("release", rid, "--ledger", str(self.ledger), "--apply")[0], 2)
+        self.assertEqual(self.cli("release", "no-such-id", "--ledger", str(self.ledger), "--apply")[0], 2)
+        settled = [json.loads(x)["reserve_id"] for x in self.ledger.read_text().splitlines()
+                   if "reserve_id" in json.loads(x)]
+        self.assertEqual(self.cli("release", settled[0], "--ledger", str(self.ledger), "--apply")[0], 2)
+
+    def test_settle_failure_keeps_paid_response(self):
+        real = lc.ledger_lock
+        calls = []
+
+        class Stuck:
+            def __enter__(self):
+                raise TimeoutError("could not lock ledger.jsonl.lock: held by pid 1")
+
+            def __exit__(self, *exc):
+                return False
+
+        def lock(p):
+            calls.append(p)
+            return real(p) if len(calls) == 1 else Stuck()   # reserve works, settle times out
+        events, t = [], FakeTransport([OK])
+        cl = self.client(t, cache_dir="cache")
+        cl.audit = events.append
+        err = io.StringIO()
+        with mock.patch.object(lc, "ledger_lock", lock), contextlib.redirect_stderr(err):
+            r = cl.call(req())
+        self.assertEqual(r.tool_calls[0]["name"], "lookup")  # the paid response reaches the caller
+        self.assertEqual(len(events), 1)                     # and the audit trail
+        held = lc.open_reserves(self.ledger)
+        self.assertEqual(len(held), 1)                       # the reserve stays open: fail closed
+        self.assertIn(held[0]["id"], err.getvalue())
+        self.assertIn("release", err.getvalue())
+        with self.assertRaises(lc.BudgetExceeded):
+            self.client(FakeTransport([OK])).call(req())
+
+    def test_cli_maps_lock_timeout_and_corrupt_ledger_to_exit_2(self):
+        self.ledger.write_text("{not json\n")
+        rc, _, err = self.cli("cost", "--ledger", str(self.ledger))
+        self.assertEqual(rc, 2)
+        self.assertIn("corrupt ledger", err)
+        self.ledger.write_text(json.dumps({"kind": "reserve", "id": "r1", "reserve_usd": "1", "ts": "x"}) + "\n")
+
+        def stuck(p):
+            raise TimeoutError("could not lock: held by pid 1")
+        with mock.patch.object(lc, "ledger_lock", stuck):
+            rc, _, err = self.cli("release", "r1", "--ledger", str(self.ledger), "--apply")
+        self.assertEqual(rc, 2)
+        self.assertIn("ledger lock", err)
 
 
 class Adapters(unittest.TestCase):
