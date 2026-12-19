@@ -259,12 +259,51 @@ class LockTests(unittest.TestCase):
         with la._Lock(self.path, timeout=1.0):
             pass
 
-    def test_two_writers_sequential_chain_verifies(self):
-        log = Path(self.tmp.name) / "a.jsonl"
-        la.AuditLog(log).append(ev(0))
-        la.AuditLog(log).append(ev(1))
+    def test_break_aborts_if_lock_was_replaced_since_observed(self):
+        proc = subprocess.Popen([sys.executable, "-c", "pass"])
+        proc.wait()
+        self.plant(proc.pid)
+        b = la._Lock(self.path, timeout=0.2)
+        observed = b._observe()
+        self.assertIsNotNone(observed)
+        a = la._Lock(self.path, timeout=0.2)
+        a.__enter__()                          # A breaks the dead holder and takes the lock
+        self.assertFalse(b._break(observed))   # B must not delete A's live lock
+        self.assertEqual(json.loads(self.path.read_text())["token"], a.token)
+        with self.assertRaises(TimeoutError):
+            with b:
+                pass
+        a.__exit__(None, None, None)
+
+    def test_timeout_message_names_holder(self):
+        self.plant(os.getpid())
+        with self.assertRaises(TimeoutError) as cm:
+            with la._Lock(self.path, timeout=0.1):
+                pass
+        self.assertIn(f"pid {os.getpid()}", str(cm.exception))
+
+    def test_failed_write_removes_lock_file(self):
+        real = os.write
+        os.write = lambda fd, data: (_ for _ in ()).throw(OSError("disk full"))
+        try:
+            with self.assertRaises(OSError):
+                la._Lock(self.path).__enter__()
+        finally:
+            os.write = real
+        self.assertFalse(self.path.exists())
+
+    def test_concurrent_processes_do_not_fork_the_chain(self):
+        log = Path(self.tmp.name) / "c.jsonl"
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import llm_audit as la\n"
+                "l = la.AuditLog(sys.argv[2])\n"
+                "for i in range(25):\n"
+                "    l.append({'actor': 'w', 'purpose': 'p', 'model': 'm', 'prompt': str(i)})\n")
+        procs = [subprocess.Popen([sys.executable, "-B", "-c", code, str(HERE.parent), str(log)])
+                 for _ in range(4)]
+        for p in procs:
+            self.assertEqual(p.wait(), 0)
         self.assertEqual(la.verify(log), [])
-        self.assertEqual(len(la.records(log)), 2)
+        self.assertEqual([r["seq"] for r in la.records(log)], list(range(1, 101)))
 
 
 if __name__ == "__main__":

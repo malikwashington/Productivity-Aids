@@ -161,24 +161,69 @@ class _Lock:
         except (OSError, ValueError):
             return None
 
-    def _breakable(self) -> bool:
+    def _observe(self):
+        """Raw text of the lock file if it is breakable now, else None."""
         try:
-            holder = self._read()
-            if holder is None or not isinstance(holder.get("pid"), int):
-                return time.time() - self.path.stat().st_mtime > self.GRACE
+            raw = self.path.read_text(encoding="utf-8")
         except FileNotFoundError:
-            return False                      # already gone; the next create attempt will win
+            return None                       # already gone; the next create attempt will win
         except OSError:
-            return False
+            return None
+        try:
+            holder = json.loads(raw)
+        except ValueError:
+            holder = None
+        if not isinstance(holder, dict) or not isinstance(holder.get("pid"), int):
+            try:
+                return raw if time.time() - self.path.stat().st_mtime > self.GRACE else None
+            except OSError:
+                return None
         if holder.get("host") != socket.gethostname():
-            return False
+            return None
         try:
             os.kill(holder["pid"], 0)
         except ProcessLookupError:
+            return raw
+        except OSError:
+            return None                       # PermissionError: alive, owned by another user
+        return None
+
+    def _break(self, observed: str) -> bool:
+        """Remove the lock only if it is still exactly the stale file `observed`. Breaking is
+        serialised through <lock>.break so a second breaker cannot delete a lock that a first
+        breaker's successor has just created."""
+        guard = self.path.with_name(self.path.name + ".break")
+        try:
+            os.close(os.open(str(guard), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        except FileExistsError:
+            try:                              # held for microseconds, so age alone is safe here
+                if time.time() - guard.stat().st_mtime > self.GRACE:
+                    guard.unlink()
+            except OSError:
+                pass
+            return False
+        try:
+            if self._observe() != observed:
+                return False                  # replaced or gone since we looked
+            try:
+                self.path.unlink()
+            except OSError:
+                return False
             return True
-        except (PermissionError, OSError):
-            return False                      # PermissionError: alive, owned by another user
-        return False
+        finally:
+            try:
+                guard.unlink()
+            except OSError:
+                pass
+
+    def _describe(self) -> str:
+        try:
+            raw = self.path.read_text(encoding="utf-8")
+            age = time.time() - self.path.stat().st_mtime
+            h = json.loads(raw)
+            return f"held by pid {h.get('pid')} on {h.get('host')} for {age:.0f}s"
+        except Exception:
+            return "held by an unreadable lock file"
 
     def __enter__(self):
         deadline = time.monotonic() + self.timeout
@@ -186,21 +231,24 @@ class _Lock:
             try:
                 fd = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             except FileExistsError:
-                if self._breakable():
-                    try:
-                        self.path.unlink()
-                    except OSError:
-                        pass
+                observed = self._observe()
+                if observed is not None and self._break(observed):
                     continue
                 if time.monotonic() > deadline:
-                    raise TimeoutError(f"could not lock {self.path}")
+                    raise TimeoutError(f"could not lock {self.path}: {self._describe()}")
                 time.sleep(0.02)
                 continue
             try:
                 os.write(fd, json.dumps({"pid": os.getpid(), "host": socket.gethostname(),
                                          "token": self.token}).encode("utf-8"))
-            finally:
+            except BaseException:
                 os.close(fd)
+                try:
+                    self.path.unlink()
+                except OSError:
+                    pass
+                raise
+            os.close(fd)
             return self
 
     def __exit__(self, *exc):
