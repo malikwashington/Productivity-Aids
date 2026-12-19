@@ -600,7 +600,24 @@ def make_baseline(results_path: Path, by: str, cases_path: Optional[Path] = None
             "output_sha256": {r["id"]: r.get("output_sha256") for r in res}}
 
 
-def gate(results: List[dict], baseline: Optional[dict], gate_cfg: dict) -> List[str]:
+def verify_baseline(baseline: dict, baseline_dir: Path) -> None:
+    """Recompute the hashes the baseline recorded from the snapshots saved beside it."""
+    bad = []
+    for key, snap_key in (("results_sha256", "results_snapshot"), ("cases_sha256", "cases_snapshot")):
+        snap, want = baseline.get(snap_key), baseline.get(key)
+        if not snap or not want:
+            continue                        # baseline written before snapshots existed: nothing to check
+        p = Path(baseline_dir) / snap
+        if not p.is_file() or sha256_file(p) != want:
+            bad.append(key)
+    if bad:
+        raise ConfigError(f"baseline does not match its recorded hashes ({', '.join(bad)})")
+
+
+def gate(results: List[dict], baseline: Optional[dict], gate_cfg: dict,
+         baseline_dir: Optional[Path] = None) -> List[str]:
+    if baseline and baseline_dir is not None:
+        verify_baseline(baseline, baseline_dir)
     problems = []
     agg = by_tag(results)
     for tag, floor in (gate_cfg.get("min_pass_rate") or {}).items():
@@ -736,6 +753,12 @@ def main(argv=None) -> int:
             return 0
         if a.cmd == "baseline":
             bl = make_baseline(results_path, a.by, rel(cfg, cfg.get("cases")))
+            snaps = {"results_snapshot": (results_path, ".results.jsonl")}
+            if bl["cases_sha256"]:
+                snaps["cases_snapshot"] = (rel(cfg, cfg.get("cases")), ".cases.jsonl")
+            for key, (src, suffix) in snaps.items():
+                bl[key] = baseline_path.stem + suffix
+                (baseline_path.parent / bl[key]).write_bytes(Path(src).read_bytes())
             baseline_path.write_text(json.dumps(bl, indent=2, sort_keys=True) + "\n", encoding="utf-8")
             print(f"baseline {baseline_path.name}: {sum(bl['cases'].values())}/{len(bl['cases'])} passing, "
                   f"by {bl['created_by']}, results {bl['results_sha256'][:12]}")
@@ -743,7 +766,7 @@ def main(argv=None) -> int:
         if a.cmd == "gate":
             results = read_results(results_path)
             baseline = json.loads(baseline_path.read_text(encoding="utf-8")) if baseline_path.is_file() else None
-            problems = gate(results, baseline, cfg.get("gate") or {})
+            problems = gate(results, baseline, cfg.get("gate") or {}, baseline_path.parent)
             for p in problems:
                 print(f"GATE FAIL  {p}")
             if problems:

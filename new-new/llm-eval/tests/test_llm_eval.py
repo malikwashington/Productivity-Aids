@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import shutil
 import sys
@@ -179,6 +181,38 @@ class EndToEnd(unittest.TestCase):
         self.assertTrue(any("smoke" in p for p in probs))
         d = ev.diff_results(ev.read_results(self.d / "old.jsonl"), ev.read_results(self.d / "out" / "results.jsonl"))
         self.assertIn("NEWLY FAILING  math-total", d)
+
+    def _hand_baseline(self):
+        cases = self.d / "c.jsonl"
+        cases.write_text('{"id": "a", "input": "x", "scorers": ["exact"], "expected": "y"}\n')
+        out = self.d / "out"
+        out.mkdir()
+        (out / "results.jsonl").write_text(json.dumps({"id": "a", "pass": True, "tags": [], "scores": []}) + "\n")
+        cfg = {"cases": str(cases), "model_under_test": "m", "out_dir": str(out),
+               "baseline": str(self.d / "baseline.json"), "gate": {"require_baseline": True}}
+        self.cfg_path.write_text(json.dumps(cfg))
+        c = str(self.cfg_path)
+        self.assertEqual(ev.main(["baseline", "--config", c, "--by", "owner"]), 0)
+        return c
+
+    def test_hand_edited_baseline_is_refused(self):
+        c = self._hand_baseline()
+        self.assertEqual(ev.main(["gate", "--config", c]), 0)            # untouched baseline passes
+        snap = self.d / "baseline.results.jsonl"
+        snap.write_text(snap.read_text().replace("true", "false"))
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            self.assertEqual(ev.main(["gate", "--config", c]), 2)
+        self.assertIn("baseline does not match its recorded hashes (results_sha256)", buf.getvalue())
+
+    def test_legacy_baseline_without_snapshots_still_passes(self):
+        c = self._hand_baseline()
+        bp = self.d / "baseline.json"
+        bl = json.loads(bp.read_text())
+        for k in ("results_snapshot", "cases_snapshot"):
+            bl.pop(k)
+        bp.write_text(json.dumps(bl))
+        self.assertEqual(ev.main(["gate", "--config", c]), 0)
 
     def test_self_judge_refused_exit_2(self):
         cfg = json.loads(self.cfg_path.read_text())

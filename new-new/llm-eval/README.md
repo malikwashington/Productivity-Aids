@@ -64,7 +64,7 @@ CI templates (replay on PR, live on schedule):
 - `out/results.jsonl` has one line per case with `pass`, per-scorer `{scorer, pass, score, detail}`, `output_sha256`, `request_sha256`, latency, cost and the prompt id/sha.
 - `out/EVAL.md` shows the pass rate by tag and every failure with its reasons.
 - `out/run.json` is the run manifest.
-- `baseline.json` holds `created_by`, `created_at`, `results_sha256`, `cases_sha256`, and the pass/fail and output hash of each case.
+- `baseline.json` holds `created_by`, `created_at`, `results_sha256`, `cases_sha256`, and the pass/fail and output hash of each case. `baseline` also saves `baseline.results.jsonl` and `baseline.cases.jsonl` beside it; `gate` recomputes both hashes from them and exits 2 (`baseline does not match its recorded hashes (...)`) on a mismatch. A baseline written before this has no snapshots and is not checked.
 
 Exit codes: 0 ok or gate passed; 1 the gate failed, or calibration fell below `--min-agreement`; 2 bad config, including a judge that is the model under test.
 
