@@ -654,7 +654,8 @@ def check_sod(m: Model, rep: Report, csv_path, ledger_path):
                 if e.get(role) and str(e[role]).lower() in names:
                     rep.add("sod", f"ledger seq {e.get('seq')}: {role} {e[role]} approved their own deploy", cells)
             for a in e.get("approvers") or []:
-                if str(a.get("approved_at", "")) > str(e.get("deployed_at", "")):
+                # approved_at is present only when a time was supplied; checked_at is the gate time.
+                if any(str(a.get(k, "")) > str(e.get("deployed_at", "")) for k in ("approved_at", "checked_at")):
                     rep.add("sod", f"ledger seq {e.get('seq')}: {a.get('name')} approved after the deploy", cells)
         for who, cells in by_who.items():
             if m.is_bg(str(who)):

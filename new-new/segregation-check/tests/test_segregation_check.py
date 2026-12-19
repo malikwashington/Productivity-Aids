@@ -287,6 +287,25 @@ class Checks(Base):
         r = sc.run_checks(mp, [ip], ledger_path=ledger)
         self.assertTrue(any("chain breaks" in v["message"] for v in r["violations"]))
 
+    def test_late_checked_at_without_approved_at_is_flagged(self):
+        ledger = self.tmp / "ledger.jsonl"
+        sys.path.insert(0, str(ROOT.parent / "deploy-evidence"))
+        try:
+            import deploy_evidence as de
+        except ImportError:
+            self.skipTest("../deploy-evidence not present")
+        base = {"who": "ci-t1", "commit": "c" * 40, "env": "prod", "tenant": "t1",
+                "deployed_at": "2026-01-15T10:00:00Z"}
+        de.append_record(ledger, dict(base, approvers=[{"name": "lead", "checked_at": "2026-01-15T11:00:00Z"}]))
+        de.append_record(ledger, dict(base, approvers=[{"name": "lead", "checked_at": "2026-01-15T09:00:00Z"}]))
+        mp, ip = self.tmp / "model.json", self.tmp / "inv.json"
+        mp.write_text(json.dumps(MODEL))
+        ip.write_text(json.dumps(CLEAN))
+        r = sc.run_checks(mp, [ip], ledger_path=ledger)
+        late = [v["message"] for v in r["violations"] if "approved after the deploy" in v["message"]]
+        self.assertEqual(len(late), 1, late)
+        self.assertIn("seq 1", late[0])
+
 
 class CliAndOutput(Base):
     def test_cli_outputs_and_exit_codes(self):
