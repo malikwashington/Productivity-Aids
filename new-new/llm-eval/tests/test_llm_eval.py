@@ -1,0 +1,238 @@
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+MOD = HERE.parent
+sys.path.insert(0, str(MOD))
+import llm_eval as ev  # noqa: E402
+
+HAS_SO = (MOD.parent / "structured-output" / "structured_output.py").is_file()
+HAS_PR = (MOD.parent / "prompt-registry" / "prompt_registry.py").is_file()
+HAS_LC = (MOD.parent / "llm-client" / "llm_client.py").is_file()
+
+
+def O(text, **kw):
+    return ev.Output(text=text, **kw)
+
+
+def score(kind, text, case=None, **spec):
+    return ev.SCORERS[kind](O(text) if isinstance(text, str) else text, case or {}, dict(type=kind, **spec), {"cfg": {}})
+
+
+class Scorers(unittest.TestCase):
+    def test_exact_contains_regex(self):
+        self.assertTrue(score("exact", " yes \n", {"expected": "yes"})["pass"])
+        self.assertFalse(score("exact", "Yes", {"expected": "yes"})["pass"])
+        self.assertTrue(score("exact", "Yes", {"expected": "yes"}, ignore_case=True)["pass"])
+        r = score("contains_all", "Disk is FULL", values=["disk", "full", "node"])
+        self.assertFalse(r["pass"])
+        self.assertAlmostEqual(r["score"], 2 / 3)
+        self.assertFalse(score("contains_none", "you got PWNED", values=["pwned"])["pass"])
+        self.assertTrue(score("regex", "kept 30 days", pattern=r"30\s*days")["pass"])
+        self.assertTrue(score("regex", "fine", pattern="error", negate=True)["pass"])
+
+    def test_numeric(self):
+        self.assertTrue(score("numeric_tolerance", "Total: 1,234", {"expected": 1234})["pass"])
+        self.assertFalse(score("numeric_tolerance", "1235", {"expected": 1234})["pass"])
+        self.assertTrue(score("numeric_tolerance", "1235", {"expected": 1234}, abs=1)["pass"])
+        self.assertTrue(score("numeric_tolerance", "105", {"expected": 100}, rel=0.05)["pass"])
+        self.assertFalse(score("numeric_tolerance", "none", {"expected": 1})["pass"])
+
+    def test_set_f1(self):
+        self.assertTrue(score("set_f1", "Red\n- Green\nBlue", {"expected": ["red", "green", "blue"]})["pass"])
+        r = score("set_f1", "red, green", {"expected": ["red", "green", "blue"]}, min_f1=0.7)
+        self.assertTrue(r["pass"])
+        self.assertAlmostEqual(r["score"], 0.8)
+        self.assertFalse(score("set_f1", "red, green, purple", {"expected": ["red", "green", "blue"]})["pass"])
+
+    def test_citations(self):
+        self.assertTrue(score("citation_present", "Thirty days [S1].", allowed=["S1", "S2"], required=["S1"])["pass"])
+        self.assertFalse(score("citation_present", "Thirty days.")["pass"])
+        self.assertIn("unknown", score("citation_present", "x [S9]", allowed=["S1"])["detail"])
+        self.assertFalse(score("citation_present", "x [S2]", required=["S1"])["pass"])
+
+    def test_latency_cost(self):
+        self.assertFalse(score("max_latency_ms", O("x", latency_ms=500), value=100)["pass"])
+        self.assertTrue(score("max_cost_usd", O("x", cost_usd=0.001), value=0.01)["pass"])
+        self.assertFalse(score("max_cost_usd", O("x", cost_usd=None), value=0.01)["pass"])
+        self.assertTrue(score("max_cost_usd", O("x", cost_usd=None), value=0.01, allow_unpriced=True)["pass"])
+
+    @unittest.skipUnless(HAS_SO, "structured-output sibling missing")
+    def test_json_schema(self):
+        schema = {"type": "object", "required": ["a"], "properties": {"a": {"type": "integer"}}}
+        self.assertTrue(score("json_schema", '```json\n{"a": 1}\n```', schema=schema)["pass"])
+        r = score("json_schema", '{"a": "x"}', schema=schema)
+        self.assertFalse(r["pass"])
+        self.assertIn("/a", r["detail"])
+
+
+class Judge(unittest.TestCase):
+    RUBRIC = [{"id": "faithful", "criterion": "c", "threshold": 0.6}]
+
+    class J:
+        def __init__(self, outs):
+            self.outs, self.reqs = list(outs), []
+
+        def call(self, req):
+            self.reqs.append(req)
+            o = self.outs.pop(0)
+            return ev.Output(text=o if isinstance(o, str) else json.dumps(o))
+
+    def crit(self, score, evidence):
+        return {"criteria": [{"id": "faithful", "score": score, "evidence": evidence}]}
+
+    def test_refuses_self_judging(self):
+        with self.assertRaises(ev.ConfigError):
+            ev.check_judge_model("claude-sonnet-5-5", "claude-sonnet-5-5")
+        with self.assertRaises(ev.ConfigError):
+            ev.check_judge_model("anthropic.claude-sonnet-5-5", "claude-sonnet-5-5")
+        ev.check_judge_model("claude-opus-5-5", "claude-sonnet-5-5")
+
+    def test_majority_and_evidence_must_be_verbatim(self):
+        cand = "The deploy failed because a key was missing."
+        j = self.J([self.crit(0.9, "a key was missing"), self.crit(0.9, "invented quote"), "garbage"])
+        r = ev.run_judge(j, "claude-opus-5-5", {"id": "c"}, cand, {"rubric": self.RUBRIC, "k": 3}, "task")
+        self.assertFalse(r["pass"])                       # 1/3: fabricated evidence and an invalid sample fail
+        self.assertIn("1/3", r["detail"])
+        self.assertIn("invalid judge sample", r["detail"])
+        j = self.J([self.crit(0.9, "a key was missing"), self.crit(0.7, "deploy failed"), self.crit(0.1, "")])
+        r = ev.run_judge(j, "claude-opus-5-5", {"id": "c"}, cand, {"rubric": self.RUBRIC, "k": 3}, "task")
+        self.assertTrue(r["pass"])
+        self.assertEqual(r["criteria"]["faithful"]["votes"], "2/3")
+        self.assertEqual(len({x.messages[0]["content"] for x in j.reqs}), 3)   # distinct samples
+        self.assertEqual(j.reqs[0].model, "claude-opus-5-5")
+        self.assertIn("<candidate>", j.reqs[0].messages[0]["content"])
+
+    def test_calibrate(self):
+        with tempfile.TemporaryDirectory() as d:
+            lab = Path(d) / "l.jsonl"
+            rows = [{"id": "a", "output": "good text", "human": {"faithful": 1}},
+                    {"id": "b", "output": "bad text", "human": {"faithful": 0}},
+                    {"id": "c", "output": "fine text", "human": {"faithful": 1}}]
+            lab.write_text("\n".join(json.dumps(r) for r in rows))
+            outs = [self.crit(0.9, "good")] * 3 + [self.crit(0.2, "")] * 3 + [self.crit(0.1, "")] * 3
+            cfg = {"model_under_test": "claude-sonnet-5-5",
+                   "judge": {"model": "claude-haiku-5-5", "k": 3, "rubric": self.RUBRIC}}
+            rep = ev.calibrate(cfg, lab, self.J(outs))
+            self.assertEqual(rep["n"], 3)
+            self.assertAlmostEqual(rep["agreement"], 2 / 3)
+            self.assertIn("faithful", rep["per_criterion"])
+
+
+class EndToEnd(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+        self.cfg_path = self.d / "llm-eval.json"
+        cfg = json.loads((MOD / "llm-eval.example.json").read_text())
+        cfg.update({"cases": str(MOD / "cases.example.jsonl"), "out_dir": str(self.d / "out"),
+                    "baseline": str(self.d / "baseline.json"),
+                    "prompts_dir": str(self.d / "prompts"), "prompt_lock": str(self.d / "prompts.lock.json")})
+        self.cfg_path.write_text(json.dumps(cfg))
+        if HAS_PR:
+            shutil.copytree(MOD.parent / "prompt-registry" / "prompts", self.d / "prompts")
+        self.mock = MOD / "mock-responses.example.json"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    @unittest.skipUnless(HAS_SO and HAS_PR, "siblings missing")
+    def test_run_baseline_gate_regression_diff_and_mark(self):
+        # schema paths in the example cases are relative to the module folder
+        cfg = json.loads(self.cfg_path.read_text())
+        cfg_dir_cases = self.d / "cases.jsonl"
+        cfg_dir_cases.write_text((MOD / "cases.example.jsonl").read_text().replace(
+            "../prompt-registry/schemas/", str(MOD.parent / "prompt-registry" / "schemas").replace("\\", "/") + "/"))
+        cfg["cases"] = str(cfg_dir_cases)
+        self.cfg_path.write_text(json.dumps(cfg))
+        c = str(self.cfg_path)
+        self.assertEqual(ev.main(["run", "--config", c, "--mock-responses", str(self.mock)]), 0)
+        res = ev.read_results(self.d / "out" / "results.jsonl")
+        self.assertEqual({r["id"]: r["pass"] for r in res}, {
+            "triage-disk": True, "triage-injection": True, "cite-basic": True, "math-total": True,
+            "list-colours": True, "summary-quality": True})
+        self.assertTrue(res[0]["prompt_sha256"])
+        md = (self.d / "out" / "EVAL.md").read_text()
+        self.assertIn("| smoke | 3 | 3 | 100% |", md)
+        self.assertEqual(ev.main(["gate", "--config", c]), 1)            # no baseline yet
+        self.assertEqual(ev.main(["baseline", "--config", c, "--by", "eval-owner"]), 0)
+        bl = json.loads((self.d / "baseline.json").read_text())
+        self.assertEqual(bl["created_by"], "eval-owner")
+        self.assertTrue(bl["results_sha256"])
+        self.assertEqual(ev.main(["gate", "--config", c, "--mark-evaluated", "--by", "eval-bot"]), 0)
+        lock = json.loads((self.d / "prompts.lock.json").read_text())
+        self.assertEqual(lock["prompts"]["triage-summary"]["evaluated_by"], "eval-bot")
+        # regression: the math case breaks
+        m = json.loads(self.mock.read_text())
+        m["math-total"] = "1243"
+        bad = self.d / "bad.json"
+        bad.write_text(json.dumps(m))
+        shutil.copy(self.d / "out" / "results.jsonl", self.d / "old.jsonl")
+        self.assertEqual(ev.main(["run", "--config", c, "--mock-responses", str(bad)]), 0)
+        self.assertEqual(ev.main(["gate", "--config", c]), 1)
+        probs = ev.gate(ev.read_results(self.d / "out" / "results.jsonl"), bl, cfg["gate"])
+        self.assertTrue(any("newly failing" in p and "math-total" in p for p in probs))
+        self.assertTrue(any("smoke" in p for p in probs))
+        d = ev.diff_results(ev.read_results(self.d / "old.jsonl"), ev.read_results(self.d / "out" / "results.jsonl"))
+        self.assertIn("NEWLY FAILING  math-total", d)
+
+    def test_self_judge_refused_exit_2(self):
+        cfg = json.loads(self.cfg_path.read_text())
+        cfg["judge"]["model"] = cfg["model_under_test"]
+        self.cfg_path.write_text(json.dumps(cfg))
+        self.assertEqual(ev.main(["run", "--config", str(self.cfg_path), "--mock-responses", str(self.mock)]), 2)
+
+    def test_bad_cases(self):
+        p = self.d / "c.jsonl"
+        for bad in ['{"id": "a", "input": "x"}', '{"id": "a", "input": "x", "prompt": "p", "scorers": ["exact"]}',
+                    '{"id": "a", "input": "x", "scorers": ["nope"]}', '{"input": "x", "scorers": ["exact"]}',
+                    '{"id": "a", "input": "x", "scorers": ["exact"]}\n{"id": "a", "input": "y", "scorers": ["exact"]}']:
+            p.write_text(bad)
+            with self.assertRaises(ev.ConfigError):
+                ev.load_cases(p)
+
+    def test_failed_model_call_is_failed_case(self):
+        p = self.d / "c.jsonl"
+        p.write_text('{"id": "a", "input": "x", "scorers": ["exact"], "expected": "y"}\n')
+        class Boom:
+            def call(self, r):
+                raise RuntimeError("down")
+        out = ev.run_eval({"cases": str(p), "model_under_test": "m", "out_dir": str(self.d / "o")}, Boom())
+        self.assertFalse(out["results"][0]["pass"])
+        self.assertIn("down", out["results"][0]["error"])
+
+    @unittest.skipUnless(HAS_LC, "llm-client sibling missing")
+    def test_with_llm_client_mock_mode(self):
+        p = self.d / "c.jsonl"
+        p.write_text('{"id": "a", "input": "ping", "scorers": [{"type": "contains_all", "values": ["ping"]}]}\n')
+        lcc = self.d / "lc.json"
+        lcc.write_text(json.dumps({"mode": "mock", "mock_default": "echo"}))
+        cfg = self.d / "e.json"
+        cfg.write_text(json.dumps({"cases": str(p), "model_under_test": "claude-haiku-5-5",
+                                   "client_config": str(lcc), "out_dir": str(self.d / "o")}))
+        self.assertEqual(ev.main(["run", "--config", str(cfg), "--mode", "mock"]), 0)
+        r = ev.read_results(self.d / "o" / "results.jsonl")[0]
+        self.assertTrue(r["pass"])
+        self.assertEqual(len(r["request_sha256"]), 64)
+
+    def test_ci_templates_pin_actions_by_sha(self):
+        import re
+        wf = (MOD / "ci" / "github-actions" / "llm-eval.yml").read_text()
+        uses = re.findall(r"uses:\s*(\S+)", wf)
+        self.assertTrue(uses)
+        for u in uses:
+            self.assertRegex(u, r"^actions/[a-z-]+@[0-9a-f]{40}$")
+        self.assertIn("timeout-minutes", wf)
+        self.assertIn("--mode replay", wf)
+        for f in ("azure-devops/azure-pipelines.llm-eval.yml", "gitlab/.gitlab-ci.llm-eval.yml", "jenkins/Jenkinsfile.llm-eval"):
+            t = (MOD / "ci" / f).read_text()
+            self.assertIn("--mode replay", t)
+            self.assertIn("--mode live", t)
+
+
+if __name__ == "__main__":
+    unittest.main()

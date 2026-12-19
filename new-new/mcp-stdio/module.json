@@ -1,0 +1,102 @@
+{
+  "name": "mcp-stdio",
+  "version": "0.1.0",
+  "category": "ai",
+  "purpose": "SDK-free MCP server (stdio JSON-RPC) with JSON-declared, schema-validated, audited, read-only-by-default tools, plus a contract probe",
+  "stacks": [
+    "any"
+  ],
+  "entrypoints": {
+    "serve": "python mcp_stdio.py serve --config mcp-stdio.json",
+    "check": "python mcp_stdio.py check --config mcp-stdio.json",
+    "probe": "python mcp_probe.py --calls calls.jsonl -- python mcp_stdio.py serve --config mcp-stdio.json",
+    "http": "python http/mcp_http.py --config mcp-stdio.json --port 8770"
+  },
+  "contributes": [
+    {
+      "from": "mcp_stdio.py",
+      "to": "tools/mcp/mcp_stdio.py",
+      "stacks": [
+        "any"
+      ]
+    },
+    {
+      "from": "mcp_probe.py",
+      "to": "tools/mcp/mcp_probe.py",
+      "stacks": [
+        "any"
+      ]
+    },
+    {
+      "from": "mcp-stdio.example.json",
+      "to": "tools/mcp/mcp-stdio.json",
+      "stacks": [
+        "any"
+      ]
+    },
+    {
+      "from": "tools.example.json",
+      "to": "tools/mcp/tools.example.json",
+      "stacks": [
+        "any"
+      ]
+    },
+    {
+      "from": "calls.example.jsonl",
+      "to": "tools/mcp/calls.jsonl",
+      "stacks": [
+        "any"
+      ]
+    },
+    {
+      "from": "README.md",
+      "to": "tools/mcp/README.md",
+      "stacks": [
+        "any"
+      ]
+    },
+    {
+      "from": "example/handlers.py",
+      "to": "tools/mcp/example/handlers.py",
+      "stacks": [
+        "any"
+      ]
+    },
+    {
+      "from": "example/make_demo_db.py",
+      "to": "tools/mcp/example/make_demo_db.py",
+      "stacks": [
+        "any"
+      ]
+    },
+    {
+      "from": "example/sql/find_items.sql",
+      "to": "tools/mcp/example/sql/find_items.sql",
+      "stacks": [
+        "any"
+      ]
+    },
+    {
+      "from": "example/sql/count_items.sql",
+      "to": "tools/mcp/example/sql/count_items.sql",
+      "stacks": [
+        "any"
+      ]
+    },
+    {
+      "from": "claude-code/.mcp.json",
+      "to": ".mcp.json",
+      "stacks": [
+        "any"
+      ]
+    }
+  ],
+  "vars": {},
+  "post_steps": [
+    "python tools/mcp/example/make_demo_db.py",
+    "python tools/mcp/mcp_stdio.py check --config tools/mcp/mcp-stdio.json --handlers tools/mcp/example/handlers.py",
+    "python tools/mcp/mcp_probe.py --calls tools/mcp/calls.jsonl -- python tools/mcp/mcp_stdio.py serve --config tools/mcp/mcp-stdio.json --handlers tools/mcp/example/handlers.py"
+  ],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": []
+}

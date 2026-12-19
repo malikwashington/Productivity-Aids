@@ -1,0 +1,6 @@
+{"waivers": [
+  {"rule": "AWS-SG-001", "address": "aws_security_group.web", "owner": "network-owner",
+   "reason": "temporary vendor support window, ticket <ref>", "expires": "2027-01-31"},
+  {"rule": "COM-TAG-001", "address": "module.data.*", "owner": "data-owner",
+   "reason": "module tags fixed in next release", "expires": "2026-11-30"}
+]}

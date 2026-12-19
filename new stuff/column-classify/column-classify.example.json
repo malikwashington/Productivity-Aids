@@ -1,0 +1,67 @@
+{
+  "object_column": "table",
+  "name_column": "column",
+  "definition_column": "definition",
+
+  "gate_patterns": [
+    "may_see\\s*\\(",
+    "\\bmask\\w*\\s*\\(",
+    "redact\\w*\\s*\\(",
+    "is_account_group_member\\s*\\(",
+    "is_member\\s*\\(",
+    "has_role\\s*\\(",
+    "current_user\\s*\\(",
+    "session_user\\s*\\("
+  ],
+
+  "allowlist": [
+    "<catalog>.<schema>.<view>.<column that looks sensitive but is not>"
+  ],
+
+  "classes": [
+    {
+      "name": "credential",
+      "severity": "high",
+      "name_patterns": ["password", "passwd", "pwd", "secret", "api_key", "apikey",
+                        "access_token", "refresh_token", "private_key", "client_secret"],
+      "definition_patterns": ["password", "api key", "access token", "private key"]
+    },
+    {
+      "name": "person_identifier",
+      "severity": "high",
+      "name_patterns": ["email", "e_mail", "email_id", "email_address", "ssn", "social_security",
+                        "national_id", "passport", "first_name", "last_name", "full_name",
+                        "given_name", "family_name", "surname", "person_name", "worker_name",
+                        "employee_name", "user_name", "phone", "mobile", "telephone",
+                        "home_address", "street_address", "postal_code", "zip_code", "mail_stop",
+                        "employee_id", "worker_id", "personnel_number", "date_of_birth", "dob",
+                        "birth_date"],
+      "definition_patterns": ["email address", "person's name", "home address", "date of birth",
+                              "social security"]
+    },
+    {
+      "name": "person_attribute",
+      "severity": "medium",
+      "name_patterns": ["gender", "ethnicity", "race", "nationality", "marital_status",
+                        "disability", "religion", "veteran_status", "age"],
+      "definition_patterns": ["gender of", "ethnicity", "marital status"]
+    },
+    {
+      "name": "financial",
+      "severity": "medium",
+      "name_patterns": ["salary", "compensation", "bonus", "pay_rate", "hourly_rate",
+                        "bank_account", "iban", "swift", "credit_card", "card_number",
+                        "tax_id", "vat_number"],
+      "definition_patterns": ["annual salary", "bank account", "credit card"]
+    },
+    {
+      "name": "special_category",
+      "severity": "high",
+      "name_patterns": ["health_condition", "health_status", "medical_record", "biometric",
+                        "fingerprint", "genetic", "criminal_record", "conviction", "trade_union",
+                        "political_affiliation", "sexual_orientation"],
+      "definition_patterns": ["health condition", "medical record", "biometric",
+                              "criminal conviction", "trade union membership"]
+    }
+  ]
+}

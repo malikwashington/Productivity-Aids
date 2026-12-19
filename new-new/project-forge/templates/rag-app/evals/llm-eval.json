@@ -1,0 +1,17 @@
+{
+  "cases": "cases.jsonl",
+  "model_under_test": "claude-sonnet-5-5",
+  "client_config": "../tools/llm-client/llm-client.json",
+  "prompts_dir": "../prompts",
+  "prompt_lock": "../prompts.lock.json",
+  "system": null,
+  "max_tokens": 1024,
+  "judge": null,
+  "out_dir": "../out/eval",
+  "baseline": "baseline.json",
+  "gate": {
+    "min_pass_rate": {"*": 1.0},
+    "max_new_failures": 0,
+    "require_baseline": false
+  }
+}

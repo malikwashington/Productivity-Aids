@@ -1,0 +1,8 @@
+{"value": [
+  {"name": "github-prod", "issuer": "https://token.actions.githubusercontent.com",
+   "subject": "repo:example-org/infra:environment:prod", "audiences": ["api://AzureADTokenExchange"]},
+  {"name": "github-any", "issuer": "https://token.actions.githubusercontent.com",
+   "subject": "repo:example-org/infra", "audiences": []},
+  {"name": "ado-conn", "issuer": "https://vstoken.dev.azure.com/00000000-0000-0000-0000-000000000000",
+   "subject": "sc://example-org/example-project/example-connection", "audiences": ["api://AzureADTokenExchange"]}
+]}

@@ -1,0 +1,26 @@
+{
+  "_comment": "Pass this one file as both --rules and --waivers: each loader reads its own key.",
+  "rules": [
+    {
+      "id": "LOCAL-001",
+      "title": "Buckets for <project_name> use the approved name prefix",
+      "severity": "low",
+      "type": ["aws_s3_bucket", "google_storage_bucket", "azurerm_storage_account"],
+      "path": "bucket",
+      "op": "regex",
+      "value": "^<project-prefix>-",
+      "on_missing": "pass",
+      "rationale": "Predictable names make inventory and cost reports readable.",
+      "controls": ["asset-inventory"]
+    }
+  ],
+  "waivers": [
+    {
+      "rule": "AWS-SG-001",
+      "address": "module.<module>.aws_security_group.<name>",
+      "owner": "<role e.g. network-owner>",
+      "reason": "<why, and the ticket that tracks removing it>",
+      "expires": "<YYYY-MM-DD, at most 90 days out>"
+    }
+  ]
+}

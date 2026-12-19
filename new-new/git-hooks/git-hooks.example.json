@@ -1,0 +1,26 @@
+{
+  "checks": {
+    "secrets": true,
+    "conflict_markers": true,
+    "large_files": {"max_kb": 512, "allow": ["<path/to/approved-large-file>"]},
+    "binary": {"allow": ["*.png", "*.jpg", "*.gif", "*.ico", "*.pdf", "*.woff2"]},
+    "line_endings": {"crlf": "deny", "bom": "deny", "exempt": ["*.bat", "*.cmd", "*.ps1", "*.sln"]},
+    "trailing_whitespace": {"exempt": ["*.md", "*.diff", "*.patch"]},
+    "json": {"exempt": ["*.jsonc", "**/tsconfig*.json", ".vscode/*.json"]},
+    "forbidden_paths": [".env", ".env.*", "**/.env", "**/.env.*", "*.pem", "**/*.pem", "*.key", "**/*.key",
+                        "*.pfx", "**/*.pfx", "id_rsa", "**/id_rsa", "id_ed25519", "**/id_ed25519",
+                        "*.tfstate", "**/*.tfstate", "**/*.tfstate.*"],
+    "forbidden_allow": [".env.example", "**/.env.example"]
+  },
+  "commit_msg": {
+    "types": ["feat", "fix", "docs", "style", "refactor", "perf", "test", "build", "ci", "chore", "revert"],
+    "max_subject": 72,
+    "require_scope": false,
+    "allow_prefixes": ["Merge ", "Revert ", "fixup! ", "squash! "]
+  },
+  "branch": {
+    "pattern": "^(main|master|develop|release/[0-9][\\w.-]*|(feat|fix|docs|chore|refactor|perf|test|ci|build|hotfix)/[a-z0-9][a-z0-9._-]*)$",
+    "skip": ["HEAD"]
+  },
+  "secrets_scan_path": "../../Gates and Hooks/secrets-scan/secrets_scan.py"
+}

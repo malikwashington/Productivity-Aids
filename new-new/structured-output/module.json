@@ -1,0 +1,21 @@
+{
+  "name": "structured-output",
+  "version": "0.1.0",
+  "category": "ai",
+  "purpose": "Stdlib JSON Schema subset validator with JSON-pointer errors, robust JSON extraction from model text, and a call-validate-repair loop.",
+  "stacks": ["any", "python"],
+  "entrypoints": {
+    "validate": "python structured_output.py validate --schema schema.json output.json",
+    "extract": "python structured_output.py extract model-output.txt"
+  },
+  "contributes": [
+    {"from": "structured_output.py", "to": "tools/structured-output/structured_output.py", "stacks": ["any"]},
+    {"from": "anthropic/tool_mode.py", "to": "tools/structured-output/anthropic/tool_mode.py", "stacks": ["any"]},
+    {"from": "azure-openai/json_schema.py", "to": "tools/structured-output/azure-openai/json_schema.py", "stacks": ["any"]},
+    {"from": "schema.example.json", "to": "schemas/example.schema.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": ["python tools/structured-output/structured_output.py validate --schema schemas/example.schema.json <file>"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["anthropic", "azure"]
+}

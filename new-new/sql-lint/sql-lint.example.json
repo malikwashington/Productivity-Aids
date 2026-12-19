@@ -1,0 +1,10 @@
+{
+  "_comment": "copy and edit; every key is optional",
+  "disable": [],
+  "packs": ["redshift"],
+  "timestamp_suffixes": ["_ts", "_at"],
+  "env_markers": ["dev", "prod", "uat", "qa"],
+  "governed_tables": ["<schema>.<governed_table>"],
+  "tenant_column": "tenant_id",
+  "backslash_escapes": false
+}

@@ -1,0 +1,4 @@
+# --- project-forge ---
+out/
+audit/
+*.sqlite

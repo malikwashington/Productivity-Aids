@@ -1,0 +1,2 @@
+# Runtime dependencies, fully pinned with --hash (supply-chain-check/pin_check.py --strict).
+# Standard library only today: nothing to install.

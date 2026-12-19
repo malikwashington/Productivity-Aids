@@ -1,0 +1,231 @@
+import csv
+import datetime as dt
+import io
+import json
+import shutil
+import sqlite3
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout, redirect_stderr
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "dbt"))
+sys.path.insert(0, str(ROOT / "aws"))
+import dq_assert as dq  # noqa: E402
+import export_dbt  # noqa: E402
+import export_dqdl  # noqa: E402
+
+
+def quiet(fn, *args):
+    buf = io.StringIO()
+    with redirect_stdout(buf), redirect_stderr(buf):
+        code = fn(list(args))
+    return code, buf.getvalue()
+
+
+def make_db(path: Path, fresh=True):
+    conn = sqlite3.connect(str(path))
+    now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+    loaded = (now - dt.timedelta(hours=1 if fresh else 100)).strftime("%Y-%m-%d %H:%M:%S")
+    conn.executescript("""
+        CREATE TABLE customer (customer_id INTEGER, email TEXT);
+        CREATE TABLE orders (order_id INTEGER, customer_id INTEGER, status TEXT, amount REAL,
+                             ordered_at TEXT, shipped_at TEXT, loaded_at TEXT);
+        CREATE TABLE order_lines (order_id INTEGER, line_no INTEGER);
+        INSERT INTO customer VALUES (1, 'a@example.com'), (2, 'not-an-email');
+        INSERT INTO order_lines VALUES (10, 1), (10, 2), (11, 1);
+    """)
+    conn.executemany("INSERT INTO orders VALUES (?,?,?,?,?,?,?)", [
+        (10, 1, "open", 5.0, "2026-01-01", "2026-01-02", loaded),
+        (11, 2, "shipped", 7.5, "2026-01-01", "2026-01-03", loaded),
+    ])
+    conn.commit()
+    return conn
+
+
+class ReadOnlyCheckTests(unittest.TestCase):
+    def test_accepts_select_and_with(self):
+        dq.builtin_readonly("SELECT 1")
+        dq.builtin_readonly("WITH x AS (SELECT 1 AS a) SELECT a FROM x;")
+        dq.builtin_readonly("SELECT 'drop table x; delete' AS s")      # keywords inside a literal
+
+    def test_rejects_writes(self):
+        for sql in ("DELETE FROM t", "SELECT 1; DROP TABLE t", "SELECT * INTO t2 FROM t",
+                    "WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x", "UPDATE t SET a = 1"):
+            with self.assertRaises(ValueError, msg=sql):
+                dq.readonly_check(sql)
+
+    def test_fallback_without_guardrail(self):
+        saved = dict(dq._GUARD)
+        dq._GUARD.update(loaded=True, mod=None)
+        try:
+            self.assertEqual(dq.readonly_check("SELECT 1"), "builtin")
+            with self.assertRaises(ValueError):
+                dq.readonly_check("SELECT 1; DELETE FROM t")
+        finally:
+            dq._GUARD.clear(); dq._GUARD.update(saved)
+
+    def test_custom_sql_write_is_refused_at_compile(self):
+        suite = {"checks": [{"name": "bad", "type": "custom_sql", "sql": "DELETE FROM orders"}]}
+        for c in suite["checks"]:
+            c.setdefault("severity", "error"); c.setdefault("sample", 5)
+        with self.assertRaises(SystemExit):
+            dq.compile_suite(suite, dq.load_dialect("sqlite"))
+
+    def test_identifier_injection_refused(self):
+        with self.assertRaises(SystemExit):
+            dq.Compiler(dq.SQLITE).ident("orders; drop")
+
+
+class RunTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.suite = ROOT / "dq-assert.example.json"
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def run_suite(self, fresh=True):
+        db = self.tmp / "t.db"
+        make_db(db, fresh).close()
+        code, out = quiet(dq.main, "run", "--suite", str(self.suite), "--sqlite", str(db), "--out", str(self.tmp / "r"))
+        res = json.loads((self.tmp / "r" / "results.json").read_text(encoding="utf-8"))
+        return code, {r["name"]: r for r in res["results"]}, out
+
+    def test_all_checks_execute(self):
+        code, res, out = self.run_suite()
+        self.assertEqual({r["status"] for r in res.values()} - {"pass", "fail"}, set(), out)
+        self.assertEqual(res["customer_email_format"]["status"], "fail")        # warn only
+        self.assertEqual(res["customer_email_format"]["failing_count"], 1)
+        self.assertEqual(res["order_lines_key_unique"]["status"], "pass")
+        self.assertEqual(code, 0, out)                                          # only a warn failed
+
+    def test_stale_data_fails_error_severity(self):
+        code, res, _ = self.run_suite(fresh=False)
+        self.assertEqual(res["orders_fresh"]["status"], "fail")
+        self.assertEqual(code, 1)
+        junit = (self.tmp / "r" / "junit.xml").read_text(encoding="utf-8")
+        self.assertIn('failures="2"', junit)
+        self.assertIn("orders_fresh", (self.tmp / "r" / "results.md").read_text(encoding="utf-8"))
+
+    def test_samples_capped(self):
+        db = self.tmp / "t.db"
+        conn = make_db(db)
+        conn.executemany("INSERT INTO customer VALUES (?, ?)", [(i, "bad") for i in range(3, 30)])
+        conn.commit(); conn.close()
+        quiet(dq.main, "run", "--suite", str(self.suite), "--sqlite", str(db), "--out", str(self.tmp / "r"))
+        res = {r["name"]: r for r in json.loads((self.tmp / "r" / "results.json").read_text())["results"]}
+        self.assertEqual(res["customer_email_format"]["failing_count"], 28)
+        self.assertEqual(len(res["customer_email_format"]["sample"]), 5)
+
+    def test_missing_table_is_error_not_pass(self):
+        suite = self.tmp / "s.json"
+        suite.write_text(json.dumps({"checks": [{"type": "not_null", "table": "nope", "columns": ["a"]}]}))
+        db = self.tmp / "e.db"; sqlite3.connect(str(db)).close()
+        code, _ = quiet(dq.main, "run", "--suite", str(suite), "--sqlite", str(db), "--out", str(self.tmp / "r"))
+        self.assertEqual(code, 1)
+
+    def test_bad_suite_exit_2(self):
+        suite = self.tmp / "s.json"
+        suite.write_text(json.dumps({"checks": [{"type": "bogus", "table": "t"}]}))
+        code, _ = quiet(dq.main, "compile", "--suite", str(suite), "--out", str(self.tmp / "c"))
+        self.assertEqual(code, 2)
+
+
+class CompileTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_compile_every_dialect(self):
+        for d in ("sqlite", "postgres", "snowflake", "databricks", "redshift"):
+            out = self.tmp / d
+            code, msg = quiet(dq.main, "compile", "--suite", str(ROOT / "dq-assert.example.json"), "--dialect", d, "--out", str(out))
+            self.assertEqual(code, 0, msg)
+            files = sorted(out.glob("*.sql"))
+            self.assertEqual(len(files), 10)
+            body = (out / "09_orders_fresh.sql").read_text(encoding="utf-8")
+            self.assertIn("SELECT COUNT(*) AS failing", body)
+        self.assertIn("`orders`", (self.tmp / "databricks" / "02_orders_pk_not_null.sql").read_text())
+        self.assertIn("REGEXP_LIKE", (self.tmp / "snowflake" / "08_customer_email_format.sql").read_text())
+
+
+class BootstrapTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        with (self.tmp / "columns.csv").open("w", newline="", encoding="utf-8-sig") as fh:
+            w = csv.writer(fh)
+            w.writerow(["table_schema", "table_name", "column_name", "ordinal_position", "data_type", "is_nullable"])
+            w.writerows([["s", "customer", "customer_id", 1, "integer", "NO"], ["s", "customer", "email", 2, "text", "YES"],
+                         ["s", "orders", "order_id", 1, "integer", "NO"], ["s", "orders", "customer_id", 2, "integer", "NO"]])
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_heuristic_keys_are_warn(self):
+        suite = dq.bootstrap(self.tmp / "columns.csv")
+        names = {c["name"]: c for c in suite["checks"]}
+        self.assertEqual(names["pk_unique_orders"]["severity"], "warn")
+        self.assertIn("not_null_orders_customer_id", names)
+
+    def test_constraints_and_classified(self):
+        with (self.tmp / "keys.csv").open("w", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh)
+            w.writerow(["table_schema", "table_name", "constraint_type", "column_name", "ref_table_schema", "ref_table_name", "ref_column_name"])
+            w.writerow(["s", "orders", "PRIMARY KEY", "order_id", "", "", ""])
+            w.writerow(["s", "orders", "FOREIGN KEY", "customer_id", "s", "customer", "customer_id"])
+        with (self.tmp / "classes.csv").open("w", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh)
+            w.writerow(["object", "column", "data_classes", "severity"])
+            w.writerow(["s.customer", "email", "person_identifier", "high"])
+        suite = dq.bootstrap(self.tmp / "columns.csv", self.tmp / "keys.csv", self.tmp / "classes.csv")
+        names = {c["name"]: c for c in suite["checks"]}
+        self.assertEqual(names["pk_unique_orders"]["severity"], "error")
+        self.assertEqual(names["fk_orders_customer_id"]["ref_table"], "s.customer")
+        self.assertEqual(names["format_customer_email"]["type"], "regex")
+        self.assertEqual(names["format_customer_email"]["severity"], "error")
+        compiled = dq.compile_suite(suite_defaults(suite), dq.SQLITE)
+        self.assertTrue(compiled)
+
+
+def suite_defaults(suite):
+    for c in suite["checks"]:
+        c.setdefault("sample", 20)
+    return suite
+
+
+class ExportTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_dbt(self):
+        out = self.tmp / "schema.yml"
+        code, _ = quiet(export_dbt.main, "--suite", str(ROOT / "dq-assert.example.json"), "--out", str(out))
+        self.assertEqual(code, 0)
+        text = out.read_text(encoding="utf-8")
+        for needle in ("version: 2", "- name: orders", "relationships:", "to: ref('customer')",
+                       "dbt_utils.unique_combination_of_columns", "severity: 'warn'", "no_orders_after_ship"):
+            self.assertIn(needle, text)
+
+    def test_dqdl(self):
+        code, _ = quiet(export_dqdl.main, "--suite", str(ROOT / "dq-assert.example.json"), "--out", str(self.tmp))
+        self.assertEqual(code, 0)
+        text = (self.tmp / "orders.dqdl").read_text(encoding="utf-8")
+        for needle in ('IsComplete "order_id"', 'IsUnique "order_id"', 'ColumnValues "status" in',
+                       'DataFreshness "loaded_at" <= 26 hours', 'ReferentialIntegrity "customer_id" "customer.customer_id"',
+                       "RowCount >= 1", "CustomSql"):
+            self.assertIn(needle, text)
+        self.assertTrue((self.tmp / "customer.warn.dqdl").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,20 @@
+{
+ "url": "https://api.example.com/v1/items?updated_since=2026-01-01&limit=2",
+ "status": 200,
+ "headers": {},
+ "body": {
+  "data": [
+   {
+    "id": "rec-001",
+    "status": "active"
+   },
+   {
+    "id": "rec-002",
+    "status": "inactive"
+   }
+  ],
+  "meta": {
+   "next_cursor": "c2"
+  }
+ }
+}

@@ -1,0 +1,8 @@
+[
+  {
+    "principalName": "t1-prod-deployer",
+    "principalType": "ServicePrincipal",
+    "roleDefinitionName": "Storage Blob Data Reader",
+    "scope": "/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/data"
+  }
+]

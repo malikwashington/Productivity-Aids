@@ -1,0 +1,47 @@
+# Promote one artifact digest. NOT executed in the authoring environment.
+# Mark test and prod as Protected environments (Settings > CI/CD > Protected environments) with
+# required approvals; resource_group serialises deploys per environment.
+# Run from "Run pipeline" with DIGEST, TARGET_ENV and optionally VERSION / APPROVERS set.
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" && $DIGEST && $TARGET_ENV'
+
+stages: [plan, deploy]
+
+variables:
+  VERSION: ""
+  APPROVERS: ""
+
+.promote_base:
+  image: python:3.12-slim
+  before_script:
+    - <fetch-ledger-command> deploy/ledger.jsonl
+
+plan:
+  extends: .promote_base
+  stage: plan
+  timeout: 10m
+  allow_failure: true
+  script:
+    - python deploy/deploy_promote.py plan --config deploy/promote.json
+      --artifact "$DIGEST" --to "$TARGET_ENV" --version "$VERSION" --who "$GITLAB_USER_LOGIN"
+
+deploy:
+  extends: .promote_base
+  stage: deploy
+  timeout: 60m
+  when: manual
+  allow_failure: false
+  resource_group: promote-$TARGET_ENV
+  environment:
+    name: $TARGET_ENV
+    deployment_tier: other
+  script:
+    - |
+      set -- 
+      for a in $APPROVERS; do set -- "$@" --approved-by "$a"; done
+      PROMOTE_TRIGGER="$CI_PIPELINE_SOURCE" python deploy/deploy_promote.py apply \
+        --config deploy/promote.json --artifact "$DIGEST" --to "$TARGET_ENV" \
+        --version "$VERSION" --who "$GITLAB_USER_LOGIN" --commit "$CI_COMMIT_SHA" "$@" --apply
+  after_script:
+    - <store-ledger-command> deploy/ledger.jsonl

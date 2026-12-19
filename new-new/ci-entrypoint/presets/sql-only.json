@@ -1,0 +1,15 @@
+{
+  "env": {"PYTHONUTF8": "1"},
+  "stages": {
+    "lint": {"description": "sqlfluff must be pre-approved and installed; drop this stage if it is not",
+             "steps": [["sqlfluff", "lint", "sql", "--dialect", "ansi"]]},
+    "test": {"description": "SQL fixture tests driven by unittest (e.g. sqlite in-memory)",
+             "steps": [["{python}", "-m", "unittest", "discover", "-s", "tests", "-v"]]},
+    "package": {"needs": ["lint", "test"], "steps": [["{python}", "-m", "zipfile", "-c", "{reports}/sql-bundle.zip", "sql"]]}
+  },
+  "events": {
+    "pull_request": ["lint", "test"],
+    "push": ["lint", "test", "package"],
+    "local": ["test"]
+  }
+}

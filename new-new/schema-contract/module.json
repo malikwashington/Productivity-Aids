@@ -1,0 +1,19 @@
+{
+  "name": "schema-contract",
+  "version": "0.1.0",
+  "category": "data-quality",
+  "purpose": "Infer a file contract from a sample, verify new files against it with a breaking/additive policy, and check landing-zone completeness",
+  "stacks": ["any"],
+  "entrypoints": {
+    "infer": "python schema_contract.py infer --csv <sample.csv> --out <feed>.contract.json",
+    "verify": "python schema_contract.py verify --contract <feed>.contract.json --csv <new.csv> --md report.md",
+    "manifest": "python schema_contract.py manifest --config manifest.json --date <YYYY-MM-DD>",
+    "glue": "python aws/glue_to_contract.py --table-json table.json --out <feed>.contract.json",
+    "delta": "python databricks/delta_to_contract.py --schema-json <schema.json> --out <feed>.contract.json"
+  },
+  "contributes": [],
+  "vars": {},
+  "post_steps": ["python schema_contract.py infer --csv <sample.csv> --out <feed>.contract.json"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["aws", "databricks"]
+}

@@ -1,0 +1,137 @@
+{
+  "$comment": "Fictional example. Roles only (lowercase-kebab), never people or personal emails. Copy to project.json and edit.",
+  "name": "request-portal",
+  "purpose": "Lets internal users submit service requests, routes them to a processing queue, and notifies the requester when each request is complete.",
+  "components": [
+    {
+      "name": "web-ui",
+      "type": "frontend",
+      "stack": "node",
+      "owner_role": "frontend-lead",
+      "description": "Static single-page app served behind the internal gateway; talks only to intake-api.",
+      "repo": "<repo-url>/web-ui",
+      "depends_on": ["intake-api", "identity-provider"],
+      "endpoints": [{"name": "app", "url": "https://portal.example.com/", "purpose": "user entry point"},
+                    {"name": "healthz", "url": "https://portal.example.com/healthz", "purpose": "liveness"}],
+      "runbook": [
+        {"symptom": "Users see a blank page after login",
+         "why": "The UI bundle was deployed with a base URL that does not match the gateway path, so asset requests 404.",
+         "check": ["Open the browser dev tools network tab and look for 404s on /assets/*.", "Compare the deployed config's base_path with the gateway route."],
+         "fix": ["Redeploy the previous approved digest (rollback).", "Correct base_path in the environment config and promote again."],
+         "not_applicable": "If /healthz also fails, the container is down: follow intake-api or platform checks instead.",
+         "escalation": "frontend-lead, then platform-lead"}
+      ]
+    },
+    {
+      "name": "intake-api",
+      "type": "service",
+      "stack": "python",
+      "owner_role": "backend-lead",
+      "description": "Validates requests, stores them, and publishes a work message. Built on the service-skeleton contract.",
+      "repo": "<repo-url>/intake-api",
+      "depends_on": ["requests-db", "work-queue", "identity-provider"],
+      "endpoints": [{"name": "healthz", "url": "https://api.portal.example.com/healthz", "purpose": "liveness"},
+                    {"name": "readyz", "url": "https://api.portal.example.com/readyz", "purpose": "readiness incl. db and queue"},
+                    {"name": "version", "url": "https://api.portal.example.com/version", "purpose": "running build"},
+                    {"name": "requests", "url": "https://api.portal.example.com/api/v1/requests", "purpose": "the API"}],
+      "runbook": [
+        {"symptom": "/readyz returns 503 with check 'db' failing",
+         "why": "The database connection pool cannot connect: credentials rotated without a restart, or the database is failing over.",
+         "check": ["GET /readyz and read the 'db' check detail.", "Check the database status page for a failover in progress.", "Check when the credential was last rotated."],
+         "fix": ["If a failover is in progress, wait up to 5 minutes; readiness recovers by itself.", "If credentials rotated, restart the service so it re-reads the secret reference."],
+         "not_applicable": "If /healthz also fails, the process itself is down; this is a crash, not a dependency problem.",
+         "escalation": "backend-lead, then database-admin"},
+        {"symptom": "Requests accepted (201) but never processed",
+         "why": "Messages are published but the worker is not consuming: it is scaled to zero, crashing, or its subscription was removed.",
+         "check": "Compare the queue depth with the worker's processed count in the last 15 minutes; logq --follow <correlation_id> on one stuck request.",
+         "fix": "See RUNBOOK-worker entry 'Queue depth grows'.",
+         "not_applicable": "If the queue depth is zero, the publish step failed: check intake-api error logs for event=queue.publish.",
+         "escalation": "backend-lead"}
+      ]
+    },
+    {
+      "name": "worker",
+      "type": "job",
+      "stack": "python",
+      "owner_role": "backend-lead",
+      "description": "Consumes work messages, performs the request, records the result, and emails the requester.",
+      "depends_on": ["work-queue", "requests-db", "email-relay"],
+      "runbook": [
+        {"symptom": "Queue depth grows and does not drain",
+         "why": "Worker instances are down, or one poisoned message is retried forever and blocks its partition.",
+         "check": ["Count running worker instances.", "Look for one correlation_id repeating at error level: logq count-by correlation_id --level error."],
+         "fix": ["Scale workers back to the configured minimum.", "Move the poisoned message to the dead-letter queue and open a defect with its correlation_id."],
+         "not_applicable": "During a planned bulk import the queue is expected to grow; check the change calendar first.",
+         "escalation": "backend-lead, then platform-lead"}
+      ]
+    },
+    {
+      "name": "work-queue",
+      "type": "queue",
+      "stack": "managed",
+      "owner_role": "platform-lead",
+      "description": "Managed message queue with a dead-letter queue after 5 delivery attempts.",
+      "runbook": []
+    },
+    {
+      "name": "requests-db",
+      "type": "database",
+      "stack": "postgres",
+      "owner_role": "database-admin",
+      "description": "Managed relational database; row-level security on tenant_id.",
+      "runbook": [
+        {"symptom": "Storage alert above 85%",
+         "why": "Completed requests are retained longer than the retention policy because the purge job failed.",
+         "check": "Check the purge job's last successful run and the row count of completed requests older than the retention period.",
+         "fix": "Re-run the purge job for the missed window; expand storage only if the purge cannot run.",
+         "not_applicable": "If growth is from new active requests, this is capacity planning, not a purge failure.",
+         "escalation": "database-admin"}
+      ]
+    }
+  ],
+  "externals": [
+    {"name": "identity-provider", "purpose": "single sign-on and tokens", "contact_role": "identity-team"},
+    {"name": "email-relay", "purpose": "outbound notification email", "contact_role": "messaging-team"}
+  ],
+  "data_classes": [
+    {"name": "internal", "description": "request metadata, status", "handling": "standard access control; may be used in non-prod"},
+    {"name": "confidential", "description": "request free-text and attachments", "handling": "encrypted at rest; only prod; never copied to lower environments; masked in logs"}
+  ],
+  "envs": [
+    {"name": "dev", "purpose": "integration of merged changes", "approver_role": "tech-lead", "data_classes": ["internal"], "url": "https://dev.portal.example.com"},
+    {"name": "test", "purpose": "release candidate verification", "promotes_from": "dev", "approver_role": "qa-lead", "data_classes": ["internal"], "url": "https://test.portal.example.com"},
+    {"name": "prod", "purpose": "live service", "promotes_from": "test", "approver_role": "release-manager", "data_classes": ["internal", "confidential"], "url": "https://portal.example.com"}
+  ],
+  "slos": [
+    {"component": "intake-api", "sli": "share of POST /api/v1/requests answered 2xx/4xx (not 5xx)", "objective": "99.5%", "window": "30d", "measurement": "logq count-by status --where event=http.request"},
+    {"component": "intake-api", "sli": "p95 latency of POST /api/v1/requests", "objective": "< 500 ms", "window": "30d", "measurement": "duration_ms in request logs"},
+    {"component": "worker", "sli": "share of requests completed within 15 minutes of acceptance", "objective": "99%", "window": "30d", "measurement": "accepted vs completed events joined on correlation_id"}
+  ],
+  "raci": [
+    {"activity": "Production deploy", "R": ["backend-lead"], "A": ["release-manager"], "C": ["qa-lead"], "I": ["service-desk"]},
+    {"activity": "Incident response (sev1/sev2)", "R": ["on-call-engineer"], "A": ["operations-lead"], "C": ["backend-lead", "platform-lead"], "I": ["service-owner"]},
+    {"activity": "Access to confidential data", "R": ["database-admin"], "A": ["data-owner"], "C": ["security-architect"], "I": ["operations-lead"]},
+    {"activity": "SLO review", "R": ["operations-lead"], "A": ["service-owner"], "C": ["backend-lead"], "I": ["release-manager"]}
+  ],
+  "risks": [
+    {"id": "R-01", "title": "Single region; a regional outage stops intake", "likelihood": "low", "impact": "high", "mitigation": "Documented rebuild in a second region from IaC; RTO 4h accepted by service-owner", "owner_role": "platform-lead", "status": "accepted"},
+    {"id": "R-02", "title": "Poisoned message blocks processing", "likelihood": "medium", "impact": "medium", "mitigation": "Dead-letter after 5 attempts; alert on DLQ depth > 0", "owner_role": "backend-lead", "status": "mitigated"},
+    {"id": "R-03", "title": "Confidential free-text copied into lower environments", "likelihood": "medium", "impact": "high", "mitigation": "Masking in the refresh pipeline; data-class checks in CI", "owner_role": "data-owner", "status": "open"}
+  ],
+  "oncall": {
+    "hours": "business hours for sev3/sev4; 24x7 for sev1/sev2",
+    "rotation_role": "on-call-engineer",
+    "channel": "<paging-channel>",
+    "routing": [
+      {"severity": "sev1", "meaning": "service down or confidential data exposed", "response": "15 min", "route_to_role": "on-call-engineer", "channel": "<paging-channel>"},
+      {"severity": "sev2", "meaning": "degraded: SLO burning fast", "response": "30 min", "route_to_role": "on-call-engineer", "channel": "<paging-channel>"},
+      {"severity": "sev3", "meaning": "single user or workaround exists", "response": "next business day", "route_to_role": "service-desk", "channel": "<ticket-queue>"},
+      {"severity": "sev4", "meaning": "question or cosmetic", "response": "best effort", "route_to_role": "service-desk", "channel": "<ticket-queue>"}
+    ],
+    "escalation": ["on-call-engineer", "backend-lead", "operations-lead", "service-owner"]
+  },
+  "onboarding": {
+    "day_one": ["Read ARCHITECTURE.md and ONCALL.md.", "Request dev and test access for your role.", "Run intake-api locally and hit /healthz, /readyz, /version.", "Read the runbook for every component your role owns."],
+    "day_ninety": ["Review SLOS.md against 60 days of real measurements.", "Re-score RISKS.md with the accountable roles.", "Confirm RACI.md matches how work is really done.", "Every incident since day one has a runbook entry."]
+  }
+}

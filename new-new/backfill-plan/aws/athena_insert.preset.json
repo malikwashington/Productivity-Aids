@@ -1,0 +1,7 @@
+{
+  "notes": "NOT EXECUTED by the tests. Starts one Athena INSERT INTO per chunk. start-query-execution is asynchronous: rc 0 means the query was ACCEPTED, not that it succeeded. Use aws/athena_wait.py (wraps start + poll) when the ledger must mean 'finished'.",
+  "cmd": ["python", "aws/athena_wait.py",
+          "--work-group", "<workgroup>",
+          "--output", "s3://<bucket>/athena-results/",
+          "--sql", "INSERT INTO <schema>.<target> SELECT * FROM <schema>.<source> WHERE event_date >= DATE '{start}' AND event_date < DATE '{end}'"]
+}

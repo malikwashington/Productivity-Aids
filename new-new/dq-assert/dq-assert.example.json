@@ -1,0 +1,17 @@
+{
+  "name": "<suite name>",
+  "dialect": "sqlite",
+  "defaults": {"severity": "error", "sample": 20},
+  "checks": [
+    {"name": "orders_not_empty", "type": "row_count", "table": "orders", "min": 1},
+    {"name": "orders_pk_not_null", "type": "not_null", "table": "orders", "columns": ["order_id"]},
+    {"name": "orders_pk_unique", "type": "unique", "table": "orders", "columns": ["order_id"]},
+    {"name": "order_lines_key_unique", "type": "unique", "table": "order_lines", "columns": ["order_id", "line_no"]},
+    {"name": "orders_status_valid", "type": "accepted_values", "table": "orders", "column": "status", "values": ["open", "shipped", "closed"]},
+    {"name": "orders_customer_exists", "type": "referential", "table": "orders", "column": "customer_id", "ref_table": "customer", "ref_column": "customer_id"},
+    {"name": "orders_amount_range", "type": "range", "table": "orders", "column": "amount", "min": 0, "max": 1000000, "where": "status <> 'closed'"},
+    {"name": "customer_email_format", "type": "regex", "table": "customer", "column": "email", "pattern": "^[^@ ]+@[^@ ]+\\.[^@ ]+$", "severity": "warn", "sample": 5},
+    {"name": "orders_fresh", "type": "freshness", "table": "orders", "column": "loaded_at", "max_age_hours": 26},
+    {"name": "no_orders_after_ship", "type": "custom_sql", "sql": "SELECT order_id FROM orders WHERE shipped_at < ordered_at"}
+  ]
+}

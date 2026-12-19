@@ -1,0 +1,14 @@
+subscription_id     = "00000000-0000-0000-0000-000000000000"
+location            = "<region>"
+resource_group_name = "<rg-ci-identities>"
+name_prefix         = "<project>"
+repository          = "<org>/<repo>"
+environments = {
+  dev  = { scope = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/<rg-dev>", roles = ["Contributor"] }
+  prod = { scope = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/<rg-prod>", roles = ["Contributor"] }
+}
+plan_scopes = [
+  "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/<rg-dev>",
+  "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/<rg-prod>",
+]
+tags = { owner = "platform-owner", environment = "shared", "cost-center" = "<cost-center>" }

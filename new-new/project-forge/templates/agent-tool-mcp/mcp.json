@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "{{name}}": {
+      "type": "stdio",
+      "command": "python",
+      "args": ["tools/mcp/mcp_stdio.py", "serve", "--config", "mcp/server.json", "--handlers", "mcp/handlers.py"]
+    }
+  }
+}

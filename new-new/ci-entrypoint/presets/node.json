@@ -1,0 +1,19 @@
+{
+  "env": {"NPM_CONFIG_FUND": "false", "NPM_CONFIG_AUDIT": "false", "NPM_CONFIG_UPDATE_NOTIFIER": "false"},
+  "env_allowlist": ["NPM_CONFIG_REGISTRY", "NODE_EXTRA_CA_CERTS", "APPDATA"],
+  "stages": {
+    "setup": {"description": "install exactly the lockfile; no install scripts",
+              "steps": [["npm", "ci", "--ignore-scripts"]]},
+    "lint": {"needs": ["setup"], "steps": [["npm", "run", "lint", "--if-present"]]},
+    "test": {"needs": ["setup"], "steps": [["npm", "test", "--if-present"]]},
+    "build": {"needs": ["lint", "test"], "steps": [["npm", "run", "build", "--if-present"]]},
+    "scan": {"needs": ["setup"], "steps": [["npm", "audit", "--audit-level=high", "--omit=dev"]], "allow_failure": false},
+    "package": {"needs": ["build"], "steps": [["npm", "pack", "--pack-destination", "{reports}"]]},
+    "clean": {"steps": [["{python}", "-c", "import shutil; [shutil.rmtree(d, True) for d in ('dist', 'node_modules')]"]]}
+  },
+  "events": {
+    "pull_request": ["lint", "test", "scan"],
+    "push": ["lint", "test", "scan", "package"],
+    "local": ["lint", "test"]
+  }
+}

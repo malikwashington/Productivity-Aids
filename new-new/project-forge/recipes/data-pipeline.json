@@ -1,0 +1,425 @@
+{
+  "name": "data-pipeline",
+  "version": "0.1.0",
+  "description": "Layered SQL data pipeline (raw, staging, curated, serve): sql-migrate migrations, schema contracts, dq-assert suite, load-patterns spec, synthetic multi-tenant data, sql-lint; ci.py runs the whole chain on sqlite.",
+  "stack": "sql",
+  "targets": [
+    "github",
+    "github-actions",
+    "azure-devops"
+  ],
+  "vars": {
+    "purpose": {
+      "default": "{{name}}: a layered data pipeline with contracts, migrations and data-quality gates.",
+      "description": "one line: what it does"
+    },
+    "version": {
+      "default": "0.1.0"
+    },
+    "owner_role": {
+      "default": "data-engineering-lead",
+      "description": "accountable role (never a person)"
+    },
+    "project_summary": {
+      "default": "{{purpose}}"
+    },
+    "default_branch": {
+      "default": "main"
+    },
+    "setup_command": {
+      "default": "python ci.py --stage setup"
+    },
+    "owners_default": {
+      "default": "@example-org/dev-team"
+    },
+    "owners_platform": {
+      "default": "@example-org/platform-team"
+    },
+    "owners_docs": {
+      "default": "@example-org/dev-team"
+    },
+    "owners_security": {
+      "default": "@example-org/security-team"
+    },
+    "security_contact": {
+      "default": "security@example.com"
+    },
+    "security_url": {
+      "default": "https://example.com/security"
+    },
+    "security_ack_days": {
+      "default": "3"
+    }
+  },
+  "modules": [
+    {
+      "module": "repo-bootstrap",
+      "files": [
+        {
+          "from": "templates/common/CODEOWNERS",
+          "to": ".github/CODEOWNERS"
+        },
+        {
+          "from": "templates/common/pull_request_template.md",
+          "to": ".github/pull_request_template.md"
+        },
+        {
+          "from": "templates/common/bug_report.md",
+          "to": ".github/ISSUE_TEMPLATE/bug_report.md"
+        },
+        {
+          "from": "templates/common/feature_request.md",
+          "to": ".github/ISSUE_TEMPLATE/feature_request.md"
+        },
+        {
+          "from": "templates/github/ISSUE_TEMPLATE/config.yml",
+          "to": ".github/ISSUE_TEMPLATE/config.yml"
+        },
+        {
+          "from": "templates/common/editorconfig",
+          "to": ".editorconfig"
+        },
+        {
+          "from": "templates/common/gitattributes",
+          "to": ".gitattributes"
+        },
+        {
+          "from": "templates/common/SECURITY.md",
+          "to": "SECURITY.md"
+        },
+        {
+          "from": "templates/common/CONTRIBUTING.md",
+          "to": "CONTRIBUTING.md"
+        },
+        {
+          "from": "templates/common/CHANGELOG.md",
+          "to": "CHANGELOG.md"
+        },
+        {
+          "from": "templates/gitignore/base.gitignore",
+          "to": ".gitignore"
+        },
+        {
+          "from": "templates/gitignore/python.gitignore",
+          "to": ".gitignore",
+          "merge": "append"
+        }
+      ]
+    },
+    {
+      "module": "git-hooks",
+      "exclude": [
+        "git-hooks.example.json"
+      ]
+    },
+    {
+      "module": "ci-entrypoint",
+      "stacks": [
+        "sql",
+        "github",
+        "azure-devops"
+      ]
+    },
+    {
+      "module": "sql-migrate",
+      "files": [
+        {
+          "from": "sql_migrate.py",
+          "to": "tools/sql_migrate.py"
+        },
+        {
+          "from": "templates/V0001__init.sql",
+          "to": "migrations/V0001__init.sql"
+        }
+      ]
+    },
+    {
+      "module": "sql-lint",
+      "files": [
+        {
+          "from": "sql_lint.py",
+          "to": "tools/sql_lint.py"
+        }
+      ]
+    },
+    {
+      "module": "dq-assert",
+      "files": [
+        {
+          "from": "dq_assert.py",
+          "to": "tools/dq_assert.py"
+        }
+      ]
+    },
+    {
+      "module": "load-patterns",
+      "files": [
+        {
+          "from": "load_patterns.py",
+          "to": "tools/load_patterns.py"
+        },
+        {
+          "from": "load-patterns.example.json",
+          "to": "loads/{{project_name}}_load.json"
+        }
+      ]
+    },
+    {
+      "module": "synth-data",
+      "files": [
+        {
+          "from": "synth_data.py",
+          "to": "tools/synth_data.py"
+        }
+      ]
+    },
+    {
+      "module": "schema-contract",
+      "files": [
+        {
+          "from": "schema_contract.py",
+          "to": "tools/schema_contract.py"
+        }
+      ]
+    },
+    "adr-log",
+    {
+      "module": "handover-pack",
+      "files": [
+        {
+          "from": "handover_pack.py",
+          "to": "tools/handover_pack.py"
+        }
+      ]
+    },
+    {
+      "module": "pipeline-lint",
+      "exclude": [
+        "pipeline-lint.example.json"
+      ]
+    }
+  ],
+  "files": [
+    {
+      "from": "templates/data-pipeline/README.md",
+      "to": "README.md"
+    },
+    {
+      "from": "templates/data-pipeline/ci.json",
+      "to": "ci.json"
+    },
+    {
+      "from": "templates/data-pipeline/synth-spec.json",
+      "to": "tests/fixtures/synth-spec.json"
+    },
+    {
+      "from": "templates/data-pipeline/tests/test_pipeline.py",
+      "to": "tests/test_pipeline.py"
+    },
+    {
+      "from": "templates/data-pipeline/migrations/V0002__layers.sql",
+      "to": "migrations/V0002__layers.sql"
+    },
+    {
+      "from": "templates/data-pipeline/dq/suite.json",
+      "to": "dq/suite.json"
+    },
+    {
+      "from": "templates/data-pipeline/contracts",
+      "to": "contracts"
+    },
+    {
+      "from": "templates/data-pipeline/data",
+      "to": "data"
+    },
+    {
+      "from": "templates/data-pipeline/sql",
+      "to": "sql"
+    },
+    {
+      "from": "templates/data-pipeline/sql-lint.json",
+      "to": "sql-lint.json"
+    },
+    {
+      "from": "templates/data-pipeline/sql-migrate.json",
+      "to": "sql-migrate.json"
+    },
+    {
+      "from": "templates/common/githooks.json",
+      "to": ".githooks.json"
+    },
+    {
+      "from": "templates/common/forge-pipeline-lint.json",
+      "to": "tools/pipeline-lint/pipeline-lint.json"
+    },
+    {
+      "from": "templates/common/forge.gitignore",
+      "to": ".gitignore",
+      "merge": "append"
+    }
+  ],
+  "project": {
+    "purpose": "{{purpose}}",
+    "components": [
+      {
+        "name": "{{name}}-raw",
+        "type": "database",
+        "stack": "sql",
+        "owner_role": "{{owner_role}}",
+        "description": "Raw layer: feeds as delivered, append-only, each with a contract.",
+        "depends_on": [
+          "source-feeds"
+        ],
+        "runbook": [
+          {
+            "symptom": "schema_contract verify reports a breaking change",
+            "why": "The source changed its file layout (a column was renamed, removed or widened) without notice.",
+            "check": [
+              "Read the verify report: which column and which change kind.",
+              "Compare with the source owner's change calendar."
+            ],
+            "fix": [
+              "Quarantine the file and ask the source owner to resend in the agreed layout.",
+              "If the change is agreed, update the contract and the staging view in one migration."
+            ],
+            "not_applicable": "Additive changes (a new column) do not block; they are reported only.",
+            "escalation": "{{owner_role}}, then data-owner"
+          }
+        ]
+      },
+      {
+        "name": "{{name}}-curated",
+        "type": "database",
+        "stack": "sql",
+        "owner_role": "{{owner_role}}",
+        "description": "Staging, curated and serve views built by migrations; dq-assert gates every layer.",
+        "depends_on": [
+          "{{name}}-raw"
+        ],
+        "runbook": [
+          {
+            "symptom": "dq-assert check no_cross_tenant_orders fails",
+            "why": "A join lost its tenant key, so one tenant's rows were matched to another tenant's reference data.",
+            "check": [
+              "Run the compiled query from ci-reports/dq-compiled and read the sample order ids.",
+              "Find the view whose join does not include tenant_key."
+            ],
+            "fix": [
+              "Add the tenant key to the join in a new migration.",
+              "Re-run the suite before releasing the serve layer."
+            ],
+            "not_applicable": "If the failing rows have a null tenant_key, the raw feed is incomplete: treat it as a contract failure instead.",
+            "escalation": "{{owner_role}}, then security-architect"
+          }
+        ]
+      }
+    ],
+    "externals": [
+      {
+        "name": "source-feeds",
+        "purpose": "upstream files delivered to the raw layer",
+        "contact_role": "source-system-owner"
+      }
+    ],
+    "data_classes": [
+      {
+        "name": "internal",
+        "description": "aggregates and metadata",
+        "handling": "standard access control"
+      },
+      {
+        "name": "confidential",
+        "description": "customer-level rows",
+        "handling": "prod only; synthetic data in every lower environment"
+      }
+    ],
+    "envs": [
+      {
+        "name": "dev",
+        "purpose": "development on synthetic data",
+        "approver_role": "tech-lead",
+        "data_classes": [
+          "internal"
+        ]
+      },
+      {
+        "name": "prod",
+        "purpose": "live pipeline",
+        "promotes_from": "dev",
+        "approver_role": "release-manager",
+        "data_classes": [
+          "internal",
+          "confidential"
+        ]
+      }
+    ],
+    "slos": [
+      {
+        "component": "{{name}}-curated",
+        "sli": "share of daily loads where every error-severity dq check passed",
+        "objective": "99%",
+        "window": "30d",
+        "measurement": "dq results.json per run"
+      }
+    ],
+    "raci": [
+      {
+        "activity": "Schema change (migration)",
+        "R": [
+          "{{owner_role}}"
+        ],
+        "A": [
+          "data-owner"
+        ],
+        "C": [
+          "database-admin"
+        ],
+        "I": [
+          "analytics-lead"
+        ]
+      }
+    ],
+    "risks": [
+      {
+        "id": "R-01",
+        "title": "A consumer reads curated directly and breaks on a schema change",
+        "likelihood": "medium",
+        "impact": "medium",
+        "mitigation": "Consumers read serve views only; new needs become new serve views",
+        "owner_role": "{{owner_role}}",
+        "status": "open"
+      }
+    ],
+    "oncall": {
+      "hours": "business hours",
+      "rotation_role": "data-engineer-on-call",
+      "channel": "<paging-channel>",
+      "routing": [
+        {
+          "severity": "sev2",
+          "meaning": "daily load failed a data-quality gate",
+          "response": "2 hours",
+          "route_to_role": "data-engineer-on-call",
+          "channel": "<paging-channel>"
+        }
+      ],
+      "escalation": [
+        "data-engineer-on-call",
+        "{{owner_role}}",
+        "data-owner"
+      ]
+    }
+  },
+  "post_steps": [],
+  "verify": [
+    {
+      "name": "ci.py --event pull_request",
+      "argv": [
+        "{python}",
+        "ci.py",
+        "--event",
+        "pull_request"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "pattern": "scd2",
+  "dialect": "ansi",
+  "job_name": "load_dim_customer",
+  "source": "landing.customer",
+  "target": "dw.dim_customer",
+  "columns": ["customer_id", "segment", "region", "updated_at"],
+  "keys": ["customer_id"],
+  "order_column": "updated_at",
+  "tiebreak_columns": [],
+  "watermark": {"column": "updated_at", "lookback": "2d", "initial": "1900-01-01 00:00:00"},
+  "cdc": {"op_column": "op", "seq_column": "seq", "delete_value": "D"},
+  "scd2": {
+    "tracked": ["segment", "region"],
+    "effective_column": "updated_at",
+    "valid_from": "valid_from",
+    "valid_to": "valid_to",
+    "is_current": "is_current",
+    "hash_column": "row_hash",
+    "end_of_time": "9999-12-31 00:00:00"
+  },
+  "full_refresh": {"method": "swap"},
+  "watermark_table": "load_watermark",
+  "audit_table": "load_audit"
+}

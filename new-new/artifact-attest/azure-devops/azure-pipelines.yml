@@ -1,0 +1,40 @@
+# azure-pipelines.yml - reproducible archive + attestation files, published as a pipeline artifact.
+# Expects this module at tools/artifact-attest/. NOT executed in the authoring environment.
+trigger:
+  tags:
+    include: ["v*"]
+
+pool:
+  vmImage: ubuntu-latest    # or your self-hosted pool name
+
+variables:
+  artifactName: $(Build.Repository.Name)
+
+jobs:
+  - job: build_attest
+    timeoutInMinutes: 15
+    steps:
+      - checkout: self
+        fetchDepth: 0
+        persistCredentials: false
+
+      - task: UsePythonVersion@0
+        inputs:
+          versionSpec: "3.12"
+
+      - script: python tools/artifact-attest/attest.py rebuild-check --src src
+        displayName: Prove the build is reproducible
+
+      - script: |
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          python tools/artifact-attest/attest.py build --src src --out "dist/${ARTIFACT_NAME}-${SOURCE_BRANCH_NAME}.tar.gz"
+          python tools/artifact-attest/attest.py verify --dir dist --src src
+        displayName: Build and verify
+        env:
+          ARTIFACT_NAME: $(artifactName)
+          SOURCE_BRANCH_NAME: $(Build.SourceBranchName)
+
+      - task: PublishPipelineArtifact@1
+        inputs:
+          targetPath: dist
+          artifact: release-bundle

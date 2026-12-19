@@ -1,0 +1,38 @@
+{
+  "$comment": "A custom recipe: copy, rename, edit, then: python forge.py plan --recipe my-recipe.json --name my-job. 'modules' entries are a name (use its module.json contributes, filtered by stack + targets) or an object with files (explicit list), stacks (filter), exclude (globs on from/to) and render (false = byte-for-byte). 'files' are forge-owned templates, relative to project-forge/. argv tokens: {python} and {{var}}.",
+  "name": "python-job",
+  "version": "0.1.0",
+  "description": "Scheduled Python job: JSON logs, config contract, feature flags, git hooks, ci.py with a GitHub Actions wrapper, ADRs.",
+  "stack": "python",
+  "targets": ["github", "github-actions"],
+  "vars": {
+    "purpose": {"default": "{{name}}: a scheduled job that does one thing and logs every run.", "description": "one line: what it does"},
+    "owner_role": {"default": "<accountable-role>", "description": "accountable role (never a person)"},
+    "schedule": {"default": "17 4 * * *", "description": "cron expression, UTC"}
+  },
+  "modules": [
+    {"module": "git-hooks", "exclude": ["git-hooks.example.json"]},
+    {"module": "ci-entrypoint", "stacks": ["python", "github"]},
+    {"module": "log-kit", "stacks": ["python"], "exclude": ["SCHEMA.md"]},
+    {"module": "config-contract", "stacks": ["python"], "exclude": ["config-contract.example.json", "example/*"]},
+    {"module": "feature-flags", "stacks": ["python"]},
+    "adr-log"
+  ],
+  "files": [
+    {"from": "templates/common/githooks.json", "to": ".githooks.json"},
+    {"from": "templates/common/config", "to": "config"},
+    {"from": "templates/common/forge.gitignore", "to": ".gitignore"}
+  ],
+  "project": {
+    "purpose": "{{purpose}}",
+    "components": [
+      {"name": "{{name}}", "type": "job", "stack": "python", "owner_role": "{{owner_role}}",
+       "description": "Runs on schedule {{schedule}} (UTC).", "depends_on": [], "runbook": []}
+    ],
+    "envs": [{"name": "dev", "purpose": "development", "approver_role": "tech-lead", "data_classes": []}]
+  },
+  "post_steps": [],
+  "verify": [
+    {"name": "ci.py --stage doctor", "argv": ["{python}", "ci.py", "--preset", "python", "--stage", "doctor"]}
+  ]
+}

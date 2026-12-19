@@ -1,0 +1,48 @@
+# build-attest.yml - reproducible archive + SHA256SUMS + SBOM + provenance, proven by a rebuild.
+# Copy to .github/workflows/. Expects this module at tools/artifact-attest/ in the repo.
+# NOT executed in the authoring environment. Verify each pinned SHA against the action's release
+# tag before first use (`git ls-remote https://github.com/actions/checkout refs/tags/v4.2.2`).
+name: build-attest
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0          # full history: commit time is the SOURCE_DATE_EPOCH fallback
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Prove the build is reproducible
+        run: python tools/artifact-attest/attest.py rebuild-check --src src
+
+      - name: Build
+        run: |
+          # GITHUB_REPOSITORY / GITHUB_REF_NAME are default runner env vars (no expression interpolation,
+          # so nothing from the event payload is spliced into the script)
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          python tools/artifact-attest/attest.py build --src src \
+            --out "dist/${GITHUB_REPOSITORY##*/}-${GITHUB_REF_NAME}.tar.gz"
+
+      - name: Verify
+        run: python tools/artifact-attest/attest.py verify --dir dist --src src
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-bundle
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,29 @@
+{
+  "key_env": "SAFE_EXTRACT_KEY",
+  "allowed_columns": ["region", "category", "member_count", "avg_amount", "contact_email", "member_ref"],
+  "classes_object": "<catalog>.<schema>.<report view>",
+  "classified": {
+    "contact_email": ["person_identifier"]
+  },
+  "column_actions": {
+    "contact_email": "hmac",
+    "member_ref": "mask:4",
+    "internal_note": "drop"
+  },
+  "max_rows": 50000,
+  "min_group_size": {
+    "size_column": "member_count",
+    "k": 5,
+    "columns": ["avg_amount"],
+    "action": "suppress"
+  },
+  "suppression": {
+    "k": 11,
+    "count_columns": ["member_count"],
+    "suppress_zero": false,
+    "group_totals": [
+      {"group_by": ["region"], "label_column": "category", "total_label": "Total"},
+      {"group_by": ["category"], "label_column": "region", "total_label": "Total"}
+    ]
+  }
+}

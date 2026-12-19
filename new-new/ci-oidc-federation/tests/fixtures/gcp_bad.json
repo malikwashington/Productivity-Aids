@@ -1,0 +1,5 @@
+{"kind": "gcp", "name": "deploy-apply", "purpose": "apply",
+ "document": {"name": "projects/000000000000/locations/global/workloadIdentityPools/ci/providers/github",
+              "attributeCondition": "assertion.repository_owner == 'example-org' && assertion.ref.startsWith('refs/heads/')",
+              "oidc": {"issuerUri": "https://token.actions.githubusercontent.com"}},
+ "bindings": ["principalSet://iam.googleapis.com/projects/000000000000/locations/global/workloadIdentityPools/ci/attribute.repository/example-org/infra"]}

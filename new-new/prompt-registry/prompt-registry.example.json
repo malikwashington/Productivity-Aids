@@ -1,0 +1,7 @@
+{
+  "prompts_dir": "prompts",
+  "lock": "prompts.lock.json",
+  "snapshots_dir": ".prompt-snapshots",
+  "evaluated_by_role": "<eval-owner role, normally set by llm-eval gate --mark-evaluated>",
+  "ci": "python prompt_registry.py --lock prompts.lock.json verify"
+}

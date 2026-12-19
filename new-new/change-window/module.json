@@ -1,0 +1,21 @@
+{
+  "name": "change-window",
+  "version": "0.1.0",
+  "category": "deploy",
+  "purpose": "Deployment gate for freeze periods and per-environment change windows (IANA timezones, tzdata fallback), with ticketed, logged emergency overrides.",
+  "stacks": ["any"],
+  "entrypoints": {
+    "check": "python change_window.py check --config change-window.json --env prod",
+    "list": "python change_window.py list --config change-window.json --days 90",
+    "gitlab-freezes": "python change_window.py gitlab-freezes --config change-window.json --env prod"
+  },
+  "contributes": [
+    {"from": "change_window.py", "to": "tools/change-window/change_window.py", "stacks": ["any"]},
+    {"from": "change-window.example.json", "to": "change-window.json", "stacks": ["any"]},
+    {"from": "github-actions/change-window-gate.yml", "to": ".github/workflows/change-window-gate.yml", "stacks": ["github"]}
+  ],
+  "vars": {},
+  "post_steps": ["python tools/change-window/change_window.py list --config change-window.json --days 90"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["github-actions", "azure-devops", "gitlab"]
+}

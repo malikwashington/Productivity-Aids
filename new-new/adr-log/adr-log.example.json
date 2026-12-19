@@ -1,0 +1,7 @@
+{
+  "$comment": "Optional. Pass with --config. Statuses must include Superseded. Sections are the '## ' headings every ADR must have, non-empty.",
+  "dir": "docs/adr",
+  "statuses": ["Proposed", "Accepted", "Rejected", "Deprecated", "Superseded"],
+  "sections": ["Context", "Decision", "Consequences", "Alternatives"],
+  "deciders": "<roles, not names: e.g. tech-lead, security-architect>"
+}

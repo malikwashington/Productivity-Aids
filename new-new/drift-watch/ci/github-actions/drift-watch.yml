@@ -1,0 +1,76 @@
+# Scheduled drift detection with the READ-ONLY plan role. Reports, never remediates.
+# Assumes a runner image with terraform + python, and credentials from ci-oidc-federation
+# (the deploy-plan role: ReadOnlyAccess + state read; it cannot change anything it finds).
+name: drift-watch
+
+on:
+  schedule:
+    - cron: "17 6 * * 1-5"       # weekday mornings, off the hour
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  drift:
+    runs-on: [self-hosted, terraform]
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write            # OIDC for the read-only plan role
+      issues: write              # only used by the optional issue step
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [dev, prod]
+    env:
+      TF_IN_AUTOMATION: "1"
+      TF_INPUT: "0"
+      TARGET_ENV: ${{ matrix.env }}
+      CLOUD: aws
+      AWS_ROLE_ARN: ${{ vars.PLAN_ROLE_ARN }}
+      AWS_REGION: ${{ vars.AWS_REGION }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: federated login (read-only plan role)
+        run: |
+          echo "AWS_SHARED_CREDENTIALS_FILE=$RUNNER_TEMP/aws/credentials" >> "$GITHUB_ENV"
+          AWS_SHARED_CREDENTIALS_FILE="$RUNNER_TEMP/aws/credentials" bash tools/ci-oidc-federation/ci/oidc-login.sh "$CLOUD"
+      - name: refresh-only plan (no lock, no apply)
+        working-directory: infra/envs/${{ matrix.env }}
+        run: |
+          terraform init -backend-config=backend.hcl -lockfile=readonly
+          terraform plan -refresh-only -lock=false -input=false -out=drift.tfplan -json > "$RUNNER_TEMP/drift.jsonl"
+          terraform show -json drift.tfplan > "$RUNNER_TEMP/drift-plan.json"
+          rm -f drift.tfplan
+      - name: classify
+        id: classify
+        run: |
+          rc=0
+          python tools/drift-watch/drift_watch.py --input "$RUNNER_TEMP/drift-plan.json" \
+            --out "drift-$TARGET_ENV.md" --issue-draft "issues-$TARGET_ENV" || rc=$?
+          cat "drift-$TARGET_ENV.md" >> "$GITHUB_STEP_SUMMARY"
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          rm -f "$RUNNER_TEMP/drift-plan.json" "$RUNNER_TEMP/drift.jsonl"   # contains live values
+      - name: keep evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: drift-${{ matrix.env }}
+          path: |
+            drift-${{ matrix.env }}.md
+            issues-${{ matrix.env }}/
+          retention-days: 90
+      - name: open issues (security drift only)
+        if: steps.classify.outputs.rc == '1' && vars.DRIFT_OPEN_ISSUES == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: python tools/github-issues/create_github_issues.py "issues-$TARGET_ENV/drift-issues.csv" "$REPO" --apply
+      - name: fail on security drift
+        if: steps.classify.outputs.rc != '0'
+        env:
+          RC: ${{ steps.classify.outputs.rc }}
+        run: exit "$RC"

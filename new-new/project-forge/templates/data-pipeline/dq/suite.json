@@ -1,0 +1,17 @@
+{
+  "name": "{{name}}-pipeline",
+  "dialect": "sqlite",
+  "defaults": {"severity": "error", "sample": 20},
+  "checks": [
+    {"name": "raw_orders_not_empty", "type": "row_count", "table": "raw_orders", "min": 1},
+    {"name": "orders_pk_not_null", "type": "not_null", "table": "stg_orders", "columns": ["order_id", "tenant_key"]},
+    {"name": "orders_pk_unique", "type": "unique", "table": "stg_orders", "columns": ["order_id"]},
+    {"name": "orders_status_valid", "type": "accepted_values", "table": "stg_orders", "column": "status", "values": ["open", "shipped", "closed"]},
+    {"name": "orders_customer_exists", "type": "referential", "table": "stg_orders", "column": "customer_id", "ref_table": "raw_customer", "ref_column": "customer_id"},
+    {"name": "orders_amount_range", "type": "range", "table": "stg_orders", "column": "amount", "min": 0, "max": 1000000},
+    {"name": "customer_email_format", "type": "regex", "table": "raw_customer", "column": "email", "pattern": "^[^@ ]+@[^@ ]+\\.[^@ ]+$", "severity": "warn", "sample": 5},
+    {"name": "no_cross_tenant_orders", "type": "custom_sql", "sql": "SELECT o.order_id FROM stg_orders AS o INNER JOIN raw_customer AS c ON c.customer_id = o.customer_id WHERE c.tenant_key <> o.tenant_key"},
+    {"name": "curated_keeps_every_order", "type": "custom_sql", "sql": "SELECT s.order_id FROM stg_orders AS s LEFT JOIN cur_customer_orders AS c ON c.order_id = s.order_id WHERE c.order_id IS NULL"},
+    {"name": "serve_not_empty", "type": "row_count", "table": "serve_orders_by_customer", "min": 1}
+  ]
+}

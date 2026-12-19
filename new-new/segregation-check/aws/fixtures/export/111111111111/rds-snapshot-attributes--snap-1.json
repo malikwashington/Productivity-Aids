@@ -1,0 +1,14 @@
+{
+  "DBSnapshotAttributesResult": {
+    "DBSnapshotIdentifier": "snap-1",
+    "DBSnapshotAttributes": [
+      {
+        "AttributeName": "restore",
+        "AttributeValues": [
+          "333333333333",
+          "all"
+        ]
+      }
+    ]
+  }
+}

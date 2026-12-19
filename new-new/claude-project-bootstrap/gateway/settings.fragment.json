@@ -1,0 +1,8 @@
+{
+  "apiKeyHelper": "<path-to-script-that-prints-the-gateway-token-from-a-secret-store>",
+  "env": {
+    "ANTHROPIC_BASE_URL": "https://llm-gateway.example.com",
+    "ANTHROPIC_MODEL": "claude-sonnet-5-5",
+    "ANTHROPIC_SMALL_FAST_MODEL": "claude-haiku-5-5"
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "ReplicationConfiguration": {
+    "Role": "arn:aws:iam::111111111111:role/repl",
+    "Rules": [
+      {
+        "ID": "to-t2",
+        "Status": "Enabled",
+        "Destination": {
+          "Bucket": "arn:aws:s3:::t2-prod-data",
+          "Account": "222222222222"
+        }
+      },
+      {
+        "ID": "old",
+        "Status": "Disabled",
+        "Destination": {
+          "Bucket": "arn:aws:s3:::x"
+        }
+      }
+    ]
+  }
+}

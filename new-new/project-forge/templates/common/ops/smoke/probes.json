@@ -1,0 +1,8 @@
+{
+  "$comment": "Smoke probes for {{name}}. The local run (scripts/smoke_local.py) swaps the origin for the live ephemeral port; after a deploy, replace http://127.0.0.1:8080 with the environment URL.",
+  "defaults": {"timeout_s": 5, "max_ms": 2000, "retries": 2, "backoff_s": 0.5, "deadline_s": 30},
+  "probes": [
+{{#each probes}}    {"name": "{{name}}", "type": "http", "method": "GET", "url": "http://127.0.0.1:8080{{path}}", "expect_status": 200,
+     "asserts": [{"path": "{{field}}", "equals": "{{expect}}"}]}{{#if @last}}{{else}},{{/if}}
+{{/each}}  ]
+}

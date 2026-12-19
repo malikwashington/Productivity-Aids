@@ -1,0 +1,3 @@
+{
+  "Policy": "{\"Statement\": [{\"Sid\": \"root\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::111111111111:root\"}, \"Action\": \"kms:*\", \"Resource\": \"*\"}, {\"Sid\": \"use\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": [\"arn:aws:iam::222222222222:role/t2-prod-deployer\"]}, \"Action\": [\"kms:Decrypt\", \"kms:GenerateDataKey\"], \"Resource\": \"*\"}, {\"Sid\": \"admin-only\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::333333333333:role/key-admin\"}, \"Action\": [\"kms:PutKeyPolicy\"], \"Resource\": \"*\"}]}"
+}

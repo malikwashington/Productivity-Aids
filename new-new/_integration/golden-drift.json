@@ -1,0 +1,13 @@
+{
+  "drift": {
+    "groups": [
+      {"name": "hmac-tokenizer", "canonical": "../redact/_tokenizer.py",
+       "files": ["../redact/_tokenizer.py", "../sanitize/_tokenizer.py", "../mask-clone/_tokenizer.py", "../safe-extract/_tokenizer.py"]},
+      {"name": "terraform-plan-json", "canonical": "../policy-check/_tfjson.py",
+       "files": ["../policy-check/_tfjson.py", "../drift-watch/_tfjson.py"]},
+      {"name": "service-dockerignore", "canonical": "../service-skeleton/python/.dockerignore",
+       "files": ["../service-skeleton/python/.dockerignore", "../service-skeleton/node/.dockerignore", "../service-skeleton/dotnet/.dockerignore",
+                 "../service-skeleton/java/.dockerignore", "../service-skeleton/powershell/.dockerignore"]}
+    ]
+  }
+}

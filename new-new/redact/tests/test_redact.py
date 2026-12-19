@@ -1,0 +1,287 @@
+"""Offline, deterministic tests for redact.py."""
+import csv
+import io
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from contextlib import redirect_stdout, redirect_stderr
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+import redact as R  # noqa: E402
+
+KEY = "unit-test-key-0123456789abcdef"
+
+
+def labels(text, profile=None):
+    return [lab for _, _, lab in R.find_spans(text, profile or R.Profile({}))]
+
+
+def quiet(fn, *a):
+    with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+        code = fn(*a)
+    return code, out.getvalue(), err.getvalue()
+
+
+class Validators(unittest.TestCase):
+    def test_luhn(self):
+        self.assertTrue(R.luhn_ok("4111111111111111"))
+        self.assertFalse(R.luhn_ok("4111111111111112"))
+
+    def test_iban(self):
+        self.assertTrue(R.iban_ok("DE89 3704 0044 0532 0130 00"))
+        self.assertFalse(R.iban_ok("DE89 3704 0044 0532 0130 01"))
+
+
+class Detectors(unittest.TestCase):
+    def test_each_label(self):
+        cases = {
+            "EMAIL": "write to a.person@example.com",
+            "PHONE": "call +44 20 7946 0018",
+            "CARD": "pay 4111-1111-1111-1111",
+            "IBAN": "iban GB82WEST12345698765432",
+            "IPV4": "from 192.0.2.10",
+            "IPV6": "from 2001:db8::1",
+            "NATIONAL_ID": "id 123-45-6789",
+            "DOB": "D.O.B. 14/02/1990",
+            "URL_CREDENTIALS": "dsn=postgres://svc:pw@db.example.com/app",
+        }
+        for label, text in cases.items():
+            self.assertEqual(labels(text), [label], text)
+
+    def test_negatives(self):
+        for text in ("order 2026-01-15 shipped", "version 1.2.3", "at 12:30:45", "1234567890123456",
+                     "https://example.com/path", "logo@2x.png", "000-12-3456"):
+            self.assertEqual(labels(text), [], text)
+
+    def test_dob_needs_keyword(self):
+        self.assertEqual(labels("shipped 1990-02-14"), [])
+        self.assertEqual(labels("born on 3 March 1985"), ["DOB"])
+
+    def test_url_credentials_beats_email(self):
+        self.assertEqual(labels("https://user:pw@example.com/x"), ["URL_CREDENTIALS"])
+
+    def test_phone_keeps_trailing_paren(self):
+        text, _ = R.redact_text("(+1 555 0100 1234).", {"mode": "mask"})
+        self.assertTrue(text.endswith(")."))
+
+    def test_custom_and_allow(self):
+        p = R.Profile({"custom": [{"label": "EMPLOYEE_ID", "pattern": r"\bE\d{6}\b"}],
+                       "allow": [r"[a-z.]+@example\.com"]})
+        self.assertEqual(labels("E123456 and a.person@example.com and b@test.example.org", p),
+                         ["EMPLOYEE_ID", "EMAIL"])
+
+    def test_roster(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "roster.txt").write_text("Alex Sample\n# a comment\nJamie Example\n", encoding="utf-8")
+            cfg = Path(d) / "c.json"
+            cfg.write_text(json.dumps({"profiles": {"p": {"roster": "roster.txt"}}}), encoding="utf-8")
+            p = R.load_profile(cfg, "p")
+            self.assertEqual(labels("alex sample met Jamie Example; Alexandra Sampler did not", p),
+                             ["PERSON", "PERSON"])
+
+    def test_bad_profile(self):
+        for cfg in ({"detectors": ["NOPE"]}, {"mode": "shred"}, {"custom": [{"label": "bad label", "pattern": "a"}]},
+                    {"allow": ["("]}):
+            with self.assertRaises(R.RedactError):
+                R.Profile(cfg)
+
+
+class RedactModes(unittest.TestCase):
+    TEXT = "From a.person@example.com and A.Person@example.com; card 4111111111111111; b@example.com"
+
+    def test_placeholder_stable_and_rehydrates(self):
+        out, vault = R.redact_text(self.TEXT, {"mode": "placeholder"})
+        self.assertEqual(out, "From <EMAIL_1> and <EMAIL_1>; card <CARD_1>; <EMAIL_2>")
+        self.assertNotIn("example.com", out)
+        back = R.rehydrate("Reply to <EMAIL_2> about <CARD_1>, cc <EMAIL_9>", vault)
+        self.assertEqual(back, "Reply to b@example.com about 4111111111111111, cc <EMAIL_9>")
+
+    def test_vault_continues_across_turns(self):
+        _, vault = R.redact_text("x a.person@example.com", {})
+        out, vault = R.redact_text("y b@example.com and a.person@example.com", {}, vault=vault)
+        self.assertEqual(out, "y <EMAIL_2> and <EMAIL_1>")
+
+    def test_expired_vault_refused(self):
+        _, vault = R.redact_text("a.person@example.com", {"vault_ttl_seconds": 1})
+        vault["expires_at"] = int(time.time()) - 1
+        with self.assertRaises(R.RedactError):
+            R.rehydrate("<EMAIL_1>", vault)
+
+    def test_mask(self):
+        out, vault = R.redact_text("card 4111 1111 1111 1111 mail a.person@example.com", {"mode": "mask"})
+        self.assertEqual(out, "card **** **** **** 1111 mail a***@***")
+        self.assertIsNone(vault)
+
+    def test_token_needs_key(self):
+        os.environ.pop("REDACT_TEST_KEY", None)
+        with self.assertRaises(R.RedactError):
+            R.redact_text("a.person@example.com", {"mode": "token", "key_env": "REDACT_TEST_KEY"})
+        os.environ["REDACT_TEST_KEY"] = KEY
+        try:
+            a, _ = R.redact_text("a.person@example.com", {"mode": "token", "key_env": "REDACT_TEST_KEY"})
+            b, _ = R.redact_text("A.Person@example.com", {"mode": "token", "key_env": "REDACT_TEST_KEY"})
+            self.assertRegex(a, r"^EMAIL_[0-9a-f]{12}$")
+            self.assertEqual(a, b)
+        finally:
+            os.environ.pop("REDACT_TEST_KEY")
+
+    def test_counts(self):
+        c = R.Counter()
+        R.redact_text(self.TEXT, {}, counts=c)
+        self.assertEqual(c, R.Counter({"EMAIL": 3, "CARD": 1}))
+
+
+class Scan(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_formats_and_no_values_in_report(self):
+        (self.d / "a.csv").write_text("id,email\n1,a.person@example.com\n2,none\n", encoding="utf-8")
+        (self.d / "b.json").write_text(json.dumps({"users": [{"card": 4111111111111111}]}), encoding="utf-8")
+        (self.d / "c.jsonl").write_text('{"ip": "192.0.2.7"}\n\n{"ok": 1}\n', encoding="utf-8")
+        (self.d / "d.log").write_text("ok\nlogin from 2001:db8::5\n", encoding="utf-8")
+        (self.d / "clean.txt").write_text("nothing here\n", encoding="utf-8")
+        report = self.d / "report.json"
+        code, out, _ = quiet(R.main, ["scan", str(self.d), "--report", str(report)])
+        self.assertEqual(code, 1)
+        rep = json.loads(report.read_text(encoding="utf-8"))
+        locs = {(Path(f["file"]).name, f["location"], f["label"]) for f in rep["findings"]}
+        self.assertEqual(locs, {("a.csv", "row 1 column email", "EMAIL"),
+                                ("b.json", "$.users[0].card", "CARD"),
+                                ("c.jsonl", "line 1 $.ip", "IPV4"),
+                                ("d.log", "line 2", "IPV6")})
+        blob = report.read_text(encoding="utf-8") + out
+        for value in ("a.person", "4111111111111111", "192.0.2.7", "2001:db8::5"):
+            self.assertNotIn(value, blob)
+
+    def test_clean_exits_0_and_allow_list(self):
+        (self.d / "f.csv").write_text("email\nfixture@example.com\n", encoding="utf-8")
+        cfg = self.d / "c.json"
+        cfg.write_text(json.dumps({"profiles": {"gate": {"allow": [r"[a-z]+@example\.com"]}}}), encoding="utf-8")
+        self.assertEqual(quiet(R.main, ["scan", str(self.d / "f.csv"), "--config", str(cfg)])[0], 0)
+        self.assertEqual(quiet(R.main, ["scan", str(self.d / "f.csv")])[0], 1)
+
+    def test_missing_path_exit_2(self):
+        self.assertEqual(quiet(R.main, ["scan", str(self.d / "nope")])[0], 2)
+
+
+class Columns(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+        self.inp = self.d / "in.csv"
+        self.inp.write_text(
+            "id,email,password,date_of_birth,postal_code,notes,amount\n"
+            "1,a.person@example.com,hunter2,1990-02-14,90210,call 555-010-0142,10\n"
+            "2,b.person@example.com,pw,1985-07-01,10001,,20\n", encoding="utf-8")
+        self.classes = self.d / "column_classes.csv"
+        self.classes.write_text(
+            "object,column,data_classes,severity,matched_on,gated,gate,finding,definition\n"
+            "s.t,email,person_identifier,high,name:email,false,,unmasked,\n"
+            "s.t,password,credential,high,name:password,false,,unmasked,\n"
+            "s.t,date_of_birth,person_identifier,high,name:date_of_birth,false,,unmasked,\n"
+            "s.t,postal_code,person_identifier,high,name:postal_code,false,,unmasked,\n", encoding="utf-8")
+        self.cfg = self.d / "c.json"
+        self.cfg.write_text(json.dumps({"profiles": {"pipeline": {
+            "key_env": "REDACT_TEST_KEY",
+            "class_actions": {"person_identifier": "hmac", "credential": "drop"},
+            "columns": {"date_of_birth": {"action": "generalize", "how": "year"},
+                        "postal_code": {"action": "generalize", "how": "zip3"},
+                        "notes": {"action": "redact", "mode": "mask"}}}}}), encoding="utf-8")
+        os.environ["REDACT_TEST_KEY"] = KEY
+
+    def tearDown(self):
+        os.environ.pop("REDACT_TEST_KEY", None)
+        self.tmp.cleanup()
+
+    def run_cols(self, *extra):
+        return quiet(R.main, ["columns", "--input", str(self.inp), "--out", str(self.d / "out.csv"),
+                              "--classes", str(self.classes), "--config", str(self.cfg),
+                              "--profile", "pipeline", "--source-env", "prod", "--target-env", "dev", *extra])
+
+    def test_actions_and_manifest(self):
+        self.assertEqual(self.run_cols()[0], 0)
+        with open(self.d / "out.csv", encoding="utf-8", newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        self.assertNotIn("password", rows[0])
+        self.assertRegex(rows[0]["email"], r"^EMAIL_[0-9a-f]{12}$")
+        self.assertEqual(rows[0]["date_of_birth"], "1990")
+        self.assertEqual(rows[0]["postal_code"], "902")
+        self.assertEqual(rows[0]["notes"], "call ***-***-****")
+        self.assertEqual(rows[0]["amount"], "10")
+        m = json.loads((self.d / "redaction_manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(m["kind"], "redaction-manifest")
+        self.assertEqual(m["flow"], {"source_env": "prod", "target_env": "dev"})
+        self.assertEqual(m["outputs"][0]["sha256"], R.sha256_file(self.d / "out.csv"))
+        self.assertEqual(m["inputs"][0]["sha256"], R.sha256_file(self.inp))
+        self.assertEqual(m["counts"]["password:drop"], 2)
+        self.assertTrue(m["key_fingerprint"])
+        self.assertNotIn(KEY, json.dumps(m))
+
+    def test_same_value_same_token_as_text_mode(self):
+        self.run_cols()
+        with open(self.d / "out.csv", encoding="utf-8", newline="") as fh:
+            email_token = next(csv.DictReader(fh))["email"]
+        tok = R._tokenizer.token(R._tokenizer.load_key("REDACT_TEST_KEY"), "a.person@example.com", "EMAIL")
+        self.assertEqual(email_token, tok)
+
+    def test_gap_exits_1(self):
+        cfg = json.loads(self.cfg.read_text(encoding="utf-8"))
+        del cfg["profiles"]["pipeline"]["class_actions"]["credential"]
+        self.cfg.write_text(json.dumps(cfg), encoding="utf-8")
+        code, out, _ = self.run_cols()
+        self.assertEqual(code, 1)
+        self.assertIn("password (classes: credential)", out)
+        self.assertFalse((self.d / "out.csv").exists())
+
+    def test_missing_key_exit_2_writes_nothing(self):
+        os.environ.pop("REDACT_TEST_KEY")
+        self.assertEqual(self.run_cols()[0], 2)
+        self.assertFalse((self.d / "out.csv").exists())
+
+    def test_fake_and_generalize_helpers(self):
+        key = KEY.encode()
+        self.assertTrue(R.fake_value(key, "x", "email", "EMAIL").endswith("@example.com"))
+        self.assertRegex(R.fake_value(key, "x", "phone", "PHONE"), r"^555-01\d\d$")
+        self.assertEqual(R.fake_value(key, "x", "name", "N"), R.fake_value(key, "x", "name", "N"))
+        self.assertEqual(R.generalize("2026-03-09", "month"), "2026-03")
+        self.assertEqual(R.generalize("14/02/1990", "year"), "1990")
+
+
+class CliTextAndSelftest(unittest.TestCase):
+    def test_redact_rehydrate_cli(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "p.txt").write_text("hello a.person@example.com", encoding="utf-8")
+            code, _, _ = quiet(R.main, ["redact", "--in", str(d / "p.txt"), "--out", str(d / "r.txt"),
+                                        "--vault", str(d / "v.json"), "--manifest", str(d / "m.json")])
+            self.assertEqual(code, 0)
+            self.assertEqual((d / "r.txt").read_text(encoding="utf-8"), "hello <EMAIL_1>")
+            self.assertEqual(json.loads((d / "m.json").read_text(encoding="utf-8"))["counts"], {"EMAIL": 1})
+            self.assertEqual(quiet(R.main, ["rehydrate", "--in", str(d / "r.txt"), "--vault", str(d / "v.json"),
+                                            "--out", str(d / "back.txt")])[0], 0)
+            self.assertEqual((d / "back.txt").read_text(encoding="utf-8"), "hello a.person@example.com")
+
+    def test_placeholder_needs_vault_path(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "p.txt").write_text("a.person@example.com", encoding="utf-8")
+            self.assertEqual(quiet(R.main, ["redact", "--in", str(Path(d) / "p.txt")])[0], 2)
+
+    def test_selftest_passes(self):
+        rows, ok = R.selftest()
+        self.assertTrue(ok, [r for r in rows if not r["pass"]])
+        self.assertEqual({r["detector"] for r in rows}, set(R.ALL))
+        self.assertEqual(quiet(R.main, ["selftest"])[0], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

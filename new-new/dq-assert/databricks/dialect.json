@@ -1,0 +1,10 @@
+{
+  "quote": "`",
+  "regex_fail": "NOT (CAST({col} AS STRING) RLIKE {pat})",
+  "now_minus_hours": "current_timestamp() - INTERVAL {hours} HOURS",
+  "ts_cast": "{col}",
+  "limit": "{sql} LIMIT {n}",
+  "sqlglot": "databricks",
+  "driver": {"module": "databricks.sql", "connect_env_example": {"server_hostname": "<workspace host>", "http_path": "<warehouse http path>", "access_token": "<from secret store>"}},
+  "notes": "Use three-part names catalog.schema.table. RLIKE is Java regex, unanchored. Backslashes in patterns are not escape characters in Spark SQL string literals by default."
+}

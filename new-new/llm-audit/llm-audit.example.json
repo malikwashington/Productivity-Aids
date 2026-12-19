@@ -1,0 +1,13 @@
+{
+  "path": "out/llm-audit.jsonl",
+  "content": "hash",
+  "rotate": "daily",
+  "_content_modes": {
+    "hash": "default: only sha256 of prompt and response; the log holds no content",
+    "redacted": "content after a redaction hook; set redaction_profile to name the profile used",
+    "full": "content in a separate <log>.content.jsonl; restrict that file far more tightly than the log"
+  },
+  "siem": {"vendor": "<vendor>", "host": "<hostname>", "app": "llm-audit"},
+  "retention_days": "<per your records policy>",
+  "owner_role": "<audit-owner>"
+}

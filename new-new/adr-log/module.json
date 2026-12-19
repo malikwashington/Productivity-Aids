@@ -1,0 +1,26 @@
+{
+  "name": "adr-log",
+  "version": "0.1.0",
+  "category": "workflow",
+  "purpose": "Architecture decision records: new, supersede (bidirectional links), list, index, lint, and six filled-in starter decisions",
+  "stacks": ["any"],
+  "entrypoints": {
+    "new": "python adr_log.py new \"<title>\" --dir docs/adr",
+    "lint": "python adr_log.py lint --dir docs/adr",
+    "index": "python adr_log.py index --dir docs/adr",
+    "seed": "python adr_log.py seed --dir docs/adr"
+  },
+  "contributes": [
+    {"from": "adr_log.py", "to": "tools/adr_log.py", "stacks": ["any"]},
+    {"from": "seed/0001-use-stdlib-http-until-a-framework-is-approved.md", "to": "docs/adr/0001-use-stdlib-http-until-a-framework-is-approved.md", "stacks": ["any"]},
+    {"from": "seed/0002-structured-json-logging-schema.md", "to": "docs/adr/0002-structured-json-logging-schema.md", "stacks": ["any"]},
+    {"from": "seed/0003-config-contract-with-fail-fast-validation.md", "to": "docs/adr/0003-config-contract-with-fail-fast-validation.md", "stacks": ["any"]},
+    {"from": "seed/0004-build-once-promote-by-digest.md", "to": "docs/adr/0004-build-once-promote-by-digest.md", "stacks": ["any"]},
+    {"from": "seed/0005-keyless-ci-to-cloud-authentication.md", "to": "docs/adr/0005-keyless-ci-to-cloud-authentication.md", "stacks": ["any"]},
+    {"from": "seed/0006-tenant-isolation-model.md", "to": "docs/adr/0006-tenant-isolation-model.md", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": ["python tools/adr_log.py index --dir docs/adr", "python tools/adr_log.py lint --dir docs/adr"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": []
+}

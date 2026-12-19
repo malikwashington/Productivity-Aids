@@ -1,0 +1,23 @@
+{
+  "name": "query-profile",
+  "version": "0.1.0",
+  "category": "data-platform",
+  "purpose": "Fingerprint query history and rank query shapes by time, bytes, count and estimated cost",
+  "stacks": ["any"],
+  "entrypoints": {
+    "profile": "python query_profile.py profile --in history.csv --cost-per-tb 5 --out query_profile.md",
+    "fingerprint": "python query_profile.py fingerprint \"<sql>\""
+  },
+  "contributes": [
+    {"from": "query_profile.py", "to": "ops/query_profile.py", "stacks": ["any"]},
+    {"from": "redshift/extract.sql", "to": "ops/query_history_extract.sql", "stacks": ["redshift"]},
+    {"from": "snowflake/extract.sql", "to": "ops/query_history_extract.sql", "stacks": ["snowflake"]},
+    {"from": "databricks/extract.sql", "to": "ops/query_history_extract.sql", "stacks": ["databricks"]},
+    {"from": "postgres/extract.sql", "to": "ops/query_history_extract.sql", "stacks": ["postgres"]},
+    {"from": "aws/athena_extract.py", "to": "ops/athena_extract.py", "stacks": ["aws"]}
+  ],
+  "vars": {},
+  "post_steps": ["python ops/query_profile.py profile --in <history export> --out query_profile.md"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["redshift", "snowflake", "databricks", "postgres", "aws"]
+}

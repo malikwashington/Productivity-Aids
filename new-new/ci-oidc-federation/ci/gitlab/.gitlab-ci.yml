@@ -1,0 +1,62 @@
+# GitLab: id_tokens mint a JWT per job with the audience you name. Plan on merge requests,
+# apply on the default branch through the protected `production` environment
+# (Settings > CI/CD > Protected environments: allowed to deploy != approvers, approvals >= 1).
+# Trust subjects look like: project_path:<group>/<project>:ref_type:branch:ref:main
+stages: [plan, apply]
+
+variables:
+  CLOUD: aws
+  TF_IN_AUTOMATION: "1"
+
+.login: &login
+  - umask 077
+  - export AWS_SHARED_CREDENTIALS_FILE="$CI_BUILDS_DIR/.aws/credentials" AZURE_CONFIG_DIR="$CI_BUILDS_DIR/.azure" CLOUDSDK_CONFIG="$CI_BUILDS_DIR/.gcloud"
+  - printf '%s' "$CI_OIDC_TOKEN" > "$CI_BUILDS_DIR/oidc.jwt"
+  - export OIDC_TOKEN_FILE="$CI_BUILDS_DIR/oidc.jwt"
+  - bash tools/ci-oidc-federation/ci/oidc-login.sh "$CLOUD"
+  - export AWS_PROFILE=ci
+
+plan:
+  stage: plan
+  timeout: 20m
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  id_tokens:
+    CI_OIDC_TOKEN:
+      aud: sts.amazonaws.com             # azure: api://AzureADTokenExchange ; gcp: https://iam.googleapis.com/<provider>
+  variables:
+    AWS_ROLE_ARN: <plan-role-arn>
+    AZURE_CLIENT_ID: <plan-client-id>
+    AZURE_TENANT_ID: <tenant-id>
+    GCP_WIF_PROVIDER: <wif-provider>
+    GCP_SERVICE_ACCOUNT: <plan-sa-email>
+  script:
+    - *login
+    - cd infra/envs/prod
+    - terraform init -backend-config=backend.hcl -lockfile=readonly
+    - terraform plan -lock=false
+
+apply:
+  stage: apply
+  timeout: 45m
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"
+  environment:
+    name: production
+    deployment_tier: production
+  resource_group: production             # one apply at a time
+  id_tokens:
+    CI_OIDC_TOKEN:
+      aud: sts.amazonaws.com
+  variables:
+    AWS_ROLE_ARN: <apply-role-arn>
+    AZURE_CLIENT_ID: <apply-client-id>
+    AZURE_TENANT_ID: <tenant-id>
+    GCP_WIF_PROVIDER: <wif-provider>
+    GCP_SERVICE_ACCOUNT: <apply-sa-email>
+  script:
+    - *login
+    - cd infra/envs/prod
+    - terraform init -backend-config=backend.hcl -lockfile=readonly
+    - terraform plan -out=tfplan
+    - terraform apply tfplan

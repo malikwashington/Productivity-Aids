@@ -1,0 +1,22 @@
+{
+  "name": "notify",
+  "version": "0.1.0",
+  "category": "workflow",
+  "purpose": "Template-rendered, allowlisted, rate-limited notifications that are drafts unless --send is passed",
+  "stacks": ["any"],
+  "entrypoints": {
+    "check": "python notify.py check --config notify.json",
+    "draft": "python notify.py send --config notify.json --channel drafts --template run-complete.md --vars vars.json",
+    "send": "python notify.py send --config notify.json --channel email --template run-complete.md --vars vars.json --send"
+  },
+  "contributes": [
+    {"from": "notify.py", "to": "tools/notify/notify.py", "stacks": ["any"]},
+    {"from": "notify.example.json", "to": "tools/notify/notify.example.json", "stacks": ["any"]},
+    {"from": "templates/run-complete.md", "to": "tools/notify/templates/run-complete.md", "stacks": ["any"], "render": false},
+    {"from": "templates/approval-needed.txt", "to": "tools/notify/templates/approval-needed.txt", "stacks": ["any"], "render": false}
+  ],
+  "vars": {},
+  "post_steps": ["python tools/notify/notify.py check --config tools/notify/notify.json"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["teams", "slack", "aws", "azure"]
+}

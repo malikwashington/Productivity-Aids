@@ -1,0 +1,185 @@
+import csv
+import io
+import json
+import shutil
+import sqlite3
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout, redirect_stderr
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+sys.path.insert(0, str(ROOT))
+import recon  # noqa: E402
+
+SRC_ROWS = [
+    (1, "Ann", 5.0, "2026-01-01 10:00:00"),
+    (2, "Bob", 7.25, "2026-01-01 11:00:00"),
+    (3, "Cy", 1.1, "2026-01-02 09:00:00"),
+    (4, "Di", 2.0, "2026-01-03 09:00:00"),
+    (5, "Ed", 3.0, "2026-01-03 10:00:00"),
+]
+# target: cosmetic differences only on day 1, value change on day 2, missing + extra row on day 3
+TGT_ROWS = [
+    (1, "Ann  ", 5.00, "2026-01-01T10:00:00"),
+    (2, " Bob", 7.250, "2026-01-01 11:00:00"),
+    (3, "Cy", 1.2, "2026-01-02 09:00:00"),
+    (4, "Di", 2.0, "2026-01-03 09:00:00"),
+    (6, "Fay", 3.0, "2026-01-03 10:00:00"),
+]
+
+
+def db(path, rows, amount_col):
+    conn = sqlite3.connect(str(path))
+    conn.execute(f"CREATE TABLE orders (order_id INTEGER, customer_name TEXT, {amount_col} REAL, ordered_at TEXT)")
+    conn.executemany("INSERT INTO orders VALUES (?,?,?,?)", rows)
+    conn.commit()
+    conn.close()
+
+
+def quiet(*args):
+    buf = io.StringIO()
+    with redirect_stdout(buf), redirect_stderr(buf):
+        code = recon.main(list(args))
+    return code, buf.getvalue()
+
+
+class ReconTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        db(self.tmp / "src.db", SRC_ROWS, "amount")
+        db(self.tmp / "tgt.db", TGT_ROWS, "order_amount")
+        self.cfg = {
+            "source": {"table": "orders"},
+            "target": {"table": "orders", "map": {"amount": "order_amount"}},
+            "key": ["order_id"],
+            "columns": [{"name": "order_id", "type": "int"}, {"name": "customer_name", "type": "string"},
+                        {"name": "amount", "type": "decimal", "scale": 2}, {"name": "ordered_at", "type": "timestamp"}],
+            "measures": ["amount"],
+            "bucket": {"by": "date", "column": "ordered_at"},
+        }
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def write_cfg(self, **over):
+        cfg = dict(self.cfg, **over)
+        path = self.tmp / "recon.json"
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+        return path
+
+    def run_recon(self, *extra, **over):
+        out = self.tmp / "diffs.csv"
+        code, text = quiet("run", "--config", str(self.write_cfg(**over)), "--source-sqlite", str(self.tmp / "src.db"),
+                           "--target-sqlite", str(self.tmp / "tgt.db"), "--out", str(out), *extra)
+        with out.open(encoding="utf-8-sig") as fh:
+            rows = list(csv.DictReader(fh))
+        return code, rows, text
+
+    def test_header_matches_reference_compare(self):
+        _, _, _ = self.run_recon()
+        with (self.tmp / "diffs.csv").open(encoding="utf-8-sig") as fh:
+            header = next(csv.reader(fh))
+        self.assertEqual(header, ["kind", "key", "column", "actual", "reference", "classification", "note"])
+
+    def test_date_buckets_find_only_real_differences(self):
+        code, rows, text = self.run_recon()
+        self.assertEqual(code, 1, text)
+        buckets = {r["key"] for r in rows if r["kind"].startswith("bucket_")}
+        self.assertEqual(buckets, {"2026-01-02", "2026-01-03"}, text)        # day 1 is cosmetic only
+        kinds = {(r["kind"], r["key"], r["column"]) for r in rows if not r["kind"].startswith("bucket_")}
+        self.assertEqual(kinds, {("value", "3", "amount"), ("key_only_in_actual", "6", ""),
+                                 ("key_only_in_reference", "5", "")})
+        value = next(r for r in rows if r["kind"] == "value")
+        self.assertEqual((value["actual"], value["reference"]), ("1.20", "1.10"))
+
+    def test_hash_buckets(self):
+        code, rows, _ = self.run_recon(bucket={"by": "hash", "buckets": 4})
+        self.assertEqual(code, 1)
+        detail = {(r["kind"], r["key"]) for r in rows if not r["kind"].startswith("bucket_")}
+        self.assertEqual(detail, {("value", "3"), ("key_only_in_actual", "6"), ("key_only_in_reference", "5")})
+
+    def test_identical_is_clean(self):
+        db(self.tmp / "same.db", SRC_ROWS, "amount")
+        out = self.tmp / "d.csv"
+        cfg = dict(self.cfg)
+        cfg["target"] = {"table": "orders"}
+        p = self.tmp / "c.json"; p.write_text(json.dumps(cfg))
+        code, _ = quiet("run", "--config", str(p), "--source-sqlite", str(self.tmp / "src.db"),
+                        "--target-sqlite", str(self.tmp / "same.db"), "--out", str(out))
+        self.assertEqual(code, 0)
+
+    def test_row_content_change_caught_by_hash(self):
+        rows = list(SRC_ROWS)
+        rows[0] = (1, "Anne", 5.0, "2026-01-01 10:00:00")      # count and sum unchanged
+        db(self.tmp / "h.db", rows, "amount")
+        cfg = dict(self.cfg); cfg["target"] = {"table": "orders"}
+        p = self.tmp / "c.json"; p.write_text(json.dumps(cfg))
+        out = self.tmp / "d.csv"
+        code, _ = quiet("run", "--config", str(p), "--source-sqlite", str(self.tmp / "src.db"),
+                        "--target-sqlite", str(self.tmp / "h.db"), "--out", str(out))
+        with out.open(encoding="utf-8-sig") as fh:
+            got = {(r["kind"], r["column"]) for r in csv.DictReader(fh)}
+        self.assertEqual(got, {("bucket_hash", ""), ("value", "customer_name")})
+        self.assertEqual(code, 1)
+
+    def test_classified_carry_forward(self):
+        _, rows, _ = self.run_recon()
+        for r in rows:
+            r["classification"], r["note"] = "timing", "late load"
+        prev = self.tmp / "prev.csv"
+        with prev.open("w", encoding="utf-8-sig", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=recon.FIELDS); w.writeheader(); w.writerows(rows)
+        code, rows2, _ = self.run_recon("--classified", str(prev))
+        self.assertEqual(code, 0)
+        self.assertTrue(all(r["classification"] == "timing" for r in rows2))
+
+    def test_drill_cap(self):
+        code, rows, _ = self.run_recon(drill_cap=1)
+        self.assertIn("drill_capped", {r["kind"] for r in rows})
+
+    def test_compile_all_dialects_offline(self):
+        for d in ("sqlite", "postgres", "snowflake", "databricks", "redshift", "oracle", "sqlserver"):
+            out = self.tmp / d
+            code, text = quiet("compile", "--config", str(self.write_cfg(dialect=d)), "--out", str(out))
+            self.assertEqual(code, 0, f"{d}: {text}")
+            self.assertTrue((out / "source_buckets.sql").is_file())
+            self.assertIn("<mismatched buckets>", (out / "target_drill_template.sql").read_text())
+        self.assertIn("HASHBYTES", (self.tmp / "sqlserver" / "source_buckets.sql").read_text())
+        self.assertIn("STANDARD_HASH", (self.tmp / "oracle" / "source_buckets.sql").read_text())
+
+    def test_compare_offline_bucket_csvs(self):
+        cfgp = self.write_cfg()
+        sides = recon.make_sides(recon.load_config(cfgp))
+        for name, dbname in (("source", "src.db"), ("target", "tgt.db")):
+            conn = recon.sqlite_connect(self.tmp / dbname)
+            rows = recon.query(conn, sides[name].buckets_sql(), sides[name].d)
+            conn.close()
+            with (self.tmp / f"{name}.csv").open("w", newline="", encoding="utf-8") as fh:
+                w = csv.DictWriter(fh, fieldnames=list(rows[0])); w.writeheader(); w.writerows(rows)
+        code, text = quiet("compare", "--config", str(cfgp), "--source-buckets", str(self.tmp / "source.csv"),
+                           "--target-buckets", str(self.tmp / "target.csv"), "--out", str(self.tmp / "o.csv"))
+        self.assertEqual(code, 1)
+        self.assertIn("2026-01-02", text)
+
+    def test_bad_config_exit_2(self):
+        code, _ = quiet("compile", "--config", str(self.write_cfg(measures=["customer_name"])), "--out", str(self.tmp / "x"))
+        self.assertEqual(code, 2)
+        code, _ = quiet("compile", "--config", str(self.write_cfg(source={"table": "o; drop"})), "--out", str(self.tmp / "x"))
+        self.assertEqual(code, 2)
+
+    def test_readonly_fallback(self):
+        saved = dict(recon._GUARD)
+        recon._GUARD.update(loaded=True, mod=None)
+        try:
+            self.assertEqual(recon.readonly_check("SELECT 1"), "builtin")
+            with self.assertRaises(ValueError):
+                recon.readonly_check("SELECT 1; DROP TABLE t")
+        finally:
+            recon._GUARD.clear(); recon._GUARD.update(saved)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,8 @@
+{
+  "allowed_owners": ["actions"],
+  "disable": [],
+  "ignore": [
+    {"rule": "GHA002", "path": "*/.github/workflows/<approved-third-party>.yml", "reason": "<ticket or approval reference>"}
+  ],
+  "deploy_job_pattern": "(?i)deploy|release|publish|promote"
+}

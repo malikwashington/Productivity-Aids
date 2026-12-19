@@ -1,0 +1,21 @@
+{
+  "$comment": "Shared by the Python, Node, PowerShell and sh tests so every variant redacts the same way. Fake secrets only.",
+  "text": [
+    {"in": "Authorization: Bearer abc.def.ghijklmnop", "contains": "[REDACTED]", "not_contains": "ghijklmnop"},
+    {"in": "calling with bearer 0123456789abcdef", "contains": "[REDACTED]", "not_contains": "0123456789abcdef"},
+    {"in": "login password=hunter2 ok", "contains": "[REDACTED]", "not_contains": "hunter2"},
+    {"in": "API_KEY: s3cr3tvalue", "contains": "[REDACTED]", "not_contains": "s3cr3tvalue"},
+    {"in": "dsn postgres://app:pa55word@db.example.com/x", "contains": "[REDACTED]", "not_contains": "pa55word"},
+    {"in": "key AKIAABCDEFGHIJKLMNOP leaked", "contains": "[REDACTED]", "not_contains": "AKIAABCDEFGHIJKLMNOP"},
+    {"in": "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl", "contains": "[REDACTED]", "not_contains": "c2lnbmF0dXJl"},
+    {"in": "anthropic sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUV", "contains": "[REDACTED]", "not_contains": "ABCDEFGHIJKLMNOPQRSTUV"},
+    {"in": "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----", "contains": "[REDACTED]", "not_contains": "MIIEow"},
+    {"in": "task-0123456789abcdefghijkl finished", "equals": "task-0123456789abcdefghijkl finished"},
+    {"in": "order 42 accepted for 3 items", "equals": "order 42 accepted for 3 items"},
+    {"in": "trace 4bf92f3577b34da6a3ce929d0e0e4736", "equals": "trace 4bf92f3577b34da6a3ce929d0e0e4736"}
+  ],
+  "keys": {
+    "denied": ["password", "db_password", "X-Api-Key", "refreshToken", "Authorization", "client-secret", "Set-Cookie"],
+    "allowed": ["token_count", "input_tokens", "order_id", "status", "duration_ms", "correlation_id"]
+  }
+}

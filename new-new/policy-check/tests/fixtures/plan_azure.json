@@ -1,0 +1,27 @@
+{
+  "format_version": "1.2",
+  "resource_changes": [
+    {"address": "azurerm_storage_account.lake", "mode": "managed", "type": "azurerm_storage_account", "name": "lake",
+     "provider_name": "registry.terraform.io/hashicorp/azurerm",
+     "change": {"actions": ["create"], "before": null,
+                "after": {"name": "examplelake", "allow_nested_items_to_be_public": true, "min_tls_version": "TLS1_0",
+                          "https_traffic_only_enabled": true, "public_network_access_enabled": true,
+                          "shared_access_key_enabled": false,
+                          "tags": {"owner": "data-owner", "environment": "prod", "cost-center": "cc-000"}}}},
+    {"address": "azurerm_key_vault.kv", "mode": "managed", "type": "azurerm_key_vault", "name": "kv",
+     "provider_name": "registry.terraform.io/hashicorp/azurerm",
+     "change": {"actions": ["create"], "before": null,
+                "after": {"name": "example-kv", "purge_protection_enabled": true, "public_network_access_enabled": false,
+                          "tags": {"owner": "platform-owner", "environment": "prod", "cost-center": "cc-000"}}}},
+    {"address": "azurerm_network_security_rule.rdp", "mode": "managed", "type": "azurerm_network_security_rule",
+     "name": "rdp", "provider_name": "registry.terraform.io/hashicorp/azurerm",
+     "change": {"actions": ["create"], "before": null,
+                "after": {"direction": "Inbound", "access": "Allow", "source_address_prefix": "Internet",
+                          "source_address_prefixes": null, "destination_port_range": "3389", "destination_port_ranges": null}}},
+    {"address": "azurerm_network_security_rule.https", "mode": "managed", "type": "azurerm_network_security_rule",
+     "name": "https", "provider_name": "registry.terraform.io/hashicorp/azurerm",
+     "change": {"actions": ["create"], "before": null,
+                "after": {"direction": "Inbound", "access": "Allow", "source_address_prefix": "*",
+                          "source_address_prefixes": null, "destination_port_range": null, "destination_port_ranges": ["443", "8443-8444"]}}}
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "name": "contract-check",
+  "version": "0.1.0",
+  "category": "app",
+  "purpose": "API contract testing without Pact/Schemathesis: validate responses, diff OpenAPI for breaking changes, snapshot shapes, mock from examples, verify consumer expectations",
+  "stacks": ["any"],
+  "entrypoints": {
+    "validate": "python contract_check.py validate --spec api/openapi.json --config contract-cases.json",
+    "diff": "python contract_check.py diff api/openapi.base.json api/openapi.json",
+    "mock": "python contract_check.py mock --spec api/openapi.json --port 8080",
+    "verify-consumer": "python contract_check.py verify-consumer --spec api/openapi.json --expectations consumer.json"
+  },
+  "contributes": [
+    {"from": "contract_check.py", "to": "tools/contract_check.py", "stacks": ["any"]},
+    {"from": "contract-check.example.json", "to": "contract-cases.json", "stacks": ["any"]},
+    {"from": "consumer/consumer.example.json", "to": "contracts/consumer.example.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": ["python tools/contract_check.py validate --spec api/openapi.json --config contract-cases.json"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": []
+}

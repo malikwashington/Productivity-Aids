@@ -1,0 +1,20 @@
+{
+  "name": "synth-data",
+  "version": "0.1.0",
+  "category": "data-platform",
+  "purpose": "Seeded, deterministic, FK-consistent, optionally multi-tenant fake data as CSV, SQL INSERTs or a sqlite file",
+  "stacks": ["any", "sql", "python"],
+  "entrypoints": {
+    "generate": "python synth_data.py generate --spec synth-data.example.json --format csv --out out/",
+    "derive": "python synth_data.py derive --columns columns.csv --rows 100 --out spec.json",
+    "validate": "python synth_data.py validate --spec spec.json"
+  },
+  "contributes": [
+    {"from": "synth_data.py", "to": "tools/synth_data.py", "stacks": ["any"]},
+    {"from": "synth-data.example.json", "to": "tests/fixtures/synth-spec.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": ["python tools/synth_data.py validate --spec tests/fixtures/synth-spec.json"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": []
+}

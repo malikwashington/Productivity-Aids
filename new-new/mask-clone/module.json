@@ -1,0 +1,23 @@
+{
+  "name": "mask-clone",
+  "version": "0.1.0",
+  "category": "data-segregation",
+  "purpose": "Plan, run and verify a masked, tenant-subset copy of a dataset for a lower environment",
+  "stacks": ["any"],
+  "entrypoints": {
+    "plan": "python mask_clone.py plan --classes column_classes.csv --config mask-clone.json --out plan.json",
+    "run": "python mask_clone.py run --classes column_classes.csv --config mask-clone.json --source-db <src> --target-db <tgt> --tenant-filter <tenants> --apply",
+    "verify": "python mask_clone.py verify --classes column_classes.csv --config mask-clone.json --source-db <src> --target-db <tgt> --tenant-filter <tenants>",
+    "sql-postgres": "python postgres/postgres_mask_clone.py --plan plan.json --source-schema <src> --target-schema <tgt>",
+    "sql-snowflake": "python snowflake/snowflake_mask_clone.py --plan plan.json --source-db <src> --target-db <tgt>",
+    "sql-databricks": "python databricks/databricks_mask_clone.py --plan plan.json --source <cat.schema> --target <cat.schema>",
+    "sql-redshift": "python redshift/redshift_mask_clone.py --plan plan.json --source-schema <src> --target-schema <tgt>"
+  },
+  "contributes": [
+    {"from": "mask-clone.example.json", "to": "config/mask-clone.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": ["python mask_clone.py plan --classes column_classes.csv --config config/mask-clone.json"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["postgres", "snowflake", "databricks", "redshift"]
+}

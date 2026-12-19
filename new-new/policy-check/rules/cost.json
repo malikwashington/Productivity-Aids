@@ -1,0 +1,84 @@
+{
+  "rules": [
+    {
+      "id": "COST-001",
+      "title": "VM instance type is on the allowed list for this environment",
+      "severity": "high",
+      "type": "aws_instance",
+      "path": "instance_type",
+      "op": "in",
+      "value_by_env": {
+        "prod": ["t3.medium", "t3.large", "m6i.large", "m6i.xlarge", "r6i.large"],
+        "default": ["t3.micro", "t3.small", "t3.medium"]
+      },
+      "rationale": "Non-prod sizes are capped so a forgotten test box cannot cost what production does. Edit the lists per engagement; a size outside them is a conversation, not a typo.",
+      "controls": ["cost-control"]
+    },
+    {
+      "id": "COST-002",
+      "title": "Database instance class is on the allowed list for this environment",
+      "severity": "high",
+      "type": ["aws_db_instance", "aws_rds_cluster_instance"],
+      "path": "instance_class",
+      "op": "in",
+      "value_by_env": {
+        "prod": ["db.t3.medium", "db.r6g.large", "db.r6g.xlarge"],
+        "default": ["db.t3.micro", "db.t3.small", "db.t4g.micro"]
+      },
+      "rationale": "Database classes are the largest line item in most bills.",
+      "controls": ["cost-control"]
+    },
+    {
+      "id": "COST-003",
+      "title": "VM size is on the allowed list for this environment",
+      "severity": "high",
+      "type": ["azurerm_linux_virtual_machine", "azurerm_windows_virtual_machine"],
+      "path": "size",
+      "op": "in",
+      "value_by_env": {
+        "prod": ["Standard_D2s_v5", "Standard_D4s_v5", "Standard_E4s_v5"],
+        "default": ["Standard_B1s", "Standard_B2s", "Standard_D2s_v5"]
+      },
+      "rationale": "See COST-001.",
+      "controls": ["cost-control"]
+    },
+    {
+      "id": "COST-004",
+      "title": "Machine type is on the allowed list for this environment",
+      "severity": "high",
+      "type": "google_compute_instance",
+      "path": "machine_type",
+      "op": "in",
+      "value_by_env": {
+        "prod": ["e2-standard-2", "e2-standard-4", "n2-standard-4"],
+        "default": ["e2-micro", "e2-small", "e2-medium"]
+      },
+      "rationale": "See COST-001.",
+      "controls": ["cost-control"]
+    },
+    {
+      "id": "COST-010",
+      "title": "Non-prod compute carries an auto-shutdown tag",
+      "severity": "medium",
+      "type": ["aws_instance", "aws_db_instance", "azurerm_linux_virtual_machine", "azurerm_windows_virtual_machine"],
+      "not_envs": ["prod"],
+      "path": "tags",
+      "op": "required_tags",
+      "value": ["auto-shutdown"],
+      "rationale": "A scheduler can only stop what it can find. Value is a schedule such as 'weekdays-19:00' or 'never:<reason>'; 'never' with a reason is an honest answer, no tag is not.",
+      "controls": ["cost-control"]
+    },
+    {
+      "id": "COST-011",
+      "title": "Non-prod compute carries an auto-shutdown label",
+      "severity": "medium",
+      "type": "google_compute_instance",
+      "not_envs": ["prod"],
+      "path": "labels",
+      "op": "required_tags",
+      "value": ["auto-shutdown"],
+      "rationale": "See COST-010.",
+      "controls": ["cost-control"]
+    }
+  ]
+}

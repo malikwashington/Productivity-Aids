@@ -1,0 +1,31 @@
+{
+  "seed": 42,
+  "tenants": {"count": 2, "column": "tenant_key", "prefix": "tenant_"},
+  "tables": [
+    {"name": "status_code", "rows": 3, "tenant_scoped": false, "columns": [
+      {"name": "code", "type": "text", "generator": "choice", "values": ["OPEN", "SHIPPED", "CLOSED"], "unique": true},
+      {"name": "label", "type": "text", "generator": "lorem", "words": [1, 2]}
+    ]},
+    {"name": "customer", "rows": 5, "columns": [
+      {"name": "customer_id", "type": "int", "generator": "sequence", "start": 1000, "unique": true},
+      {"name": "customer_uuid", "type": "uuid", "generator": "uuid"},
+      {"name": "full_name", "type": "text", "generator": "name"},
+      {"name": "email", "type": "text", "generator": "email", "unique": true},
+      {"name": "phone", "type": "text", "generator": "phone", "null_rate": 0.2},
+      {"name": "account_code", "type": "text", "generator": "pattern", "pattern": "ACC-[A-Z]{3}-\\d{4}", "unique": true},
+      {"name": "segment", "type": "text", "generator": "choice", "values": ["small", "mid", "large"], "weights": [6, 3, 1]},
+      {"name": "is_active", "type": "bool", "generator": "bool", "true_rate": 0.8},
+      {"name": "created_on", "type": "date", "generator": "date_range", "start": "2026-01-01", "end": "2026-06-30"}
+    ]},
+    {"name": "orders", "rows": 12, "columns": [
+      {"name": "order_id", "type": "int", "generator": "sequence", "unique": true},
+      {"name": "customer_id", "type": "int", "fk": "customer.customer_id"},
+      {"name": "status", "type": "text", "fk": "status_code.code"},
+      {"name": "product", "type": "text", "generator": "zipf", "values": ["widget", "gadget", "gizmo", "doohickey"], "s": 1.2},
+      {"name": "quantity", "type": "int", "generator": "int_range", "min": 1, "max": 9},
+      {"name": "amount", "type": "float", "generator": "float_range", "min": 5, "max": 500, "decimals": 2},
+      {"name": "ordered_at", "type": "timestamp", "generator": "timestamp_range", "start": "2026-01-01T00:00:00", "end": "2026-12-31T23:59:59"},
+      {"name": "note", "type": "text", "generator": "lorem", "words": [3, 8], "null_rate": 0.5}
+    ]}
+  ]
+}

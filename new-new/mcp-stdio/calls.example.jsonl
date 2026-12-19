@@ -1,0 +1,10 @@
+{"id": "echo-roundtrip", "tool": "echo_text", "arguments": {"text": "hello probe"}, "expect": {"isError": false, "equals": "hello probe"}}
+{"id": "echo-missing-arg", "tool": "echo_text", "arguments": {}, "expect": {"error_code": -32602}}
+{"id": "echo-extra-arg", "tool": "echo_text", "arguments": {"text": "x", "shell": "rm"}, "expect": {"error_code": -32602}}
+{"id": "add", "tool": "add_numbers", "arguments": {"a": 2, "b": 3}, "expect": {"contains": ["\"sum\": 5"]}}
+{"id": "count-items", "tool": "count_items", "arguments": {}, "expect": {"isError": false, "contains": ["widgets", "item_count"]}}
+{"id": "find-items", "tool": "find_items", "arguments": {"term": "gadget"}, "expect": {"contains": ["gadget pro"], "not_contains": ["sprocket"]}}
+{"id": "write-tool-hidden", "tool": "append_note", "arguments": {"line": "x"}, "expect": {"error_code": -32602}}
+{"id": "unknown-method", "method": "tools/frobnicate", "params": {}, "expect": {"error_code": -32601}}
+{"id": "readme-resource", "method": "resources/read", "params": {"uri": "docs://mcp-stdio/readme"}, "expect": {"contains": ["mcp-stdio"]}}
+{"id": "prompt", "method": "prompts/get", "params": {"name": "summarize_category", "arguments": {"category": "parts", "audience": "a reviewer"}}, "expect": {"contains": ["'parts' category"]}}

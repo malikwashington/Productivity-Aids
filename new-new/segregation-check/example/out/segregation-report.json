@@ -1,0 +1,230 @@
+{
+  "tool": "segregation-check",
+  "version": "0.1.0",
+  "generated_at": "2026-12-19T01:39:18Z",
+  "model": {
+    "file": "segregation.example.json",
+    "sha256": "8e5994923ba55d566918450cc6ba8d5dbf4b395ff46d243f601ab5640b3956e2",
+    "role": "model"
+  },
+  "inputs": [
+    {
+      "file": "segregation.example.json",
+      "sha256": "8e5994923ba55d566918450cc6ba8d5dbf4b395ff46d243f601ab5640b3956e2",
+      "role": "model"
+    },
+    {
+      "file": "inventory.leaky.json",
+      "sha256": "047f89ed933dffdcb83575e19aeb396ebaee444716b0f1802e08973453977d6e",
+      "role": "inventory"
+    }
+  ],
+  "checks": [
+    "tier",
+    "coverage",
+    "iam",
+    "resource",
+    "network",
+    "data",
+    "keys",
+    "tags",
+    "sod"
+  ],
+  "summary": {
+    "cells": 4,
+    "cells_failed": 4,
+    "violations": 10,
+    "unattributed": 0,
+    "by_check": {
+      "iam": 3,
+      "resource": 2,
+      "network": 1,
+      "data": 1,
+      "keys": 1,
+      "tags": 2
+    }
+  },
+  "matrix": [
+    {
+      "tenant": "t1",
+      "env": "dev",
+      "declared": true,
+      "account": "333333333333",
+      "tier": "T2",
+      "status": "FAIL",
+      "violations": 3,
+      "checks_failed": [
+        "iam",
+        "keys"
+      ],
+      "evidence": [
+        {
+          "file": "inventory.leaky.json",
+          "sha256": "047f89ed933dffdcb83575e19aeb396ebaee444716b0f1802e08973453977d6e",
+          "role": "inventory"
+        }
+      ]
+    },
+    {
+      "tenant": "t1",
+      "env": "prod",
+      "declared": true,
+      "account": "111111111111",
+      "tier": "T1",
+      "status": "FAIL",
+      "violations": 4,
+      "checks_failed": [
+        "iam",
+        "network"
+      ],
+      "evidence": [
+        {
+          "file": "inventory.leaky.json",
+          "sha256": "047f89ed933dffdcb83575e19aeb396ebaee444716b0f1802e08973453977d6e",
+          "role": "inventory"
+        }
+      ]
+    },
+    {
+      "tenant": "t2",
+      "env": "dev",
+      "declared": true,
+      "account": "333333333333",
+      "tier": "T2",
+      "status": "FAIL",
+      "violations": 7,
+      "checks_failed": [
+        "data",
+        "iam",
+        "keys",
+        "resource",
+        "tags"
+      ],
+      "evidence": [
+        {
+          "file": "inventory.leaky.json",
+          "sha256": "047f89ed933dffdcb83575e19aeb396ebaee444716b0f1802e08973453977d6e",
+          "role": "inventory"
+        }
+      ]
+    },
+    {
+      "tenant": "t2",
+      "env": "prod",
+      "declared": true,
+      "account": "222222222222",
+      "tier": "T1",
+      "status": "FAIL",
+      "violations": 3,
+      "checks_failed": [
+        "data",
+        "network",
+        "tags"
+      ],
+      "evidence": [
+        {
+          "file": "inventory.leaky.json",
+          "sha256": "047f89ed933dffdcb83575e19aeb396ebaee444716b0f1802e08973453977d6e",
+          "role": "inventory"
+        }
+      ]
+    }
+  ],
+  "violations": [
+    {
+      "check": "iam",
+      "cells": [
+        "t1/prod"
+      ],
+      "message": "human arn:aws:iam::111111111111:role/ops-admin has standing admin in prod cell t1/prod (use break-glass / time-boxed elevation)",
+      "evidence": ""
+    },
+    {
+      "check": "iam",
+      "cells": [
+        "t1/dev",
+        "t1/prod",
+        "t2/dev"
+      ],
+      "message": "arn:aws:iam::999999999999:role/ci-shared spans tenants t1, t2",
+      "evidence": ""
+    },
+    {
+      "check": "iam",
+      "cells": [
+        "t1/dev",
+        "t1/prod",
+        "t2/dev"
+      ],
+      "message": "arn:aws:iam::999999999999:role/ci-shared spans prod and non-prod (t1/dev, t1/prod, t2/dev)",
+      "evidence": ""
+    },
+    {
+      "check": "resource",
+      "cells": [
+        "t2/dev"
+      ],
+      "message": "arn:aws:s3:::t2-dev-data: granted to foreign account 777777777777 (arn:aws:iam::777777777777:root)",
+      "evidence": ""
+    },
+    {
+      "check": "resource",
+      "cells": [
+        "t2/dev"
+      ],
+      "message": "arn:aws:s3:::t2-dev-data: wildcard principal with no org/account condition",
+      "evidence": ""
+    },
+    {
+      "check": "network",
+      "cells": [
+        "t1/prod",
+        "t2/prod"
+      ],
+      "message": "undeclared network path t1/prod <-> t2/prod: vpc-t1prod -> [transit:tgw-attach-1] -> tgw-hub -> [transit:tgw-attach-3] -> vpc-t2prod",
+      "evidence": ""
+    },
+    {
+      "check": "data",
+      "cells": [
+        "t2/dev",
+        "t2/prod"
+      ],
+      "message": "snapshot_share snap-share-1: raw snapshot_share from t2/prod to t2/dev - prod data may reach non-prod only through a redaction flow",
+      "evidence": ""
+    },
+    {
+      "check": "keys",
+      "cells": [
+        "t1/dev",
+        "t2/dev"
+      ],
+      "message": "key key-t1dev-2 (t1/dev) is usable by arn:aws:iam::333333333333:role/t2-dev-deployer in t2/dev",
+      "evidence": ""
+    },
+    {
+      "check": "tags",
+      "cells": [
+        "t2/dev"
+      ],
+      "message": "resource arn:aws:s3:::t2-dev-copy holds restricted data, not allowed in dev",
+      "evidence": ""
+    },
+    {
+      "check": "tags",
+      "cells": [
+        "t2/prod"
+      ],
+      "message": "resource arn:aws:s3:::untagged-bucket is missing the tenant/env tag",
+      "evidence": ""
+    }
+  ],
+  "tenants": [
+    "t1",
+    "t2"
+  ],
+  "envs": [
+    "dev",
+    "prod"
+  ]
+}

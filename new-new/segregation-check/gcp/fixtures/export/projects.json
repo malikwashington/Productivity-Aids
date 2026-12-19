@@ -1,0 +1,17 @@
+[
+  {
+    "projectId": "t1-prod-proj",
+    "projectNumber": "1001",
+    "lifecycleState": "ACTIVE"
+  },
+  {
+    "projectId": "t2-prod-proj",
+    "projectNumber": "1002",
+    "lifecycleState": "ACTIVE"
+  },
+  {
+    "projectId": "gone-proj",
+    "projectNumber": "1003",
+    "lifecycleState": "DELETE_REQUESTED"
+  }
+]

@@ -1,0 +1,17 @@
+[
+  {
+    "name": "vpc-a",
+    "peerings": [
+      {
+        "name": "to-t2",
+        "network": "https://www.googleapis.com/compute/v1/projects/t2-prod-proj/global/networks/vpc-b",
+        "state": "ACTIVE"
+      },
+      {
+        "name": "old",
+        "network": "https://www.googleapis.com/compute/v1/projects/t2-prod-proj/global/networks/vpc-c",
+        "state": "INACTIVE"
+      }
+    ]
+  }
+]

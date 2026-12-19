@@ -1,0 +1,25 @@
+{
+  "name": "release-<project_name>",
+  "params": {"env": "<staging|prod>", "row_count": "10"},
+  "steps": [
+    {"id": "build", "type": "cmd", "argv": ["python", "-c", "print('{\"artifact\": \"build-ok\"}')"],
+     "effect": "read", "timeout": 600, "retry": {"max": 1, "backoff": 5}},
+    {"id": "profile", "type": "python", "target": "examples.release_steps:summarize",
+     "args": {"rows": "{{params.row_count}}", "threshold": 0}, "needs": ["build"], "effect": "read"},
+    {"id": "has_rows", "type": "branch", "needs": ["profile"],
+     "expr": "steps.profile.output.ok == True", "then": ["sign_off"], "else": ["report_empty"]},
+    {"id": "report_empty", "type": "cmd", "needs": ["has_rows"], "effect": "read",
+     "argv": ["python", "-c", "print('nothing to publish')"]},
+    {"id": "sign_off", "type": "approval", "needs": ["has_rows"], "timeout": 86400,
+     "approvers": ["<release-approver-role>"],
+     "message": "Publish {{steps.build.output.json.artifact}} to {{params.env}}?",
+     "show": {"rows": "{{steps.profile.output.rows}}"}},
+    {"id": "publish", "type": "cmd", "needs": ["sign_off"], "effect": "irreversible",
+     "argv": ["<publish-command>", "--env", "{{params.env}}"],
+     "idempotency_key": "publish-{{params.env}}-{{steps.build.output.json.artifact}}",
+     "timeout": 1800, "on_fail": "goto:rollback"},
+    {"id": "rollback", "type": "cmd", "effect": "write", "handler": true, "argv": ["<rollback-command>", "--env", "{{params.env}}"]},
+    {"id": "release_notes", "type": "llm", "needs": ["publish"], "model": "claude-haiku-5-5", "max_tokens": 400,
+     "prompt": "Write three release-note bullets for artifact {{steps.build.output.json.artifact}}."}
+  ]
+}

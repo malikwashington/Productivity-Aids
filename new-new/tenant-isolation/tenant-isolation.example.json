@@ -1,0 +1,39 @@
+{
+  "app": "app",
+  "tenant_key_type": "text",
+  "session_key": "app.tenant_id",
+  "security_schema": "app_security",
+
+  "tenants": [
+    {"id": "tenant_a"},
+    {"id": "tenant_b"}
+  ],
+
+  "unmask_roles": ["app_data_owner"],
+
+  "tables": [
+    {
+      "name": "app.orders",
+      "tenant_key": "tenant_id",
+      "columns": ["order_id", "tenant_id", "customer_email", "card_number", "amount", "created_at"],
+      "masks": [
+        {"column": "customer_email", "mask": "email"},
+        {"column": "card_number", "mask": "last4", "unmask_roles": []}
+      ]
+    },
+    {
+      "name": "app.invoices",
+      "tenant_key": "tenant_id",
+      "columns": ["invoice_id", "tenant_id", "order_id", "total"]
+    }
+  ],
+
+  "exempt_tables": ["app.currency_rates"],
+
+  "break_glass": {
+    "role": "app_break_glass",
+    "audit_table": "app_security.break_glass_log",
+    "max_minutes": 60,
+    "min_reason_chars": 15
+  }
+}

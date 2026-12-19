@@ -1,0 +1,24 @@
+name: bad
+on:
+  pull_request_target:
+    types: [opened]
+permissions: write-all
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: greet
+        run: |
+          echo "title: ${{ github.event.pull_request.title }}"
+          echo done
+      - uses: someone/thing@0123456789abcdef0123456789abcdef01234567
+      - uses: docker://alpine:3.19
+  deploy-prod:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - run: echo "${{ inputs.target }}"
+    - run: echo ok  # pipeline-lint: ignore GHA006

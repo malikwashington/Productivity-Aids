@@ -1,0 +1,7 @@
+{
+  "$comment": "Optional run settings for handover_pack.py --config. CLI flags override these.",
+  "manifest": "project.json",
+  "out_dir": "docs/handover",
+  "html": true,
+  "adr_index": "../adr/README.md"
+}

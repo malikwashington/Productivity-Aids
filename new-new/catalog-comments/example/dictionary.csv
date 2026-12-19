@@ -1,0 +1,7 @@
+object,column,description,kb_id
+sales.customers,,"One row per customer, the ""account holder"".",KB-000000000001
+sales.customers,customer_id,Surrogate key for a customer.,KB-000000000002
+sales.customers,email,Primary contact email (fake: user@example.com).,KB-000000000003
+sales.orders,customer_id,Customer who placed the order; FK to sales.customers.,KB-000000000002
+sales.orders,order_ts,Time the order was placed (UTC). It's the event time.,
+sales.orders,order_id,Surrogate key for an order.,

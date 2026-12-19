@@ -1,0 +1,31 @@
+{
+  "format_version": "1.2",
+  "planned_values": {"root_module": {"resources": []}},
+  "resource_changes": [
+    {"address": "google_storage_bucket.lake", "mode": "managed", "type": "google_storage_bucket", "name": "lake",
+     "provider_name": "registry.terraform.io/hashicorp/google",
+     "change": {"actions": ["create"], "before": null,
+                "after": {"name": "example-lake", "uniform_bucket_level_access": false, "public_access_prevention": "inherited",
+                          "labels": {"owner": "data-owner", "environment": "dev", "cost-center": "cc-000"}}}},
+    {"address": "google_storage_bucket_iam_member.public", "mode": "managed", "type": "google_storage_bucket_iam_member",
+     "name": "public", "provider_name": "registry.terraform.io/hashicorp/google",
+     "change": {"actions": ["create"], "before": null,
+                "after": {"bucket": "example-lake", "role": "roles/storage.objectViewer", "member": "allUsers"}}},
+    {"address": "google_compute_firewall.ssh", "mode": "managed", "type": "google_compute_firewall", "name": "ssh",
+     "provider_name": "registry.terraform.io/hashicorp/google",
+     "change": {"actions": ["create"], "before": null,
+                "after": {"name": "allow-ssh", "direction": "INGRESS", "source_ranges": ["0.0.0.0/0"],
+                          "allow": [{"protocol": "tcp", "ports": ["20-23"]}]}}},
+    {"address": "google_compute_firewall.egress", "mode": "managed", "type": "google_compute_firewall", "name": "egress",
+     "provider_name": "registry.terraform.io/hashicorp/google",
+     "change": {"actions": ["create"], "before": null,
+                "after": {"name": "egress", "direction": "EGRESS", "destination_ranges": ["0.0.0.0/0"], "source_ranges": null,
+                          "allow": [{"protocol": "tcp", "ports": ["443"]}]}}},
+    {"address": "google_sql_database_instance.db", "mode": "managed", "type": "google_sql_database_instance", "name": "db",
+     "provider_name": "registry.terraform.io/hashicorp/google-beta",
+     "change": {"actions": ["create"], "before": null,
+                "after": {"name": "example-db", "deletion_protection": true,
+                          "settings": [{"ip_configuration": [{"ipv4_enabled": false, "ssl_mode": "ALLOW_UNENCRYPTED_AND_ENCRYPTED"}]}],
+                          "labels": {"owner": "data-owner", "environment": "dev", "cost-center": "cc-000"}}}}
+  ]
+}

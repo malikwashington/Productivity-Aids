@@ -1,0 +1,17 @@
+include:
+  - remote: https://example.com/ci/base.yml
+  - project: group/templates
+    file: /base.yml
+  - project: group/pinned
+    ref: v1.0.0
+    file: /base.yml
+image: node:20
+test:
+  image:
+    name: python:3.12
+  script:
+    - echo hi
+pinned:
+  image: python:3.12@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  script:
+    - echo hi

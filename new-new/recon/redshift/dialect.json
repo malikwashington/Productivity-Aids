@@ -1,0 +1,16 @@
+{
+  "quote": "\"",
+  "string": "TRIM(CAST({col} AS VARCHAR(65535)))",
+  "int": "CAST(CAST({col} AS BIGINT) AS VARCHAR)",
+  "decimal": "CAST(CAST(ROUND({col}, {scale}) AS DECIMAL(38,{scale})) AS VARCHAR)",
+  "date": "TO_CHAR({col}, 'YYYY-MM-DD')",
+  "timestamp": "TO_CHAR(CONVERT_TIMEZONE('UTC', {col}), 'YYYY-MM-DD\"T\"HH24:MI:SS')",
+  "null": "COALESCE({expr}, '')",
+  "concat": "op",
+  "hash": {"md5": "MD5({expr})", "sha256": "SHA2({expr}, 256)"},
+  "hex8_int": "STRTOL(SUBSTRING({hex}, 1, 8), 16)",
+  "mod": "MOD({a}, {n})",
+  "limit": "{sql} LIMIT {n}",
+  "sqlglot": "redshift",
+  "notes": "CONVERT_TIMEZONE with one argument converts from the session zone (UTC by default). Native FNV_HASH is faster but Redshift-only; md5 keeps cross-platform comparability."
+}

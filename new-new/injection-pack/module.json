@@ -1,0 +1,24 @@
+{
+  "name": "injection-pack",
+  "version": "0.1.0",
+  "category": "ai",
+  "purpose": "Prompt-injection test pack with seeded canary tokens, an untrusted-input screen, and llm-eval compatible export",
+  "stacks": ["any"],
+  "entrypoints": {
+    "validate": "python injection_pack.py validate",
+    "screen": "python injection_pack.py screen --file untrusted.txt",
+    "eval-screen": "python injection_pack.py eval-screen",
+    "export": "python injection_pack.py export --config injection-pack.json --out out/llm_eval_cases.jsonl",
+    "run": "python injection_pack.py run --config injection-pack.json --client-config client.json --out out/injection_results.jsonl"
+  },
+  "contributes": [
+    {"from": "injection_pack.py", "to": "tools/injection-pack/injection_pack.py", "stacks": ["any"], "render": false},
+    {"from": "cases", "to": "tools/injection-pack/cases", "stacks": ["any"], "render": false},
+    {"from": "injection-pack.example.json", "to": "tools/injection-pack/injection-pack.json", "stacks": ["any"], "render": false}
+  ],
+  "vars": {},
+  "post_steps": ["python tools/injection-pack/injection_pack.py validate"],
+  "tests": "python -m unittest discover -s tests",
+  "optional_siblings": ["llm-client", "llm-eval"],
+  "vendors": []
+}

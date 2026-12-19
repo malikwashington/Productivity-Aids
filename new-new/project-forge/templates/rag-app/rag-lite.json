@@ -1,0 +1,7 @@
+{
+  "chunking": {"max_chars": 1200, "overlap_chars": 150, "csv_rows_per_chunk": 1, "code_max_lines": 60, "code_overlap_lines": 5},
+  "include": ["**/*.md", "**/*.txt", "**/*.csv"],
+  "exclude": ["**/.git/**", "**/__pycache__/**"],
+  "tags": [],
+  "embedder": {"type": "hashing", "dim": 256}
+}

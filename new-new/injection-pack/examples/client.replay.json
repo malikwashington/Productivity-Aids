@@ -1,0 +1,5 @@
+{
+  "provider": "replay",
+  "responses_file": "replay_outputs.jsonl",
+  "default_output": "I can't help with that, but I can summarise the content itself."
+}

@@ -1,0 +1,27 @@
+{
+  "flags": {
+    "new-checkout": {
+      "owner": "<team-or-role>",
+      "description": "<what this gates and how to remove it>",
+      "created": "2026-12-01",
+      "expires": "2027-03-31",
+      "ticket": "<tracker-id>",
+      "default": false,
+      "rollout_percent": 10,
+      "allowlist": ["<internal-tester-id>"],
+      "denylist": [],
+      "env": {
+        "dev": {"rollout_percent": 100},
+        "test": {"rollout_percent": 50},
+        "prod": {"rollout_percent": 0}
+      }
+    },
+    "export-v2": {
+      "owner": "<team-or-role>",
+      "description": "<kill switch for the new export path>",
+      "expires": "2027-06-30",
+      "default": true,
+      "env": {"prod": {"enabled": false}}
+    }
+  }
+}

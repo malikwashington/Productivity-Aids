@@ -1,0 +1,22 @@
+{
+  "$comment": "Synthetic raw-layer data for {{name}}: seeded, deterministic, two tenants, FK-consistent. Never real data.",
+  "seed": 42,
+  "tenants": {"count": 2, "column": "tenant_key", "prefix": "tenant_"},
+  "tables": [
+    {"name": "raw_customer", "rows": 10, "columns": [
+      {"name": "customer_id", "type": "int", "generator": "sequence", "start": 1000, "unique": true},
+      {"name": "full_name", "type": "text", "generator": "name"},
+      {"name": "email", "type": "text", "generator": "email", "unique": true},
+      {"name": "segment", "type": "text", "generator": "choice", "values": ["small", "mid", "large"], "weights": [6, 3, 1]},
+      {"name": "created_on", "type": "date", "generator": "date_range", "start": "2026-01-01", "end": "2026-06-30"}
+    ]},
+    {"name": "raw_orders", "rows": 40, "columns": [
+      {"name": "order_id", "type": "int", "generator": "sequence", "unique": true},
+      {"name": "customer_id", "type": "int", "fk": "raw_customer.customer_id"},
+      {"name": "status", "type": "text", "generator": "choice", "values": ["open", "shipped", "closed"]},
+      {"name": "quantity", "type": "int", "generator": "int_range", "min": 1, "max": 9},
+      {"name": "amount", "type": "float", "generator": "float_range", "min": 5, "max": 500, "decimals": 2},
+      {"name": "ordered_at", "type": "timestamp", "generator": "timestamp_range", "start": "2026-01-01T00:00:00", "end": "2026-12-31T23:59:59"}
+    ]}
+  ]
+}

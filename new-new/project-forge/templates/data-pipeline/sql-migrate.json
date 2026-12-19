@@ -1,0 +1,8 @@
+{
+  "$comment": "Targets for {{name}}. Connection values are env:NAME references, never literals. local is a throwaway sqlite file.",
+  "migrations_dir": "migrations",
+  "history_table": "schema_history",
+  "targets": {
+    "local": {"adapter": "sqlite", "database": "out/dev.sqlite"}
+  }
+}

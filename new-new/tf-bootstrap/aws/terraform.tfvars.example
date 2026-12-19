@@ -1,0 +1,8 @@
+region                = "<region>"
+name_prefix           = "<project>-nonprod"
+tier                  = "nonprod"
+state_admin_role_arns = ["arn:aws:iam::123456789012:role/<platform-admin>"]
+state_user_role_arns  = ["arn:aws:iam::123456789012:role/<project>-dev-deploy-plan", "arn:aws:iam::123456789012:role/<project>-dev-deploy-apply"]
+monthly_budget_usd    = 500
+budget_alert_emails   = ["platform-alerts@example.com"]
+tags                  = { owner = "platform-owner", environment = "nonprod", "cost-center" = "<cost-center>" }

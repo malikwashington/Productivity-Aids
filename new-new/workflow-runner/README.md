@@ -1,0 +1,108 @@
+# Workflow Runner
+
+A JSON-defined, resumable state machine with approval gates and idempotent side effects.
+
+**Technology:** Python 3.9+ (standard library only; SQLite for state). It uses the `../llm-client` sibling for `llm` steps if it is present.
+
+## Why
+
+Answers *"can I run this multi-step job, stop half way for a human sign-off, and pick up again
+without any side effect running twice?"*
+
+Most automation starts as a shell script, and the trouble starts on the second run. A step
+half-failed, someone re-runs the whole thing, and the publish step runs twice. Or a deploy goes
+out without anyone recording who said yes. This runner keeps three promises:
+
+1. **Resume skips what is done.** Every step's status and output is in one SQLite file.
+2. **A side effect never runs twice, even across runs.** `write` and `irreversible` steps get an
+   idempotency key: `sha256(step id + resolved inputs)`, or `sha256(step id + idempotency_key template)`.
+   A key that has already succeeded in *any* run returns its recorded output instead of running again.
+3. **Irreversible means approved.** `validate` refuses a workflow in which an `effect: irreversible`
+   step has no `approval` among its transitive `needs`. An approval is attributed (`--by`, `--note`),
+   cannot come from the role that started the run, can be limited to named approver roles, and
+   **times out to REJECTED, never to approved**.
+
+The same definition exports to Step Functions, Airflow, Azure Data Factory or GitHub Actions
+when the client already has an orchestrator. Prove the workflow locally on day one, then hand it over.
+
+## Usage
+
+```bash
+python workflow_runner.py validate --workflow wf.json             # CI gate: exit 1 if invalid
+python workflow_runner.py plan     --workflow wf.json --param env=staging
+python workflow_runner.py graph    --workflow wf.json > wf.mmd    # Mermaid
+
+python workflow_runner.py run      --workflow wf.json --param env=staging --by requester
+#   ... PAUSED - waiting for approval; see .wfstate/approvals/<run>/
+python workflow_runner.py approve  --run <run> --step sign_off --by release-approver --note "change 42 reviewed"
+python workflow_runner.py resume   --workflow wf.json --run <run>
+python workflow_runner.py status   --run <run>
+
+python workflow_runner.py export   --workflow wf.json --target github-actions --out .github/workflows/release.yml
+```
+
+| Command | Does |
+|---|---|
+| `validate` | structure, types, cycles, unknown `needs`, templates that read steps outside `needs`, sandboxed branch expressions, irreversible-behind-approval |
+| `plan` | topological order, effect, idempotency key where it can be resolved statically, and the gating approval of each irreversible step |
+| `run` / `resume` | execute; `resume` refuses if the workflow file changed since the run started (`--allow-changed` to override) |
+| `approve` / `reject` | resolve a pending approval with attribution; writes `<step>.decision.json` |
+| `status` | all runs, or one run's steps with attempts, errors and who decided |
+| `graph` | Mermaid: approvals as hexagons, branches as diamonds, irreversible steps red, `on_fail` goto dashed |
+| `export` | a skeleton for `step-functions`, `airflow`, `azure-data-factory`, `github-actions`. These are **not executed**; see each folder's README |
+
+### Inputs
+
+Copy `workflow-runner.example.json`. Step fields:
+
+| Field | Meaning |
+|---|---|
+| `id`, `type` | `cmd` (`argv` list, never a shell, optional `env`/`cwd`), `python` (`target: "module:function"`, `args`), `approval` (`message`, `show`, `approvers`, `timeout`, `forbid_self_approval`, default true), `llm` (`model`, `prompt`, `system`, `max_tokens`), `branch` (`expr`, `then`, `else`) |
+| `needs` | step ids this waits for |
+| `retry` | `{"max": 2, "backoff": 5}`: retries after the first attempt, exponential backoff in seconds |
+| `timeout` | seconds per attempt; for an approval, the decision deadline |
+| `effect` | `read`, `write` or `irreversible`. Default `write` for cmd/python, `read` otherwise. Only `write`/`irreversible` (or any step with an `idempotency_key`) are cached |
+| `idempotency_key` | template whose rendered value, with the step id, forms the key, e.g. `publish-{{params.env}}-{{steps.build.output.json.artifact}}` |
+| `on_fail` | `stop` (default), `continue` (dependents skipped, others carry on), `goto:<id>` (run that step and its descendants, then stop) |
+| `handler` | `true`: the step only ever runs as a goto target (rollback, cleanup, alert) |
+
+Templates: `{{params.x}}`, `{{steps.<id>.output.<path>}}`, `{{steps.<id>.status}}`, `{{run.id}}`.
+An unknown name is an error. A string that is exactly one placeholder keeps the value's JSON type.
+A `cmd` step whose stdout is JSON exposes it as `output.json`.
+
+Branch expressions are a small sandbox parsed with `ast`: comparisons, `and`/`or`/`not`, `in`,
+literals, and attribute/index access on `steps`, `params` and `run`. Calls, imports and other
+names are refused at `validate` time.
+
+`--state-dir` (default `.wfstate`) holds `state.db` and `approvals/`. `--client-config` builds an
+llm client via `../llm-client` (`Client.from_config`). In code, pass any object with `.call(request)`
+as `Runner(wf, state, client=...)`.
+
+## Output
+
+- `state.db` tables: `runs`, `steps` (status, attempts, idem_key, error), `outputs`, `approvals`
+  (requested, deadline, decided_by, note, approvers) and `effects` (idempotency key -> recorded output).
+- `approvals/<run>/<step>.request.json`: message, rendered `show` context, approvers, deadline,
+  `"on_timeout": "REJECTED"`, the steps it gates, and the exact approve/reject commands.
+  `<step>.decision.json` is written when it is resolved.
+- Step statuses: `pending`, `running`, `succeeded`, `failed`, `skipped`, `waiting_approval`,
+  `rejected`, `not_run`. Run statuses: `running`, `paused`, `succeeded`, `failed`, `rejected`.
+
+Exit codes: 0 succeeded or paused (the status is printed), 1 failed / rejected / `validate` found
+problems, 2 bad input or config.
+
+## Notes
+
+- **No daemon.** An approval timeout is evaluated whenever the run is touched (`run`, `resume`,
+  `approve`). Schedule `resume` (cron, CI, or `webhook-intake`) if a run must time out on its own.
+  A late `approve` after the deadline is recorded as a rejection.
+- **Python step timeouts** abandon the worker thread (Python cannot kill a thread). Use a `cmd`
+  step for work that must be hard-killed.
+- Steps run sequentially in topological order. There is no parallelism; that is deliberate, for
+  traceability.
+- The idempotency cache is keyed on *resolved inputs*. If a side effect must run again with the
+  same inputs, change the `idempotency_key` template (for example add `{{run.id}}`). Do not delete rows.
+- One writer per state dir. SQLite is not a distributed lock.
+- `contributes` is empty: the files contain `{{...}}` templates that project-forge would try to
+  render. Copy the module folder into the project instead.
+- `examples/release_steps.py` is the demo target used by the example workflow.

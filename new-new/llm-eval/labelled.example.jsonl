@@ -1,0 +1,2 @@
+{"id": "L1", "input": "Summarise the outage.", "output": "The outage was caused by an expired certificate.", "rubric": [{"id": "faithful", "criterion": "No invented details"}], "human": {"faithful": 1}}
+{"id": "L2", "input": "Summarise the outage.", "output": "The outage was caused by aliens and also an expired certificate.", "rubric": [{"id": "faithful", "criterion": "No invented details"}], "human": {"faithful": 0}}

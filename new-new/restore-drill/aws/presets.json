@@ -1,0 +1,55 @@
+{
+  "_comment": "AWS CLI presets. Commands run without a shell; {{vars}} come from plan params, builtins (source, target, restore_point, drill_id) and captures.",
+  "rds-pitr": {
+    "params": ["subnet_group", "security_group_id", "region"],
+    "steps": [
+      {"name": "restore to point in time", "timeout_s": 600,
+       "argv": ["aws", "rds", "restore-db-instance-to-point-in-time", "--region", "{{region}}",
+                "--source-db-instance-identifier", "{{source}}", "--target-db-instance-identifier", "{{target}}",
+                "--restore-time", "{{restore_point}}", "--db-subnet-group-name", "{{subnet_group}}",
+                "--vpc-security-group-ids", "{{security_group_id}}", "--no-publicly-accessible",
+                "--no-multi-az", "--deletion-protection", "--tags", "Key=drill,Value={{drill_id}}", "--output", "json"]},
+      {"name": "wait until available", "timeout_s": 120,
+       "argv": ["aws", "rds", "describe-db-instances", "--region", "{{region}}", "--db-instance-identifier", "{{target}}",
+                "--query", "DBInstances[0].DBInstanceStatus", "--output", "text"],
+       "until": {"stdout_equals": "available", "fail_stdout": ["failed", "incompatible-restore", "incompatible-parameters"],
+                 "interval_s": 30, "max_s": 7200}}
+    ],
+    "cleanup": [
+      {"name": "remove deletion protection", "argv": ["aws", "rds", "modify-db-instance", "--region", "{{region}}",
+       "--db-instance-identifier", "{{target}}", "--no-deletion-protection", "--apply-immediately", "--output", "json"]},
+      {"name": "delete drill instance", "argv": ["aws", "rds", "delete-db-instance", "--region", "{{region}}",
+       "--db-instance-identifier", "{{target}}", "--skip-final-snapshot", "--delete-automated-backups", "--output", "json"]}
+    ]
+  },
+  "s3-version-restore": {
+    "params": ["bucket", "key", "version_id", "region"],
+    "_note": "Copies one object version from the source bucket ({{bucket}}) to the scratch bucket named by target. Pick version_id with: aws s3api list-object-versions --bucket <bucket> --prefix <key>",
+    "steps": [
+      {"name": "copy version to scratch", "timeout_s": 900,
+       "argv": ["aws", "s3api", "copy-object", "--region", "{{region}}", "--bucket", "{{target}}", "--key", "{{key}}",
+                "--copy-source", "{{bucket}}/{{key}}?versionId={{version_id}}", "--output", "json"]}
+    ],
+    "verify": [
+      {"name": "object present in scratch", "type": "command", "expect_exit": 0,
+       "argv": ["aws", "s3api", "head-object", "--region", "{{region}}", "--bucket", "{{target}}", "--key", "{{key}}", "--output", "json"]}
+    ],
+    "cleanup": [
+      {"name": "delete scratch copy", "argv": ["aws", "s3api", "delete-object", "--region", "{{region}}", "--bucket", "{{target}}", "--key", "{{key}}"]}
+    ]
+  },
+  "backup-restore-job": {
+    "params": ["recovery_point_arn", "restore_role_arn", "metadata_file", "region"],
+    "_note": "metadata_file holds the resource-type-specific restore metadata (aws backup get-recovery-point-restore-metadata), with the target name set to the scratch resource.",
+    "steps": [
+      {"name": "start restore job", "timeout_s": 120,
+       "argv": ["aws", "backup", "start-restore-job", "--region", "{{region}}", "--recovery-point-arn", "{{recovery_point_arn}}",
+                "--iam-role-arn", "{{restore_role_arn}}", "--metadata", "file://{{metadata_file}}", "--output", "json"],
+       "capture": {"var": "restore_job_id", "json_key": "RestoreJobId"}},
+      {"name": "wait for restore job", "timeout_s": 120,
+       "argv": ["aws", "backup", "describe-restore-job", "--region", "{{region}}", "--restore-job-id", "{{restore_job_id}}",
+                "--query", "Status", "--output", "text"],
+       "until": {"stdout_equals": "COMPLETED", "fail_stdout": ["ABORTED", "FAILED"], "interval_s": 60, "max_s": 14400}}
+    ]
+  }
+}

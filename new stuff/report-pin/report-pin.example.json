@@ -1,0 +1,15 @@
+{
+  "version": "0.1.0",
+  "reports": [
+    {
+      "id": "RPT-001",
+      "name": "<Report name>",
+      "sql": "templates/rpt-001.sql",
+      "objects": [
+        "<catalog>.<reports-schema>.<report view>",
+        "<catalog>.<curated-schema>.<view it reads>"
+      ],
+      "status": "draft"
+    }
+  ]
+}

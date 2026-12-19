@@ -1,0 +1,8 @@
+table_schema,table_name,column_name,ordinal_position,data_type,character_maximum_length,numeric_precision,numeric_scale,is_nullable
+sales_dev,orders,order_id,1,integer,,32,0,NO
+sales_dev,orders,customer_id,2,integer,,32,0,NO
+sales_dev,orders,amount,3,numeric,,12,2,YES
+sales_dev,orders,channel,4,character varying,20,,,NO
+sales_dev,customer,customer_id,1,integer,,32,0,NO
+sales_dev,customer,email,2,character varying,320,,,YES
+sales_dev,scratch_only_dev,x,1,integer,,32,0,YES

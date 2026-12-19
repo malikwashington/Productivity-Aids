@@ -1,0 +1,40 @@
+// Jenkinsfile - detect changed modules, then run one parallel branch per module.
+// readJSON needs the Pipeline Utility Steps plugin. Not executed here.
+pipeline {
+    agent any
+    options { timeout(time: 60, unit: 'MINUTES') }
+    stages {
+        stage('modules') {
+            steps {
+                script {
+                    def base = env.CHANGE_TARGET ? "origin/${env.CHANGE_TARGET}" : ''
+                    def out
+                    withEnv(['CD_BASE=' + base]) {
+                        out = sh(returnStdout: true, script: '''
+                            if [ -n "$CD_BASE" ]; then
+                              python3 tools/change-detect/change_detect.py --config change-detect.json --base "$CD_BASE" --format matrix
+                            else
+                              python3 tools/change-detect/change_detect.py --config change-detect.json --all --format matrix
+                            fi
+                        ''').trim()
+                    }
+                    def items = readJSON(text: out).include
+                    if (items.isEmpty()) {
+                        echo 'no module changed'
+                        return
+                    }
+                    def branches = [:]
+                    for (item in items) {
+                        def m = item   // capture per iteration
+                        branches[m.module] = {
+                            withEnv(['MODULE_PATH=' + m.path]) {
+                                sh 'sh ci.sh --config "$MODULE_PATH/ci.json" --event pull_request'
+                            }
+                        }
+                    }
+                    parallel branches
+                }
+            }
+        }
+    }
+}

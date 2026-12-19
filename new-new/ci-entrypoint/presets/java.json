@@ -1,0 +1,22 @@
+{
+  "env": {"MAVEN_OPTS": "-Dorg.slf4j.simpleLogger.defaultLogLevel=warn"},
+  "env_allowlist": ["JAVA_HOME", "MAVEN_HOME", "M2_HOME"],
+  "stages": {
+    "setup": {"description": "resolve dependencies once, so later stages can run offline",
+              "steps": [["./mvnw", "-B", "-q", "dependency:go-offline"]],
+              "os": {"windows": {"steps": [["mvnw.cmd", "-B", "-q", "dependency:go-offline"]]}}},
+    "lint": {"needs": ["setup"], "steps": [["./mvnw", "-B", "-o", "-q", "validate"]],
+             "os": {"windows": {"steps": [["mvnw.cmd", "-B", "-o", "-q", "validate"]]}}},
+    "test": {"needs": ["setup"], "steps": [["./mvnw", "-B", "-o", "test"]],
+             "os": {"windows": {"steps": [["mvnw.cmd", "-B", "-o", "test"]]}}},
+    "build": {"needs": ["test"], "steps": [["./mvnw", "-B", "-o", "-DskipTests", "package"]],
+              "os": {"windows": {"steps": [["mvnw.cmd", "-B", "-o", "-DskipTests", "package"]]}}},
+    "package": {"needs": ["build"], "steps": [["{python}", "-m", "zipfile", "-c", "{reports}/target.zip", "target"]]},
+    "clean": {"steps": [["./mvnw", "-B", "-q", "clean"]], "os": {"windows": {"steps": [["mvnw.cmd", "-B", "-q", "clean"]]}}}
+  },
+  "events": {
+    "pull_request": ["lint", "test"],
+    "push": ["lint", "test", "package"],
+    "local": ["test"]
+  }
+}

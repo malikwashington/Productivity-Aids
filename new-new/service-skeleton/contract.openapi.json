@@ -1,0 +1,140 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "service-skeleton operational contract",
+    "version": "1.0.0",
+    "description": "Endpoints every service built from service-skeleton exposes. Smoke probes and container HEALTHCHECKs depend on /healthz, /readyz and /version exactly as written here. /api/v1/items is the example resource."
+  },
+  "servers": [{"url": "http://127.0.0.1:8080"}],
+  "paths": {
+    "/healthz": {
+      "get": {
+        "operationId": "healthz",
+        "summary": "Liveness: the process is up and serving. Never checks dependencies.",
+        "parameters": [{"$ref": "#/components/parameters/CorrelationId"}],
+        "responses": {
+          "200": {
+            "description": "alive",
+            "headers": {"X-Correlation-ID": {"$ref": "#/components/headers/CorrelationId"}},
+            "content": {"application/json": {
+              "schema": {"$ref": "#/components/schemas/Health"},
+              "example": {"status": "ok"}
+            }}
+          }
+        }
+      }
+    },
+    "/readyz": {
+      "get": {
+        "operationId": "readyz",
+        "summary": "Readiness: should this instance receive traffic? 503 while any check fails or while draining.",
+        "parameters": [{"$ref": "#/components/parameters/CorrelationId"}],
+        "responses": {
+          "200": {
+            "description": "ready",
+            "content": {"application/json": {
+              "schema": {"$ref": "#/components/schemas/Ready"},
+              "example": {"status": "ready", "checks": [{"name": "config_loaded", "ok": true, "ms": 0.01, "detail": ""}]}
+            }}
+          },
+          "503": {
+            "description": "not ready (a check failed, or shutdown has begun)",
+            "content": {"application/json": {
+              "schema": {"$ref": "#/components/schemas/Ready"},
+              "example": {"status": "not_ready", "checks": [{"name": "shutdown", "ok": false, "ms": 0.0, "detail": "draining"}]}
+            }}
+          }
+        }
+      }
+    },
+    "/version": {
+      "get": {
+        "operationId": "version",
+        "summary": "What is running: build identity stamped at build time.",
+        "responses": {
+          "200": {
+            "description": "build identity",
+            "content": {"application/json": {
+              "schema": {"$ref": "#/components/schemas/Version"},
+              "example": {"name": "example-service", "version": "1.2.3", "commit": "abc1234", "build_time": "2026-01-01T00:00:00Z"}
+            }}
+          }
+        }
+      }
+    },
+    "/api/v1/items": {
+      "get": {
+        "operationId": "listItems",
+        "responses": {
+          "200": {
+            "description": "all items",
+            "content": {"application/json": {
+              "schema": {"type": "object", "required": ["items"], "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/Item"}}}},
+              "example": {"items": [{"id": 1, "name": "widget", "quantity": 3, "tags": ["blue"]}]}
+            }}
+          }
+        }
+      },
+      "post": {
+        "operationId": "createItem",
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ItemIn"}}}
+        },
+        "responses": {
+          "201": {
+            "description": "created",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Item"},
+              "example": {"id": 2, "name": "gadget", "quantity": 0, "tags": []}}}
+          },
+          "400": {"description": "invalid body", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"},
+            "example": {"error": "invalid item", "errors": ["name: required string, 1..100 characters"]}}}},
+          "413": {"description": "body over max_body_bytes", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "415": {"description": "not application/json", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
+        }
+      }
+    },
+    "/api/v1/items/{id}": {
+      "get": {
+        "operationId": "getItem",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer", "minimum": 1}}],
+        "responses": {
+          "200": {"description": "the item", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Item"},
+            "example": {"id": 1, "name": "widget", "quantity": 3, "tags": ["blue"]}}}},
+          "404": {"description": "no such item", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"},
+            "example": {"error": "item not found"}}}}
+        }
+      }
+    }
+  },
+  "components": {
+    "parameters": {
+      "CorrelationId": {"name": "X-Correlation-ID", "in": "header", "required": false,
+        "description": "Echoed back if it matches ^[A-Za-z0-9._:-]{1,128}$; otherwise the traceparent trace id is used, otherwise one is minted.",
+        "schema": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$"}}
+    },
+    "headers": {
+      "CorrelationId": {"description": "the correlation id this request was logged under", "schema": {"type": "string"}}
+    },
+    "schemas": {
+      "Health": {"type": "object", "required": ["status"], "properties": {"status": {"type": "string", "enum": ["ok"]}}},
+      "Check": {"type": "object", "required": ["name", "ok", "ms", "detail"], "properties": {
+        "name": {"type": "string"}, "ok": {"type": "boolean"}, "ms": {"type": "number", "minimum": 0}, "detail": {"type": "string"}}},
+      "Ready": {"type": "object", "required": ["status", "checks"], "properties": {
+        "status": {"type": "string", "enum": ["ready", "not_ready"]},
+        "checks": {"type": "array", "items": {"$ref": "#/components/schemas/Check"}}}},
+      "Version": {"type": "object", "required": ["name", "version", "commit", "build_time"], "properties": {
+        "name": {"type": "string", "minLength": 1}, "version": {"type": "string", "minLength": 1},
+        "commit": {"type": "string", "minLength": 1}, "build_time": {"type": "string", "minLength": 1}}},
+      "ItemIn": {"type": "object", "required": ["name"], "additionalProperties": false, "properties": {
+        "name": {"type": "string", "minLength": 1, "maxLength": 100},
+        "quantity": {"type": "integer", "minimum": 0},
+        "tags": {"type": "array", "maxItems": 20, "items": {"type": "string", "minLength": 1}}}},
+      "Item": {"type": "object", "required": ["id", "name", "quantity", "tags"], "properties": {
+        "id": {"type": "integer", "minimum": 1}, "name": {"type": "string"},
+        "quantity": {"type": "integer", "minimum": 0}, "tags": {"type": "array", "items": {"type": "string"}}}},
+      "Error": {"type": "object", "required": ["error"], "properties": {
+        "error": {"type": "string"}, "errors": {"type": "array", "items": {"type": "string"}}}}
+    }
+  }
+}

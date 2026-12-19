@@ -1,0 +1,15 @@
+# Keep the build context minimal: secrets and history never enter a layer.
+.git
+.env
+.env.*
+**/*.pem
+**/*.key
+*.log
+Dockerfile*
+.dockerignore
+__pycache__/
+*.pyc
+node_modules/
+bin/
+obj/
+tests/

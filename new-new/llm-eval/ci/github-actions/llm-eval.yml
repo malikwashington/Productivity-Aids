@@ -1,0 +1,63 @@
+# LLM eval gate. Pull requests: REPLAY mode (cassettes, no network to the model, no secret).
+# Schedule / manual: LIVE mode against the real model, in a protected environment.
+# Actions are pinned to full commit SHAs - verify each SHA against its release tag before adopting.
+name: llm-eval
+on:
+  pull_request:
+    paths: ["prompts/**", "evals/**", "tools/llm-*/**", "tools/prompt-registry/**"]
+  schedule:
+    - cron: "17 5 * * 1-5"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+env:
+  EVAL_CONFIG: evals/llm-eval.json
+  TOOLS: tools
+
+jobs:
+  replay-gate:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Prompts match their evaluated sha
+        run: python3 "$TOOLS/prompt-registry/prompt_registry.py" --lock prompts.lock.json verify
+      - name: Run eval (replay)
+        run: python3 "$TOOLS/llm-eval/llm_eval.py" run --config "$EVAL_CONFIG" --mode replay
+      - name: Gate vs baseline
+        run: python3 "$TOOLS/llm-eval/llm_eval.py" gate --config "$EVAL_CONFIG"
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: llm-eval-replay
+          path: evals/out/
+          retention-days: 14
+
+  live-gate:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: llm-eval-live          # add required reviewers / branch rules to this environment
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Run eval (live; budget is enforced by the llm-client config)
+        run: python3 "$TOOLS/llm-eval/llm_eval.py" run --config "$EVAL_CONFIG" --mode live
+      - name: Gate vs baseline
+        run: python3 "$TOOLS/llm-eval/llm_eval.py" gate --config "$EVAL_CONFIG"
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: llm-eval-live
+          path: evals/out/
+          retention-days: 30

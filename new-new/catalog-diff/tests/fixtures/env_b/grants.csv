@@ -1,0 +1,2 @@
+grantee,table_schema,table_name,privilege_type
+analyst_role,sales_prod,orders,SELECT

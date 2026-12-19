@@ -1,0 +1,13 @@
+# Snippet: append to a deploy job's script. NOT executed in this repo.
+record_evidence:
+  stage: deploy
+  needs: [deploy]
+  environment:
+    name: $DEPLOY_ENV
+    action: verify
+  script:
+    - python tools/deploy-evidence/deploy_evidence.py collect --platform gitlab --out deploy.json
+    - python tools/deploy-evidence/deploy_evidence.py record --from-json deploy.json --ledger evidence/ledger.jsonl
+    - python tools/deploy-evidence/deploy_evidence.py verify --ledger evidence/ledger.jsonl
+  artifacts:
+    paths: [evidence/ledger.jsonl]

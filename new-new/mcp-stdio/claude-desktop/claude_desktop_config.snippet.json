@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "<server-name>": {
+      "command": "<absolute-path-to>/python.exe",
+      "args": [
+        "<absolute-path-to>/mcp-stdio/mcp_stdio.py",
+        "serve",
+        "--config", "<absolute-path-to>/mcp-stdio.json"
+      ]
+    }
+  }
+}

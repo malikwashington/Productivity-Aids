@@ -1,0 +1,2 @@
+[{"match": "00000000-0000-0000-0000-00000000aaaa", "tenant": "tenant-a", "env": "prod"},
+ {"match": "/subscriptions/00000000-0000-0000-0000-00000000bbbb*", "tenant": "tenant-a", "env": "dev"}]

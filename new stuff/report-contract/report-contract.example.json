@@ -1,0 +1,65 @@
+{
+  "version": "0.1.0",
+  "output_catalog": "<catalog>",
+  "output_schema": "<reports-schema>",
+  "reports": [
+    {
+      "id": "RPT-001",
+      "name": "<Report name>",
+      "status": "draft",
+      "runnable": true,
+      "object": "<report view>",
+      "source_views": ["<curated-schema>.<view>", "<curated-schema>.<other view>"],
+      "columns": [
+        {"name": "order_number", "type": "STRING", "label": "Order Number"},
+        {"name": "order_status", "type": "STRING", "label": "Order Status"},
+        {"name": "ship_date", "type": "DATE", "label": "Ship Date"},
+        {"name": "order_total", "type": "DECIMAL(18,2)", "label": "Order Total"}
+      ],
+      "parameters": [
+        {
+          "name": "p_order_status",
+          "type": "STRING",
+          "column": "order_status",
+          "required": false,
+          "default": null,
+          "description": "one Order Status",
+          "allowed": ["Open", "Shipped", "Cancelled"]
+        }
+      ],
+      "approved_filters": [
+        {
+          "filter_id": "RPT-001.order_status",
+          "column": "order_status",
+          "operators": ["=", "IN"],
+          "data_type": "STRING",
+          "allowed": ["Open", "Shipped", "Cancelled"],
+          "source": "<where this filter was approved>"
+        },
+        {
+          "filter_id": "RPT-001.ship_date",
+          "column": "ship_date",
+          "operators": [">=", "<", "BETWEEN"],
+          "data_type": "DATE",
+          "allowed": [],
+          "source": "<where this filter was approved>"
+        }
+      ],
+      "missing_columns": [],
+      "notes": ""
+    },
+    {
+      "id": "RPT-002",
+      "name": "<Report that cannot run yet>",
+      "status": "blocked",
+      "runnable": false,
+      "blocked_reason": "<why it cannot run, and what would unblock it>",
+      "object": "",
+      "source_views": [],
+      "columns": [
+        {"name": "placeholder", "type": "STRING", "label": "Placeholder"}
+      ],
+      "missing_columns": ["<column no source provides yet>"]
+    }
+  ]
+}

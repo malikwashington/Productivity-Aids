@@ -1,0 +1,11 @@
+{
+  "schema": "schema.example.json",
+  "strategy": "text",
+  "max_repairs": 2,
+  "tool_name": "emit_result",
+  "_strategies": {
+    "text": "any provider: instruction + extract_json(text)",
+    "anthropic-tool": "Anthropic Messages API: schema as a single tool (see anthropic/tool_mode.py for tool_choice by model)",
+    "azure-json-schema": "Azure OpenAI / compatible gateways: response_format json_schema"
+  }
+}

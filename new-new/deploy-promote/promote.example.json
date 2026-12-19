@@ -1,0 +1,23 @@
+{
+  "artifact_name": "<app-name>",
+  "tenant": "<tenant-id>",
+  "ledger": "ledger.jsonl",
+  "lock": ".promote.lock",
+  "evidence_ledger": "evidence.jsonl",
+  "timeout_seconds": 900,
+  "envs": [
+    {"name": "dev",  "predecessor": null,  "approvals_required": 0, "checks": []},
+    {"name": "test", "predecessor": "dev", "approvals_required": 1,
+     "checks": [
+       {"name": "release-notes", "path_exists": "release/<version>/NOTES.md"}
+     ]},
+    {"name": "prod", "predecessor": "test", "approvals_required": 2,
+     "checks": [
+       {"name": "rollback-plan", "path_exists": "release/ROLLBACK.md"},
+       {"name": "image-exists",  "command": ["<registry-cli>", "manifest", "inspect", "registry.example.com/<app-name>@sha256:{digest}"]}
+     ]}
+  ],
+  "deploy": ["<deploy-cli>", "deploy", "--env", "{env}", "--image", "registry.example.com/<app-name>@sha256:{digest}"],
+  "smoke":  ["python", "../smoke-probe/smoke_probe.py", "run", "--config", "probes.{env}.json"],
+  "hooks": {"change_window_args": []}
+}

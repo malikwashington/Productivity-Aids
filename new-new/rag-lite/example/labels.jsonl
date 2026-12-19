@@ -1,0 +1,5 @@
+{"id": "q1", "query": "how long are raw extracts kept before deletion", "relevant": ["c7582bf78674535b"]}
+{"id": "q2", "query": "who approves an export of restricted data", "relevant": ["e8e00269910b1b10"]}
+{"id": "q3", "query": "what label does unlabelled data get", "relevant": ["0797c6fb5659a09c"]}
+{"id": "q4", "query": "how often are service credentials rotated", "relevant": ["4b16dc3001806e49"], "filters": {"domain": "operations"}}
+{"id": "q5", "query": "steps to revoke the old credential", "relevant": ["84ea3bba9f10d2c7"]}

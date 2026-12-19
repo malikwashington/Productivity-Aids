@@ -1,0 +1,36 @@
+{
+  "name": "container-kit",
+  "version": "0.1.0",
+  "category": "deploy",
+  "purpose": "Hardened multi-stage Dockerfiles, compose, devcontainer, restricted k8s manifests, and stdlib linters that prove them (Dockerfile + k8s) plus OCI labels from git.",
+  "stacks": ["python", "node", "dotnet", "java", "docker", "podman", "kubernetes"],
+  "entrypoints": {
+    "lint": "python container_lint.py Dockerfile --config container-kit.json",
+    "k8s-lint": "python k8s_lint.py k8s",
+    "labels": "python labels.py --format build-args"
+  },
+  "contributes": [
+    {"from": "docker/python/Dockerfile", "to": "Dockerfile", "stacks": ["python"]},
+    {"from": "docker/python/.dockerignore", "to": ".dockerignore", "stacks": ["python"]},
+    {"from": "docker/node/Dockerfile", "to": "Dockerfile", "stacks": ["node"]},
+    {"from": "docker/node/.dockerignore", "to": ".dockerignore", "stacks": ["node"]},
+    {"from": "docker/dotnet/Dockerfile", "to": "Dockerfile", "stacks": ["dotnet"]},
+    {"from": "docker/dotnet/.dockerignore", "to": ".dockerignore", "stacks": ["dotnet"]},
+    {"from": "docker/java/Dockerfile", "to": "Dockerfile", "stacks": ["java"]},
+    {"from": "docker/java/.dockerignore", "to": ".dockerignore", "stacks": ["java"]},
+    {"from": "devcontainer/devcontainer.json", "to": ".devcontainer/devcontainer.json", "stacks": ["any"]},
+    {"from": "compose/compose.yaml", "to": "compose/compose.yaml", "stacks": ["any"]},
+    {"from": "compose/.env.example", "to": "compose/.env.example", "stacks": ["any"]},
+    {"from": "k8s/namespace.yaml", "to": "deploy/k8s/namespace.yaml", "stacks": ["kubernetes"]},
+    {"from": "k8s/networkpolicy-default-deny.yaml", "to": "deploy/k8s/networkpolicy-default-deny.yaml", "stacks": ["kubernetes"]},
+    {"from": "k8s/deployment.yaml", "to": "deploy/k8s/deployment.yaml", "stacks": ["kubernetes"]},
+    {"from": "container-kit.example.json", "to": "container-kit.json", "stacks": ["any"]},
+    {"from": "container_lint.py", "to": "tools/container-kit/container_lint.py", "stacks": ["any"]},
+    {"from": "k8s_lint.py", "to": "tools/container-kit/k8s_lint.py", "stacks": ["kubernetes"]},
+    {"from": "labels.py", "to": "tools/container-kit/labels.py", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": ["python container_lint.py Dockerfile --config container-kit.json", "python k8s_lint.py deploy/k8s"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["docker", "podman", "kubernetes"]
+}

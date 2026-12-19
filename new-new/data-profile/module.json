@@ -1,0 +1,17 @@
+{
+  "name": "data-profile",
+  "version": "0.1.0",
+  "category": "data-quality",
+  "purpose": "Column profile of a CSV or database table (nulls, distinct, ranges, shapes, quantiles, candidate keys and FKs) plus profile-to-profile drift",
+  "stacks": ["any"],
+  "entrypoints": {
+    "profile": "python data_profile.py profile --csv <file.csv> --sensitive <column_classes.csv>",
+    "compile": "python data_profile.py compile --dialect <dialect> --table <schema.table> --columns-csv <columns.csv>",
+    "diff": "python data_profile.py diff --base <old_profile.json> --new <new_profile.json>"
+  },
+  "contributes": [],
+  "vars": {},
+  "post_steps": ["python data_profile.py profile --csv <sample.csv> --out-json profile.json --out-md profile.md"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["postgres", "snowflake", "databricks", "redshift", "sqlserver"]
+}

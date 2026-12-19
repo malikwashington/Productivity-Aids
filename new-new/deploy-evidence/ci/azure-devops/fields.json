@@ -1,0 +1,15 @@
+{
+  "platform": "azure-devops",
+  "note": "Azure DevOps exposes predefined variables upper-cased with dots as underscores. Approvals on an environment check are read with: az pipelines runs show / the Approvals REST API; add them before calling record.",
+  "fields": {
+    "who": ["DEPLOY_EVIDENCE_WHO", "BUILD_REQUESTEDFOR"],
+    "trigger": ["BUILD_REQUESTEDFOR"],
+    "trigger_event": ["BUILD_REASON"],
+    "committer": ["DEPLOY_EVIDENCE_COMMITTER"],
+    "commit": ["BUILD_SOURCEVERSION"],
+    "env": ["DEPLOY_ENV", "ENVIRONMENT_NAME"],
+    "tenant": ["DEPLOY_TENANT"],
+    "change_ref": ["CHANGE_REF"],
+    "run_ref": ["BUILD_BUILDID"]
+  }
+}

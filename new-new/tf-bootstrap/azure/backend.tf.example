@@ -1,0 +1,4 @@
+# Step 2: copy to backend.tf, then  terraform init -migrate-state -backend-config=backend.hcl
+terraform {
+  backend "azurerm" {}
+}

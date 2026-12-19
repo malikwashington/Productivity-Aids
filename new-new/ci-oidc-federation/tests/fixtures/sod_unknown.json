@@ -1,0 +1,3 @@
+{"groups": {}, "deployers": ["team:deployers"],
+ "environments": [{"name": "production", "required_reviewers": ["team:ghost"], "prevent_self_review": true,
+                   "deployment_branch_policy": {"protected_branches": true}}]}

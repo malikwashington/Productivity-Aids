@@ -1,0 +1,32 @@
+{
+  "key_env": "MASK_CLONE_KEY",
+  "tenant_column": "tenant_id",
+  "require_tenant_filter": false,
+  "reference_tables": ["<lookup table with no tenant column, copied whole>"],
+  "tables": ["customer", "orders"],
+  "primary_keys": {"customer": "customer_id", "orders": "order_id"},
+  "joins": [["orders.customer_id", "customer.customer_id"]],
+
+  "strategies_by_class": {
+    "person_identifier": "hmac",
+    "person_attribute": {"strategy": "generalize", "rule": "bucket:10"},
+    "financial": {"strategy": "format_preserving", "keep_last": 4},
+    "credential": "null",
+    "special_category": "null"
+  },
+
+  "strategies_by_column": {
+    "customer.customer_id": {"strategy": "hmac", "label": "CUSTOMER"},
+    "orders.customer_id": {"strategy": "hmac", "label": "CUSTOMER"},
+    "customer.full_name": {"strategy": "synth", "kind": "name"},
+    "customer.email": {"strategy": "synth", "kind": "email"},
+    "customer.birth_date": {"strategy": "date_shift"},
+    "customer.zip_code": {"strategy": "generalize", "rule": "zip3"},
+    "customer.notes": {"strategy": "redact", "text": "[REDACTED]"}
+  },
+
+  "date_shift": {
+    "span_days": 30,
+    "key_columns": {"customer": "customer_id", "orders": "customer_id"}
+  }
+}

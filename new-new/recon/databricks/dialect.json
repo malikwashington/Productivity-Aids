@@ -1,0 +1,17 @@
+{
+  "quote": "`",
+  "string": "TRIM(CAST({col} AS STRING))",
+  "int": "CAST(CAST({col} AS BIGINT) AS STRING)",
+  "decimal": "CAST(CAST(ROUND({col}, {scale}) AS DECIMAL(38,{scale})) AS STRING)",
+  "date": "DATE_FORMAT({col}, 'yyyy-MM-dd')",
+  "timestamp": "DATE_FORMAT(TO_UTC_TIMESTAMP({col}, CURRENT_TIMEZONE()), \"yyyy-MM-dd'T'HH:mm:ss\")",
+  "null": "COALESCE({expr}, '')",
+  "concat": "op",
+  "hash": {"md5": "MD5({expr})", "sha256": "SHA2({expr}, 256)"},
+  "hex8_int": "CAST(CONV(SUBSTR({hex}, 1, 8), 16, 10) AS BIGINT)",
+  "mod": "PMOD({a}, {n})",
+  "limit": "{sql} LIMIT {n}",
+  "sqlglot": "databricks",
+  "native_hash": "XXHASH64(...) is faster but Databricks-only: use it only when both sides are Databricks.",
+  "notes": "Spark timestamps are session-zone instants; TO_UTC_TIMESTAMP with CURRENT_TIMEZONE() renders them as UTC wall time."
+}

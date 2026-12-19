@@ -1,0 +1,16 @@
+{
+  "project_name": "{{name}}",
+  "purpose": "{{purpose}}",
+  "data_rules": [
+    "Inputs are internal; the example catalogue is fictional.",
+    "Real data never enters tests, fixtures or prompts; use synthetic data.",
+    "Tool output is cited, never paraphrased into new facts."
+  ],
+  "definition_of_done": [
+    "python ci.py --event pull_request passes (mcp_probe contract tests included).",
+    "Every new tool has a JSON-Schema input and a line in mcp/calls.jsonl."
+  ],
+  "test_commands": [
+    "python ci.py --event local"
+  ]
+}

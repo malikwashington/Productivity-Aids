@@ -1,0 +1,58 @@
+{
+  "tools": [
+    {
+      "name": "echo_text",
+      "kind": "command",
+      "description": "Echo a short text back (demonstrates an argv template; no shell is ever used).",
+      "argv": ["${python}", "-c", "import sys; print(sys.argv[1])", "{text}"],
+      "timeout": 10,
+      "inputSchema": {
+        "type": "object",
+        "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 200}},
+        "required": ["text"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "find_items",
+      "kind": "sql",
+      "description": "Find catalogue items whose name contains a term (read-only SQL).",
+      "sql_file": "example/sql/find_items.sql",
+      "sqlite": "example/demo.sqlite",
+      "max_rows": 100,
+      "inputSchema": {
+        "type": "object",
+        "properties": {"term": {"type": "string", "minLength": 1, "maxLength": 50}},
+        "required": ["term"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "count_items",
+      "kind": "sql",
+      "description": "Count catalogue items per category (read-only SQL).",
+      "sql_file": "example/sql/count_items.sql",
+      "sqlite": "example/demo.sqlite",
+      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+    },
+    {
+      "name": "get_status",
+      "kind": "http_get",
+      "description": "Read the status of one service from an allowlisted internal API.",
+      "base_url": "http://127.0.0.1:8765/api/",
+      "path": "status/{service}",
+      "query": ["verbose"],
+      "headers_env": {"Authorization": "<STATUS_API_TOKEN_ENV_VAR>"},
+      "timeout": 10,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "service": {"type": "string", "pattern": "^[a-z0-9-]{1,40}$"},
+          "verbose": {"type": "boolean"}
+        },
+        "required": ["service"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

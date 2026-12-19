@@ -1,0 +1,56 @@
+# LLM eval gate. PR validation: REPLAY mode (no model network, no secret).
+# Scheduled: LIVE mode; the key comes from a variable group linked to a secret store.
+trigger: none
+pr:
+  branches:
+    include: [main]
+  paths:
+    include: [prompts/*, evals/*, tools/*]
+schedules:
+  - cron: "17 5 * * 1-5"
+    displayName: weekday live eval
+    branches:
+      include: [main]
+    always: true
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  EVAL_CONFIG: evals/llm-eval.json
+  TOOLS: tools
+
+jobs:
+  - job: replay_gate
+    condition: eq(variables['Build.Reason'], 'PullRequest')
+    timeoutInMinutes: 15
+    steps:
+      - checkout: self
+        persistCredentials: false
+      - script: python3 "$(TOOLS)/prompt-registry/prompt_registry.py" --lock prompts.lock.json verify
+        displayName: Prompts match their evaluated sha
+      - script: python3 "$(TOOLS)/llm-eval/llm_eval.py" run --config "$(EVAL_CONFIG)" --mode replay
+        displayName: Run eval (replay)
+      - script: python3 "$(TOOLS)/llm-eval/llm_eval.py" gate --config "$(EVAL_CONFIG)"
+        displayName: Gate vs baseline
+      - publish: evals/out
+        artifact: llm-eval-replay
+        condition: always()
+
+  - job: live_gate
+    condition: eq(variables['Build.Reason'], 'Schedule')
+    timeoutInMinutes: 45
+    variables:
+      - group: llm-eval-live            # holds ANTHROPIC_API_KEY as a secret variable
+    steps:
+      - checkout: self
+        persistCredentials: false
+      - script: python3 "$(TOOLS)/llm-eval/llm_eval.py" run --config "$(EVAL_CONFIG)" --mode live
+        displayName: Run eval (live)
+        env:
+          ANTHROPIC_API_KEY: $(ANTHROPIC_API_KEY)
+      - script: python3 "$(TOOLS)/llm-eval/llm_eval.py" gate --config "$(EVAL_CONFIG)"
+        displayName: Gate vs baseline
+      - publish: evals/out
+        artifact: llm-eval-live
+        condition: always()

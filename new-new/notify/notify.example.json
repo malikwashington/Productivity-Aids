@@ -1,0 +1,35 @@
+{
+  "from": "notifications@example.com",
+  "templates_dir": "templates",
+  "outbox_dir": "outbox",
+  "allowlist": {
+    "recipients": ["data-owner@example.com"],
+    "domains": ["example.com"],
+    "webhook_hosts": ["<webhook-host>.example.com"]
+  },
+  "rate_limit": {"max_per_window": 20, "window_seconds": 3600, "state_file": "notify-state.json"},
+  "channels": {
+    "email": {
+      "type": "smtp",
+      "host": "<smtp-host>.example.com",
+      "port": 587,
+      "tls": "starttls",
+      "username_env": "NOTIFY_SMTP_USER",
+      "password_env": "NOTIFY_SMTP_PASSWORD",
+      "to": ["data-owner@example.com"]
+    },
+    "ops-webhook": {
+      "type": "webhook",
+      "url": "https://<webhook-host>.example.com/<path>",
+      "secret_env": "NOTIFY_WEBHOOK_SECRET",
+      "signature_header": "X-Signature-256",
+      "timestamp_header": "X-Signature-Timestamp",
+      "timeout": 10
+    },
+    "teams": {"type": "webhook", "url_env": "NOTIFY_TEAMS_WEBHOOK_URL", "timeout": 10},
+    "slack": {"type": "webhook", "url_env": "NOTIFY_SLACK_WEBHOOK_URL", "timeout": 10},
+    "drafts": {"type": "outbox", "format": "eml", "to": ["data-owner@example.com"]},
+    "notes": {"type": "outbox", "format": "md"},
+    "console": {"type": "stdout"}
+  }
+}

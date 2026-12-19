@@ -1,0 +1,13 @@
+{
+  "turns": [
+    {"text": "Checking open high-severity tickets.",
+     "tool_calls": [{"id": "t1", "name": "sql_read", "input": {"sql": "SELECT id, title FROM ticket WHERE status = 'open' AND severity = 'high' ORDER BY id"}}],
+     "usage": {"input_tokens": 900, "output_tokens": 60}},
+    {"text": "Two open high-severity tickets. Writing a note and notifying on-call.",
+     "tool_calls": [{"id": "t2", "name": "write_note", "input": {"title": "High severity open", "body": "T-1 Disk nearly full on node-3\nT-4 Certificate expires in 5 days"}},
+                    {"id": "t3", "name": "send_notification", "input": {"channel": "on-call", "message": "2 open high-severity tickets: T-1, T-4"}}],
+     "usage": {"input_tokens": 1200, "output_tokens": 120}},
+    {"text": "Done: T-1 and T-4 are open and high severity; note written, on-call notified if approved.",
+     "usage": {"input_tokens": 1400, "output_tokens": 40}}
+  ]
+}

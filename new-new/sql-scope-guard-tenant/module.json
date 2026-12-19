@@ -1,0 +1,23 @@
+{
+  "name": "sql-scope-guard-tenant",
+  "version": "0.1.0",
+  "category": "data-segregation",
+  "purpose": "Parse-tree guard that a read query names its columns, narrows its rows, and pins every tenant-governed table to one tenant (bind parameter or session function).",
+  "stacks": ["any"],
+  "entrypoints": {
+    "check": "python sql_scope_guard_tenant.py --file query.sql --config sql-scope-guard-tenant.json",
+    "hook": "python sql_scope_guard_tenant.py < hook-event.json"
+  },
+  "contributes": [
+    {"from": "sql_scope_guard_tenant.py", "to": ".claude/hooks/kit/sql-scope-guard-tenant/sql_scope_guard_tenant.py", "stacks": ["any"]},
+    {"from": "sql-scope-guard-tenant.example.json", "to": ".claude/hooks/kit/sql-scope-guard-tenant/sql-scope-guard-tenant.example.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": [
+    "copy sql-scope-guard-tenant.example.json to sql-scope-guard-tenant.json and list the tenant-governed tables",
+    "pip install sqlglot (the guard fails closed without it)"
+  ],
+  "requires": ["sqlglot"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": []
+}

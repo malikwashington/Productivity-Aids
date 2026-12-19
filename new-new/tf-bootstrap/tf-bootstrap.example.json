@@ -1,0 +1,22 @@
+{
+  "project": "<project>",
+  "backend": "s3",
+  "tenants": ["<tenant-a>", "<tenant-b>"],
+  "envs": ["dev", "test", "prod"],
+  "prod_envs": ["prod"],
+  "key_template": "{project}/{tenant}/{env}/terraform.tfstate",
+  "state": {
+    "default": {"region": "<region>", "encrypt": true, "use_lockfile": true},
+    "nonprod": {"bucket": "<project>-tfstate-nonprod-123456789012", "kms_key_id": "alias/<project>-tfstate-nonprod"},
+    "prod":    {"bucket": "<project>-tfstate-prod-210987654321",    "kms_key_id": "alias/<project>-tfstate-prod"}
+  },
+  "_state_layers": "merged in order: default, prod|nonprod, <env>, <tenant>/<env>. Strings may use {project} {tenant} {env} {tier}.",
+  "_azurerm_example": {"backend": "azurerm", "state": {"nonprod": {"resource_group_name": "<rg-tfstate-nonprod>", "storage_account_name": "<sttfstatenonprod>", "container_name": "tfstate"}, "prod": {"resource_group_name": "<rg-tfstate-prod>", "storage_account_name": "<sttfstateprod>", "container_name": "tfstate"}}},
+  "_gcs_example": {"backend": "gcs", "state": {"nonprod": {"bucket": "<project>-tfstate-nonprod"}, "prod": {"bucket": "<project>-tfstate-prod"}}},
+  "lock_platforms": ["linux_amd64", "windows_amd64", "darwin_arm64"],
+  "mirror": {
+    "path": "/opt/terraform/providers",
+    "include": ["registry.terraform.io/*/*"],
+    "allow_direct": false
+  }
+}

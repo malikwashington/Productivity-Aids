@@ -1,0 +1,94 @@
+{
+  "_base": {
+    "description": "shared by every profile: read-only discovery allowed, network, installs, pushes, secrets and the guard kit itself denied",
+    "hooks": true,
+    "settings": {
+      "permissions": {
+        "defaultMode": "default",
+        "disableBypassPermissionsMode": "disable",
+        "allow": [
+          "Read",
+          "Glob",
+          "Grep",
+          "Bash(git status)",
+          "Bash(git diff:*)",
+          "Bash(git log:*)",
+          "Bash(python -m unittest:*)"
+        ],
+        "ask": [],
+        "deny": [
+          "WebFetch",
+          "WebSearch",
+          "Bash(curl:*)",
+          "Bash(wget:*)",
+          "Bash(Invoke-WebRequest:*)",
+          "Bash(Invoke-RestMethod:*)",
+          "Bash(git push:*)",
+          "Bash(git reset --hard:*)",
+          "Bash(git clean:*)",
+          "Bash(rm -rf:*)",
+          "Bash(pip install:*)",
+          "Bash(npm install:*)",
+          "Bash(npx:*)",
+          "Read(./.env)",
+          "Read(./.env.*)",
+          "Read(./**/*.pem)",
+          "Read(./**/*.key)",
+          "Read(./secrets/**)",
+          "Edit(./.claude/settings.json)",
+          "Edit(./.claude/hooks/**)",
+          "Write(./.claude/hooks/**)"
+        ]
+      },
+      "env": {
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "DISABLE_TELEMETRY": "1",
+        "DISABLE_ERROR_REPORTING": "1"
+      }
+    }
+  },
+  "locked": {
+    "description": "default: reads and the unit tests run freely; every edit, write and other command asks; the guard kit is wired",
+    "settings": {
+      "permissions": {
+        "ask": ["Edit", "Write", "NotebookEdit"]
+      }
+    }
+  },
+  "standard": {
+    "description": "day-to-day development: edits and local test runners allowed; commits ask; network, installs and pushes still denied",
+    "settings": {
+      "permissions": {
+        "allow": [
+          "Edit",
+          "Write",
+          "Bash(python:*)",
+          "Bash(pytest:*)",
+          "Bash(npm test:*)",
+          "Bash(npm run:*)",
+          "Bash(git add:*)"
+        ],
+        "ask": ["Bash(git commit:*)"]
+      }
+    }
+  },
+  "analysis": {
+    "description": "analysis work: python runs and writes confined to ./analysis and ./out; source code is read-only",
+    "settings": {
+      "permissions": {
+        "allow": [
+          "Bash(python:*)",
+          "Write(./analysis/**)",
+          "Edit(./analysis/**)",
+          "Write(./out/**)",
+          "Edit(./out/**)"
+        ],
+        "ask": ["Bash(git commit:*)"],
+        "deny": [
+          "Edit(./src/**)",
+          "Write(./src/**)"
+        ]
+      }
+    }
+  }
+}

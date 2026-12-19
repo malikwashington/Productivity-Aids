@@ -1,0 +1,12 @@
+{
+  "last_tag": "v1.4.2",
+  "tags": ["v1.4.2", "v1.4.1", "v1.5.0-rc.1", "v1.5.0-rc.2", "v1.6.0-rc.1"],
+  "commits": [
+    {"sha": "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "subject": "feat(api): add export endpoint", "body": ""},
+    {"sha": "2222222aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "subject": "fix: handle empty input", "body": "Closes #12"},
+    {"sha": "3333333aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "subject": "perf(db): batch inserts", "body": ""},
+    {"sha": "4444444aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "subject": "docs: explain config", "body": ""},
+    {"sha": "5555555aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "subject": "Merge branch 'main' into feature", "body": ""},
+    {"sha": "6666666aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "subject": "updated stuff", "body": ""}
+  ]
+}

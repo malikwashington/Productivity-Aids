@@ -1,0 +1,17 @@
+{
+  "_README": "PLACEHOLDERS ONLY. Every price below is a string placeholder, so every model is UNPRICED until you replace it with a number you have verified against your contract or the provider's current price page. An unpriced model has cost_usd = null, and a call with a budget set is REFUSED for an unpriced model (fail closed).",
+  "currency": "USD",
+  "unit": "per 1,000,000 tokens",
+  "verified_by": "<role that verified these prices>",
+  "verified_at": "<YYYY-MM-DD>",
+  "per_million_tokens": {
+    "anthropic/claude-opus-5-5":   {"input": "<usd>", "output": "<usd>", "cache_read": "<usd>", "cache_write": "<usd>"},
+    "anthropic/claude-sonnet-5-5": {"input": "<usd>", "output": "<usd>", "cache_read": "<usd>", "cache_write": "<usd>"},
+    "anthropic/claude-haiku-5-5":  {"input": "<usd>", "output": "<usd>", "cache_read": "<usd>", "cache_write": "<usd>"},
+    "bedrock/claude-sonnet-5-5":   {"input": "<usd - partner pricing differs>", "output": "<usd>"},
+    "vertex/claude-sonnet-5-5":    {"input": "<usd - partner pricing differs>", "output": "<usd>"},
+    "azure-openai/<deployment-model>": {"input": "<usd>", "output": "<usd>", "cache_read": "<usd>"},
+    "openai-compatible/<model>":   {"input": 0, "output": 0, "_note": "self-hosted: zero marginal cost, set your own chargeback rate"},
+    "ollama/<model>":              {"input": 0, "output": 0}
+  }
+}

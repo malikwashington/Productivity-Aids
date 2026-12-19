@@ -1,0 +1,22 @@
+{
+  "name": "supply-chain-check",
+  "version": "0.1.0",
+  "category": "security",
+  "purpose": "Pin check, CycloneDX SBOM + diff, license policy with expiring waivers, and an exact mirror/offline artifact list - all from lockfiles, stdlib only.",
+  "stacks": ["python", "node", "dotnet", "java", "terraform", "helm", "docker", "github-actions"],
+  "entrypoints": {
+    "pin-check": "python pin_check.py --root . --config supply-chain-check.json",
+    "sbom": "python sbom.py generate --root . --out sbom.cdx.json",
+    "sbom-diff": "python sbom.py diff old.cdx.json sbom.cdx.json",
+    "license": "python license_check.py --config supply-chain-check.json --root .",
+    "mirror": "python mirror_manifest.py --root . --out mirror-request.txt",
+    "wheelhouse": "sh wheelhouse.sh requirements.txt wheelhouse"
+  },
+  "contributes": [
+    {"from": "supply-chain-check.example.json", "to": "supply-chain-check.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": ["python pin_check.py --root . --config supply-chain-check.json"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": []
+}

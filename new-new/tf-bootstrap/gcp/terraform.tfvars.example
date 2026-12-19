@@ -1,0 +1,8 @@
+project_id           = "<project-id>"
+location             = "<region>"
+name_prefix          = "<project>-nonprod"
+tier                 = "nonprod"
+state_object_users   = ["serviceAccount:deploy-apply@<project-id>.iam.gserviceaccount.com"]
+billing_account      = "000000-000000-000000"
+monthly_budget_units = 500
+labels               = { owner = "platform-owner", environment = "nonprod", "cost-center" = "cc-000" }

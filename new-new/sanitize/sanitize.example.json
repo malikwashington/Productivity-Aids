@@ -1,0 +1,28 @@
+{
+  "_comment": "Copy to sanitize.json and edit. Global rules run on every column first, then the column's own rules, in order.",
+  "key_env": "SANITIZE_HASH_KEY",
+  "null_tokens": ["", "N/A", "NA", "NULL", "-", "NONE", "NIL", "#N/A"],
+  "null_output": "",
+  "key_columns": ["account_id"],
+  "classified_columns": ["contact_email"],
+  "global": [
+    {"rule": "mojibake"},
+    {"rule": "strip_control"},
+    {"rule": "nfc"},
+    {"rule": "trim"},
+    {"rule": "nulls"}
+  ],
+  "columns": {
+    "account_id":    [{"rule": "required"}, {"rule": "key", "width": 8, "pad": true}],
+    "order_date":    [{"rule": "date", "formats": ["%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y"],
+                       "on_fail": "reject", "on_ambiguous": "flag"}],
+    "amount":        [{"rule": "number", "thousands": ",", "decimal": ".", "percent": "fraction",
+                       "on_fail": "reject"}],
+    "discount":      [{"rule": "number", "percent": "fraction", "on_fail": "null"}],
+    "is_active":     [{"rule": "boolean", "output": ["true", "false"], "on_fail": "flag"}],
+    "country_code":  [{"rule": "case", "mode": "upper"}, {"rule": "regex", "pattern": "[A-Z]{2}",
+                       "message": "expected a two-letter country code"}],
+    "contact_email": [{"rule": "regex", "pattern": "[^@\\s]+@[^@\\s]+\\.[A-Za-z]{2,}"}],
+    "notes":         [{"rule": "max_length", "max": 200, "on_fail": "truncate"}]
+  }
+}

@@ -1,0 +1,61 @@
+# plan -> show -json -> policy check. Copy to .github/workflows/policy-check.yml.
+# Assumes a runner image with terraform and python already installed (a locked-down estate does not
+# download tools at job time) and cloud credentials from ../../ci-oidc-federation (read-only plan role).
+name: policy-check
+
+on:
+  pull_request:
+    paths: ["infra/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  policy:
+    runs-on: [self-hosted, terraform]
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write        # OIDC token for the read-only plan role; nothing here can apply
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [dev, prod]
+    env:
+      TF_IN_AUTOMATION: "1"
+      TF_INPUT: "0"
+      TARGET_ENV: ${{ matrix.env }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      # Exchange the OIDC token for plan-role credentials here; see ci-oidc-federation/ci/github-actions.
+
+      - name: terraform plan
+        working-directory: infra/envs/${{ matrix.env }}
+        run: |
+          terraform init -backend-config="backend.hcl" -lockfile=readonly
+          terraform plan -lock=false -out=tfplan
+          terraform show -json tfplan > "$GITHUB_WORKSPACE/plan-$TARGET_ENV.json"
+
+      - name: policy check
+        run: |
+          rc=0
+          python tools/policy-check/policy_check.py \
+            --plan "plan-$TARGET_ENV.json" --env "$TARGET_ENV" \
+            --waivers infra/policy-waivers.json \
+            --out-md "policy-$TARGET_ENV.md" --sarif "policy-$TARGET_ENV.sarif" \
+            --fail-on high || rc=$?
+          cat "policy-$TARGET_ENV.md" >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+
+      - name: keep evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: policy-${{ matrix.env }}
+          path: |
+            policy-${{ matrix.env }}.md
+            policy-${{ matrix.env }}.sarif
+          retention-days: 90

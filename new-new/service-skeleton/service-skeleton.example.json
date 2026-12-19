@@ -1,0 +1,15 @@
+{
+  "$comment": "Copy to service.json. Env vars SERVICE_* override these. Unknown keys fail startup.",
+  "name": "<service-name>",
+  "version": "0.1.0",
+  "commit": "<git-sha, stamped by CI>",
+  "build_time": "<RFC3339 UTC, stamped by CI>",
+  "env": "dev",
+  "host": "127.0.0.1",
+  "port": 8080,
+  "log_level": "info",
+  "request_timeout_s": 10,
+  "max_body_bytes": 65536,
+  "drain_delay_s": 5,
+  "shutdown_grace_s": 20
+}

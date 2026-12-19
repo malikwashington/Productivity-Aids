@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "<server-name>": {
+      "type": "stdio",
+      "command": "python",
+      "args": ["<path-to>/mcp_stdio.py", "serve", "--config", "<path-to>/tools.json"],
+      "env": {}
+    }
+  }
+}

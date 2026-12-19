@@ -1,0 +1,84 @@
+{
+  "pack": "<pack name>",
+  "description": "<one line: what this pack covers and where the CSVs came from>",
+  "lead": "Read these pages instead of querying the catalog for metadata.",
+  "data_dir": "data",
+  "page_sets": [
+    {
+      "name": "views",
+      "index_heading": "Views",
+      "dir": "views",
+      "source": "views.csv",
+      "id_column": "view",
+      "title": "{view}",
+      "lead": "**{entity}** in package {package}, status {status}.",
+      "group_by": "package",
+      "summary": "{columns} columns, {status}",
+      "facts": [
+        {"label": "Status", "field": "status"},
+        {"label": "Grain", "field": "grain"},
+        {"label": "Source tables", "field": "source_tables"}
+      ],
+      "sections": [
+        {
+          "heading": "Columns",
+          "source": "columns.csv",
+          "match": "view",
+          "sort": "ordinal",
+          "count_as": "columns",
+          "columns": [
+            {"field": "column", "header": "Column", "code": true},
+            {"field": "business_name", "header": "Business name"},
+            {"field": "business_definition", "header": "Definition"},
+            {"field": "data_type", "header": "Type"},
+            {"field": "source_column", "header": "Source"}
+          ]
+        },
+        {
+          "heading": "Joins to other views",
+          "source": "joins.csv",
+          "match": ["left_view", "right_view"],
+          "count_as": "joins",
+          "columns": [
+            {"field": "left_view", "header": "Left", "code": true},
+            {"field": "right_view", "header": "Right", "code": true},
+            {"field": "left_columns", "header": "Left columns", "code": true},
+            {"field": "right_columns", "header": "Right columns", "code": true},
+            {"field": "cardinality", "header": "Cardinality"},
+            {"field": "relationship", "header": "Relationship"}
+          ]
+        }
+      ]
+    },
+    {
+      "name": "metrics",
+      "index_heading": "Metric views",
+      "dir": "metrics",
+      "source": "metric_views.csv",
+      "id_column": "metric_view",
+      "title": "{metric_view}",
+      "summary": "{measures} measures",
+      "facts": [
+        {"label": "Status", "field": "status"},
+        {"label": "Reads", "field": "source_view"}
+      ],
+      "sections": [
+        {
+          "heading": "Measures",
+          "source": "measures.csv",
+          "match": "metric_view",
+          "count_as": "measures",
+          "columns": [
+            {"field": "measure", "header": "Measure", "code": true},
+            {"field": "expr", "header": "Expression", "code": true},
+            {"field": "aggregation", "header": "Aggregation"},
+            {"field": "definition_status", "header": "Status"}
+          ]
+        }
+      ]
+    }
+  ],
+  "extra_counts": {
+    "glossary_terms": "glossary.csv"
+  }
+}

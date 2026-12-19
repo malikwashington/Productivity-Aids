@@ -1,0 +1,16 @@
+{
+  "quote": "\"",
+  "string": "TRIM(CAST({col} AS TEXT))",
+  "int": "CAST(CAST({col} AS BIGINT) AS TEXT)",
+  "decimal": "CAST(CAST(ROUND(CAST({col} AS NUMERIC), {scale}) AS NUMERIC(38,{scale})) AS TEXT)",
+  "date": "TO_CHAR({col}, 'YYYY-MM-DD')",
+  "timestamp": "TO_CHAR({col} AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS')",
+  "null": "COALESCE({expr}, '')",
+  "concat": "op",
+  "hash": {"md5": "MD5({expr})", "sha256": "ENCODE(SHA256(CONVERT_TO({expr}, 'UTF8')), 'hex')"},
+  "hex8_int": "('x' || LPAD(SUBSTR({hex}, 1, 8), 16, '0'))::BIT(64)::BIGINT",
+  "mod": "({a}) % {n}",
+  "limit": "{sql} LIMIT {n}",
+  "sqlglot": "postgres",
+  "notes": "AT TIME ZONE 'UTC' on a timestamptz gives UTC wall time; on a plain timestamp it assumes the value is UTC already. sha256() needs PostgreSQL 11+."
+}

@@ -1,0 +1,11 @@
+{
+  "scheme": "github",
+  "secret_env": "GITHUB_WEBHOOK_SECRET",
+  "listen": {"host": "127.0.0.1", "port": 8787, "path": "/hooks/github"},
+  "max_body_bytes": 26214400,
+  "require_delivery_id": true,
+  "accept_event_types": ["push", "pull_request", "workflow_run", "release", "ping"],
+  "queue": {"db": "github-intake.db", "spool_dir": "spool", "visibility_timeout_seconds": 300,
+            "max_attempts": 5, "backoff_seconds": 30, "max_backoff_seconds": 3600},
+  "dispatch": {"type": "cmd", "argv": ["{python}", "handlers/<handler>.py", "{event_type}", "{payload_file}", "{idempotency_key}"], "timeout_seconds": 600}
+}

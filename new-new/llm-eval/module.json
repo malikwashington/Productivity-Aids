@@ -1,0 +1,29 @@
+{
+  "name": "llm-eval",
+  "version": "0.1.0",
+  "category": "ai",
+  "purpose": "Regression-gated LLM evaluation: deterministic scorers plus a verified-evidence judge, attributed baselines, a CI gate in replay mode on PRs and live on a schedule.",
+  "stacks": ["any", "python"],
+  "entrypoints": {
+    "run": "python llm_eval.py run --config llm-eval.json --mode replay",
+    "baseline": "python llm_eval.py baseline --config llm-eval.json --by <role>",
+    "gate": "python llm_eval.py gate --config llm-eval.json",
+    "calibrate": "python llm_eval.py calibrate --config llm-eval.json --labelled labelled.jsonl"
+  },
+  "contributes": [
+    {"from": "llm_eval.py", "to": "tools/llm-eval/llm_eval.py", "stacks": ["any"]},
+    {"from": "llm-eval.example.json", "to": "evals/llm-eval.json", "stacks": ["any"]},
+    {"from": "cases.example.jsonl", "to": "evals/cases.jsonl", "stacks": ["any"]},
+    {"from": "ci/github-actions/llm-eval.yml", "to": ".github/workflows/llm-eval.yml", "stacks": ["github"]},
+    {"from": "ci/azure-devops/azure-pipelines.llm-eval.yml", "to": "pipelines/llm-eval.yml", "stacks": ["azure-devops"]},
+    {"from": "ci/gitlab/.gitlab-ci.llm-eval.yml", "to": "ci/llm-eval.gitlab-ci.yml", "stacks": ["gitlab"]},
+    {"from": "ci/jenkins/Jenkinsfile.llm-eval", "to": "Jenkinsfile.llm-eval", "stacks": ["jenkins"]}
+  ],
+  "vars": {},
+  "post_steps": [
+    "python tools/llm-eval/llm_eval.py run --config evals/llm-eval.json --mode record",
+    "python tools/llm-eval/llm_eval.py baseline --config evals/llm-eval.json --by <role>"
+  ],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["github", "azure-devops", "gitlab", "jenkins"]
+}

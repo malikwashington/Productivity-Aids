@@ -1,0 +1,78 @@
+# ci-template.yml - Azure Pipelines "extends" template. Every job only calls ci.sh -> ci.py.
+# Callers extend it (see azure-pipelines.yml); a required-template check on the environment can
+# enforce that every pipeline in the project goes through this file.
+parameters:
+  - name: event
+    displayName: ci.json event (auto = derive from Build.Reason)
+    type: string
+    default: auto
+  - name: config
+    type: string
+    default: ci.json
+  - name: ciDir
+    type: string
+    default: .
+  - name: images
+    type: object
+    default:
+      - ubuntu-latest
+  - name: environment
+    displayName: deployment environment (empty = no deploy stage)
+    type: string
+    default: ""
+
+stages:
+  - stage: ci
+    jobs:
+      - ${{ each image in parameters.images }}:
+          - job: ci_${{ replace(image, '-', '_') }}
+            displayName: ci (${{ image }})
+            pool:
+              vmImage: ${{ image }}
+            timeoutInMinutes: 30
+            steps:
+              - checkout: self
+                persistCredentials: false
+                fetchDepth: 1
+              - bash: |
+                  if [ "$CI_EVENT" = "auto" ]; then
+                    case "$BUILD_REASON" in
+                      PullRequest) CI_EVENT=pull_request ;;
+                      Schedule) CI_EVENT=schedule ;;
+                      *) CI_EVENT=push ;;
+                    esac
+                  fi
+                  sh "$CI_DIR/ci.sh" --config "$CI_CONFIG" --event "$CI_EVENT"
+                displayName: ci.py
+                env:
+                  CI_EVENT: ${{ parameters.event }}
+                  CI_CONFIG: ${{ parameters.config }}
+                  CI_DIR: ${{ parameters.ciDir }}
+              - task: PublishTestResults@2
+                displayName: publish JUnit
+                condition: always()
+                inputs:
+                  testResultsFormat: JUnit
+                  testResultsFiles: "**/ci-reports/ci-junit.xml"
+
+  - ${{ if ne(parameters.environment, '') }}:
+      - stage: deploy
+        dependsOn: ci
+        jobs:
+          - deployment: deploy
+            environment: ${{ parameters.environment }}
+            pool:
+              vmImage: ubuntu-latest
+            timeoutInMinutes: 30
+            strategy:
+              runOnce:
+                deploy:
+                  steps:
+                    - checkout: self
+                      persistCredentials: false
+                    - bash: sh "$CI_DIR/ci.sh" --config "$CI_CONFIG" --event release
+                      displayName: ci.py (release)
+                      env:
+                        CI_CONFIG: ${{ parameters.config }}
+                        CI_DIR: ${{ parameters.ciDir }}
+                        DEPLOY_TARGET: ${{ parameters.environment }}

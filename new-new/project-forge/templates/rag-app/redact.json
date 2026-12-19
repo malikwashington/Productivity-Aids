@@ -1,0 +1,12 @@
+{
+  "_comment": "Redaction before indexing for {{name}}: mask contact details and credentials so they never enter the index or a prompt.",
+  "default_profile": "index",
+  "profiles": {
+    "index": {
+      "detectors": "all",
+      "mode": "mask",
+      "custom": [],
+      "allow": []
+    }
+  }
+}

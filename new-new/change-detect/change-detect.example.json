@@ -1,0 +1,12 @@
+{
+  "modules": {
+    "lib-core":  {"paths": ["libs/core/**"], "path": "libs/core", "stack": "python"},
+    "api":       {"paths": ["services/api/**"], "depends_on": ["lib-core"], "path": "services/api", "stack": "python"},
+    "worker":    {"paths": ["services/worker/**"], "depends_on": ["lib-core"], "path": "services/worker", "stack": "python"},
+    "web":       {"paths": ["apps/web/**"], "depends_on": ["api"], "path": "apps/web", "stack": "node"},
+    "warehouse": {"paths": ["sql/**/*.sql", "sql/**/schema.yml"], "path": "sql", "stack": "sql"}
+  },
+  "global_triggers": ["ci.json", ".github/workflows/**", "ci/**", "requirements-lock.txt", "package-lock.json"],
+  "ignore": ["**/*.md", "docs/**", "**/.gitkeep"],
+  "gitlab": {"job_template": "ci/gitlab/module-job.yml", "extends": ".module-job"}
+}

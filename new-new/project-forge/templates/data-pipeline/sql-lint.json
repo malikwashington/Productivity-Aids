@@ -1,0 +1,9 @@
+{
+  "disable": [],
+  "packs": [],
+  "timestamp_suffixes": ["_ts", "_at"],
+  "env_markers": ["dev", "prod", "uat", "qa"],
+  "governed_tables": [],
+  "tenant_column": "tenant_key",
+  "backslash_escapes": false
+}

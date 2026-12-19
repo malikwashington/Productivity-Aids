@@ -1,0 +1,7 @@
+# containerd (and Kubernetes nodes): /etc/containerd/certs.d/docker.io/hosts.toml
+server = "https://registry-1.docker.io"
+
+[host."https://{{registry_mirror_host}}/v2/docker-hub"]
+  capabilities = ["pull", "resolve"]
+  ca = "{{ca_bundle_path}}"
+  override_path = true

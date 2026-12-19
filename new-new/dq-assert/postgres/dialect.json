@@ -1,0 +1,10 @@
+{
+  "quote": "\"",
+  "regex_fail": "NOT ({col}::text ~ {pat})",
+  "now_minus_hours": "now() - interval '{hours} hours'",
+  "ts_cast": "{col}",
+  "limit": "{sql} LIMIT {n}",
+  "sqlglot": "postgres",
+  "driver": {"module": "pg8000.dbapi", "connect_env_example": {"host": "<host>", "port": 5432, "database": "<db>", "user": "<user>", "password": "<from secret store>"}},
+  "notes": "~ is POSIX regex, case-sensitive. now() is the transaction start time, so freshness is judged at the start of the run."
+}

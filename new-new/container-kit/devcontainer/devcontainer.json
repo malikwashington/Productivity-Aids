@@ -1,0 +1,33 @@
+{
+  // Copy to .devcontainer/devcontainer.json. It builds from the repo's own hardened Dockerfile stage, so
+  // the dev image and the prod image share one pinned base. There are no "features": they download at
+  // build time from the internet, which a locked-down network blocks (and nobody reviewed them).
+  "name": "project-dev",
+  "build": {
+    "dockerfile": "../Dockerfile",
+    "context": "..",
+    "target": "build",
+    "args": { "REGISTRY": "${localEnv:REGISTRY_MIRROR:registry.example.com}" }
+  },
+  "runArgs": ["--cap-drop=ALL", "--security-opt=no-new-privileges"],
+  "containerUser": "10001",
+  "remoteUser": "10001",
+  "updateRemoteUserUID": true,
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind",
+  "workspaceFolder": "/workspace",
+  "containerEnv": {
+    "PIP_INDEX_URL": "${localEnv:PIP_INDEX_URL}",
+    "NPM_CONFIG_REGISTRY": "${localEnv:NPM_CONFIG_REGISTRY}"
+  },
+  "forwardPorts": [8080],
+  "portsAttributes": { "8080": { "label": "app", "onAutoForward": "silent" } },
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "telemetry.telemetryLevel": "off",
+        "extensions.autoUpdate": false
+      },
+      "extensions": []
+    }
+  }
+}

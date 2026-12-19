@@ -1,0 +1,76 @@
+# .gitlab-ci.yml - conventional-commit release in two pipelines:
+#   1. on the default branch, a manual "cut-release" job computes the version and pushes an annotated tag;
+#   2. the tag pipeline builds + attests and creates the GitLab Release with the files attached
+#      (uploaded to the Generic Package Registry, linked as release assets).
+# NOT executed in the authoring environment.
+# CI/CD variable required (masked, protected): RELEASE_TOKEN - project access token, scope write_repository.
+# Pin both images by digest from your internal registry.
+stages: [release, build, publish]
+
+variables:
+  PY_IMAGE: registry.example.com/base/python:3.12-slim@sha256:__PIN_DIGEST__
+  RELEASE_CLI_IMAGE: registry.example.com/gitlab-org/release-cli:latest@sha256:__PIN_DIGEST__
+
+cut-release:
+  stage: release
+  # pipeline-lint: ignore GL002 PY_IMAGE is digest-pinned in variables above
+  image: $PY_IMAGE
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE != "schedule"
+      when: manual
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    - python tools/release-version/release.py check
+    - VERSION="$(python tools/release-version/release.py next --require-release)"
+    - git config user.name "release-bot" && git config user.email "release-bot@example.com"
+    - python tools/release-version/release.py tag --version "$VERSION" --apply
+    - git push "https://release-bot:${RELEASE_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git" "v${VERSION}"
+
+build-attest:
+  stage: build
+  # pipeline-lint: ignore GL002 PY_IMAGE is digest-pinned in variables above
+  image: $PY_IMAGE
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    - export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+    - python tools/artifact-attest/attest.py build --src src --out "dist/${CI_PROJECT_NAME}-${CI_COMMIT_TAG}.tar.gz"
+    - python tools/artifact-attest/attest.py verify --dir dist --src src
+    - |
+      # notes = commits between the previous stable tag and this one
+      PREV="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-*' "${CI_COMMIT_TAG}^" 2>/dev/null || true)"
+      if [ -n "$PREV" ]; then set -- --from-tag "$PREV"; else set --; fi
+      python tools/release-version/release.py changelog --version "${CI_COMMIT_TAG#v}" --dry-run "$@" > dist/release-notes.md
+    - |
+      for f in dist/*; do
+        curl --fail --silent --show-error --header "JOB-TOKEN: ${CI_JOB_TOKEN}" --upload-file "$f" \
+          "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/release/${CI_COMMIT_TAG}/$(basename "$f")"
+      done
+  artifacts:
+    paths: [dist/]
+    expire_in: 30 days
+
+release:
+  stage: publish
+  # pipeline-lint: ignore GL002 RELEASE_CLI_IMAGE is digest-pinned in variables above
+  image: $RELEASE_CLI_IMAGE
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
+  needs: [build-attest]
+  script:
+    - echo "release $CI_COMMIT_TAG"
+  release:
+    tag_name: $CI_COMMIT_TAG
+    name: $CI_COMMIT_TAG
+    description: dist/release-notes.md
+    assets:
+      links:
+        - name: SHA256SUMS
+          url: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/release/${CI_COMMIT_TAG}/SHA256SUMS"
+        - name: provenance.json
+          url: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/release/${CI_COMMIT_TAG}/provenance.json"
+        - name: sbom.cdx.json
+          url: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/release/${CI_COMMIT_TAG}/sbom.cdx.json"

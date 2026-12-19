@@ -1,0 +1,32 @@
+// LLM eval gate. Change requests: REPLAY mode. Nightly timer: LIVE mode with a Jenkins credential.
+pipeline {
+  agent any
+  options { timeout(time: 45, unit: 'MINUTES'); disableConcurrentBuilds() }
+  triggers { cron('H 5 * * 1-5') }
+  environment {
+    EVAL_CONFIG = 'evals/llm-eval.json'
+    TOOLS = 'tools'
+  }
+  stages {
+    stage('Replay gate') {
+      when { changeRequest() }
+      steps {
+        sh 'python3 "$TOOLS/prompt-registry/prompt_registry.py" --lock prompts.lock.json verify'
+        sh 'python3 "$TOOLS/llm-eval/llm_eval.py" run --config "$EVAL_CONFIG" --mode replay'
+        sh 'python3 "$TOOLS/llm-eval/llm_eval.py" gate --config "$EVAL_CONFIG"'
+      }
+    }
+    stage('Live gate') {
+      when { triggeredBy 'TimerTrigger' }
+      steps {
+        withCredentials([string(credentialsId: 'llm-eval-anthropic-key', variable: 'ANTHROPIC_API_KEY')]) {
+          sh 'python3 "$TOOLS/llm-eval/llm_eval.py" run --config "$EVAL_CONFIG" --mode live'
+        }
+        sh 'python3 "$TOOLS/llm-eval/llm_eval.py" gate --config "$EVAL_CONFIG"'
+      }
+    }
+  }
+  post {
+    always { archiveArtifacts artifacts: 'evals/out/**', allowEmptyArchive: true }
+  }
+}

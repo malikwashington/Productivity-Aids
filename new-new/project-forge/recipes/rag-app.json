@@ -1,0 +1,383 @@
+{
+  "name": "rag-app",
+  "version": "0.1.0",
+  "description": "Retrieval app: redact before indexing, rag-lite SQLite index, llm-client in mock mode, a versioned prompt, an llm-eval cases file and gate.",
+  "stack": "python",
+  "targets": [
+    "github",
+    "github-actions",
+    "azure-devops"
+  ],
+  "vars": {
+    "purpose": {
+      "default": "{{name}}: cited answers over a controlled document set, with redaction before indexing and an eval gate.",
+      "description": "one line: what it does"
+    },
+    "version": {
+      "default": "0.1.0"
+    },
+    "owner_role": {
+      "default": "ai-engineering-lead",
+      "description": "accountable role (never a person)"
+    },
+    "project_summary": {
+      "default": "{{purpose}}"
+    },
+    "default_branch": {
+      "default": "main"
+    },
+    "setup_command": {
+      "default": "python ci.py --stage setup"
+    },
+    "owners_default": {
+      "default": "@example-org/dev-team"
+    },
+    "owners_platform": {
+      "default": "@example-org/platform-team"
+    },
+    "owners_docs": {
+      "default": "@example-org/dev-team"
+    },
+    "owners_security": {
+      "default": "@example-org/security-team"
+    },
+    "security_contact": {
+      "default": "security@example.com"
+    },
+    "security_url": {
+      "default": "https://example.com/security"
+    },
+    "security_ack_days": {
+      "default": "3"
+    }
+  },
+  "modules": [
+    {
+      "module": "repo-bootstrap",
+      "files": [
+        {
+          "from": "templates/common/CODEOWNERS",
+          "to": ".github/CODEOWNERS"
+        },
+        {
+          "from": "templates/common/pull_request_template.md",
+          "to": ".github/pull_request_template.md"
+        },
+        {
+          "from": "templates/common/bug_report.md",
+          "to": ".github/ISSUE_TEMPLATE/bug_report.md"
+        },
+        {
+          "from": "templates/common/feature_request.md",
+          "to": ".github/ISSUE_TEMPLATE/feature_request.md"
+        },
+        {
+          "from": "templates/github/ISSUE_TEMPLATE/config.yml",
+          "to": ".github/ISSUE_TEMPLATE/config.yml"
+        },
+        {
+          "from": "templates/common/editorconfig",
+          "to": ".editorconfig"
+        },
+        {
+          "from": "templates/common/gitattributes",
+          "to": ".gitattributes"
+        },
+        {
+          "from": "templates/common/SECURITY.md",
+          "to": "SECURITY.md"
+        },
+        {
+          "from": "templates/common/CONTRIBUTING.md",
+          "to": "CONTRIBUTING.md"
+        },
+        {
+          "from": "templates/common/CHANGELOG.md",
+          "to": "CHANGELOG.md"
+        },
+        {
+          "from": "templates/gitignore/base.gitignore",
+          "to": ".gitignore"
+        },
+        {
+          "from": "templates/gitignore/python.gitignore",
+          "to": ".gitignore",
+          "merge": "append"
+        }
+      ]
+    },
+    {
+      "module": "git-hooks",
+      "exclude": [
+        "git-hooks.example.json"
+      ]
+    },
+    {
+      "module": "ci-entrypoint",
+      "stacks": [
+        "python",
+        "github",
+        "azure-devops"
+      ]
+    },
+    {
+      "module": "llm-client",
+      "exclude": [
+        "llm-client.example.json"
+      ]
+    },
+    "adr-log",
+    {
+      "module": "handover-pack",
+      "files": [
+        {
+          "from": "handover_pack.py",
+          "to": "tools/handover_pack.py"
+        }
+      ]
+    },
+    {
+      "module": "pipeline-lint",
+      "exclude": [
+        "pipeline-lint.example.json"
+      ]
+    },
+    {
+      "module": "rag-lite",
+      "files": [
+        {
+          "from": "rag_lite.py",
+          "to": "tools/rag-lite/rag_lite.py"
+        }
+      ]
+    },
+    {
+      "module": "redact",
+      "files": [
+        {
+          "from": "redact.py",
+          "to": "tools/redact/redact.py"
+        },
+        {
+          "from": "_tokenizer.py",
+          "to": "tools/redact/_tokenizer.py"
+        }
+      ]
+    },
+    {
+      "module": "llm-eval",
+      "files": [
+        {
+          "from": "llm_eval.py",
+          "to": "tools/llm-eval/llm_eval.py"
+        }
+      ]
+    },
+    {
+      "module": "prompt-registry",
+      "render": false,
+      "$comment": "prompts keep their own double-brace slots for run time",
+      "files": [
+        {
+          "from": "prompt_registry.py",
+          "to": "tools/prompt-registry/prompt_registry.py"
+        },
+        {
+          "from": "prompts/cited-answer.md",
+          "to": "prompts/cited-answer.md"
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "from": "templates/rag-app/README.md",
+      "to": "README.md"
+    },
+    {
+      "from": "templates/rag-app/ci.json",
+      "to": "ci.json"
+    },
+    {
+      "from": "templates/rag-app/docs/source",
+      "to": "docs/source"
+    },
+    {
+      "from": "templates/rag-app/scripts/build_index.py",
+      "to": "scripts/build_index.py"
+    },
+    {
+      "from": "templates/rag-app/tests/test_rag.py",
+      "to": "tests/test_rag.py"
+    },
+    {
+      "from": "templates/rag-app/evals",
+      "to": "evals"
+    },
+    {
+      "from": "templates/rag-app/redact.json",
+      "to": "tools/redact/redact.json"
+    },
+    {
+      "from": "templates/rag-app/rag-lite.json",
+      "to": "tools/rag-lite/rag-lite.json"
+    },
+    {
+      "from": "templates/rag-app/client.json",
+      "to": "tools/rag-lite/client.json"
+    },
+    {
+      "from": "templates/agent-tool-mcp/llm-client.json",
+      "to": "tools/llm-client/llm-client.json"
+    },
+    {
+      "from": "templates/common/forge-pipeline-lint.json",
+      "to": "tools/pipeline-lint/pipeline-lint.json"
+    },
+    {
+      "from": "templates/common/forge.gitignore",
+      "to": ".gitignore",
+      "merge": "append"
+    },
+    {
+      "from": "templates/rag-app/githooks.json",
+      "to": ".githooks.json"
+    },
+    {
+      "from": "templates/common/githooks/secrets_scan.py",
+      "to": ".githooks/secrets_scan.py"
+    },
+    {
+      "from": "templates/rag-app/secrets-baseline.json",
+      "to": ".githooks/secrets-baseline.json"
+    }
+  ],
+  "project": {
+    "purpose": "{{purpose}}",
+    "components": [
+      {
+        "name": "{{name}}",
+        "type": "service",
+        "stack": "python",
+        "owner_role": "{{owner_role}}",
+        "description": "Redact, index and answer with citations; quality gated by llm-eval.",
+        "depends_on": [
+          "model-endpoint"
+        ],
+        "runbook": [
+          {
+            "symptom": "llm-eval gate fails after a prompt change",
+            "why": "The new prompt version answers differently on a gated case (a missing citation or a wrong fact).",
+            "check": [
+              "Read out/eval/EVAL.md: which case and which scorer failed.",
+              "Diff the prompt against its evaluated snapshot: prompt_registry.py diff --id <id>."
+            ],
+            "fix": [
+              "Revise the prompt and re-run the eval, or revert the prompt change."
+            ],
+            "not_applicable": "If every case fails at once, the client config or model changed: check tools/llm-client/llm-client.json first.",
+            "escalation": "{{owner_role}}, then prompt-owner"
+          }
+        ]
+      }
+    ],
+    "externals": [
+      {
+        "name": "model-endpoint",
+        "purpose": "the approved model API (mock until approved)",
+        "contact_role": "ai-platform-team"
+      }
+    ],
+    "data_classes": [
+      {
+        "name": "internal",
+        "description": "redacted document text",
+        "handling": "may be indexed after redaction"
+      },
+      {
+        "name": "confidential",
+        "description": "original source documents",
+        "handling": "never indexed or sent to a model unredacted"
+      }
+    ],
+    "envs": [
+      {
+        "name": "dev",
+        "purpose": "development on fictional documents",
+        "approver_role": "tech-lead",
+        "data_classes": [
+          "internal"
+        ]
+      }
+    ],
+    "slos": [],
+    "raci": [
+      {
+        "activity": "Prompt or model change",
+        "R": [
+          "{{owner_role}}"
+        ],
+        "A": [
+          "prompt-owner"
+        ],
+        "C": [
+          "data-owner"
+        ],
+        "I": [
+          "operations-lead"
+        ]
+      }
+    ],
+    "risks": [
+      {
+        "id": "R-01",
+        "title": "A detector misses a new identifier format",
+        "likelihood": "medium",
+        "impact": "high",
+        "mitigation": "Add a custom pattern to redact.json; redact selftest in CI",
+        "owner_role": "{{owner_role}}",
+        "status": "open"
+      }
+    ],
+    "oncall": {
+      "hours": "business hours",
+      "rotation_role": "ai-engineer-on-call",
+      "channel": "<ticket-queue>",
+      "routing": [
+        {
+          "severity": "sev3",
+          "meaning": "answers degraded for one document set",
+          "response": "next business day",
+          "route_to_role": "ai-engineer-on-call",
+          "channel": "<ticket-queue>"
+        }
+      ],
+      "escalation": [
+        "ai-engineer-on-call",
+        "{{owner_role}}"
+      ]
+    }
+  },
+  "post_steps": [
+    [
+      "{python}",
+      "tools/prompt-registry/prompt_registry.py",
+      "--dir",
+      "prompts",
+      "--lock",
+      "prompts.lock.json",
+      "lock"
+    ]
+  ],
+  "verify": [
+    {
+      "name": "ci.py --event pull_request",
+      "argv": [
+        "{python}",
+        "ci.py",
+        "--event",
+        "pull_request"
+      ]
+    }
+  ]
+}

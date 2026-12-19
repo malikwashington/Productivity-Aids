@@ -1,0 +1,23 @@
+{
+  "vendor": "vertex",
+  "notes": "NOT EXECUTED. Uses the gcloud CLI (Vertex AI Model Registry). <project>, <region>, <bucket>, <serving-image-uri>, <model-id> are placeholders. Labels must be lowercase and <= 63 chars, so the hashes are truncated to 32 hex chars there; the full hashes go in the description.",
+  "mapping": {
+    "name": "model display-name",
+    "version": "label registry_version and version alias v<version>",
+    "artifact_sha256": "label artifact_sha256 (first 32 hex) + description",
+    "data_sha256": "label data_sha256 (first 32 hex) + description",
+    "owner_role": "label owner_role",
+    "stage": "version alias staging|prod"
+  },
+  "commands": [
+    {"desc": "upload the artifact", "argv": ["gcloud", "storage", "cp", "{{artifact_file}}", "gs://<bucket>/models/{{name}}/{{version}}/", "--project=<project>"]},
+    {"desc": "upload the model version",
+     "argv": ["gcloud", "ai", "models", "upload", "--project=<project>", "--region=<region>",
+              "--display-name={{name}}", "--artifact-uri=gs://<bucket>/models/{{name}}/{{version}}/",
+              "--container-image-uri=<serving-image-uri>",
+              "--description=artifact_sha256={{artifact_sha256}} training_data_sha256={{data_sha256}}",
+              "--labels=owner_role={{owner_role}},registry_version={{version}}",
+              "--version-aliases=v{{version}}"]},
+    {"desc": "move the stage alias (after promote)", "argv": ["gcloud", "ai", "models", "add-version-aliases", "<model-id>@<vertex-version>", "--version-aliases={{stage}}", "--project=<project>", "--region=<region>"]}
+  ]
+}

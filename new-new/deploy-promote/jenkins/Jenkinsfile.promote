@@ -1,0 +1,53 @@
+// Promote one artifact digest. NOT executed in the authoring environment.
+// Uses only core Pipeline steps (input, parameters, disableConcurrentBuilds). The input step's
+// submitter list is the approval gate; the approver is passed to --approved-by.
+pipeline {
+  agent any
+  options {
+    disableConcurrentBuilds()
+    timeout(time: 90, unit: 'MINUTES')
+  }
+  parameters {
+    string(name: 'DIGEST', description: 'artifact sha256 digest')
+    choice(name: 'TARGET_ENV', choices: ['dev', 'test', 'prod'])
+    string(name: 'VERSION', defaultValue: '')
+  }
+  environment {
+    PROMOTE_TRIGGER = 'jenkins'
+  }
+  stages {
+    stage('Fetch ledger') {
+      steps { sh '<fetch-ledger-command> deploy/ledger.jsonl' }
+    }
+    stage('Plan') {
+      steps {
+        sh 'python deploy/deploy_promote.py plan --config deploy/promote.json --artifact "$DIGEST" --to "$TARGET_ENV" --version "$VERSION" --who "${BUILD_USER_ID:-jenkins}" || true'
+      }
+    }
+    stage('Approve') {
+      when { not { environment name: 'TARGET_ENV', value: 'dev' } }
+      steps {
+        script {
+          // submitter: comma-separated users or groups allowed to approve (role names, not people)
+          env.APPROVER = input(message: "Promote ${params.DIGEST} to ${params.TARGET_ENV}?",
+                               submitter: '<release-approvers-group>',
+                               submitterParameter: 'APPROVER')
+        }
+      }
+    }
+    stage('Apply') {
+      steps {
+        sh '''
+          set --
+          [ -n "${APPROVER:-}" ] && set -- --approved-by "$APPROVER"
+          python deploy/deploy_promote.py apply --config deploy/promote.json \
+            --artifact "$DIGEST" --to "$TARGET_ENV" --version "$VERSION" \
+            --who "${BUILD_USER_ID:-jenkins}" --commit "${GIT_COMMIT:-}" "$@" --apply
+        '''
+      }
+    }
+  }
+  post {
+    always { sh '<store-ledger-command> deploy/ledger.jsonl' }
+  }
+}
