@@ -1,6 +1,9 @@
 import datetime as dt
 import importlib.util
 import json
+import os
+import socket
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -188,6 +191,80 @@ class ClientIntegration(unittest.TestCase):
             recs = la.records(Path(d) / "a.jsonl")
             self.assertEqual(recs[0]["actor"], "svc-x")
             self.assertEqual(la.verify(Path(d) / "a.jsonl"), [])
+
+
+class LockTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "x.lock"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def plant(self, pid, host=None, token="other-token", age=0):
+        self.path.write_text(json.dumps({"pid": pid, "host": host or socket.gethostname(), "token": token}))
+        if age:
+            t = self.path.stat().st_mtime - age
+            os.utime(self.path, (t, t))
+
+    def test_old_lock_of_live_process_is_not_stolen(self):
+        self.plant(os.getpid(), age=61)
+        with self.assertRaises(TimeoutError):
+            with la._Lock(self.path, timeout=0.2):
+                pass
+        self.assertTrue(self.path.exists())
+
+    def test_lock_of_other_host_is_not_broken(self):
+        proc = subprocess.Popen([sys.executable, "-c", "pass"])
+        proc.wait()
+        self.plant(proc.pid, host="some-other-host", age=61)
+        with self.assertRaises(TimeoutError):
+            with la._Lock(self.path, timeout=0.2):
+                pass
+
+    def test_lock_of_dead_process_is_broken(self):
+        proc = subprocess.Popen([sys.executable, "-c", "pass"])
+        proc.wait()
+        self.plant(proc.pid)
+        with la._Lock(self.path, timeout=1.0):
+            self.assertEqual(json.loads(self.path.read_text())["pid"], os.getpid())
+        self.assertFalse(self.path.exists())
+
+    def test_release_does_not_remove_another_holders_lock(self):
+        with la._Lock(self.path):
+            self.plant(os.getpid(), token="someone-else")
+        self.assertTrue(self.path.exists())
+        self.assertEqual(json.loads(self.path.read_text())["token"], "someone-else")
+
+    def test_single_writer_reacquires_after_release(self):
+        for _ in range(3):
+            with la._Lock(self.path, timeout=0.5):
+                self.assertTrue(self.path.exists())
+            self.assertFalse(self.path.exists())
+
+    def test_empty_lock_is_held_until_grace_then_broken(self):
+        self.path.write_text("")
+        with self.assertRaises(TimeoutError):          # fresh and unreadable: a writer may be mid-create
+            with la._Lock(self.path, timeout=0.2):
+                pass
+        t = self.path.stat().st_mtime - 60
+        os.utime(self.path, (t, t))
+        with la._Lock(self.path, timeout=1.0):
+            pass
+
+    def test_unparseable_lock_is_broken_after_grace(self):
+        self.path.write_text("{not json")
+        t = self.path.stat().st_mtime - 60
+        os.utime(self.path, (t, t))
+        with la._Lock(self.path, timeout=1.0):
+            pass
+
+    def test_two_writers_sequential_chain_verifies(self):
+        log = Path(self.tmp.name) / "a.jsonl"
+        la.AuditLog(log).append(ev(0))
+        la.AuditLog(log).append(ev(1))
+        self.assertEqual(la.verify(log), [])
+        self.assertEqual(len(la.records(log)), 2)
 
 
 if __name__ == "__main__":

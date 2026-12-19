@@ -43,8 +43,10 @@ import hashlib
 import json
 import os
 import re
+import socket
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
@@ -136,30 +138,76 @@ def read_records(path) -> List[tuple]:
 
 
 class _Lock:
+    """Cross-process lock file holding {"pid", "host", "token"}. Self-contained (os, json, time,
+    socket, uuid only) so it can be copied verbatim into sibling modules.
+
+    A held lock is broken only when it names this host and a pid that is no longer alive; age alone
+    never breaks it. A lock file that is empty or unparseable (a writer crashed between create and
+    write, or is mid-create) is left alone until its mtime is older than GRACE seconds. Release
+    removes the file only if it still carries this holder's token."""
+
+    GRACE = 5.0
+
     def __init__(self, path: Path, timeout: float = 10.0):
-        self.path, self.timeout = path, timeout
+        self.path, self.timeout = Path(path), timeout
+        self.token = uuid.uuid4().hex
+
+    def _read(self):
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else None
+        except FileNotFoundError:
+            raise
+        except (OSError, ValueError):
+            return None
+
+    def _breakable(self) -> bool:
+        try:
+            holder = self._read()
+            if holder is None or not isinstance(holder.get("pid"), int):
+                return time.time() - self.path.stat().st_mtime > self.GRACE
+        except FileNotFoundError:
+            return False                      # already gone; the next create attempt will win
+        except OSError:
+            return False
+        if holder.get("host") != socket.gethostname():
+            return False
+        try:
+            os.kill(holder["pid"], 0)
+        except ProcessLookupError:
+            return True
+        except (PermissionError, OSError):
+            return False                      # PermissionError: alive, owned by another user
+        return False
 
     def __enter__(self):
         deadline = time.monotonic() + self.timeout
         while True:
             try:
-                self.fd = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                return self
+                fd = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             except FileExistsError:
-                try:
-                    if time.time() - self.path.stat().st_mtime > 60:
-                        self.path.unlink()      # stale lock from a crashed writer
-                        continue
-                except OSError:
-                    pass
+                if self._breakable():
+                    try:
+                        self.path.unlink()
+                    except OSError:
+                        pass
+                    continue
                 if time.monotonic() > deadline:
                     raise TimeoutError(f"could not lock {self.path}")
                 time.sleep(0.02)
+                continue
+            try:
+                os.write(fd, json.dumps({"pid": os.getpid(), "host": socket.gethostname(),
+                                         "token": self.token}).encode("utf-8"))
+            finally:
+                os.close(fd)
+            return self
 
     def __exit__(self, *exc):
-        os.close(self.fd)
         try:
-            self.path.unlink()
+            holder = self._read()
+            if holder is not None and holder.get("token") == self.token:
+                self.path.unlink()
         except OSError:
             pass
 
