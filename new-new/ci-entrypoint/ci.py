@@ -51,6 +51,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -224,13 +225,44 @@ def build_env(cfg: dict, stage: dict, root: Path, reports: Path, source=None) ->
 
 # ----------------------------------------------------------------------------- execution
 
+def _group_kwargs() -> dict:
+    """Start each step as its own process group so a timeout can reach its grandchildren."""
+    if os.name == "nt":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
+def _kill_tree(proc, grace: float = 5.0) -> None:
+    """Stop the step and everything it started: SIGTERM the group, SIGKILL after `grace` seconds."""
+    if os.name == "nt":  # untested here: no Windows host available
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        return
+    deadline = time.time() + grace
+    while time.time() < deadline:
+        proc.poll()  # reap the leader so a zombie does not keep the group alive
+        try:
+            os.killpg(proc.pid, 0)  # group still has members
+        except (ProcessLookupError, PermissionError):
+            return
+        time.sleep(0.05)
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
 def run_step(argv: list, cwd: Path, env: dict, timeout: float, quiet: bool) -> dict:
     exe = shutil.which(argv[0], path=env.get("PATH")) or argv[0]
     started = time.time()
     tail = []
     try:
         proc = subprocess.Popen([exe] + argv[1:], cwd=str(cwd), env=env, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **_group_kwargs())
     except (FileNotFoundError, PermissionError, OSError) as e:
         return {"code": 127, "seconds": 0.0, "output": f"cannot start {argv[0]!r}: {e}", "timed_out": False}
 
@@ -250,8 +282,13 @@ def run_step(argv: list, cwd: Path, env: dict, timeout: float, quiet: bool) -> d
         proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         timed_out = True
-        proc.kill()
+        _kill_tree(proc)
         proc.wait()
+    except KeyboardInterrupt:
+        # the step is in its own session, so Ctrl-C no longer reaches it; stop it here
+        _kill_tree(proc)
+        proc.wait()
+        raise
     t.join(5)
     code = proc.returncode if not timed_out else 124
     return {"code": code, "seconds": round(time.time() - started, 3), "output": "\n".join(tail), "timed_out": timed_out}

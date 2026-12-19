@@ -5,6 +5,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout, redirect_stderr
 from pathlib import Path
@@ -177,6 +178,38 @@ class CiTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertNotIn("  build ", out)
         self.assertIn("  scan ", out)
+
+    @unittest.skipIf(os.name == "nt", "POSIX process groups")
+    def test_timeout_kills_grandchildren(self):
+        pidfile = self.tmp / "child.pid"
+        script = (
+            "import subprocess, sys, time\n"
+            "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+            f"open({str(pidfile)!r}, 'w').write(str(c.pid))\n"
+            "time.sleep(60)\n"
+        )
+        child = []
+
+        def cleanup():
+            for pid in child:
+                try:
+                    os.kill(pid, 9)
+                except OSError:
+                    pass
+        self.addCleanup(cleanup)
+        res = ci.run_step([sys.executable, "-c", script], self.tmp, dict(os.environ), 1, True)
+        self.assertTrue(res["timed_out"])
+        child.append(int(pidfile.read_text()))
+        deadline = time.time() + 6
+        alive = True
+        while time.time() < deadline:
+            try:
+                os.kill(child[0], 0)
+            except OSError:
+                alive = False
+                break
+            time.sleep(0.1)
+        self.assertFalse(alive, "grandchild still running after timeout")
 
 
 class WrapperTests(unittest.TestCase):
