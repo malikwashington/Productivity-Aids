@@ -44,7 +44,13 @@ Copies in a generated project are deliberate snapshots. Forge records their hash
 The design that follows:
 - **One source.** Each module, together with its scaffolding parts, lives once in its functional home. Forge finds modules by name through the registry (see "Finding things by name").
 - **Flatpack exported.** A `forge pack` step exports `project-forge`, its recipes and every module the recipes name into one standalone bundle that runs outside this repo. The bundle records the source commit it came from. It is an output, never edited and never committed as a second source, so nothing drifts.
-- **Still open: where scaffolding-only parts live.** They can stay in their module's folder next to the tool, which is my preference because a change to the tool and its delivered files then lands together. Or they can move under `scaffolding/parts/<module>/`, which makes it plain what a new project gets. The pack step works either way.
+- **Decided: scaffolding parts stay in their module's folder** (Malik, 2026-12-19), next to the tool they deliver. Keeping them there is not enough on its own, so each module also needs a guard against the parts drifting from the tool. A contributed CI file or config example can stop matching the tool's current flags or config schema with nothing noticing. The guard is a contribution test per module, run by `_integration`:
+  1. Use forge to render only that module's `contributes` into a throwaway project.
+  2. Validate every contributed config with the tool's own `check` (or equivalent).
+  3. Run the module's `post_steps` and `entrypoints` in that project, which is what `forge new --run-post` already does for whole recipes.
+  4. Run `pipeline-lint` over every contributed CI file.
+
+  The same test runs on the exported flatpack, so a pack that would not work outside the repo fails before it ships.
 
 ### Placement
 
@@ -290,7 +296,6 @@ Marked for refactoring, not yet done.
 
 ## Open decisions
 
-- Where scaffolding-only parts live: in their module's folder, or under `scaffolding/parts/`.
 - The registry's file name and whether its pre-commit refresh is mandatory or CI-only.
 - The new name for `new-new/notify` (see Refactoring queue).
 - Which side owns column masking: redact or mask-clone.
