@@ -125,21 +125,15 @@ The registry is the single place a module's location lives. This task fixes its 
 - [ ] **Step 4:** Run the tests again. Expected: all pass.
 - [ ] **Step 5:** Commit with the message `registry: the script that updates registry.json, with check mode`.
 
-### Task 2: Baseline, and the two fixes that stand in the way of a green baseline
+### Task 2: Baseline
 
-Tasks 0 and 1 only added files, so a baseline taken now still describes the code as it was.
+Tasks 0 and 1 only added files, so a baseline taken now still describes the code as it was. The git-hooks `pwd -P` fix and the move of `RESULTS.md` to `out/` are done by Task 14 of the known-defects plan, so the baseline expects 0 git-hooks failures.
 
 **Files:**
-- Modify: `new-new/git-hooks/install.sh`. Use `pwd -P` wherever it compares with the path git reports.
-- Modify: `new-new/_integration/run_all.py`. Write `RESULTS.md` under `out/` instead of committing it.
-- Modify: `.gitignore`. Add `out/`.
-- Delete: `new-new/_integration/RESULTS.md` (anti-pattern `committed-results-file-stands-in-for-a-run`).
 - Create: `docs/superpowers/plans/baseline-2026-12-19.md`.
 
-- [ ] **Step 1:** Run every suite listed in the top-level README "Tests" section, and `python3 -B new-new/_integration/run_all.py`. Record pass, skip and fail counts per suite in `baseline-2026-12-19.md`. Expected: git-hooks shows 1 failure, and the integration run shows 2 skips (`test_kit_scans`, `test_seam_dag_lineage`).
-- [ ] **Step 2:** Apply the `pwd -P` fix and re-run `python3 -B -m unittest discover -s tests` in `new-new/git-hooks`. Expected: 0 failures.
-- [ ] **Step 3:** Move the RESULTS output to `out/`, delete the committed file, and re-run `run_all.py`. Expected: `out/RESULTS.md` is written and `git status` shows no new tracked file.
-- [ ] **Step 4:** Commit with the message `baseline: record suite counts; fix git-hooks macOS install; stop committing RESULTS.md`.
+- [ ] **Step 1:** Run every suite listed in the top-level README "Tests" section, and `python3 -B new-new/_integration/run_all.py`. Record pass, skip and fail counts per suite in `baseline-2026-12-19.md`. Expected: git-hooks shows 0 failures, and the integration run shows 2 skips (`test_kit_scans`, `test_seam_dag_lineage`).
+- [ ] **Step 2:** Commit with the message `baseline: record suite counts`.
 
 ### Task 3: Resolver and path lint
 
@@ -417,7 +411,7 @@ Commit one commit per subfolder, with the message `move <group> into tools/<grou
   - `components-resolved-by-name-through-a-generated-registry`: planned → adopted, citing `guardrails/registry/` at the Task 7 commit.
   - `standalone-bundle-exported-from-a-single-source`: planned → adopted, at the Task 13 commit.
   - `components-find-each-other-by-hard-coded-path` and `optional-sibling-at-a-stale-path-degrades-in-silence`: seen → countered, naming `path_lint.py` and `test_missing_required_module_fails_not_skips`.
-  - `committed-results-file-stands-in-for-a-run`: seen → countered, at the Task 2 commit.
+  - `committed-results-file-stands-in-for-a-run`: seen → countered, at the known-defects Task 14 commit (`git-hooks: macOS-safe install; integration results are an output, not a committed file`), not this plan's Task 2.
 
   The librarian commits and pushes.
 - [ ] **Step 2:** Rename `notify` with `move_module.py notify --rename <name Malik chooses>`. If he has not chosen a name, leave this item in the "Refactoring queue".

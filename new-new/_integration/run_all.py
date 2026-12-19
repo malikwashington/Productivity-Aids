@@ -8,23 +8,23 @@ the local path), any Node `*.test.js` files are run with `node --test` when node
 `_integration/tests/` and `golden-run drift` run against `_integration/golden-drift.json`.
 
 Usage:
-    python run_all.py                    # everything; writes RESULTS.md next to this file
+    python run_all.py                    # everything; writes out/RESULTS.md next to this file
     python run_all.py --only redact --only sanitize
     python run_all.py --no-integration --no-drift --no-write
     python run_all.py --timeout 900
 
 Inputs:
     --only NAME       run only these modules (repeatable); integration and drift still run unless
-                      switched off. A partial run never overwrites RESULTS.md
+                      switched off. A partial run never overwrites out/RESULTS.md
     --no-node         skip Node test files
     --no-integration  skip _integration/tests
     --no-drift        skip the golden-run drift check
-    --no-write        do not write RESULTS.md
+    --no-write        do not write out/RESULTS.md
     --timeout SECS    per-command timeout (default 600)
 
 Outputs:
     A summary table on stdout (module, category, passed/failed/skipped, seconds) and
-    _integration/RESULTS.md with the same table plus the tail of any failing output.
+    _integration/out/RESULTS.md with the same table plus the tail of any failing output.
 
 Exit codes: 0 all green, 1 any test failure, error, timeout or drift, 2 bad input.
 """
@@ -238,8 +238,10 @@ def main(argv=None):
                 md += [f"### {name}", "", "```", text, "```", ""]
         md += ["", "Skips are tests that need a tool not present here (for example PowerShell, bash or "
                "Node) or a sibling module; see each module's README.", ""]
-        (HERE / "RESULTS.md").write_text("\n".join(md), encoding="utf-8")
-        print("wrote _integration/RESULTS.md")
+        out_dir = HERE / "out"
+        out_dir.mkdir(exist_ok=True)
+        (out_dir / "RESULTS.md").write_text("\n".join(md), encoding="utf-8")
+        print("wrote _integration/out/RESULTS.md")
 
     return 1 if tf else 0
 

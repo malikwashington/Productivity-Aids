@@ -15,7 +15,7 @@ python _integration/run_all.py
 ```
 
 - [`project-forge/`](project-forge/) composes modules into a new repository from a recipe, using each module's `module.json`.
-- [`_integration/run_all.py`](_integration/README.md) runs every module's tests, the cross-module integration tests and the copied-helper drift check, then writes [`_integration/RESULTS.md`](_integration/RESULTS.md).
+- [`_integration/run_all.py`](_integration/README.md) runs every module's tests, the cross-module integration tests and the copied-helper drift check, then writes `_integration/out/RESULTS.md` (git-ignored; run it to get the current results).
 - [`CONVENTIONS.md`](CONVENTIONS.md) is the binding contract every module follows: layout, exit codes, secrets handling, the `module.json` manifest and `contributes` rules.
 
 ## Modules
@@ -189,4 +189,4 @@ The kit was built and tested on one workstation with no network, no cloud creden
 - **Live LLM providers.** Every model call used llm-client mock or replay fixtures. No provider endpoint was called.
 - **Databases.** SQL for Postgres, Snowflake, Databricks, Redshift and SQL Server was generated and linted. Only SQLite was executed.
 
-See [`_integration/RESULTS.md`](_integration/RESULTS.md) for what was executed and the latest results.
+Run `_integration/run_all.py` to see what was executed; it writes the results to `_integration/out/RESULTS.md` (git-ignored).

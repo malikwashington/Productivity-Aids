@@ -24,3 +24,6 @@ Thumbs.db
 # new-new/ ships .env.example templates, but never a real env file
 new-new/**/.env
 new-new/**/.env.local
+
+# Generated outputs (for example new-new/_integration/out/RESULTS.md)
+out/

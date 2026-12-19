@@ -13,8 +13,8 @@ Each module was tested on its own. The failures that cost time show up between m
 ## Usage
 
 ```sh
-python _integration/run_all.py                         # everything; writes _integration/RESULTS.md
-python _integration/run_all.py --only redact --only segregation-check   # partial: RESULTS.md untouched
+python _integration/run_all.py                         # everything; writes _integration/out/RESULTS.md
+python _integration/run_all.py --only redact --only segregation-check   # partial: out/RESULTS.md untouched
 python _integration/run_all.py --no-integration --no-drift   # module suites only
 python -B -m unittest discover -s _integration/tests -v      # just the seams and scans
 python golden-run/golden_run.py drift --config _integration/golden-drift.json
@@ -25,8 +25,8 @@ python golden-run/golden_run.py drift --config _integration/golden-drift.json
 | Input | Meaning |
 |---|---|
 | `<module>/module.json` | Discovery. Every folder with a manifest is a module, and its `tests` command is run with `python -B`. |
-| `--only NAME` | Run only these modules (repeatable). Integration and drift still run unless you switch them off. A partial run never overwrites `RESULTS.md`. |
-| `--no-node`, `--no-integration`, `--no-drift`, `--no-write` | Skip the Node test files, the seam tests or the drift check, or don't write `RESULTS.md`. |
+| `--only NAME` | Run only these modules (repeatable). Integration and drift still run unless you switch them off. A partial run never overwrites `out/RESULTS.md`. |
+| `--no-node`, `--no-integration`, `--no-drift`, `--no-write` | Skip the Node test files, the seam tests or the drift check, or don't write `out/RESULTS.md`. |
 | `--timeout SECS` | Timeout for each command (default 600). |
 | `golden-drift.json` | Groups of files that must stay byte-identical (line endings normalized): the HMAC `_tokenizer.py`, the Terraform-plan `_tfjson.py`, and the service-skeleton `.dockerignore` files. |
 | `tests/` | Seam tests and kit scans. Each skips cleanly when a sibling module it needs is missing. |
@@ -51,7 +51,7 @@ The tests in `tests/`:
 ## Output
 
 - **stdout:** one line per suite, then a summary table with columns module, category, pass, fail, skip and seconds, and a TOTAL row.
-- **`_integration/RESULTS.md`:** the same table, a timestamp and the Python version, and the tail of any failing output. Local absolute paths are replaced with `<kit>` and `<home>`.
+- **`_integration/out/RESULTS.md`** (git-ignored; written by each full run, not committed): the same table, a timestamp and the Python version, and the tail of any failing output. Local absolute paths are replaced with `<kit>` and `<home>`.
 
 Exit codes: **0** all green, **1** any failure, error, timeout or drift, **2** an unknown `--only` module.
 
