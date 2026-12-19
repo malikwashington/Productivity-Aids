@@ -721,6 +721,9 @@ def main(argv=None) -> int:
     except BadInput as ex:
         print(f"error: {ex}", file=sys.stderr)
         return 2
+    except TimeoutError as ex:         # another recorder holds the ledger lock; nothing was written
+        print(f"ledger lock: {ex}", file=sys.stderr)
+        return 2
     return 2
 
 

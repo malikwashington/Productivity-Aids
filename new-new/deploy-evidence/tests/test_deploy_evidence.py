@@ -290,5 +290,22 @@ class ConcurrentAppendTests(unittest.TestCase):
         self.assertEqual(len(entries), 200)
 
 
+class HeldLockTests(unittest.TestCase):
+    def test_held_ledger_lock_is_exit_2_naming_the_lock(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        ledger, src = tmp / "ledger.jsonl", tmp / "rec.json"
+        src.write_text(json.dumps(rec()))
+        from _holderlock import HolderLock
+        real = de._ledger_lock
+        de._ledger_lock = lambda path: HolderLock(path.with_name(path.name + ".lock"), timeout=0.2)
+        self.addCleanup(setattr, de, "_ledger_lock", real)
+        with HolderLock(tmp / "ledger.jsonl.lock"):          # another recorder holds it (this live pid)
+            code, out = run("record", "--from-json", str(src), "--ledger", str(ledger))
+        self.assertEqual(code, 2, out)
+        self.assertIn("ledger.jsonl.lock", out)
+        self.assertNotIn("Traceback", out)
+        self.assertFalse(ledger.exists())
+
 if __name__ == "__main__":
     unittest.main()

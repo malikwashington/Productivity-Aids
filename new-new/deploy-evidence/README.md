@@ -78,7 +78,7 @@ python deploy_evidence.py packet --verify evidence/chg-1001 \
 - `packet --verify` reports seal mismatches, changed, missing and *added* files, and checks the
   signature when you pass `--allowed-signers` and `--signer-identity`.
 
-Exit codes: 0 clean, 1 finding, 2 bad input.
+Exit codes: 0 clean, 1 finding, 2 bad input or the ledger lock (`<ledger>.lock`) is held by another recorder past the timeout (nothing is written).
 
 ## Notes
 
