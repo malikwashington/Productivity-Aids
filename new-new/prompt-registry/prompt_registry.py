@@ -27,7 +27,7 @@ Usage:
     python prompt_registry.py list   [--dir prompts] [--lock prompts.lock.json]
     python prompt_registry.py render --id ID [--var k=v ...] [--vars-json vars.json] [--json]
     python prompt_registry.py lock
-    python prompt_registry.py mark-evaluated --id ID --by NAME [--ref EVAL-REF] [--sha EXPECTED]
+    python prompt_registry.py mark-evaluated --id ID --by NAME --eval-run DIR [--sha EXPECTED]
     python prompt_registry.py verify          (CI: exit 1 if any prompt differs from its evaluated sha)
     python prompt_registry.py diff   --id ID  (current vs the evaluated snapshot)
 
@@ -143,6 +143,39 @@ def parse_front_matter(text: str, path: Path):
     return meta, body.lstrip("\n")
 
 
+_REF_RE = re.compile(r"^llm-eval:[0-9a-f]{64}$")
+
+
+def check_eval_run(run_dir, pid: str) -> str:
+    """Return the evaluation_ref for a passing llm-eval run of this prompt, or raise RuntimeError."""
+    run_dir = Path(run_dir)
+    try:
+        manifest = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+        raw = (run_dir / "results.jsonl").read_bytes()
+    except (OSError, ValueError) as e:
+        raise RuntimeError(f"{run_dir}: cannot read llm-eval run.json and results.jsonl ({e})")
+    want = manifest.get("results_sha256") if isinstance(manifest, dict) else None
+    got = hashlib.sha256(raw).hexdigest()
+    if want != got:
+        raise RuntimeError(f"{run_dir}: results.jsonl sha256 {got[:12]} does not match run.json results_sha256 "
+                           f"{str(want)[:12]}; the results were changed after the run")
+    cases = []
+    for line in raw.decode("utf-8").splitlines():
+        if line.strip():
+            try:
+                row = json.loads(line)
+            except ValueError as e:
+                raise RuntimeError(f"{run_dir}: results.jsonl has an unreadable line ({e})")
+            if isinstance(row, dict) and row.get("prompt_id") == pid:
+                cases.append(row)
+    if not cases:
+        raise RuntimeError(f"{pid}: no case for this prompt in {run_dir}")
+    failed = [c.get("id") for c in cases if c.get("pass") is not True]
+    if failed:
+        raise RuntimeError(f"{pid}: {len(failed)} case(s) did not pass in {run_dir}: {', '.join(map(str, failed[:5]))}")
+    return f"llm-eval:{got}"
+
+
 class Registry:
     def __init__(self, prompts_dir, lock_path=None):
         self.dir = Path(prompts_dir)
@@ -208,10 +241,11 @@ class Registry:
         self.save_lock()
         return changes
 
-    def mark_evaluated(self, pid: str, by: str, ref: Optional[str] = None, expected_sha: Optional[str] = None) -> dict:
+    def mark_evaluated(self, pid: str, by: str, eval_run, expected_sha: Optional[str] = None) -> dict:
         p = self.get(pid)
         if not by or not by.strip():
             raise PromptError("--by is required: evaluation is an attributed act")
+        ref = check_eval_run(eval_run, pid)
         if expected_sha and not p.sha256.startswith(expected_sha):
             raise RuntimeError(f"{pid}: current sha {p.sha256[:12]} is not the evaluated sha "
                                f"{expected_sha[:12]}; the prompt changed after evaluation - re-run it")
@@ -236,6 +270,8 @@ class Registry:
                 problems.append(f"{pid}: not in the lock file (run lock, then evaluate)")
             elif st == "lock-stale":
                 problems.append(f"{pid}: file sha {p.sha256[:12]} differs from lock {self.lock['prompts'][pid]['sha256'][:12]}")
+            elif st == "evaluated" and not _REF_RE.match(str(self.lock["prompts"][pid].get("evaluation_ref"))):
+                problems.append(f"{pid}: evaluation_ref is not llm-eval:<64 hex>; re-run mark-evaluated with --eval-run")
             elif st == "never-evaluated":
                 problems.append(f"{pid}: never evaluated")
             elif st == "changed-since-evaluation":
@@ -291,7 +327,7 @@ def main(argv=None) -> int:
     m = sub.add_parser("mark-evaluated")
     m.add_argument("--id", required=True, action="append")
     m.add_argument("--by", required=True)
-    m.add_argument("--ref")
+    m.add_argument("--eval-run", required=True, help="llm-eval output folder holding run.json and results.jsonl")
     m.add_argument("--sha")
     sub.add_parser("verify")
     d = sub.add_parser("diff")
@@ -321,7 +357,7 @@ def main(argv=None) -> int:
             return 0
         if a.cmd == "mark-evaluated":
             for pid in a.id:
-                e = reg.mark_evaluated(pid, a.by, a.ref, a.sha)
+                e = reg.mark_evaluated(pid, a.by, a.eval_run, a.sha)
                 print(f"EVALUATED {pid} {e['evaluated_sha256'][:12]} by {e['evaluated_by']}")
             return 0
         if a.cmd == "verify":

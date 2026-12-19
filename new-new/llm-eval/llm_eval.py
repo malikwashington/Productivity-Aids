@@ -755,7 +755,7 @@ def main(argv=None) -> int:
                 pr = sibling("prompt_registry", required_for="--mark-evaluated")
                 reg = pr.Registry(rel(cfg, cfg.get("prompts_dir", "prompts")), rel(cfg, cfg.get("prompt_lock")))
                 for pid, psha in sorted({(r["prompt_id"], r["prompt_sha256"]) for r in results if r.get("prompt_id")}):
-                    reg.mark_evaluated(pid, a.by, ref=f"llm-eval:{sha256_file(results_path)[:12]}", expected_sha=psha)
+                    reg.mark_evaluated(pid, a.by, results_path.parent, expected_sha=psha)
                     print(f"EVALUATED  {pid} {psha[:12]}")
             return 0
     except RuntimeError as e:          # prompt changed between run and mark

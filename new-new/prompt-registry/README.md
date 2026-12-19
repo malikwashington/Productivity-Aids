@@ -13,7 +13,7 @@ much as a code change, and usually leaves no trace. This applies the `report-pin
 certify/decertify model to prompts. The lock records each prompt's sha256 and the sha256 that last
 passed evaluation. Editing a prompt **automatically** decertifies it, `verify` fails CI, and
 nothing re-certifies itself. `mark-evaluated` is an explicit, dated, attributed act, normally done
-by `../llm-eval` after its gate passes.
+by `../llm-eval` after its gate passes, and it needs that run's output folder (`--eval-run`) as proof.
 
 ## Usage
 
@@ -22,7 +22,7 @@ python prompt_registry.py --lock prompts.lock.json list
 python prompt_registry.py --lock prompts.lock.json render --id triage-summary \
        --var ticket_text="disk full" --var audience=on-call
 python prompt_registry.py --lock prompts.lock.json lock                 # record current shas
-python prompt_registry.py --lock prompts.lock.json mark-evaluated --id triage-summary --by eval-bot --ref EVAL-42
+python prompt_registry.py --lock prompts.lock.json mark-evaluated --id triage-summary --by eval-bot --eval-run evals/out
 python prompt_registry.py --lock prompts.lock.json verify               # CI: exit 1 on drift
 python prompt_registry.py --lock prompts.lock.json diff --id triage-summary
 ```
@@ -54,6 +54,7 @@ Any other key is an error, so a typo cannot silently drop a field.
 | `--dir` | prompts folder (default `prompts/` beside the lock) |
 | `--lock` | lock file (default `prompts.lock.json` beside the prompts folder) |
 | `--var k=v` / `--vars-json` | render values |
+| `--eval-run` | with `mark-evaluated` (required), the llm-eval output folder with `run.json` and `results.jsonl`. Refused (exit 1) unless the sha256 of `results.jsonl` matches `results_sha256` in `run.json`, at least one case for the prompt id passed and none failed. Stores `evaluation_ref = llm-eval:<64 hex>`; `verify` checks that shape but does not re-read the folder |
 | `--sha` | with `mark-evaluated`, refuse unless the current sha starts with this one, so you mark exactly what was evaluated |
 
 ## Output
