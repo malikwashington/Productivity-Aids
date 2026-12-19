@@ -9,6 +9,8 @@ really wraps it.
 
 Two findings matter and point opposite ways:
     unmasked              classified sensitive, no gate found in the DDL   -> a hole
+    no_ddl                classified sensitive, its object has no DDL       -> unproven; fails
+                                                                             --fail-on like unmasked
     gated_not_classified  gated in the DDL, no class in the catalog        -> over-masking, or a
                                                                              class nobody wrote down
 
@@ -197,7 +199,9 @@ def is_gated(column: str, windows: list) -> str | None:
 def read_ddl(ddl_dir: Path) -> dict:
     out = {}
     for path in sorted(ddl_dir.rglob("*.sql")):
-        out[path.stem.lower()] = path.read_text(encoding="utf-8", errors="replace")
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if text.strip():                       # an empty file is no DDL
+            out[path.stem.lower()] = text
     return out
 
 
@@ -319,6 +323,13 @@ def main(argv=None) -> int:
                                                 r["object"], r["column"])):
             print(f"  [{row['severity']:<6}] {row['object']}.{row['column']}"
                   f"  ({row['data_classes']}; matched {row['matched_on']})")
+    unchecked = [r for r in out_rows if r["finding"] == "no_ddl"]
+    if unchecked:
+        print(f"\nclassified columns with no DDL to check ({len(unchecked)}) - a gate that cannot be "
+              f"checked is not proven:")
+        for row in sorted(unchecked, key=lambda r: (-SEVERITY_RANK.get(r["severity"], 0),
+                                                    r["object"], r["column"]))[:40]:
+            print(f"  [{row['severity']:<6}] {row['object']}.{row['column']}")
     over = [r for r in out_rows if r["finding"] == "gated_not_classified"]
     if over:
         print(f"\ngated but unclassified ({len(over)}) - over-masking, or a class nobody wrote down:")
@@ -330,9 +341,9 @@ def main(argv=None) -> int:
     if args.fail_on == "never":
         return 0
     floor = {"high": 3, "medium": 2, "any": 1}[args.fail_on]
-    failing = [r for r in holes if SEVERITY_RANK.get(r["severity"], 0) >= floor]
+    failing = [r for r in holes + unchecked if SEVERITY_RANK.get(r["severity"], 0) >= floor]
     if failing:
-        print(f"\n{len(failing)} unmasked column(s) at or above {args.fail_on}.")
+        print(f"\n{len(failing)} unmasked or unchecked column(s) at or above {args.fail_on}.")
         return 1
     return 0
 

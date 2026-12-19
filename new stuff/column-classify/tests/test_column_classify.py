@@ -39,6 +39,23 @@ class ColumnClassifyTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("no DDL read; cannot check gates", out)
 
+    def test_dir_of_empty_sql_files_is_config_error(self):
+        (self.d / "ddl").mkdir()
+        (self.d / "ddl" / "sales.customer.sql").write_text("  \n", encoding="utf-8")
+        code, out = run("--columns", "cols.csv", "--ddl-dir", "ddl", cwd=self.d)
+        self.assertEqual(code, 2)
+        self.assertIn("no DDL read; cannot check gates", out)
+
+    def test_classified_object_without_ddl_fails_default_gate(self):
+        (self.d / "cols.csv").write_text(CATALOG + "sales.orders,phone,contact phone\n", encoding="utf-8")
+        (self.d / "ddl").mkdir()
+        (self.d / "ddl" / "sales.customer.sql").write_text(DDL, encoding="utf-8")
+        code, out = run("--columns", "cols.csv", "--ddl-dir", "ddl", cwd=self.d)
+        self.assertEqual(code, 1, out)
+        self.assertIn("sales.orders.phone", out)
+        code, out = run("--columns", "cols.csv", "--ddl-dir", "ddl", "--fail-on", "never", cwd=self.d)
+        self.assertEqual(code, 0, out)
+
     def test_ddl_present_gated_column_passes(self):
         (self.d / "ddl").mkdir()
         (self.d / "ddl" / "sales.customer.sql").write_text(DDL, encoding="utf-8")

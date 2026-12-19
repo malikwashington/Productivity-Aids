@@ -347,7 +347,15 @@ def cmd_show(args) -> int:
     for report_id, entry in sorted((pins.get("reports") or {}).items()):
         if args.report and report_id != args.report:
             continue
-        mark = "certified" if entry.get("certified_sha256") else entry.get("status", "draft")
+        held = entry.get("certified_sha256")
+        if held and held == certification(entry):
+            mark = "certified"
+        elif held:
+            mark = "LOST CERTIFIED"
+        elif entry.get("status") == "certified":
+            mark = "uncertified (status claimed, no certification)"
+        else:
+            mark = entry.get("status", "draft")
         print(f"\n{report_id}  [{mark}]")
         print(f"  sql      {(entry.get('sql_sha256') or '-')[:16]}")
         print(f"  objects  {(entry.get('objects_sha256') or '-')[:16]}  ({len(entry.get('objects') or [])})")

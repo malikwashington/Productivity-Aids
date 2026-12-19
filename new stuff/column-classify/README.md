@@ -20,7 +20,7 @@ Two findings matter, and they point in opposite directions:
 | `unmasked` | classified sensitive, **no gate found** in the DDL — a hole |
 | `gated_not_classified` | gated in the DDL, **no class** in the catalog — over-masking, or a class nobody wrote down |
 | `gated` | classified and gated — as intended |
-| `no_ddl` | classified, but no DDL to check against — unverified, not safe |
+| `no_ddl` | classified, but its object has no DDL to check against — unproven, so it counts toward `--fail-on` like `unmasked` |
 | `allowlisted` | looks sensitive, and someone decided it isn't |
 
 This is about **columns in a catalog**. For keys and tokens in files being written, use
@@ -38,10 +38,10 @@ python column_classify.py --columns columns.csv --out /tmp/classes.csv --fail-on
 | Flag | Meaning |
 |---|---|
 | `--columns` | CSV with headers `table`, `column`, `definition` (renameable in the config) |
-| `--ddl-dir` | folder of `<object>.sql` files; the file stem is the object id. **With no DDL read the run exits 2 (`no DDL read; cannot check gates`); an object with no file is `no_ddl`** |
+| `--ddl-dir` | folder of `<object>.sql` files; the file stem is the object id. **With no DDL read the run exits 2 (`no DDL read; cannot check gates`); empty `.sql` files do not count as DDL; an object with no file is `no_ddl`** |
 | `--config` | classes, patterns, gates, allowlist — copy `column-classify.example.json`. Omit for the built-in defaults |
 | `--out` | output CSV (default `column_classes.csv`) |
-| `--fail-on` | `high` (default) \| `medium` \| `any` \| `never` — the severity of `unmasked` that exits 1 |
+| `--fail-on` | `high` (default) \| `medium` \| `any` \| `never` — the severity of an `unmasked` or `no_ddl` column that exits 1 |
 
 Feed it from `Lineage/catalog-harvest/harvest_pg_catalog.py` /
 `harvest_redshift_catalog.py` (columns *and* DDL, same object naming), or from

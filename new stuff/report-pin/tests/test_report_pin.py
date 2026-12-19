@@ -53,6 +53,23 @@ class ReportPinTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertNotIn("uncertified", out)
 
+    def test_show_marks_stale_certification_and_unbound_status(self):
+        run(*self.base("pin"), cwd=self.d)
+        run("certify", "--report", "RPT-001", "--pins", "pins.json", "--by", "t", cwd=self.d)
+        code, out = run("show", "--pins", "pins.json", cwd=self.d)
+        self.assertIn("[certified]", out)
+        pins = json.loads((self.d / "pins.json").read_text(encoding="utf-8"))
+        pins["reports"]["RPT-001"]["sql_sha256"] = "0" * 64      # drifted after certify
+        (self.d / "pins.json").write_text(json.dumps(pins), encoding="utf-8")
+        code, out = run("show", "--pins", "pins.json", cwd=self.d)
+        self.assertNotIn("[certified]", out)
+        self.assertIn("LOST CERTIFIED", out)
+        pins["reports"]["RPT-001"].update(certified_sha256=None, status="certified")   # legacy pin
+        (self.d / "pins.json").write_text(json.dumps(pins), encoding="utf-8")
+        code, out = run("show", "--pins", "pins.json", cwd=self.d)
+        self.assertNotIn("[certified]", out)
+        self.assertIn("uncertified", out)
+
     def test_help_and_example_run(self):
         code, _ = run("--help", cwd=self.d)
         self.assertEqual(code, 0)
