@@ -12,6 +12,13 @@
 
 Each part leaves the repo green and is mergeable on its own.
 
+**Order of the whole effort (decided 2026-12-19):**
+1. Fix the known defects on `fix/known-defects` and merge.
+2. Run Parts A and B of this plan.
+3. Do the folds. Their modules depend on each other by name, so they need `resolve()`. New modules such as `column-actions`, `data-classes`, `pricing` and `spend` are created directly in their final folders. The folds have a separate plan, written against Part A's interfaces; see "Fold into existing modules" in `NEW-MODULES-ANALYSIS.md`.
+4. Run Part C.
+5. Run Part D, with Task 13 generalised from one scaffolding flatpack to any pack defined in `packs/<name>.json`: privacy, AI and scaffolding.
+
 **Tech Stack:** Python 3.9+ standard library only (registry tooling, forge, run_all); `unittest`; `devtools/run_tests.py`; git.
 
 **Spec:** `NEW-MODULES-ANALYSIS.md`, sections "Structure", "Finding things by name", "Refactoring queue" and "Known defects", at commit 2092f37 on branch `docs/new-modules-analysis`. Merge that branch into master before starting, and work on a new branch `refactor/module-layout` off master.

@@ -119,7 +119,7 @@ Nothing else is thin enough to delete. Rarely needed modules such as egress-allo
 |---|---|---|
 | `structured-output` | `llmkit/jsonschema_lite.py` and `runners.extract_json` | It must first match jsonschema_lite on two points. `validate(True, {"enum":[1]})` returns no errors *(checked)*, and a required `""` is reported to pass. |
 | `injection-pack` `screen()` | `llmkit/untrusted.scan` / `is_suspect` | Keep `untrusted.fence`. agent-loop's `wrap()` is weaker and should use `fence`. |
-| `llm-client` | The transport parts of `llmkit/anthropic_http.py` and `openai_compat.py` | It must first adopt llmkit's exact decimal pricing. `compute_cost` uses floats and bills cache writes at the input rate when no cache-write price is set *(checked)*. It also needs `output_config.format` and prompt-cache classification. `llmkit/pricing` and `promptcache` stay the source of truth. |
+| `llm-client` | `llmkit/anthropic_http.py` and `openai_compat.py` | It supersedes only the wire, and only once the features that exist only in llmkit have moved. Its own pricing and budget are deleted, not fixed in place. See the llm-client fold below. |
 | `repo-bootstrap` | The PR template and CONTRIBUTING in `devtools/templates` | It must first take devtools' stricter Verification and Review-record sections. `test-map`, `seam-tests` and `missing-tests` stay in devtools. |
 | `pipeline-lint` | The generic workflow-hardening asserts in `devtools/tests/test_templates.py` | devtools keeps its repo-specific asserts: pipefail, porcelain check, interpreter assert. Add `astral-sh` to `allowed_owners`. |
 
@@ -135,6 +135,20 @@ Nothing else is thin enough to delete. Rarely needed modules such as egress-allo
   - redact, mask-clone, safe-extract, sanitize, data-profile and tenant-isolation call these modules through the registry. Each declares its destination and the actions it supports. safe-extract, for example, rejects `fake` and `date_shift`.
   - The privacy pack (`packs/privacy.json`) contains data-classes, column-classify, column-actions, redact, mask-clone and safe-extract.
   - The seam test gains an allowlisted row and a safe-extract run. Their absence is why it missed the reader drift.
+- llm-client and llmkit: decided 2026-12-19, as small modules, each with one owner. Neither side is a superset of the other. llm-client is the better wire: 6 providers, jittered retries that honour Retry-After, and mock/record/replay modes. llmkit is better at the money and at the model-specific discipline. Defect 6 (and Task 9 of the defects plan) exists because llm-client wrote its own pricing and budget instead of using llmkit's. The split:
+
+| Module | Owns | From |
+|---|---|---|
+| `llm-client` | the wire: providers, retries, modes, `pre_send`, the call ledger, and `client.runner(model)`, which returns llmkit's `runner(prompt, label) -> str` so batching, agentloop and the judges keep their interface | llm-client, minus `compute_cost` and its budget check |
+| `pricing` | exact decimal cost per call. It returns None instead of guessing when a price is missing | `llmkit/pricing.py` |
+| `spend` | budgets that reserve the estimated cost before a call and settle it after, under one lock | `llmkit/agentloop.Spend`, extracted |
+| `structured-output` | schema-checked JSON replies | the existing new-new module, plus `anthropic_http`'s refusal of unsupported schema keywords before sending |
+| `promptcache` | the stable-prefix rule and classifying each call's cache outcome | `llmkit/promptcache.py` and the prefix check in `openai_compat`, reading llm-client's usage numbers |
+
+  - `llmkit/anthropic_http.py` and `openai_compat.py` are retired once their features have moved.
+  - llm-client's `pre_send` hook is where the privacy policy's `llm` destination rule runs, so data is redacted under the data-class rules before it reaches a model. `Request.metadata` already has `approval_ref`, which is where a `decision:` reference goes.
+  - The AI pack (`packs/ai.json`) contains llm-client, pricing, spend, structured-output, promptcache, injection-pack, llm-audit, llm-eval, prompt-registry and agentloop.
+  - Order: these modules depend on one another by name, so the fold needs the registry and `resolve()` from the migration plan's Part A and Task 5. The same goes for the masking fold.
 - Within the kit, each duplicated check should have one owner:
 
 | Check | Owner |
@@ -361,5 +375,4 @@ Packaged as a review pack (review gate, orchestrator, lens rubric, tiers), it ca
 ## Open decisions
 
 - The new name for `new-new/notify` (see Refactoring queue).
-- Whether `llm-client` becomes the transport under `llmkit`'s runners, or the two stay separate stacks.
 - Whether to keep the copy-the-helper convention for small helpers, now that modules can find each other by name. Either way, every copied helper needs a drift group.

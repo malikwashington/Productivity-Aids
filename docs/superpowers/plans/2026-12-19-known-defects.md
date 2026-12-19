@@ -225,6 +225,8 @@
 
 ### Task 9: llm-client. Cost is under-billed and the budget can overshoot
 
+The llm-client fold, decided 2026-12-19 in `NEW-MODULES-ANALYSIS.md`, later moves cost into a `pricing` module and the budget into a `spend` module. Do not wait for it: these tests describe behaviour, not where the code lives, so they move unchanged with the code and become the fold's acceptance tests. Keep the fix small, because it will be replaced.
+
 **Files:**
 - Modify: `new-new/llm-client/llm_client.py`
   - `compute_cost` at lines 228-242
