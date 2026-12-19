@@ -202,11 +202,16 @@ These move unchanged to the places listed under Placement.
    - `env-doctor` and `config-contract` also contain the stale path.
    - `drift-watch/README.md` cites `Utilities/`, which only resolves on a case-insensitive filesystem.
 2. `_integration/RESULTS.md` reports all green, but this Mac does not reproduce that. Two integration tests skip because of (1), and git-hooks has one failure: `install.sh` compares logical `pwd` with git's `/private/var` path.
+   - The git-hooks failure is fixed in abcf817..475d125 (fix/known-defects). The two skips remain until the stale paths in (1) are fixed.
 3. Defects in `new stuff/`, found by the librarian sweep and each reproduced on small inputs:
    - `report_contract`: `--columns a,a` gets the basis "certified".
+     Fixed in a323976..cf38ac3 (fix/known-defects).
    - `report_pin`: copies `status: certified` from the definitions file, so a report shows as certified with no hash behind it.
+     Fixed in a323976..cf38ac3 (fix/known-defects): `show` checks the hash.
    - `column_classify`: exits 0 when no DDL was read.
+     Fixed in a323976..cf38ac3 (fix/known-defects): exits 2 with no DDL, and a classified column with no DDL is a finding.
    - `param_template` literal mode: turns `:p_region_code` into `'EU'_code`.
+     Fixed in a323976 (fix/known-defects).
 4. Action pin skew. devtools templates pin `actions/checkout` v7.0.1 and every kit workflow pins v4.2.2. `CONVENTIONS.md` allows first-party `actions/*` only, while devtools uses `astral-sh/setup-uv`.
 5. Copied helpers have already drifted:
    - four JSON-schema validators that disagree: agent-loop, mcp-stdio, structured-output, `llmkit/jsonschema_lite`;
@@ -215,22 +220,31 @@ These move unchanged to the places listed under Placement.
 
    The kit's drift check (`_integration/golden-drift.json`) tracks only three helper groups, none of these.
 6. `llm-client` checks its budget against the ledger total before each call but reserves nothing, so parallel calls can overshoot it. `llmkit`'s `Spend` reserves first.
+   Fixed in 3f0befc..faad3e0 (fix/known-defects): the budget is reserved before each send, and a stuck reserve can be released.
 7. More defects. The seven verifier items were each reproduced on a scratch copy at 0b0d1b7. The two marked high are safety checks that fail open, and I read the code for both myself *(checked)*.
 
 | Module | Defect | Severity | Fix |
 |---|---|---|---|
-| deploy-promote | The change window fails open. A missing `../change-window` returns True (`deploy_promote.py:263-265`). Any exit code other than 0 or 1 is "skipped" and the deploy proceeds (`:274-275`). The shipped `promote.example.json` passes no `--config`, so change-window exits 2 and the check is skipped by default. *(checked)* | high | Only exit 0 proceeds. A missing script or any other code refuses unless the window is explicitly marked optional. Validate the args at config load. |
-| data-profile | `--sensitive` still writes quantiles (a real row value at p50 in the repro), value patterns that show each value's length and format, and the length histogram. This happens in CSV mode (`data_profile.py:286-304`) and DB mode (`:405-408`, `:457-461`). *(checked, CSV path)* | high | Suppress quantiles, patterns and histogram for sensitive columns, and skip the quantile SQL, in the CSV, DB and compile paths. |
-| deploy-promote | `approved_at` is set to the gate time for every approver (`:299-305`), because `--approved-by` takes only a name. | medium | Rename the field to `checked_at`, or accept `NAME@ISO8601`. |
-| workflow-runner | The effect is recorded only after dispatch (`workflow_runner.py:608-615`). A crash in between re-runs the side effect on resume, as reproduced. | medium | Write a `started` effect row before dispatch, and send `started`-without-`done` to `needs_review`. |
-| workflow-runner | A write step with no `idempotency_key` gets a key from its id plus inputs, in an effects table shared across runs (`:594`, `:642-644`). A fixed-argv step runs once ever; three runs gave one execution. | medium | Cache only steps that declare a key, or put `run.id` in the default key. Have `validate` warn on a write step with no key. |
-| mask-clone | The manifest has no `kind`, no `flow` and no top-level `outputs` (`mask_clone.py:515-522`), so `segregation-check` rejects it (`segregation_check.py:223-233`), even though its docstring says mask-clone is accepted. It fails closed. No seam test covers this pair. | medium | Write `kind`, `flow{source_env,target_env}` and `outputs[{sha256}]`, and add the seam test. |
-| sql-migrate | Partly confirmed. A failed history insert does exit 1. On a non-transactional engine, though, the DDL is already committed and the fallback FAILED-row write is swallowed (`sql_migrate.py:448-453`). The result is an applied migration with no history row, which the next apply re-runs. CliAdapter's JSON ledger can drift the same way (`:545-555`). | medium | Report "applied but unrecorded" with a distinct exit code. |
-| llm-audit | A lock older than 60 s is deleted with no owner check (`llm_audit.py:150-152`), and the old holder's exit then removes the new owner's lock (`:159-164`). Both were reproduced; the hash chain can fork. | medium | Put PID and a token in the lock, break it only if that PID is dead, and unlink only on a token match. |
-| prompt-registry | Partly confirmed. `llm-eval --mark-evaluated` is gated properly, but the standalone `mark-evaluated` takes free text `--ref` and certifies with no eval (`prompt_registry.py:211-224`), and `verify` accepts it. | medium | Require `--eval-run <dir>`, check its `results_sha256` and that the prompt's cases passed, and have `verify` re-check it. |
-| ci-entrypoint | On timeout, `ci.py` kills only the direct child (`proc.kill()`, about line 253). The step is not started in its own process group, so its grandchildren, such as a test runner's workers or a server, keep running. Found by the library audit; I read the code *(checked)*. | medium | Start each step with `start_new_session=True` and kill the group (`os.killpg`) on timeout. |
+| deploy-promote | The change window fails open. A missing `../change-window` returns True (`deploy_promote.py:263-265`). Any exit code other than 0 or 1 is "skipped" and the deploy proceeds (`:274-275`). The shipped `promote.example.json` passes no `--config`, so change-window exits 2 and the check is skipped by default. *(checked)* | high | Only exit 0 proceeds. A missing script or any other code refuses unless the window is explicitly marked optional. Validate the args at config load. **Fixed in 1b31dd9..0857806 (fix/known-defects).** |
+| data-profile | `--sensitive` still writes quantiles (a real row value at p50 in the repro), value patterns that show each value's length and format, and the length histogram. This happens in CSV mode (`data_profile.py:286-304`) and DB mode (`:405-408`, `:457-461`). *(checked, CSV path)* | high | Suppress quantiles, patterns and histogram for sensitive columns, and skip the quantile SQL, in the CSV, DB and compile paths. **Fixed in 37a0551 (fix/known-defects).** |
+| deploy-promote | `approved_at` is set to the gate time for every approver (`:299-305`), because `--approved-by` takes only a name. | medium | Rename the field to `checked_at`, or accept `NAME@ISO8601`. **Fixed in 1b31dd9..0857806 (fix/known-defects).** |
+| workflow-runner | The effect is recorded only after dispatch (`workflow_runner.py:608-615`). A crash in between re-runs the side effect on resume, as reproduced. | medium | Write a `started` effect row before dispatch, and send `started`-without-`done` to `needs_review`. **Fixed in 69fd77c..6005204 (fix/known-defects).** |
+| workflow-runner | A write step with no `idempotency_key` gets a key from its id plus inputs, in an effects table shared across runs (`:594`, `:642-644`). A fixed-argv step runs once ever; three runs gave one execution. | medium | Cache only steps that declare a key, or put `run.id` in the default key. Have `validate` warn on a write step with no key. **Fixed in 69fd77c..6005204 (fix/known-defects).** |
+| mask-clone | The manifest has no `kind`, no `flow` and no top-level `outputs` (`mask_clone.py:515-522`), so `segregation-check` rejects it (`segregation_check.py:223-233`), even though its docstring says mask-clone is accepted. It fails closed. No seam test covers this pair. | medium | Write `kind`, `flow{source_env,target_env}` and `outputs[{sha256}]`, and add the seam test. **Fixed in 9e5daa2..7aeed6d (fix/known-defects).** |
+| sql-migrate | Partly confirmed. A failed history insert does exit 1. On a non-transactional engine, though, the DDL is already committed and the fallback FAILED-row write is swallowed (`sql_migrate.py:448-453`). The result is an applied migration with no history row, which the next apply re-runs. CliAdapter's JSON ledger can drift the same way (`:545-555`). | medium | Report "applied but unrecorded" with a distinct exit code. **Fixed in d16ab12..977a1cc (fix/known-defects).** |
+| llm-audit | A lock older than 60 s is deleted with no owner check (`llm_audit.py:150-152`), and the old holder's exit then removes the new owner's lock (`:159-164`). Both were reproduced; the hash chain can fork. | medium | Put PID and a token in the lock, break it only if that PID is dead, and unlink only on a token match. **Fixed in c40956d..717c380 (fix/known-defects).** |
+| prompt-registry | Partly confirmed. `llm-eval --mark-evaluated` is gated properly, but the standalone `mark-evaluated` takes free text `--ref` and certifies with no eval (`prompt_registry.py:211-224`), and `verify` accepts it. | medium | Require `--eval-run <dir>`, check its `results_sha256` and that the prompt's cases passed, and have `verify` re-check it. **Fixed in ad590f1 (fix/known-defects).** |
+| ci-entrypoint | On timeout, `ci.py` kills only the direct child (`proc.kill()`, about line 253). The step is not started in its own process group, so its grandchildren, such as a test runner's workers or a server, keep running. Found by the library audit; I read the code *(checked)*. | medium | Start each step with `start_new_session=True` and kill the group (`os.killpg`) on timeout. **Fixed in fcb3470..6f74780 (fix/known-defects).** |
 
-Not yet confirmed: `deploy-evidence` appends to its hash-chained ledger with no lock or exclusive create, so concurrent appends may fork the chain. Nobody has reproduced it.
+`deploy-evidence` appended to its hash-chained ledger with no lock or exclusive create. It is now reproduced: concurrent appends forked the chain in 5 of 5 runs. Fixed in 7cbddae (fix/known-defects) with a ledger lock.
+
+Also fixed in that branch, beyond the list above:
+
+- `segregation-check` flags a late `checked_at` as approval after the deploy (0857806).
+- `sql-migrate` gained `mark-applied`, which records an applied but unrecorded migration. The plan's advice, `baseline`, refuses once any migration is recorded, so it was a dead end (445e2be).
+- The holder lock is one file, `_holderlock.py`, copied into llm-audit, llm-client and deploy-evidence. The drift check tracks it as group `holder-lock`.
+- `llm-eval` gate re-checks the baseline's recorded hashes (5f2ff10..55eb354).
+- `structured-output` no longer treats `True` as `1` in `enum`, `const` and `uniqueItems` (60df7ac).
 
 ## Finding things by name
 
