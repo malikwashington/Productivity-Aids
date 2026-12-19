@@ -1,0 +1,25 @@
+{
+  "name": "sanitize",
+  "version": "0.1.0",
+  "category": "data-sanitation",
+  "purpose": "Rule-driven CSV cleansing (whitespace, Unicode, mojibake, nulls, dates, numbers, booleans, keys) with quarantine, flags and a hashed audit; the same rules as Postgres/Snowflake/Databricks SQL",
+  "stacks": ["any", "python", "postgres", "snowflake", "databricks"],
+  "entrypoints": {
+    "run": "python sanitize.py run --input <in.csv> --rules sanitize.json --out clean.csv --max-reject-rate 0.05",
+    "sql": "python sanitize.py sql --rules sanitize.json --dialect postgres --table <schema.table> --columns <a,b,c>"
+  },
+  "contributes": [
+    {"from": "sanitize.py", "to": "tools/sanitize/sanitize.py", "stacks": ["any"]},
+    {"from": "_tokenizer.py", "to": "tools/sanitize/_tokenizer.py", "stacks": ["any"]},
+    {"from": "sql/__init__.py", "to": "tools/sanitize/sql/__init__.py", "stacks": ["any"]},
+    {"from": "sql/_base.py", "to": "tools/sanitize/sql/_base.py", "stacks": ["any"]},
+    {"from": "sql/postgres.py", "to": "tools/sanitize/sql/postgres.py", "stacks": ["postgres"]},
+    {"from": "sql/snowflake.py", "to": "tools/sanitize/sql/snowflake.py", "stacks": ["snowflake"]},
+    {"from": "sql/databricks.py", "to": "tools/sanitize/sql/databricks.py", "stacks": ["databricks"]},
+    {"from": "sanitize.example.json", "to": "tools/sanitize/sanitize.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": ["edit tools/sanitize/sanitize.json: columns, formats, key_columns, key_env"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["postgres", "snowflake", "databricks"]
+}

@@ -1,0 +1,13 @@
+{
+  "engine": "snowflake",
+  "transactional_ddl": false,
+  "argv": ["snowsql", "-c", "{connection}", "-o", "exit_on_error=true", "-o", "friendly=false", "-o", "quiet=true", "-f", "{file}"],
+  "wrap": ["", ""],
+  "connection": "{connection} names a section of the snowsql config file (~/.snowsql/config), which holds account, user and the authenticator (key pair or SSO). Set target.vars.connection; no secret in argv.",
+  "notes": [
+    "Every DDL statement auto-commits, including inside an explicit transaction: a failed migration leaves the statements before it in place.",
+    "Write migrations to be re-runnable: CREATE ... IF NOT EXISTS, CREATE OR REPLACE for views/procedures, ALTER TABLE ... ADD COLUMN IF NOT EXISTS, DROP ... IF EXISTS. verify warns on unguarded CREATE / DROP for this dialect.",
+    "DML-only migrations can still be atomic: wrap them in BEGIN ... COMMIT inside the file.",
+    "dbapi adapter: driver snowflake.connector (paramstyle pyformat)."
+  ]
+}

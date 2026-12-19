@@ -1,0 +1,22 @@
+{
+  "vendor": "azure-ml",
+  "notes": "NOT EXECUTED. Uses the az CLI with the ml extension (az extension add -n ml, already approved in your environment). <resource-group> and <workspace> are placeholders. Azure ML has no stage field, so the stage is a tag.",
+  "mapping": {
+    "name": "model name",
+    "version": "model version",
+    "artifact_sha256": "tag artifact_sha256",
+    "data_sha256": "tag training_data_sha256",
+    "owner_role": "tag owner_role",
+    "metrics": "tags metric.<name> (or the job's logged metrics)",
+    "stage": "tag stage"
+  },
+  "commands": [
+    {"desc": "register the model version",
+     "argv": ["az", "ml", "model", "create", "--name", "{{name}}", "--version", "{{version}}", "--path", "{{artifact_file}}",
+              "--type", "custom_model", "--resource-group", "<resource-group>", "--workspace-name", "<workspace>",
+              "--tags", "artifact_sha256={{artifact_sha256}}", "training_data_sha256={{data_sha256}}", "owner_role={{owner_role}}"]},
+    {"desc": "record the stage (after promote)",
+     "argv": ["az", "ml", "model", "update", "--name", "{{name}}", "--version", "{{version}}",
+              "--set", "tags.stage={{stage}}", "--resource-group", "<resource-group>", "--workspace-name", "<workspace>"]}
+  ]
+}

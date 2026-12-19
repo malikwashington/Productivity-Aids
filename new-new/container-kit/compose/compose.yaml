@@ -1,0 +1,63 @@
+# compose.yaml - local dependencies for development and integration tests.
+# Every image comes from ${REGISTRY_MIRROR} (default: registry.example.com) and is pinned by digest.
+# Replace __PIN_DIGEST__ with real digests. Ports bind to 127.0.0.1 only, so nothing is exposed to the LAN.
+# Secrets come from files that git and docker both ignore, never from this file.
+#   docker compose --env-file .env up -d        /   podman compose --env-file .env up -d
+name: project-local
+
+services:
+  db:
+    image: ${REGISTRY_MIRROR:-registry.example.com}/base/postgres:16-alpine@sha256:__PIN_DIGEST__
+    environment:
+      POSTGRES_DB: ${DB_NAME:-app}
+      POSTGRES_USER: ${DB_USER:-app}
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [db_password]
+    ports: ["127.0.0.1:${DB_PORT:-5432}:5432"]
+    volumes: ["db-data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    security_opt: ["no-new-privileges:true"]
+
+  cache:
+    image: ${REGISTRY_MIRROR:-registry.example.com}/base/redis:7-alpine@sha256:__PIN_DIGEST__
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports: ["127.0.0.1:${CACHE_PORT:-6379}:6379"]
+    user: "999:999"
+    read_only: true
+    tmpfs: ["/data"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  app:
+    build:
+      context: ..
+      args:
+        REGISTRY: ${REGISTRY_MIRROR:-registry.example.com}
+    depends_on:
+      db: { condition: service_healthy }
+      cache: { condition: service_healthy }
+    environment:
+      DATABASE_HOST: db
+      CACHE_HOST: cache
+    ports: ["127.0.0.1:${APP_PORT:-8080}:8080"]
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    profiles: ["app"]
+
+secrets:
+  db_password:
+    file: ./secrets/db_password.txt   # git-ignored; create it locally with a generated value
+
+volumes:
+  db-data: {}

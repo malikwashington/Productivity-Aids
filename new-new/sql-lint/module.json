@@ -1,0 +1,15 @@
+{
+  "name": "sql-lint",
+  "version": "0.1.0",
+  "category": "data-quality",
+  "purpose": "Stdlib SQL linter for silent-wrong-result bugs (NOT IN NULL, BETWEEN on timestamps, missing tenant predicate, TRUNCATE in a transaction ...) with vendor packs",
+  "stacks": ["any", "sql"],
+  "entrypoints": {"lint": "python sql_lint.py sql/ --config sql-lint.json"},
+  "contributes": [
+    {"from": "sql-lint.example.json", "to": "sql-lint.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": ["python sql_lint.py --list-rules --config sql-lint.json"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["redshift", "snowflake", "databricks", "postgres"]
+}

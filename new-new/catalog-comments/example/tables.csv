@@ -1,0 +1,4 @@
+table_schema,table_name,table_type,comment
+sales,orders,BASE TABLE,One row per order.
+sales,customers,BASE TABLE,
+ref,status_codes,BASE TABLE,

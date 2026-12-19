@@ -1,0 +1,19 @@
+{
+  "server": {"name": "{{name}}", "version": "{{version}}"},
+  "instructions": "{{purpose}} Tools are read-only. Cite the tool you used for every fact.",
+  "tools_file": "tools.json",
+  "audit_log": "audit/mcp-calls.jsonl",
+  "audit_include_args": false,
+  "allow_write_tools": false,
+  "use_env_proxy": false,
+  "http_allowlist": [],
+  "resources": [
+    {"uri": "docs://{{name}}/catalogue", "name": "catalogue notes", "path": "catalogue.md",
+     "mimeType": "text/markdown", "description": "What the example catalogue holds."}
+  ],
+  "prompts": [
+    {"name": "describe_item", "description": "Describe one catalogue item for a reader.",
+     "arguments": [{"name": "item_id", "description": "catalogue id, e.g. A-100", "required": true}],
+     "template": "Use the lookup_item tool for '{item_id}' and describe it in two sentences. Cite the tool."}
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "name": "tenant-isolation",
+  "version": "0.1.0",
+  "category": "data-segregation",
+  "purpose": "Generate row policies, column masks, per-tenant roles and break-glass for five engines, and audit tenant tables for missing columns or policies",
+  "stacks": ["any"],
+  "entrypoints": {
+    "generate": "python tenant_isolation.py generate --spec tenants.json --vendor all --out tenant-sql",
+    "audit": "python tenant_isolation.py audit --columns columns.csv --policies policies.csv --spec tenants.json --strict"
+  },
+  "contributes": [
+    {"from": "tenant-isolation.example.json", "to": "security/tenants.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": [
+    "edit security/tenants.json: tenants, tables, masks",
+    "python tenant_isolation.py generate --spec security/tenants.json --vendor <engine> --out security/tenant_isolation.sql"
+  ],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["postgres", "snowflake", "databricks", "redshift", "sqlserver"]
+}

@@ -1,0 +1,11 @@
+{
+  "flags": {
+    "new-checkout": {"owner": "team-a", "expires": "2027-03-31", "default": false, "rollout_percent": 25,
+                     "allowlist": ["vip"], "denylist": ["blocked"],
+                     "env": {"dev": {"rollout_percent": 100}, "prod": {"rollout_percent": 0}}},
+    "old-banner": {"owner": "team-b", "expires": "2026-01-01", "default": true},
+    "orphan": {"expires": "2027-12-31"},
+    "soon": {"owner": "team-c", "expires": "2027-01-05", "default": false},
+    "killed": {"owner": "team-d", "expires": "2027-12-31", "default": true, "env": {"prod": {"enabled": false}}}
+  }
+}

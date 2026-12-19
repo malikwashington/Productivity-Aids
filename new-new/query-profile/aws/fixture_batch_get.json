@@ -1,0 +1,11 @@
+{"QueryExecutions": [
+ {"QueryExecutionId": "00000000-0000-0000-0000-000000000001", "Query": "SELECT * FROM lake.events WHERE dt = '2026-01-05'",
+  "WorkGroup": "primary", "Status": {"State": "SUCCEEDED", "SubmissionDateTime": "2026-01-05T08:00:00.000000+00:00"},
+  "Statistics": {"EngineExecutionTimeInMillis": 4200, "TotalExecutionTimeInMillis": 4500, "DataScannedInBytes": 1500000000}},
+ {"QueryExecutionId": "00000000-0000-0000-0000-000000000002", "Query": "select * from lake.events where dt = '2026-01-06'",
+  "WorkGroup": "primary", "Status": {"State": "SUCCEEDED", "SubmissionDateTime": "2026-01-06T08:00:00.000000+00:00"},
+  "Statistics": {"EngineExecutionTimeInMillis": 3900, "TotalExecutionTimeInMillis": 4100, "DataScannedInBytes": 1400000000}},
+ {"QueryExecutionId": "00000000-0000-0000-0000-000000000003", "Query": "select broken",
+  "WorkGroup": "primary", "Status": {"State": "FAILED", "SubmissionDateTime": "2026-01-06T09:00:00.000000+00:00"},
+  "Statistics": {"TotalExecutionTimeInMillis": 100, "DataScannedInBytes": 0}}
+]}

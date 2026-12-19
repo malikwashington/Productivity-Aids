@@ -1,0 +1,35 @@
+{
+  "target_dir": ".",
+  "min_free_gb": 5,
+  "expected_autocrlf": "input",
+  "corporate_ca_required": true,
+  "internal_https_url": "https://<internal-host>.example.com/",
+  "package_index_urls": [
+    "https://<package-mirror>.example.com/simple/",
+    "https://<package-mirror>.example.com/npm/"
+  ],
+  "clock_url": "https://<internal-host>.example.com/",
+  "max_clock_skew_seconds": 120,
+  "required_env": ["<APP_CONFIG_ENV_VAR>"],
+  "stacks": {
+    "base": [
+      {"name": "git", "min": "2.30"}
+    ],
+    "python": [
+      {"name": "python", "alternatives": ["python3", "py"], "min": "3.9"}
+    ],
+    "node": [
+      {"name": "node", "min": "18"},
+      {"name": "npm", "min": "9", "severity": "warn"}
+    ],
+    "dotnet": [
+      {"name": "dotnet", "min": "8.0"}
+    ],
+    "java": [
+      {"name": "java", "version_args": ["-version"], "min": "17"}
+    ],
+    "containers": [
+      {"name": "docker", "alternatives": ["podman"], "min": "20", "fix": "install Docker or Podman; if neither is allowed, build in CI instead"}
+    ]
+  }
+}

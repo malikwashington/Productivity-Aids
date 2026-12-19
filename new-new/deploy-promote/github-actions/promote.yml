@@ -1,0 +1,96 @@
+# Promote one artifact digest into one environment. NOT executed in the authoring environment.
+# Approvals: configure required reviewers on each GitHub Environment (Settings > Environments).
+# The deploy job reads the approvals of record for this run and passes them to --approved-by,
+# so the platform gate and the ledger gate agree.
+name: promote
+
+on:
+  workflow_dispatch:
+    inputs:
+      digest:
+        description: "artifact sha256 digest (64 hex, optional sha256: prefix)"
+        required: true
+        type: string
+      environment:
+        description: "target environment"
+        required: true
+        type: choice
+        options: [dev, test, prod]
+      version:
+        description: "human-readable version label"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: promote-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      DIGEST: ${{ inputs.digest }}
+      TARGET_ENV: ${{ inputs.environment }}
+      VERSION: ${{ inputs.version }}
+      WHO: ${{ github.actor }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Fetch ledger
+        run: <fetch-ledger-command> deploy/ledger.jsonl
+      - name: Plan (gates without approvals)
+        # approvals are not known yet; the deploy job re-checks with them
+        run: |
+          python deploy/deploy_promote.py plan --config deploy/promote.json \
+            --artifact "$DIGEST" --to "$TARGET_ENV" --version "$VERSION" --who "$WHO" || {
+            echo "::notice::plan output above; predecessor/check failures block the deploy job"; exit 1; }
+        continue-on-error: ${{ inputs.environment != 'dev' }}
+
+  deploy:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      actions: read        # to read this run's environment approvals
+    env:
+      DIGEST: ${{ inputs.digest }}
+      TARGET_ENV: ${{ inputs.environment }}
+      VERSION: ${{ inputs.version }}
+      WHO: ${{ github.actor }}
+      COMMIT: ${{ github.sha }}
+      RUN_ID: ${{ github.run_id }}
+      REPO: ${{ github.repository }}
+      PROMOTE_TRIGGER: ${{ github.event_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Fetch ledger
+        run: <fetch-ledger-command> deploy/ledger.jsonl
+      - name: Collect approvals of record
+        run: |
+          gh api "repos/$REPO/actions/runs/$RUN_ID/approvals" \
+            --jq '.[] | select(.state=="approved") | .user.login' > approvers.txt
+      - name: Apply
+        run: |
+          args=()
+          while IFS= read -r a; do [ -n "$a" ] && args+=(--approved-by "$a"); done < approvers.txt
+          python deploy/deploy_promote.py apply --config deploy/promote.json \
+            --artifact "$DIGEST" --to "$TARGET_ENV" --version "$VERSION" --who "$WHO" \
+            --commit "$COMMIT" "${args[@]}" --apply
+      - name: Store ledger
+        if: always()
+        run: <store-ledger-command> deploy/ledger.jsonl
+      - name: Status
+        if: always()
+        run: python deploy/deploy_promote.py status --config deploy/promote.json >> "$GITHUB_STEP_SUMMARY"

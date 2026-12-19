@@ -1,0 +1,44 @@
+{
+  "_comment": "Merged over the built-in defaults per key: a list you give REPLACES that default list. Attribute entries are regexes over paths like ingress[0].cidr_blocks[0]; types are globs.",
+  "security": {
+    "types": [
+      "*_iam_*",
+      "aws_iam_*",
+      "*security_group*",
+      "*firewall*",
+      "*peering*",
+      "*_policy",
+      "*_policy_attachment",
+      "azurerm_role_assignment",
+      "azurerm_network_security_*",
+      "*_kms_*",
+      "*key_vault*",
+      "*_public_access_block",
+      "*_bucket_acl",
+      "<extra_security_type_glob>"
+    ],
+    "attributes": [
+      "(^|\\.)(policy|assume_role_policy|inline_policy)\\b",
+      "iam",
+      "(^|\\.)(ingress|egress)\\b",
+      "cidr|source_ranges|source_address_prefix|ip_rules",
+      "encrypt|kms|sse|cmek",
+      "public|acl\\b|allow_nested_items",
+      "peering",
+      "(^|\\.)ssl|tls",
+      "network_rules|firewall",
+      "(^|\\.)members?\\b|(^|\\.)role\\b|principal",
+      "shared_access_key|https_only|https_traffic",
+      "deletion_protection|purge_protection|versioning"
+    ]
+  },
+  "noise": {
+    "attributes": [
+      "^tags(_all)?(\\.|$)",
+      "^labels(\\.|$)",
+      "^(terraform_)?labels(\\.|$)",
+      "^effective_labels(\\.|$)",
+      "timestamp|_time$|^last_modified|^updated_at|^modified_date|^etag$"
+    ]
+  }
+}

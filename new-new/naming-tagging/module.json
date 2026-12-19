@@ -1,0 +1,25 @@
+{
+  "name": "naming-tagging",
+  "version": "0.1.0",
+  "category": "iac",
+  "purpose": "One naming convention and required-tag policy, rendered per vendor kind and checked against Terraform plans",
+  "stacks": ["any", "terraform"],
+  "entrypoints": {
+    "name": "python naming_tagging.py name --config naming-tagging.json --vendor aws --kind s3_bucket --env dev --region us-east-1 --component api --nn 1",
+    "check": "terraform show -json tfplan > plan.json && python naming_tagging.py check --config naming-tagging.json --plan plan.json"
+  },
+  "contributes": [
+    {"from": "naming_tagging.py", "to": "tools/naming-tagging/naming_tagging.py", "stacks": ["any"]},
+    {"from": "aws/limits.json", "to": "tools/naming-tagging/aws/limits.json", "stacks": ["any"]},
+    {"from": "azure/limits.json", "to": "tools/naming-tagging/azure/limits.json", "stacks": ["any"]},
+    {"from": "gcp/limits.json", "to": "tools/naming-tagging/gcp/limits.json", "stacks": ["any"]},
+    {"from": "naming-tagging.example.json", "to": "naming-tagging.json", "stacks": ["any"]},
+    {"from": "terraform/variables.tf", "to": "infra/modules/naming/variables.tf", "stacks": ["terraform"]},
+    {"from": "terraform/main.tf", "to": "infra/modules/naming/main.tf", "stacks": ["terraform"]},
+    {"from": "terraform/outputs.tf", "to": "infra/modules/naming/outputs.tf", "stacks": ["terraform"]}
+  ],
+  "vars": {},
+  "post_steps": ["edit naming-tagging.json vars (org, app) before the first check"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["aws", "azure", "gcp"]
+}

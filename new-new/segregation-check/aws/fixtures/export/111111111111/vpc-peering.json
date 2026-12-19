@@ -1,0 +1,32 @@
+{
+  "VpcPeeringConnections": [
+    {
+      "VpcPeeringConnectionId": "pcx-1",
+      "Status": {
+        "Code": "active"
+      },
+      "RequesterVpcInfo": {
+        "VpcId": "vpc-t1prod",
+        "OwnerId": "111111111111"
+      },
+      "AccepterVpcInfo": {
+        "VpcId": "vpc-t2prod",
+        "OwnerId": "222222222222"
+      }
+    },
+    {
+      "VpcPeeringConnectionId": "pcx-2",
+      "Status": {
+        "Code": "deleted"
+      },
+      "RequesterVpcInfo": {
+        "VpcId": "vpc-t1prod",
+        "OwnerId": "111111111111"
+      },
+      "AccepterVpcInfo": {
+        "VpcId": "vpc-z",
+        "OwnerId": "222222222222"
+      }
+    }
+  ]
+}

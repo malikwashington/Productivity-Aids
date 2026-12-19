@@ -1,0 +1,20 @@
+{
+  "server": {"name": "<server-name>", "version": "0.1.0"},
+  "instructions": "Read-only tools over the example catalogue. Cite the tool you used for every number.",
+  "tools_file": "tools.example.json",
+  "audit_log": "audit/mcp-calls.jsonl",
+  "audit_include_args": false,
+  "allow_write_tools": false,
+  "use_env_proxy": false,
+  "http_allowlist": ["http://127.0.0.1:8765/api/"],
+  "resources": [
+    {"uri": "docs://mcp-stdio/readme", "name": "mcp-stdio README", "path": "README.md",
+     "mimeType": "text/markdown", "description": "How this server is configured."}
+  ],
+  "prompts": [
+    {"name": "summarize_category", "description": "Summarise the items in one category.",
+     "arguments": [{"name": "category", "description": "category name", "required": true},
+                   {"name": "audience", "description": "who reads it", "required": false}],
+     "template": "Using only the find_items and count_items tools, summarise the '{category}' category for {audience}. Cite each tool call."}
+  ]
+}

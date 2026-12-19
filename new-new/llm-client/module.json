@@ -1,0 +1,27 @@
+{
+  "name": "llm-client",
+  "version": "0.1.0",
+  "category": "ai",
+  "purpose": "One provider-neutral LLM call: stdlib HTTP, jittered retries, local cost and budget, mock/record/replay modes, redact and audit hooks.",
+  "stacks": ["any", "python"],
+  "entrypoints": {
+    "ask": "python llm_client.py ask \"prompt\" --config llm-client.json",
+    "models": "python llm_client.py models --pricing pricing.json",
+    "cost": "python llm_client.py cost --ledger out/ledger.jsonl"
+  },
+  "contributes": [
+    {"from": "llm_client.py", "to": "tools/llm-client/llm_client.py", "stacks": ["any"]},
+    {"from": "anthropic/adapter.py", "to": "tools/llm-client/anthropic/adapter.py", "stacks": ["any"]},
+    {"from": "bedrock/adapter.py", "to": "tools/llm-client/bedrock/adapter.py", "stacks": ["any"]},
+    {"from": "vertex/adapter.py", "to": "tools/llm-client/vertex/adapter.py", "stacks": ["any"]},
+    {"from": "azure-openai/adapter.py", "to": "tools/llm-client/azure-openai/adapter.py", "stacks": ["any"]},
+    {"from": "openai-compatible/adapter.py", "to": "tools/llm-client/openai-compatible/adapter.py", "stacks": ["any"]},
+    {"from": "ollama/adapter.py", "to": "tools/llm-client/ollama/adapter.py", "stacks": ["any"]},
+    {"from": "llm-client.example.json", "to": "tools/llm-client/llm-client.json", "stacks": ["any"]},
+    {"from": "pricing.example.json", "to": "tools/llm-client/pricing.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": ["Fill in tools/llm-client/pricing.json with verified prices", "python tools/llm-client/llm_client.py ask \"hello\" --mode mock"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["anthropic", "aws", "azure", "gcp", "openai-compatible", "ollama"]
+}

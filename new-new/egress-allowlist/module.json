@@ -1,0 +1,25 @@
+{
+  "name": "egress-allowlist",
+  "version": "0.1.0",
+  "category": "security",
+  "purpose": "One reviewed egress allowlist: probe it from inside the network (evidence JSON) and render it as AWS/Azure/GCP firewall rules; mirror configs for package managers.",
+  "stacks": ["any"],
+  "entrypoints": {
+    "probe": "python egress_probe.py probe --config egress.json --env {{env}} --out egress-evidence.json",
+    "render": "python egress_probe.py render --config egress.json --env {{env}} --vendor aws",
+    "list": "python egress_probe.py list --config egress.json --env {{env}}"
+  },
+  "contributes": [
+    {"from": "egress.example.json", "to": "egress.json", "stacks": ["any"]},
+    {"from": "mirrors/pip.conf", "to": "pip.conf", "stacks": ["python"]},
+    {"from": "mirrors/.npmrc", "to": ".npmrc", "stacks": ["node"]},
+    {"from": "mirrors/nuget.config", "to": "nuget.config", "stacks": ["dotnet"]},
+    {"from": "mirrors/terraform.rc", "to": "tools/terraform/terraform.rc", "stacks": ["terraform"]}
+  ],
+  "vars": {"env": "required", "pypi_mirror_host": "optional", "npm_mirror_host": "optional", "npm_scope": "optional",
+           "nuget_mirror_host": "optional", "terraform_mirror_host": "optional", "registry_mirror_host": "optional",
+           "ca_bundle_path": "optional", "proxy_host": "optional", "proxy_port": "optional", "internal_domain": "optional"},
+  "post_steps": ["python egress_probe.py list --config egress.json --env {{env}}"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["aws", "azure", "gcp"]
+}

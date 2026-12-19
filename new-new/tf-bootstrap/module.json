@@ -1,0 +1,19 @@
+{
+  "name": "tf-bootstrap",
+  "version": "0.1.0",
+  "category": "iac",
+  "purpose": "Per-tenant/env backend.hcl, Terraform version and lock-hash checks, offline provider mirror, and account/subscription/project bootstrap Terraform.",
+  "stacks": ["terraform"],
+  "entrypoints": {
+    "render": "python tf_bootstrap.py render --config tf-bootstrap.json --out infra/envs",
+    "check": "python tf_bootstrap.py check --dir infra/envs/{{tenant}}/{{env}} --config tf-bootstrap.json",
+    "mirror": "python tf_bootstrap.py mirror --config tf-bootstrap.json --out tools/terraform"
+  },
+  "contributes": [
+    {"from": "tf-bootstrap.example.json", "to": "tf-bootstrap.json", "stacks": ["terraform"]}
+  ],
+  "vars": {"tenant": "required", "env": "required"},
+  "post_steps": ["python tf_bootstrap.py render --config tf-bootstrap.json --out infra/envs"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["aws", "azure", "gcp"]
+}

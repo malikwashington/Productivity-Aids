@@ -1,0 +1,5 @@
+table_schema,table_name,table_type
+sales_dev,orders,BASE TABLE
+sales_dev,customer,BASE TABLE
+sales_dev,v_open_orders,VIEW
+sales_dev,scratch_only_dev,BASE TABLE

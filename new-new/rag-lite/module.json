@@ -1,0 +1,27 @@
+{
+  "name": "rag-lite",
+  "version": "0.1.0",
+  "category": "ai",
+  "purpose": "One-file SQLite retrieval index (BM25/FTS5 + optional vectors, RRF hybrid) with stable chunk-hash citations, a citation-checked answer command and retrieval evals",
+  "stacks": ["any", "python"],
+  "entrypoints": {
+    "index": "python rag_lite.py index --index rag.sqlite --path docs --config rag-lite.json",
+    "query": "python rag_lite.py query --index rag.sqlite --q \"<question>\"",
+    "answer": "python rag_lite.py answer --index rag.sqlite --q \"<question>\" --client-config client.json",
+    "verify": "python rag_lite.py verify --index rag.sqlite --path docs",
+    "eval": "python rag_lite.py eval-retrieval --index rag.sqlite --labels labels.jsonl -k 5 --min-recall 0.8"
+  },
+  "contributes": [
+    {"from": "rag_lite.py", "to": "tools/rag-lite/rag_lite.py", "stacks": ["any"]},
+    {"from": "rag-lite.example.json", "to": "tools/rag-lite/rag-lite.json", "stacks": ["any"]},
+    {"from": "client.example.json", "to": "tools/rag-lite/client.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": [
+    "python tools/rag-lite/rag_lite.py index --index rag.sqlite --path docs --config tools/rag-lite/rag-lite.json",
+    "python tools/rag-lite/rag_lite.py verify --index rag.sqlite --path docs"
+  ],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["aws", "azure", "gcp", "ollama", "openai-compatible", "postgres", "opensearch"],
+  "optional_siblings": ["llm-client"]
+}

@@ -1,0 +1,16 @@
+{
+  "project_name": "<project-name>",
+  "purpose": "<one paragraph: what this project delivers, for which role, and what is out of scope>",
+  "data_rules": [
+    "<data classification of the inputs, e.g. internal / confidential>",
+    "<where real data may live and where it may never be copied>",
+    "<fields that must be masked or dropped before any output>"
+  ],
+  "definition_of_done": [
+    "<the acceptance check a data-owner would run>",
+    "<the artefact that must exist, e.g. a report in out/ with a run log>"
+  ],
+  "test_commands": [
+    "python -m unittest discover -s tests"
+  ]
+}

@@ -1,0 +1,86 @@
+# release.yml - manual, conventional-commit release: check -> version -> changelog -> attested build ->
+# annotated tag -> GitHub release with the attest outputs attached.
+# Copy to .github/workflows/. Expects tools/release-version/ and tools/artifact-attest/ in the repo.
+# NOT executed in the authoring environment. Re-check each pinned SHA against its release tag before use.
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      pre:
+        description: "pre-release channel (rc, beta) - empty for a stable release"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: release       # required reviewers on the release environment gate the tag
+    permissions:
+      contents: write          # push the tag and create the release; nothing else
+    env:
+      PRE: ${{ inputs.pre }}   # event data enters through env, never spliced into the script
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # pipeline-lint: ignore GHA009 the tag push below uses the checkout token; the job runs no untrusted code
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0       # full history + tags: the version comes from them
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Every commit since the last tag is conventional
+        run: python tools/release-version/release.py check
+
+      - name: Compute version
+        id: version
+        run: |
+          if [ -n "$PRE" ]; then
+            case "$PRE" in *[!A-Za-z0-9-]*) echo "invalid pre-release id" >&2; exit 2;; esac
+            V="$(python tools/release-version/release.py next --require-release --pre "$PRE")"
+          else
+            V="$(python tools/release-version/release.py next --require-release)"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+      - name: Release notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: python tools/release-version/release.py changelog --version "$VERSION" --dry-run > release-notes.md
+
+      - name: Reproducible build + attestation
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          python tools/artifact-attest/attest.py rebuild-check --src src
+          python tools/artifact-attest/attest.py build --src src --out "dist/${GITHUB_REPOSITORY##*/}-${VERSION}.tar.gz"
+          python tools/artifact-attest/attest.py verify --dir dist --src src
+
+      - name: Annotated tag
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          git config user.name "release-bot"
+          git config user.email "release-bot@users.noreply.example.com"
+          python tools/release-version/release.py tag --version "$VERSION" --apply
+          git push origin "v${VERSION}"
+
+      - name: GitHub release with attest outputs
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          PRE_FLAG=""
+          case "$VERSION" in *-*) PRE_FLAG="--prerelease";; esac
+          gh release create "v${VERSION}" dist/* \
+            --title "v${VERSION}" --notes-file release-notes.md --verify-tag $PRE_FLAG

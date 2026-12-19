@@ -1,0 +1,34 @@
+{
+  "_comment": "Azure CLI presets. Run after az login (ci-oidc-federation). Commands run without a shell.",
+  "sql-pitr": {
+    "params": ["resource_group", "server"],
+    "steps": [
+      {"name": "restore database to point in time", "timeout_s": 14400,
+       "argv": ["az", "sql", "db", "restore", "--resource-group", "{{resource_group}}", "--server", "{{server}}",
+                "--name", "{{source}}", "--dest-name", "{{target}}", "--time", "{{restore_point}}", "--output", "json"]},
+      {"name": "confirm online", "timeout_s": 120,
+       "argv": ["az", "sql", "db", "show", "--resource-group", "{{resource_group}}", "--server", "{{server}}",
+                "--name", "{{target}}", "--query", "status", "--output", "tsv"],
+       "until": {"stdout_equals": "Online", "interval_s": 30, "max_s": 3600}}
+    ],
+    "cleanup": [
+      {"name": "delete drill database", "argv": ["az", "sql", "db", "delete", "--resource-group", "{{resource_group}}",
+       "--server", "{{server}}", "--name", "{{target}}", "--yes"]}
+    ]
+  },
+  "blob-soft-delete": {
+    "params": ["account", "container", "canary_blob"],
+    "_note": "Exercises the soft-delete mechanism on a canary blob in a scratch container (target = container name in the same account): delete, confirm it is soft-deleted, undelete, confirm it is back. Never run against live data.",
+    "steps": [
+      {"name": "delete canary", "argv": ["az", "storage", "blob", "delete", "--account-name", "{{account}}",
+       "--container-name", "{{target}}", "--name", "{{canary_blob}}", "--auth-mode", "login"]},
+      {"name": "undelete canary", "argv": ["az", "storage", "blob", "undelete", "--account-name", "{{account}}",
+       "--container-name", "{{target}}", "--name", "{{canary_blob}}", "--auth-mode", "login"]}
+    ],
+    "verify": [
+      {"name": "canary readable again", "type": "command", "expect_exit": 0,
+       "argv": ["az", "storage", "blob", "show", "--account-name", "{{account}}", "--container-name", "{{target}}",
+                "--name", "{{canary_blob}}", "--auth-mode", "login", "--query", "name", "--output", "tsv"]}
+    ]
+  }
+}

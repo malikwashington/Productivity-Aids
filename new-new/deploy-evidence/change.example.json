@@ -1,0 +1,9 @@
+{
+  "id": "chg-<number>",
+  "title": "<one-line summary of the change>",
+  "ticket_id": "CHG-<number>",
+  "risk": "low",
+  "implementation": "1. Promote digest sha256:<digest> to prod via deploy-promote.\n2. Run smoke-probe against the prod endpoint.",
+  "rollback": "deploy-promote rollback --env prod (restores the last healthy digest). Expected time: under 5 minutes.",
+  "test_plan": "Unit and integration suites green on the commit; smoke-probe probes.json passes in staging with the same digest."
+}

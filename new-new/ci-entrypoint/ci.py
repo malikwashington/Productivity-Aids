@@ -1,0 +1,449 @@
+#!/usr/bin/env python3
+"""ci.py - one config-driven stage runner that IS the pipeline, locally and in CI.
+
+Answers "does it pass CI?" without pushing to find out: every CI system (GitHub Actions, Azure
+DevOps, GitLab, Jenkins) only calls `python ci.py --event <event>`, and a developer runs the same
+command on a laptop. Stages are argv lists (no shell), the environment is stripped to an allowlist,
+so a local run and a CI run see the same inputs. Vendor YAML stays a thin wrapper; the pipeline logic
+lives in ci.json, which is reviewed and versioned like code.
+
+Stages use fixed verbs: setup, lint, test, build, scan, package, deploy, smoke, clean, doctor.
+A stage is named "<verb>" or "<verb>:<suffix>" (e.g. "test:unit", "test:integration").
+
+Usage:
+    python ci.py [--config ci.json] --stage lint --stage test     run stages (plus their needs)
+    python ci.py --event pull_request                             run the stages mapped to an event
+    python ci.py --list                                           stages, needs, events
+    python ci.py --event push --dry-run                           print the plan; run nothing
+    python ci.py --stage doctor                                   built-in tool/config check
+    python ci.py --preset python --list                           use a preset with no ci.json
+
+Inputs:
+    ci.json (see ci.example.json):
+      preset           optional base preset name (presets/<name>.json); ci.json overrides it per stage
+      env_allowlist    env var names/globs passed through from the caller (PATH, CI, RUNNER_* ...).
+                       A glob never passes a credential-looking name (*TOKEN*, *SECRET*, *_KEY ...);
+                       a stage that needs one lists it by exact name.
+      env              fixed env values added for every stage (non-secret)
+      default_timeout  seconds per step (default 900)
+      reports_dir      where JUnit + summary go (default ci-reports)
+      stages.<name>    {steps: [[argv...], ...], needs: [...], cwd, timeout, env, env_allowlist,
+                        allow_failure, os: {windows|linux|darwin: {...overrides...}}}
+      events.<event>   [stage names]   e.g. pull_request, push, release, schedule, local
+    Tokens in argv/cwd/env: {python} (this interpreter), {root} (config folder), {os}, {reports}.
+    --keep-going   run remaining stages after a failure (dependents of the failure still skip)
+    --no-deps      run only the named stages, not their needs
+
+Outputs:
+    <reports_dir>/ci-junit.xml   one testcase per step
+    <reports_dir>/ci-summary.md  a stage table; appended to $GITHUB_STEP_SUMMARY when that is set
+    Step output is streamed to the console as it runs.
+
+Exit codes: 0 all stages passed, 1 a stage failed, 2 bad config / unknown stage or event.
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import fnmatch
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from xml.sax.saxutils import escape, quoteattr
+
+VERBS = ("setup", "lint", "test", "build", "scan", "package", "deploy", "smoke", "clean", "doctor")
+STAGE_KEYS = {"steps", "needs", "cwd", "timeout", "env", "env_allowlist", "allow_failure", "os", "description"}
+# A process cannot start on Windows without these; they carry no project data.
+PLATFORM_ENV = ("SYSTEMROOT", "COMSPEC", "PATHEXT", "WINDIR", "TEMP", "TMP") if os.name == "nt" else ("TMPDIR",)
+DEFAULT_ALLOWLIST = ["PATH", "HOME", "USERPROFILE", "LANG", "LC_ALL", "CI"]
+HERE = Path(__file__).resolve().parent
+SENSITIVE = re.compile(r"TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|_KEY$|^KEY_|APIKEY|_PAT$")
+
+
+class ConfigError(Exception):
+    pass
+
+
+def os_key() -> str:
+    s = platform.system().lower()
+    return "windows" if s.startswith("win") else ("darwin" if s == "darwin" else "linux")
+
+
+# ----------------------------------------------------------------------------- config
+
+def read_json(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as e:
+        raise ConfigError(f"cannot read {path}: {e}")
+    except ValueError as e:
+        raise ConfigError(f"{path}: invalid JSON ({e})")
+    if not isinstance(data, dict):
+        raise ConfigError(f"{path}: top level must be an object")
+    return data
+
+
+def load_preset(name: str) -> dict:
+    p = HERE / "presets" / f"{name}.json"
+    if not p.is_file():
+        avail = sorted(x.stem for x in (HERE / "presets").glob("*.json"))
+        raise ConfigError(f"unknown preset {name!r}; available: {', '.join(avail)}")
+    return read_json(p)
+
+
+def merge(base: dict, over: dict) -> dict:
+    out = copy.deepcopy(base)
+    for k, v in over.items():
+        if k == "stages":
+            stages = out.setdefault("stages", {})
+            for sname, sdef in v.items():
+                if sdef is None:
+                    stages.pop(sname, None)  # "test:e2e": null removes a preset stage
+                else:
+                    stages[sname] = copy.deepcopy(sdef)
+        elif k == "events":
+            out.setdefault("events", {}).update(copy.deepcopy(v))
+        elif k == "env_allowlist":
+            out["env_allowlist"] = sorted(set(out.get("env_allowlist", [])) | set(v))
+        elif k == "env":
+            out.setdefault("env", {}).update(v)
+        else:
+            out[k] = copy.deepcopy(v)
+    return out
+
+
+def apply_os(stage: dict, osname: str) -> dict:
+    s = {k: v for k, v in stage.items() if k != "os"}
+    over = (stage.get("os") or {}).get(osname)
+    if over:
+        s.update(over)
+    return s
+
+
+def validate(cfg: dict) -> None:
+    stages = cfg.get("stages")
+    if not isinstance(stages, dict) or not stages:
+        raise ConfigError("config has no stages")
+    for name, s in stages.items():
+        verb = name.split(":", 1)[0]
+        if verb not in VERBS:
+            raise ConfigError(f"stage {name!r}: verb must be one of {', '.join(VERBS)} (optionally verb:suffix)")
+        if not isinstance(s, dict):
+            raise ConfigError(f"stage {name!r} must be an object")
+        unknown = set(s) - STAGE_KEYS
+        if unknown:
+            raise ConfigError(f"stage {name!r}: unknown key(s) {sorted(unknown)}")
+        for osname, over in (s.get("os") or {}).items():
+            if osname not in ("windows", "linux", "darwin"):
+                raise ConfigError(f"stage {name!r}: os override {osname!r} must be windows|linux|darwin")
+            if set(over) - (STAGE_KEYS - {"os"}):
+                raise ConfigError(f"stage {name!r}: os.{osname} has unknown keys")
+        steps = s.get("steps", [])
+        if not isinstance(steps, list) or not all(isinstance(st, list) and st and all(isinstance(a, str) for a in st)
+                                                  for st in steps):
+            raise ConfigError(f"stage {name!r}: steps must be a list of argv lists (no shell strings)")
+        for dep in s.get("needs", []):
+            if dep not in stages:
+                raise ConfigError(f"stage {name!r} needs unknown stage {dep!r}")
+    for ev, names in (cfg.get("events") or {}).items():
+        for n in names:
+            if n not in stages and n != "doctor":
+                raise ConfigError(f"event {ev!r} maps to unknown stage {n!r}")
+    resolve_order(cfg, list(stages), with_deps=True)  # raises on cycles
+
+
+def load_config(path, preset):
+    if path is not None and Path(path).is_file():
+        own = read_json(Path(path))
+        root = Path(path).resolve().parent
+    elif path is not None and preset is None:
+        raise ConfigError(f"config not found: {path} (or pass --preset)")
+    else:
+        own, root = {}, Path.cwd()
+    name = preset or own.get("preset")
+    cfg = merge(load_preset(name), own) if name else own
+    cfg.pop("preset", None)
+    validate(cfg)
+    return cfg, root
+
+
+# ----------------------------------------------------------------------------- planning
+
+def resolve_order(cfg: dict, wanted: list, with_deps: bool) -> list:
+    stages = cfg["stages"]
+    order, state = [], {}
+
+    def visit(n, chain):
+        if state.get(n) == "done":
+            return
+        if state.get(n) == "active":
+            raise ConfigError("dependency cycle: " + " -> ".join(chain + [n]))
+        state[n] = "active"
+        if with_deps:
+            for d in stages.get(n, {}).get("needs", []):
+                visit(d, chain + [n])
+        state[n] = "done"
+        order.append(n)
+
+    for n in wanted:
+        if n not in stages and n != "doctor":
+            raise ConfigError(f"unknown stage {n!r}; known: {', '.join(stages)}")
+        visit(n, [])
+    return order
+
+
+def subst(text: str, root: Path, reports: Path) -> str:
+    return (text.replace("{python}", sys.executable).replace("{root}", str(root))
+            .replace("{os}", os_key()).replace("{reports}", str(reports)))
+
+
+def build_env(cfg: dict, stage: dict, root: Path, reports: Path, source=None) -> dict:
+    source = os.environ if source is None else source
+    patterns = list(DEFAULT_ALLOWLIST) + list(cfg.get("env_allowlist", [])) + list(stage.get("env_allowlist", []))
+    exact = {p.upper() for p in patterns if not any(c in p for c in "*?[")}
+    globs = [p.upper() for p in patterns if any(c in p for c in "*?[")]
+    env = {}
+    for k, v in source.items():
+        ku = k.upper()
+        if ku in PLATFORM_ENV or ku in exact:
+            env[k] = v
+        elif any(fnmatch.fnmatchcase(ku, g) for g in globs) and not SENSITIVE.search(ku):
+            env[k] = v  # a glob never pulls in a credential-looking name; list those by exact name
+    for k, v in list((cfg.get("env") or {}).items()) + list((stage.get("env") or {}).items()):
+        env[str(k)] = subst(str(v), root, reports)
+    env["CI_ENTRYPOINT"] = "1"
+    return env
+
+
+# ----------------------------------------------------------------------------- execution
+
+def run_step(argv: list, cwd: Path, env: dict, timeout: float, quiet: bool) -> dict:
+    exe = shutil.which(argv[0], path=env.get("PATH")) or argv[0]
+    started = time.time()
+    tail = []
+    try:
+        proc = subprocess.Popen([exe] + argv[1:], cwd=str(cwd), env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    except (FileNotFoundError, PermissionError, OSError) as e:
+        return {"code": 127, "seconds": 0.0, "output": f"cannot start {argv[0]!r}: {e}", "timed_out": False}
+
+    def pump():
+        for raw in proc.stdout:
+            line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+            tail.append(line)
+            if len(tail) > 200:
+                del tail[0]
+            if not quiet:
+                print(f"    | {line}", flush=True)
+
+    t = threading.Thread(target=pump, daemon=True)
+    t.start()
+    timed_out = False
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        proc.kill()
+        proc.wait()
+    t.join(5)
+    code = proc.returncode if not timed_out else 124
+    return {"code": code, "seconds": round(time.time() - started, 3), "output": "\n".join(tail), "timed_out": timed_out}
+
+
+def doctor(cfg: dict, root: Path, reports: Path) -> list:
+    """Built-in doctor: config is valid (already), every step's tool resolves, cwds exist."""
+    results = []
+    print(f"doctor: python {platform.python_version()} on {os_key()}; config ok; {len(cfg['stages'])} stage(s)")
+    seen = set()
+    for name, raw in cfg["stages"].items():
+        s = apply_os(raw, os_key())
+        env = build_env(cfg, s, root, reports)
+        cwd = Path(subst(s.get("cwd", "."), root, reports))
+        cwd = cwd if cwd.is_absolute() else root / cwd
+        if not cwd.is_dir():
+            results.append({"stage": "doctor", "name": f"{name}: cwd", "code": 1, "seconds": 0,
+                            "output": f"cwd missing: {cwd}"})
+            print(f"  MISSING  {name}: cwd {cwd}")
+        for argv in s.get("steps", []):
+            tool = subst(argv[0], root, reports)
+            if tool in seen:
+                continue
+            seen.add(tool)
+            found = shutil.which(tool, path=env.get("PATH"))
+            print(f"  {'ok     ' if found else 'MISSING'}  {tool}" + (f"  -> {found}" if found else f"  (needed by {name})"))
+            results.append({"stage": "doctor", "name": f"tool {tool}", "code": 0 if found else 1, "seconds": 0,
+                            "output": "" if found else f"{tool} not on the allowlisted PATH"})
+    return results
+
+
+def execute(cfg: dict, root: Path, order: list, reports: Path, dry_run: bool, keep_going: bool,
+            quiet: bool) -> list:
+    results, failed = [], set()
+    for name in order:
+        if name == "doctor" and name not in cfg["stages"]:
+            if dry_run:
+                print("[doctor] built-in tool and config check")
+                continue
+            results.extend(doctor(cfg, root, reports))
+            if any(r["code"] for r in results if r["stage"] == "doctor"):
+                failed.add(name)
+            continue
+        s = apply_os(cfg["stages"][name], os_key())
+        blocked = [d for d in s.get("needs", []) if d in failed]
+        if blocked or (failed and not keep_going):
+            why = f"needs failed stage {blocked[0]}" if blocked else "an earlier stage failed"
+            print(f"[{name}] SKIPPED ({why})")
+            results.append({"stage": name, "name": "(stage)", "code": None, "seconds": 0, "output": why})
+            if blocked:
+                failed.add(name)
+            continue
+        cwd = Path(subst(s.get("cwd", "."), root, reports))
+        cwd = cwd if cwd.is_absolute() else (root / cwd)
+        env = build_env(cfg, s, root, reports)
+        timeout = float(s.get("timeout", cfg.get("default_timeout", 900)))
+        steps = [[subst(a, root, reports) for a in argv] for argv in s.get("steps", [])]
+        if dry_run:
+            print(f"[{name}] cwd={cwd} timeout={int(timeout)}s env={','.join(sorted(env))}")
+            for argv in steps:
+                print("    $ " + " ".join(argv))
+            continue
+        if not cwd.is_dir():
+            raise ConfigError(f"stage {name!r}: cwd does not exist: {cwd}")
+        print(f"[{name}] {len(steps)} step(s) in {cwd}", flush=True)
+        stage_failed = False
+        for i, argv in enumerate(steps, 1):
+            print(f"  $ {' '.join(argv)}", flush=True)
+            r = run_step(argv, cwd, env, timeout, quiet)
+            r.update({"stage": name, "name": f"{i}: {' '.join(argv)}"[:200], "allow_failure": bool(s.get("allow_failure"))})
+            results.append(r)
+            if r["code"] != 0:
+                note = "timed out" if r.get("timed_out") else f"exit {r['code']}"
+                if s.get("allow_failure"):
+                    print(f"  ! step failed ({note}); allow_failure is set, continuing")
+                    continue
+                print(f"  X step failed ({note})")
+                stage_failed = True
+                break
+        if stage_failed:
+            failed.add(name)
+            print(f"[{name}] FAILED")
+        else:
+            print(f"[{name}] passed")
+    return results
+
+
+# ----------------------------------------------------------------------------- reports
+
+def write_junit(path: Path, suite: str, results: list) -> None:
+    cases = results
+    fails = sum(1 for r in cases if r["code"] not in (0, None) and not r.get("allow_failure"))
+    skipped = sum(1 for r in cases if r["code"] is None)
+    total = sum(float(r.get("seconds") or 0) for r in cases)
+    lines = ['<?xml version="1.0" encoding="UTF-8"?>',
+             f'<testsuite name={quoteattr(suite)} tests="{len(cases)}" failures="{fails}" skipped="{skipped}" '
+             f'time="{total:.3f}">']
+    for r in cases:
+        lines.append(f'  <testcase classname={quoteattr(r["stage"])} name={quoteattr(r["name"])} '
+                     f'time="{float(r.get("seconds") or 0):.3f}">')
+        if r["code"] is None:
+            lines.append(f'    <skipped message={quoteattr(r.get("output") or "")}/>')
+        elif r["code"] != 0 and not r.get("allow_failure"):
+            lines.append(f'    <failure message="exit {r["code"]}">{escape(r.get("output") or "")}</failure>')
+        lines.append("  </testcase>")
+    lines.append("</testsuite>")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def summary_md(results: list, title: str) -> str:
+    by_stage = {}
+    for r in results:
+        by_stage.setdefault(r["stage"], []).append(r)
+    rows = []
+    for stage, rs in by_stage.items():
+        if any(r["code"] is None for r in rs):
+            status = "skipped"
+        elif any(r["code"] != 0 and not r.get("allow_failure") for r in rs):
+            status = "**failed**"
+        elif any(r["code"] != 0 for r in rs):
+            status = "passed (allowed failure)"
+        else:
+            status = "passed"
+        secs = sum(float(r.get("seconds") or 0) for r in rs)
+        rows.append(f"| `{stage}` | {status} | {len([r for r in rs if r['name'] != '(stage)'])} | {secs:.1f}s |")
+    ok = not any(r["code"] not in (0, None) and not r.get("allow_failure") for r in results)
+    head = f"## {title}: {'passed' if ok else 'FAILED'}\n\n| Stage | Result | Steps | Time |\n|---|---|---|---|\n"
+    return head + "\n".join(rows) + "\n"
+
+
+# ----------------------------------------------------------------------------- main
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="Config-driven CI stage runner (the same locally and in CI).")
+    ap.add_argument("--config", default=None, help="ci.json (default: ./ci.json if present)")
+    ap.add_argument("--preset", help="use presets/<name>.json as the base")
+    ap.add_argument("--stage", action="append", default=[])
+    ap.add_argument("--event")
+    ap.add_argument("--list", action="store_true")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--no-deps", action="store_true")
+    ap.add_argument("--keep-going", action="store_true")
+    ap.add_argument("--quiet", action="store_true", help="do not stream step output (still in JUnit)")
+    ap.add_argument("--reports-dir")
+    args = ap.parse_args(argv)
+    try:
+        cfg_path = args.config or ("ci.json" if Path("ci.json").is_file() else None)
+        if cfg_path is None and not args.preset:
+            raise ConfigError("no ci.json here; pass --config or --preset")
+        cfg, root = load_config(cfg_path, args.preset)
+        if args.list:
+            print("stages:")
+            for n, s in cfg["stages"].items():
+                needs = f"  needs: {', '.join(s['needs'])}" if s.get("needs") else ""
+                print(f"  {n:<22} {len(apply_os(s, os_key()).get('steps', []))} step(s){needs}")
+            print("events:")
+            for ev, names in (cfg.get("events") or {}).items():
+                print(f"  {ev:<22} {', '.join(names)}")
+            return 0
+        wanted = list(args.stage)
+        if args.event:
+            events = cfg.get("events") or {}
+            if args.event not in events:
+                raise ConfigError(f"unknown event {args.event!r}; known: {', '.join(events) or '(none)'}")
+            wanted += events[args.event]
+        if not wanted:
+            raise ConfigError("nothing to run: pass --stage, --event or --list")
+        order = resolve_order(cfg, wanted, with_deps=not args.no_deps)
+        reports = Path(args.reports_dir or cfg.get("reports_dir", "ci-reports"))
+        reports = reports if reports.is_absolute() else root / reports
+        print(f"ci: {os_key()} plan: {' -> '.join(order)}" + ("  (dry run)" if args.dry_run else ""))
+        if not args.dry_run:
+            reports.mkdir(parents=True, exist_ok=True)
+        results = execute(cfg, root, order, reports, args.dry_run, args.keep_going, args.quiet)
+    except ConfigError as e:
+        print(f"ci: config error: {e}", file=sys.stderr)
+        return 2
+    if args.dry_run:
+        return 0
+    write_junit(reports / "ci-junit.xml", "ci", results)
+    md = summary_md(results, f"ci ({args.event or ', '.join(args.stage)})")
+    (reports / "ci-summary.md").write_text(md, encoding="utf-8")
+    step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if step_summary:
+        with open(step_summary, "a", encoding="utf-8") as fh:
+            fh.write(md + "\n")
+    bad = [r for r in results if r["code"] not in (0, None) and not r.get("allow_failure")]
+    skipped = [r for r in results if r["code"] is None]
+    print(f"ci: {'FAILED' if bad or skipped else 'passed'}; reports in {reports}")
+    return 1 if bad or skipped else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

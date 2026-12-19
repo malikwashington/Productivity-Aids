@@ -1,0 +1,14 @@
+{
+  "engine": "sqlserver",
+  "transactional_ddl": true,
+  "argv": ["sqlcmd", "-S", "{server}", "-d", "{database}", "-G", "-b", "-I", "-i", "{file}"],
+  "wrap": ["SET XACT_ABORT ON;\nBEGIN TRANSACTION;", "COMMIT TRANSACTION;"],
+  "connection": "-G uses Microsoft Entra authentication (no password in argv). For SQL authentication drop -G and set SQLCMDUSER / SQLCMDPASSWORD in the environment. {server} and {database} come from target.vars.",
+  "notes": [
+    "DDL is transactional. The wrap adds SET XACT_ABORT ON + BEGIN/COMMIT TRANSACTION so any error rolls back the migration and its history row; -b makes sqlcmd exit non-zero on error.",
+    "GO batch separators are allowed; the transaction spans batches. The dbapi adapter splits on GO lines too.",
+    "CREATE/ALTER PROCEDURE, VIEW, FUNCTION and TRIGGER must be the first statement in a batch: put GO before them.",
+    "ALTER DATABASE, CREATE FULLTEXT INDEX and BACKUP cannot run in a user transaction: isolate them in a target without the wrap.",
+    "dbapi adapter: driver pyodbc (paramstyle qmark) or pymssql (pyformat)."
+  ]
+}

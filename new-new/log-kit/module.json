@@ -1,0 +1,28 @@
+{
+  "name": "log-kit",
+  "version": "0.1.0",
+  "category": "foundation",
+  "purpose": "One JSON-lines log schema with correlation-id propagation and redaction for Python, Node, .NET, Java, PowerShell and sh, plus logq to query it",
+  "stacks": ["python", "node", "dotnet", "java", "powershell", "sh"],
+  "entrypoints": {
+    "query": "python logq.py --level warn logs/",
+    "follow": "python logq.py --follow <correlation_id> logs/",
+    "gate": "python logq.py --fail-on error logs/"
+  },
+  "contributes": [
+    {"from": "SCHEMA.md", "to": "docs/LOGGING.md", "stacks": ["any"]},
+    {"from": "logq.py", "to": "tools/logq.py", "stacks": ["any"]},
+    {"from": "log-kit.example.json", "to": "config/logging.json", "stacks": ["any"]},
+    {"from": "python/log_kit.py", "to": "src/log_kit.py", "stacks": ["python"]},
+    {"from": "node/log_kit.js", "to": "src/log_kit.js", "stacks": ["node"]},
+    {"from": "dotnet/CorrelationMiddleware.cs", "to": "src/CorrelationMiddleware.cs", "stacks": ["dotnet"]},
+    {"from": "dotnet/appsettings.Logging.json", "to": "src/appsettings.Logging.json", "stacks": ["dotnet"]},
+    {"from": "java/JsonLogFormatter.java", "to": "src/JsonLogFormatter.java", "stacks": ["java"]},
+    {"from": "powershell/LogKit.ps1", "to": "scripts/LogKit.ps1", "stacks": ["powershell"]},
+    {"from": "sh/log_json.sh", "to": "scripts/log_json.sh", "stacks": ["sh"]}
+  ],
+  "vars": {},
+  "post_steps": [],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": []
+}

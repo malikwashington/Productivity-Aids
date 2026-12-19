@@ -1,0 +1,72 @@
+# change-window-gate.yml - reusable workflow: fail the deploy when the target env is frozen or outside
+# its change window. An emergency override needs a ticket and who approved it, and it is logged.
+# Copy to .github/workflows/. Expects tools/change-window/ and change-window.json in the repo.
+# NOT executed in the authoring environment. Re-check the pinned SHAs against their release tags.
+#
+# Caller:
+#   jobs:
+#     gate:
+#       uses: ./.github/workflows/change-window-gate.yml
+#       with: { environment: prod }
+#     deploy:
+#       needs: gate
+#       ...
+name: change-window-gate
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: true
+      override_ticket:
+        type: string
+        required: false
+        default: ""
+      override_by:
+        type: string
+        required: false
+        default: ""
+      override_reason:
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TARGET_ENV: ${{ inputs.environment }}
+      OVERRIDE_TICKET: ${{ inputs.override_ticket }}
+      OVERRIDE_BY: ${{ inputs.override_by }}
+      OVERRIDE_REASON: ${{ inputs.override_reason }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Change window check
+        run: |
+          set -- --config change-window.json --env "$TARGET_ENV"
+          if [ -n "$OVERRIDE_TICKET" ]; then
+            set -- "$@" --override-ticket "$OVERRIDE_TICKET" --by "$OVERRIDE_BY" --reason "$OVERRIDE_REASON" \
+              --overrides-log "$RUNNER_TEMP/overrides.jsonl"
+          fi
+          python tools/change-window/change_window.py check "$@" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the override record
+        if: ${{ always() && inputs.override_ticket != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: change-window-override
+          path: ${{ runner.temp }}/overrides.jsonl
+          if-no-files-found: ignore
+          retention-days: 90

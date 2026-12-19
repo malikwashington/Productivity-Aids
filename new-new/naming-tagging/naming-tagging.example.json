@@ -1,0 +1,28 @@
+{
+  "pattern": "{org}-{app}-{env}-{region}-{component}-{nn}",
+  "vars": {"org": "<org>", "app": "<app>"},
+  "segments": {
+    "org": {"pattern": "[a-z0-9]{2,6}"},
+    "app": {"pattern": "[a-z0-9]{2,10}"},
+    "env": {"values": ["dev", "test", "stage", "prod"]},
+    "region": {"values": ["use1", "usw2", "euw1", "eus", "weu", "usc1", "euw4"]},
+    "component": {"pattern": "[a-z0-9]{2,12}"},
+    "nn": {"pattern": "[0-9]{2}"}
+  },
+  "region_codes": {
+    "us-east-1": "use1", "us-west-2": "usw2", "eu-west-1": "euw1",
+    "eastus": "eus", "westeurope": "weu",
+    "us-central1": "usc1", "europe-west4": "euw4"
+  },
+  "prod_environments": ["prod"],
+  "required_tags": ["owner", "env", "tenant", "cost_center", "data_class", "managed_by"],
+  "nonprod_required_tags": ["expires"],
+  "tag_rules": {
+    "env": {"values": ["dev", "test", "stage", "prod"]},
+    "data_class": {"values": ["public", "internal", "confidential", "restricted"]},
+    "managed_by": {"values": ["terraform", "pipeline", "manual"]},
+    "expires": {"pattern": "[0-9]{4}-[0-9]{2}-[0-9]{2}"},
+    "cost_center": {"pattern": "[A-Za-z0-9_-]{2,32}"}
+  },
+  "max_expiry_days": 180
+}

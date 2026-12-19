@@ -1,0 +1,32 @@
+{
+  "vendor": "azure",
+  "tags": {
+    "attrs": ["tags"],
+    "max_count": 50,
+    "key_max": 512,
+    "value_max": 256,
+    "key_pattern": "^[^<>%&\\\\?/]+$",
+    "value_pattern": "^.*$",
+    "reserved_key_prefixes": ["microsoft", "azure", "windows"],
+    "notes": "Tag names are case-insensitive, values case-sensitive. Some resource types cap names lower; storage accounts limit key length to 128."
+  },
+  "kinds": {
+    "storage_account": {"min": 3, "max": 24, "separator": "", "pattern": "^[a-z0-9]+$", "notes": "globally unique; lowercase letters and digits only"},
+    "key_vault": {"min": 3, "max": 24, "separator": "-", "pattern": "^[a-zA-Z][a-zA-Z0-9-]*[a-zA-Z0-9]$", "forbid": ["--"], "notes": "globally unique"},
+    "resource_group": {"min": 1, "max": 90, "separator": "-", "pattern": "^[-\\w.()]*[-\\w()]$"},
+    "app_service": {"min": 2, "max": 60, "separator": "-", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9]$", "notes": "globally unique (azurewebsites.net)"},
+    "container_registry": {"min": 5, "max": 50, "separator": "", "pattern": "^[a-zA-Z0-9]+$", "notes": "globally unique; alphanumeric only"},
+    "sql_server": {"min": 1, "max": 63, "separator": "-", "pattern": "^[a-z0-9][a-z0-9-]*[a-z0-9]$|^[a-z0-9]$", "notes": "globally unique; lowercase"},
+    "aks_cluster": {"min": 1, "max": 63, "separator": "-", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*[a-zA-Z0-9]$"}
+  },
+  "terraform": {
+    "azurerm_storage_account": {"kind": "storage_account", "attr": "name"},
+    "azurerm_key_vault": {"kind": "key_vault", "attr": "name"},
+    "azurerm_resource_group": {"kind": "resource_group", "attr": "name"},
+    "azurerm_linux_web_app": {"kind": "app_service", "attr": "name"},
+    "azurerm_windows_web_app": {"kind": "app_service", "attr": "name"},
+    "azurerm_container_registry": {"kind": "container_registry", "attr": "name"},
+    "azurerm_mssql_server": {"kind": "sql_server", "attr": "name"},
+    "azurerm_kubernetes_cluster": {"kind": "aks_cluster", "attr": "name"}
+  }
+}

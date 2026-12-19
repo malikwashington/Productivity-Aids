@@ -1,0 +1,41 @@
+# {{project_name}}
+
+Governance profile: **{{profile}}** (written by claude-project-bootstrap; `check` reports drift).
+
+## Purpose
+
+{{purpose}}
+
+## Data rules
+
+These are hard rules, not preferences. When a rule and a request conflict, stop and ask.
+
+{{data_rules}}
+
+- Never print, log or commit a secret value. Configs hold the *name* of an env var or a
+  `secret://` reference.
+- Real data stays where it is. Tests and examples use synthetic data only.
+- Anything irreversible (send, publish, delete, deploy, schema change) is drafted here and executed
+  by a person.
+
+## Definition of done
+
+{{definition_of_done}}
+
+- Tests pass locally (commands below) and the output was read, not assumed.
+- The `verifier` agent has tried to refute the claim that the change works, and failed.
+- No new dependency, network call or permission was added without saying so.
+
+## Test commands
+
+```
+{{test_commands}}
+```
+
+## How to work here
+
+- Read before you write. Prefer the smallest change that meets the definition of done.
+- Use the agents in `.claude/agents/`: `researcher` to find things, `test-writer` to add tests,
+  `reviewer` to grade a diff, `verifier` to try to break the result.
+- Guard hooks in `.claude/hooks/kit/` block side effects. A block is the system working: report it,
+  do not work around it.

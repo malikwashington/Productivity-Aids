@@ -1,0 +1,23 @@
+{
+  "name": "credential-rotation",
+  "version": "0.1.0",
+  "category": "security",
+  "purpose": "Flag overdue credentials and expiring certificates; two-slot zero-downtime rotation scripts per cloud",
+  "stacks": ["any"],
+  "entrypoints": {
+    "check": "python rotation_check.py --inventory credentials.json",
+    "cert": "python rotation_check.py --cert-file <cert.pem>",
+    "tls": "python rotation_check.py --tls <host>:443",
+    "aws": "python aws/rotate_iam_access_key.py status --user <iam-user>",
+    "azure": "python azure/rotate_sp_secret.py status --app-id <app-id>",
+    "gcp": "python gcp/rotate_sa_key.py status --sa <sa-email>"
+  },
+  "contributes": [
+    {"from": "credential-rotation.example.json", "to": "ops/credentials.json", "stacks": ["any"]},
+    {"from": "RUNBOOK.md", "to": "ops/ROTATION_RUNBOOK.md", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": ["python rotation_check.py --inventory ops/credentials.json"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["aws", "azure", "gcp"]
+}

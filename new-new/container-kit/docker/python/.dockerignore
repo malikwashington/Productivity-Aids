@@ -1,0 +1,21 @@
+# Keep the build context minimal: secrets and history never enter a layer.
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+**/*.pem
+**/*.key
+**/id_rsa*
+.vscode/
+.idea/
+*.log
+Dockerfile*
+.dockerignore
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+tests/

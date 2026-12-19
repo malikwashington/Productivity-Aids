@@ -1,0 +1,11 @@
+{
+  "groups": {"team:approvers": ["alice-example", "bob-example"], "team:deployers": ["bob-example", "team:bots"],
+             "team:bots": ["bot-example"]},
+  "environments": [
+    {"name": "prod", "protection_rules": [
+        {"type": "wait_timer", "wait_timer": 0},
+        {"type": "required_reviewers", "prevent_self_review": false,
+         "reviewers": [{"type": "Team", "reviewer": {"slug": "approvers"}}]}],
+     "deployers": ["team:deployers"], "deployment_branch_policy": null}
+  ]
+}

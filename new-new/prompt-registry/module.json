@@ -1,0 +1,21 @@
+{
+  "name": "prompt-registry",
+  "version": "0.1.0",
+  "category": "ai",
+  "purpose": "Versioned prompt files with strict {{var}} rendering and a lock that pins each prompt to the sha that passed evaluation; verify fails CI on drift.",
+  "stacks": ["any", "python"],
+  "entrypoints": {
+    "list": "python prompt_registry.py --lock prompts.lock.json list",
+    "render": "python prompt_registry.py --lock prompts.lock.json render --id <id> --var k=v",
+    "verify": "python prompt_registry.py --lock prompts.lock.json verify"
+  },
+  "contributes": [
+    {"from": "prompt_registry.py", "to": "tools/prompt-registry/prompt_registry.py", "stacks": ["any"], "render": false},
+    {"from": "prompts/triage-summary.md", "to": "prompts/triage-summary.md", "stacks": ["any"], "render": false},
+    {"from": "schemas/triage-summary.schema.json", "to": "schemas/triage-summary.schema.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": ["python tools/prompt-registry/prompt_registry.py --dir prompts --lock prompts.lock.json lock"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": []
+}

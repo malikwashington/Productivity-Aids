@@ -1,0 +1,20 @@
+{
+  "name": "load-patterns",
+  "version": "0.1.0",
+  "category": "data-platform",
+  "purpose": "Render idempotent full-refresh / incremental / merge / CDC / SCD2 load SQL per dialect from one JSON spec",
+  "stacks": ["any", "sql", "python"],
+  "entrypoints": {
+    "render": "python load_patterns.py render --spec load.json --dialect ansi",
+    "ddl": "python load_patterns.py ddl --dialect ansi",
+    "checks": "python load_patterns.py checks --spec load.json"
+  },
+  "contributes": [
+    {"from": "load-patterns.example.json", "to": "loads/{{project_name}}_load.json", "stacks": ["any"]},
+    {"from": "aws/glue_load_job.py", "to": "glue/glue_load_job.py", "stacks": ["aws"]}
+  ],
+  "vars": {"project_name": "required"},
+  "post_steps": ["python load_patterns.py render --spec loads/{{project_name}}_load.json"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["postgres", "redshift", "snowflake", "databricks", "aws"]
+}

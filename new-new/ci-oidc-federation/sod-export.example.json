@@ -1,0 +1,16 @@
+{
+  "_comment": "Build from: gh api repos/<org>/<repo>/environments  and  gh api orgs/<org>/teams/<slug>/members --jq '[.[].login]'",
+  "prod_envs": ["prod"],
+  "deployers": ["team:deployers"],
+  "groups": {
+    "team:prod-approvers": ["<approver-login-1>", "<approver-login-2>"],
+    "team:deployers": ["<deployer-login-1>", "team:release-bots"],
+    "team:release-bots": ["<bot-login>"]
+  },
+  "environments": [
+    {"name": "dev", "required_reviewers": [], "prevent_self_review": false, "deployment_branch_policy": null},
+    {"name": "prod", "required_reviewers": ["team:prod-approvers"], "prevent_self_review": true,
+     "deployers": ["team:deployers"],
+     "deployment_branch_policy": {"protected_branches": true, "custom_branch_policies": false}}
+  ]
+}

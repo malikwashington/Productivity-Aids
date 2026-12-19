@@ -1,0 +1,389 @@
+import io
+import json
+import sys
+import tempfile
+import unittest
+import uuid
+from contextlib import redirect_stdout, redirect_stderr
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+import workflow_runner as wr  # noqa: E402
+
+PY = sys.executable
+
+
+class FakeClient:
+    def __init__(self):
+        self.requests = []
+
+    def call(self, req):
+        self.requests.append(req)
+        return {"text": "- bullet [ok]", "stop_reason": "end_turn", "usage": {"input_tokens": 3}, "cost_usd": 0.0}
+
+
+class Clock:
+    def __init__(self, t=1_000_000.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.mod = "steps_" + uuid.uuid4().hex[:8]
+        (self.dir / f"{self.mod}.py").write_text(
+            "import json, pathlib\n"
+            "CALLS = {'flaky': 0}\n"
+            "def bump(path, tag='x'):\n"
+            "    p = pathlib.Path(path); n = int(p.read_text()) if p.exists() else 0\n"
+            "    p.write_text(str(n + 1)); return {'count': n + 1, 'tag': tag}\n"
+            "def flaky(fails):\n"
+            "    CALLS['flaky'] += 1\n"
+            "    if CALLS['flaky'] <= fails: raise RuntimeError('transient')\n"
+            "    return {'calls': CALLS['flaky']}\n"
+            "def boom():\n"
+            "    raise ValueError('broken')\n"
+            "def gate(path):\n"
+            "    if not pathlib.Path(path).exists(): raise RuntimeError('not ready')\n"
+            "    return {'ready': True}\n", encoding="utf-8")
+        self.state = wr.State(self.dir / "state")
+        self.logs = []
+
+    def tearDown(self):
+        self.state.db.close()
+        self.tmp.cleanup()
+
+    def wf(self, steps, params=None):
+        p = self.dir / f"wf_{uuid.uuid4().hex[:6]}.json"
+        p.write_text(json.dumps({"name": "t", "params": params or {}, "steps": steps}), encoding="utf-8")
+        return wr.load_workflow(p)
+
+    def runner(self, wf, **kw):
+        return wr.Runner(wf, self.state, sleep=lambda s: None, log=self.logs.append, **kw)
+
+    def status(self, run_id):
+        return {k: v["status"] for k, v in self.state.steps(run_id).items()}
+
+
+class TestValidate(Base):
+    def test_irreversible_requires_approval(self):
+        wf = self.wf([{"id": "a", "type": "cmd", "argv": ["x"], "effect": "irreversible"}])
+        errs = wr.validate(wf)
+        self.assertTrue(any("no approval step" in e for e in errs))
+        wf2 = self.wf([{"id": "ok", "type": "approval"},
+                       {"id": "a", "type": "cmd", "argv": ["x"], "effect": "irreversible", "needs": ["ok"]}])
+        self.assertEqual(wr.validate(wf2), [])
+
+    def test_transitive_approval_counts(self):
+        wf = self.wf([{"id": "ok", "type": "approval"}, {"id": "m", "type": "cmd", "argv": ["x"], "needs": ["ok"]},
+                      {"id": "a", "type": "cmd", "argv": ["x"], "effect": "irreversible", "needs": ["m"]}])
+        self.assertEqual(wr.validate(wf), [])
+
+    def test_structural_errors(self):
+        wf = self.wf([{"id": "a", "type": "cmd", "argv": ["x"], "needs": ["b"]},
+                      {"id": "b", "type": "cmd", "argv": ["x"], "needs": ["a"]}])
+        self.assertTrue(any("cycle" in e for e in wr.validate(wf)))
+        wf = self.wf([{"id": "a", "type": "nope"}, {"id": "b", "type": "cmd", "argv": "x y", "needs": ["zz"]},
+                      {"id": "c", "type": "python", "target": "bad"}, {"id": "d", "type": "cmd", "argv": ["x"],
+                                                                       "on_fail": "goto:missing"}])
+        errs = "\n".join(wr.validate(wf))
+        for frag in ("type must be", "non-empty list", "unknown step 'zz'", "module:function", "goto unknown"):
+            self.assertIn(frag, errs)
+
+    def test_template_must_reference_needs(self):
+        wf = self.wf([{"id": "a", "type": "cmd", "argv": ["x"]},
+                      {"id": "b", "type": "cmd", "argv": ["{{steps.a.output.stdout}}"]}])
+        self.assertTrue(any("not among its needs" in e for e in wr.validate(wf)))
+
+    def test_branch_expr_is_sandboxed(self):
+        wf = self.wf([{"id": "b", "type": "branch", "expr": "__import__('os').system('x')"}])
+        self.assertTrue(any("disallowed" in e or "may only read" in e for e in wr.validate(wf)))
+
+    def test_cli_validate_exit_codes(self):
+        bad = self.wf([{"id": "a", "type": "cmd", "argv": ["x"], "effect": "irreversible"}])
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(wr.main(["validate", "--workflow", bad["_path"]]), 1)
+            self.assertEqual(wr.main(["validate", "--workflow", str(HERE / "workflow-runner.example.json")]), 0)
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(wr.main(["validate", "--workflow", str(self.dir / "missing.json")]), 2)
+            self.assertEqual(wr.main(["run", "--workflow", bad["_path"], "--state-dir", str(self.dir / "s2")]), 2)
+
+
+class TestRun(Base):
+    def test_cmd_templating_and_json_output(self):
+        wf = self.wf([
+            {"id": "a", "type": "cmd", "effect": "read",
+             "argv": [PY, "-c", "import json,sys; print(json.dumps({'v': sys.argv[1]}))", "{{params.x}}"]},
+            {"id": "b", "type": "cmd", "effect": "read", "needs": ["a"],
+             "argv": [PY, "-c", "import sys; print(sys.argv[1])", "got-{{steps.a.output.json.v}}"]}],
+            params={"x": "hello"})
+        r = self.runner(wf)
+        self.assertEqual(r.start(run_id="r1"), "succeeded")
+        self.assertEqual(self.state.outputs("r1")["b"]["stdout"].strip(), "got-hello")
+
+    def test_unknown_template_fails_step(self):
+        wf = self.wf([{"id": "a", "type": "cmd", "effect": "read", "argv": [PY, "-c", "1", "{{params.nope}}"]}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "failed")
+        self.assertIn("unknown template name", self.state.steps("r1")["a"]["error"])
+
+    def test_cmd_timeout(self):
+        wf = self.wf([{"id": "a", "type": "cmd", "effect": "read", "timeout": 1,
+                       "argv": [PY, "-c", "import time; time.sleep(5)"]}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "failed")
+        self.assertIn("Timeout", self.state.steps("r1")["a"]["error"])
+
+    def test_retry_then_success(self):
+        wf = self.wf([{"id": "f", "type": "python", "target": f"{self.mod}:flaky", "args": {"fails": 2},
+                       "effect": "read", "retry": {"max": 2, "backoff": 1}}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
+        self.assertEqual(self.state.steps("r1")["f"]["attempts"], 3)
+
+    def test_retry_exhausted(self):
+        wf = self.wf([{"id": "f", "type": "python", "target": f"{self.mod}:boom", "retry": {"max": 1}}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "failed")
+        self.assertEqual(self.state.steps("r1")["f"]["attempts"], 2)
+
+    def test_idempotency_across_runs(self):
+        counter = str(self.dir / "count.txt")
+        steps = [{"id": "w", "type": "python", "target": f"{self.mod}:bump",
+                  "args": {"path": counter, "tag": "{{params.tag}}"}, "effect": "write"}]
+        wf = self.wf(steps, params={"tag": "A"})
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
+        self.assertEqual(self.runner(wf).start(run_id="r2"), "succeeded")
+        self.assertEqual(Path(counter).read_text(), "1")  # second run reused the recorded effect
+        self.assertEqual(self.state.outputs("r2")["w"]["count"], 1)
+        self.runner(wf).start({"tag": "B"}, run_id="r3")  # different resolved inputs -> new key
+        self.assertEqual(Path(counter).read_text(), "2")
+
+    def test_explicit_idempotency_key(self):
+        counter = str(self.dir / "c.txt")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:bump",
+                       "args": {"path": counter, "tag": "{{params.noise}}"},
+                       "idempotency_key": "daily-{{params.day}}"}], params={"day": "d1", "noise": "1"})
+        self.runner(wf).start(run_id="r1")
+        self.runner(wf).start({"noise": "2"}, run_id="r2")
+        self.assertEqual(Path(counter).read_text(), "1")
+
+    def test_read_steps_rerun(self):
+        counter = str(self.dir / "c.txt")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:bump", "args": {"path": counter},
+                       "effect": "read"}])
+        self.runner(wf).start(run_id="r1")
+        self.runner(wf).start(run_id="r2")
+        self.assertEqual(Path(counter).read_text(), "2")
+
+    def test_on_fail_continue(self):
+        wf = self.wf([{"id": "bad", "type": "python", "target": f"{self.mod}:boom", "on_fail": "continue"},
+                      {"id": "after_bad", "type": "cmd", "argv": [PY, "-c", "1"], "effect": "read", "needs": ["bad"]},
+                      {"id": "other", "type": "cmd", "argv": [PY, "-c", "1"], "effect": "read"}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "failed")
+        self.assertEqual(self.status("r1"), {"bad": "failed", "after_bad": "skipped", "other": "succeeded"})
+
+    def test_on_fail_stop(self):
+        wf = self.wf([{"id": "bad", "type": "python", "target": f"{self.mod}:boom"},
+                      {"id": "z_other", "type": "cmd", "argv": [PY, "-c", "1"], "effect": "read"}])
+        self.runner(wf).start(run_id="r1")
+        self.assertEqual(self.status("r1")["z_other"], "not_run")
+
+    def test_goto_handler(self):
+        steps = [{"id": "work", "type": "python", "target": f"{self.mod}:{{fn}}", "on_fail": "goto:rollback"},
+                 {"id": "next", "type": "cmd", "argv": [PY, "-c", "1"], "effect": "read", "needs": ["work"]},
+                 {"id": "rollback", "type": "cmd", "argv": [PY, "-c", "print('rolled back')"], "handler": True}]
+        ok = json.loads(json.dumps(steps).replace("{fn}", "flaky"))
+        ok[0]["args"] = {"fails": 0}
+        wf = self.wf(ok)
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
+        self.assertEqual(self.status("r1")["rollback"], "skipped")
+        wf = self.wf(json.loads(json.dumps(steps).replace("{fn}", "boom")))
+        self.assertEqual(self.runner(wf).start(run_id="r2"), "failed")
+        st = self.status("r2")
+        self.assertEqual((st["work"], st["rollback"], st["next"]), ("failed", "succeeded", "skipped"))
+
+    def test_resume_skips_completed(self):
+        counter, flag = str(self.dir / "c.txt"), self.dir / "ready.flag"
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:bump", "args": {"path": counter},
+                       "effect": "read"},
+                      {"id": "g", "type": "python", "target": f"{self.mod}:gate", "args": {"path": str(flag)},
+                       "needs": ["w"], "effect": "read"},
+                      {"id": "after", "type": "cmd", "argv": [PY, "-c", "1"], "effect": "read", "needs": ["g"]}])
+        r = self.runner(wf)
+        self.assertEqual(r.start(run_id="r1"), "failed")
+        self.assertEqual(self.status("r1")["after"], "skipped")
+        flag.write_text("x")
+        self.assertEqual(r.resume("r1"), "succeeded")
+        self.assertEqual(Path(counter).read_text(), "1")  # w not re-run
+
+    def test_resume_refuses_changed_workflow(self):
+        wf = self.wf([{"id": "bad", "type": "python", "target": f"{self.mod}:boom"}])
+        self.runner(wf).start(run_id="r1")
+        wf2 = dict(wf, steps=[{"id": "bad", "type": "cmd", "argv": [PY, "-c", "1"]}], _sha256="other")
+        with self.assertRaises(wr.WorkflowError):
+            self.runner(wf2).resume("r1")
+        self.assertEqual(self.runner(wf2).resume("r1", allow_changed=True), "succeeded")
+
+    def test_branch(self):
+        steps = [{"id": "p", "type": "cmd", "effect": "read", "argv": [PY, "-c", "print('{\"n\": %s}')" % "{n}"]},
+                 {"id": "b", "type": "branch", "needs": ["p"], "expr": "steps.p.output.json.n > 5 and params.go == 'y'",
+                  "then": ["big"], "else": ["small"]},
+                 {"id": "big", "type": "cmd", "effect": "read", "argv": [PY, "-c", "1"], "needs": ["b"]},
+                 {"id": "small", "type": "cmd", "effect": "read", "argv": [PY, "-c", "1"], "needs": ["b"]},
+                 {"id": "after_big", "type": "cmd", "effect": "read", "argv": [PY, "-c", "1"], "needs": ["big"]}]
+        wf = self.wf(json.loads(json.dumps(steps).replace("{n}", "9")), params={"go": "y"})
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
+        self.assertEqual(self.status("r1"), {"p": "succeeded", "b": "succeeded", "big": "succeeded",
+                                             "small": "skipped", "after_big": "succeeded"})
+        wf = self.wf(json.loads(json.dumps(steps).replace("{n}", "1")), params={"go": "y"})
+        self.runner(wf).start(run_id="r2")
+        self.assertEqual((self.status("r2")["big"], self.status("r2")["after_big"], self.status("r2")["small"]),
+                         ("skipped", "skipped", "succeeded"))
+
+    def test_llm_step_with_fake_client(self):
+        fc = FakeClient()
+        wf = self.wf([{"id": "n", "type": "llm", "model": "claude-haiku-5-5", "prompt": "Notes for {{params.v}}"}],
+                     params={"v": "1.2"})
+        self.assertEqual(self.runner(wf, client=fc).start(run_id="r1"), "succeeded")
+        self.assertEqual(self.state.outputs("r1")["n"]["text"], "- bullet [ok]")
+        req = fc.requests[0]
+        msgs = req["messages"] if isinstance(req, dict) else req.messages
+        self.assertEqual(msgs[0]["content"], "Notes for 1.2")
+
+    def test_llm_without_client_fails(self):
+        wf = self.wf([{"id": "n", "type": "llm", "prompt": "x"}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "failed")
+
+
+class TestApprovals(Base):
+    def gated(self, **appr):
+        counter = str(self.dir / "deploy.txt")
+        a = {"id": "ok", "type": "approval", "needs": ["build"], "timeout": 3600,
+             "message": "Deploy {{params.env}}?", "show": {"build": "{{steps.build.output.stdout}}"}}
+        a.update(appr)
+        return self.wf([{"id": "build", "type": "cmd", "effect": "read", "argv": [PY, "-c", "print('b1')"]}, a,
+                        {"id": "deploy", "type": "python", "target": f"{self.mod}:bump", "args": {"path": counter},
+                         "needs": ["ok"], "effect": "irreversible"}], params={"env": "staging"}), counter
+
+    def test_pause_approve_resume(self):
+        wf, counter = self.gated()
+        clock = Clock()
+        r = self.runner(wf, clock=clock)
+        self.assertEqual(r.start(run_id="r1", by="requester"), "paused")
+        req = json.loads((self.dir / "state" / "approvals" / "r1" / "ok.request.json").read_text())
+        self.assertEqual(req["message"], "Deploy staging?")
+        self.assertEqual(req["show"]["build"].strip(), "b1")
+        self.assertEqual(req["on_timeout"], "REJECTED")
+        self.assertIn("deploy", req["gates"])
+        self.assertFalse(Path(counter).exists())
+        self.assertEqual(r.resume("r1"), "paused")  # still pending
+        wr.resolve_approval(self.state, "r1", "ok", "approved", "release-approver", "looks good", clock=clock)
+        self.assertEqual(r.resume("r1"), "succeeded")
+        self.assertEqual(Path(counter).read_text(), "1")
+        self.assertEqual(self.state.outputs("r1")["ok"]["approved_by"], "release-approver")
+        self.assertTrue((self.dir / "state" / "approvals" / "r1" / "ok.decision.json").exists())
+        with self.assertRaises(wr.WorkflowError):  # cannot decide twice
+            wr.resolve_approval(self.state, "r1", "ok", "rejected", "x", "", clock=clock)
+
+    def test_reject(self):
+        wf, counter = self.gated()
+        r = self.runner(wf, clock=Clock())
+        r.start(run_id="r1", by="requester")
+        wr.resolve_approval(self.state, "r1", "ok", "rejected", "release-approver", "no", clock=Clock())
+        self.assertEqual(r.resume("r1"), "rejected")
+        self.assertEqual(self.status("r1")["deploy"], "skipped")
+        self.assertFalse(Path(counter).exists())
+
+    def test_timeout_rejects_never_approves(self):
+        wf, counter = self.gated(timeout=60)
+        clock = Clock()
+        r = self.runner(wf, clock=clock)
+        r.start(run_id="r1", by="requester")
+        clock.t += 61
+        self.assertEqual(r.resume("r1"), "rejected")
+        self.assertEqual(self.state.approval("r1", "ok")["decided_by"], "timeout")
+        self.assertFalse(Path(counter).exists())
+
+    def test_late_approval_becomes_rejection(self):
+        wf, counter = self.gated(timeout=60)
+        clock = Clock()
+        r = self.runner(wf, clock=clock)
+        r.start(run_id="r1", by="requester")
+        clock.t += 120
+        got = wr.resolve_approval(self.state, "r1", "ok", "approved", "release-approver", "late", clock=clock)
+        self.assertEqual(got, "rejected")
+        self.assertEqual(r.resume("r1"), "rejected")
+
+    def test_attribution_rules(self):
+        wf, _ = self.gated(approvers=["release-approver"])
+        self.runner(wf, clock=Clock()).start(run_id="r1", by="release-approver")
+        with self.assertRaises(wr.WorkflowError):
+            wr.resolve_approval(self.state, "r1", "ok", "approved", "", "x", clock=Clock())
+        with self.assertRaises(wr.WorkflowError):
+            wr.resolve_approval(self.state, "r1", "ok", "approved", "someone-else", "x", clock=Clock())
+        with self.assertRaises(wr.WorkflowError):  # self-approval
+            wr.resolve_approval(self.state, "r1", "ok", "approved", "release-approver", "x", clock=Clock())
+
+    def test_cli_round_trip(self):
+        wf, counter = self.gated()
+        sd = str(self.dir / "cli")
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            self.assertEqual(wr.main(["run", "--workflow", wf["_path"], "--state-dir", sd, "--run-id", "c1",
+                                      "--by", "requester"]), 0)
+            self.assertIn("PAUSED", out.getvalue())
+            self.assertEqual(wr.main(["approve", "--state-dir", sd, "--run", "c1", "--step", "ok",
+                                      "--by", "release-approver", "--note", "ok"]), 0)
+            self.assertEqual(wr.main(["resume", "--workflow", wf["_path"], "--state-dir", sd, "--run", "c1"]), 0)
+            self.assertEqual(wr.main(["status", "--state-dir", sd, "--run", "c1"]), 0)
+        self.assertIn("approved by release-approver", out.getvalue())
+        self.assertEqual(Path(counter).read_text(), "1")
+
+
+class TestPlanGraphExport(Base):
+    def setUp(self):
+        super().setUp()
+        self.ex = wr.load_workflow(HERE / "workflow-runner.example.json")
+
+    def test_plan_and_graph(self):
+        lines = "\n".join(wr.plan_lines(self.ex, {"env": "staging"}))
+        self.assertIn("gated by sign_off", lines)
+        g = wr.mermaid(self.ex)
+        self.assertIn('sign_off{{"sign_off<br/>approval"}}', g)
+        self.assertIn("has_rows -->|then| sign_off", g)
+        self.assertIn("class publish irreversible", g)
+        self.assertIn("publish -. on_fail .-> rollback", g)
+
+    def test_example_runs_until_approval(self):
+        wf = dict(self.ex)
+        r = self.runner(wf, clock=Clock(), client=FakeClient())
+        self.assertEqual(r.start(run_id="e1", by="requester"), "paused")
+        st = self.status("e1")
+        self.assertEqual((st["sign_off"], st["report_empty"], st["publish"]),
+                         ("waiting_approval", "skipped", "pending"))
+
+    def test_exports(self):
+        asl = json.loads(wr.export(self.ex, "step-functions"))
+        self.assertIn("NOT EXECUTED", asl["Comment"])
+        self.assertEqual(asl["States"]["has_rows"]["Type"], "Choice")
+        self.assertIn("waitForTaskToken", asl["States"]["sign_off"]["Resource"])
+        self.assertEqual(asl["States"]["publish"]["Catch"][0]["Next"], "rollback")
+        adf = json.loads(wr.export(self.ex, "azure-data-factory"))
+        types = {a["name"]: a["type"] for a in adf["properties"]["activities"]}
+        self.assertEqual((types["sign_off"], types["has_rows"], types["build"]), ("WebHook", "IfCondition", "Custom"))
+        dag = wr.export(self.ex, "airflow")
+        compile(dag, "dag.py", "exec")
+        self.assertIn("t_build >> t_profile", dag)
+        gha = wr.export(self.ex, "github-actions")
+        self.assertIn("workflow_dispatch", gha)
+        self.assertIn("environment: approval-sign_off", gha)
+        self.assertIn("actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683", gha)
+        self.assertIn("timeout-minutes", gha)
+        self.assertIn("needs.has_rows.outputs.take == 'then'", gha)
+        self.assertNotIn("${{ github", gha)
+
+
+if __name__ == "__main__":
+    unittest.main()

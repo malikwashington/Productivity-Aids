@@ -1,0 +1,5 @@
+{
+  "log": {"level": "debug"},
+  "db": {"host": "db.dev.example.com", "password": "secret://tenant-a/dev/db-password"},
+  "api": {"base_url": "https://api.dev.example.com/v1"}
+}

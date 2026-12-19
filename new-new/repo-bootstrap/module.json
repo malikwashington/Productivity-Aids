@@ -1,0 +1,51 @@
+{
+  "name": "repo-bootstrap",
+  "version": "0.1.0",
+  "category": "foundation",
+  "purpose": "Render governance files (CODEOWNERS, PR/issue templates, SECURITY, CONTRIBUTING, README, CHANGELOG, editorconfig, gitattributes, gitignore) and branch protection for GitHub, GitLab or Azure DevOps",
+  "stacks": ["any", "python", "node", "dotnet", "java", "terraform"],
+  "entrypoints": {
+    "render": "python repo_bootstrap.py render --config bootstrap.json --target . --apply",
+    "check": "python repo_bootstrap.py check --config bootstrap.json --target .",
+    "github-ruleset": "python github/apply_ruleset.py --repo <owner>/<repo>",
+    "azure-policies": "python azure-devops/apply_policies.py --org https://dev.azure.com/<org> --project <project> --repo-id <repo-id>",
+    "gitlab-protect": "python gitlab/protect_branch.py --project <group>%2F<repo>"
+  },
+  "contributes": [
+    {"from": "templates/common/CODEOWNERS", "to": ".github/CODEOWNERS", "stacks": ["github"]},
+    {"from": "templates/common/CODEOWNERS", "to": ".gitlab/CODEOWNERS", "stacks": ["gitlab"]},
+    {"from": "templates/common/pull_request_template.md", "to": ".github/pull_request_template.md", "stacks": ["github"]},
+    {"from": "templates/common/pull_request_template.md", "to": ".gitlab/merge_request_templates/Default.md", "stacks": ["gitlab"]},
+    {"from": "templates/common/pull_request_template.md", "to": ".azuredevops/pull_request_template.md", "stacks": ["azure-devops"]},
+    {"from": "templates/common/bug_report.md", "to": ".github/ISSUE_TEMPLATE/bug_report.md", "stacks": ["github"]},
+    {"from": "templates/common/bug_report.md", "to": ".gitlab/issue_templates/Bug.md", "stacks": ["gitlab"]},
+    {"from": "templates/common/feature_request.md", "to": ".github/ISSUE_TEMPLATE/feature_request.md", "stacks": ["github"]},
+    {"from": "templates/common/feature_request.md", "to": ".gitlab/issue_templates/Feature.md", "stacks": ["gitlab"]},
+    {"from": "templates/github/ISSUE_TEMPLATE/config.yml", "to": ".github/ISSUE_TEMPLATE/config.yml", "stacks": ["github"]},
+    {"from": "templates/common/editorconfig", "to": ".editorconfig", "stacks": ["any"]},
+    {"from": "templates/common/gitattributes", "to": ".gitattributes", "stacks": ["any"]},
+    {"from": "templates/common/SECURITY.md", "to": "SECURITY.md", "stacks": ["any"]},
+    {"from": "templates/common/CONTRIBUTING.md", "to": "CONTRIBUTING.md", "stacks": ["any"]},
+    {"from": "templates/common/CHANGELOG.md", "to": "CHANGELOG.md", "stacks": ["any"]},
+    {"from": "templates/gitignore/base.gitignore", "to": ".gitignore", "stacks": ["any"]},
+    {"from": "repo_bootstrap.py", "to": "tools/repo-bootstrap/repo_bootstrap.py", "stacks": ["any"], "render": false},
+    {"from": "templates", "to": "tools/repo-bootstrap/templates", "stacks": ["any"], "render": false},
+    {"from": "repo-bootstrap.example.json", "to": "tools/repo-bootstrap/bootstrap.json", "stacks": ["any"], "render": false}
+  ],
+  "vars": {
+    "project_name": "required",
+    "project_summary": "required",
+    "default_branch": "required",
+    "setup_command": "required",
+    "owners_default": "required",
+    "owners_platform": "required",
+    "owners_docs": "required",
+    "owners_security": "required",
+    "security_contact": "required",
+    "security_url": "required",
+    "security_ack_days": "required"
+  },
+  "post_steps": ["python tools/repo-bootstrap/repo_bootstrap.py check --config tools/repo-bootstrap/bootstrap.json --target ."],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["github", "azure-devops", "gitlab"]
+}

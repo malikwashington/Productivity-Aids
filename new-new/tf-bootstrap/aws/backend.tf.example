@@ -1,0 +1,6 @@
+# Step 2 of the bootstrap: copy to backend.tf, then
+#   terraform init -migrate-state -backend-config=backend.hcl
+# The bootstrap's own state then lives in the bucket it created (key: bootstrap/terraform.tfstate).
+terraform {
+  backend "s3" {}
+}

@@ -1,0 +1,40 @@
+// Jenkinsfile - declarative pipeline. It only calls ci.sh / ci.ps1 -> ci.py.
+// Values reach the shell through the environment (single-quoted steps), never Groovy "${...}"
+// interpolation, so a parameter cannot inject shell.
+pipeline {
+    agent any
+    options {
+        timeout(time: 30, unit: 'MINUTES')
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '30'))
+    }
+    parameters {
+        choice(name: 'CI_EVENT', choices: ['auto', 'pull_request', 'push', 'release', 'schedule'],
+               description: 'ci.json event; auto = pull_request for change requests, otherwise push')
+    }
+    stages {
+        stage('ci') {
+            steps {
+                script {
+                    def ev = params.CI_EVENT
+                    if (ev == 'auto') {
+                        ev = env.CHANGE_ID ? 'pull_request' : 'push'
+                    }
+                    withEnv(['CI_EVENT=' + ev]) {
+                        if (isUnix()) {
+                            sh 'sh ./ci.sh --event "$CI_EVENT"'
+                        } else {
+                            bat 'powershell -NoProfile -ExecutionPolicy Bypass -File ci.ps1 --event %CI_EVENT%'
+                        }
+                    }
+                }
+            }
+        }
+    }
+    post {
+        always {
+            junit allowEmptyResults: true, testResults: 'ci-reports/ci-junit.xml'
+            archiveArtifacts allowEmptyArchive: true, artifacts: 'ci-reports/**'
+        }
+    }
+}

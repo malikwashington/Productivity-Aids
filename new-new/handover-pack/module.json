@@ -1,0 +1,21 @@
+{
+  "name": "handover-pack",
+  "version": "0.1.0",
+  "category": "workflow",
+  "purpose": "Generate the day-one / day-90 handover set (architecture with Mermaid, components, environments, RACI by role, runbooks, on-call, SLOs, risks, printable HTML) from one manifest, with drift verification",
+  "stacks": ["any"],
+  "entrypoints": {
+    "check": "python handover_pack.py check --manifest project.json",
+    "build": "python handover_pack.py build --manifest project.json --out docs/handover --html",
+    "verify": "python handover_pack.py verify --manifest project.json --out docs/handover --html"
+  },
+  "contributes": [
+    {"from": "handover_pack.py", "to": "tools/handover_pack.py", "stacks": ["any"]},
+    {"from": "project.example.json", "to": "project.json", "stacks": ["any"]},
+    {"from": "handover-pack.example.json", "to": "handover-pack.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": ["python tools/handover_pack.py check --manifest project.json", "python tools/handover_pack.py build --config handover-pack.json"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": []
+}

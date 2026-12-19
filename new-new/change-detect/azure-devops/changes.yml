@@ -1,0 +1,47 @@
+# changes.yml - Azure Pipelines: detect once, then a matrix job per changed module.
+# The matrix expression reads an output variable set with ##vso[task.setvariable ...;isOutput=true].
+# Not executed here.
+trigger:
+  branches:
+    include: [main]
+pr:
+  branches:
+    include: [main]
+
+jobs:
+  - job: detect
+    pool:
+      vmImage: ubuntu-latest
+    timeoutInMinutes: 5
+    steps:
+      - checkout: self
+        fetchDepth: 0
+        persistCredentials: false
+      - bash: |
+          if [ "$BUILD_REASON" = "PullRequest" ]; then
+            base="origin/${TARGET_BRANCH#refs/heads/}"
+            out=$(python3 tools/change-detect/change_detect.py --config change-detect.json --base "$base" --format ado-matrix --explain)
+          else
+            out=$(python3 tools/change-detect/change_detect.py --config change-detect.json --all --format ado-matrix)
+          fi
+          echo "##vso[task.setvariable variable=matrix;isOutput=true]$out"
+          if [ "$out" = "{}" ]; then any=false; else any=true; fi
+          echo "##vso[task.setvariable variable=any;isOutput=true]$any"
+        name: changes
+        displayName: detect changed modules
+        env:
+          TARGET_BRANCH: $(System.PullRequest.TargetBranch)
+
+  - job: module
+    dependsOn: detect
+    condition: and(succeeded(), eq(dependencies.detect.outputs['changes.any'], 'true'))
+    pool:
+      vmImage: ubuntu-latest
+    timeoutInMinutes: 30
+    strategy:
+      matrix: $[ dependencies.detect.outputs['changes.matrix'] ]
+    steps:
+      - checkout: self
+        persistCredentials: false
+      - bash: sh ci.sh --config "$(path)/ci.json" --event pull_request
+        displayName: ci.py for $(module)

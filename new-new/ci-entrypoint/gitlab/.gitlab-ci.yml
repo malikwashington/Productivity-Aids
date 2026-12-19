@@ -1,0 +1,25 @@
+# .gitlab-ci.yml - caller example.
+include:
+  - local: ci/gitlab/ci-template.yml
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+
+stages: [ci, deploy]
+
+ci:
+  stage: ci
+  extends: .ci-entrypoint
+
+deploy:
+  stage: deploy
+  extends: .ci-entrypoint
+  environment: production
+  variables:
+    CI_EVENT_OVERRIDE: release
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: manual

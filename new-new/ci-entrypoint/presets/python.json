@@ -1,0 +1,19 @@
+{
+  "env": {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1", "PIP_DISABLE_PIP_VERSION_CHECK": "1"},
+  "env_allowlist": ["PIP_INDEX_URL", "PIP_CERT", "VIRTUAL_ENV"],
+  "stages": {
+    "setup": {"description": "install pinned dependencies (hash-checked)",
+              "steps": [["{python}", "-m", "pip", "install", "--no-input", "--require-hashes", "-r", "requirements-lock.txt"]]},
+    "lint": {"needs": ["setup"], "steps": [["{python}", "-m", "compileall", "-q", "src"]]},
+    "test": {"needs": ["setup"], "steps": [["{python}", "-m", "unittest", "discover", "-s", "tests", "-v"]]},
+    "build": {"needs": ["lint", "test"], "steps": [["{python}", "-m", "pip", "wheel", "--no-deps", "-w", "dist", "."]]},
+    "scan": {"steps": [["{python}", "-m", "pip", "check"]]},
+    "package": {"needs": ["build"], "steps": [["{python}", "-m", "zipfile", "-c", "{reports}/dist.zip", "dist"]]},
+    "clean": {"steps": [["{python}", "-c", "import shutil; [shutil.rmtree(d, True) for d in ('dist', 'build')]"]]}
+  },
+  "events": {
+    "pull_request": ["lint", "test", "scan"],
+    "push": ["lint", "test", "scan", "package"],
+    "local": ["lint", "test"]
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "name": "workflow-runner",
+  "version": "0.1.0",
+  "category": "workflow",
+  "purpose": "JSON-defined resumable state machine: cmd/python/llm/branch/approval steps, SQLite state, idempotent side effects, attributed approvals, exporters to orchestrators",
+  "stacks": ["any"],
+  "entrypoints": {
+    "validate": "python workflow_runner.py validate --workflow workflow.json",
+    "plan": "python workflow_runner.py plan --workflow workflow.json",
+    "run": "python workflow_runner.py run --workflow workflow.json --by <role>",
+    "resume": "python workflow_runner.py resume --workflow workflow.json --run <run-id>",
+    "approve": "python workflow_runner.py approve --run <run-id> --step <step> --by <role> --note <text>",
+    "graph": "python workflow_runner.py graph --workflow workflow.json",
+    "export": "python workflow_runner.py export --workflow workflow.json --target github-actions --out .github/workflows/<name>.yml"
+  },
+  "contributes": [
+    {"from": "workflow_runner.py", "to": "tools/workflow-runner/workflow_runner.py", "stacks": ["any"], "render": false},
+    {"from": "workflow-runner.example.json", "to": "workflows/example.workflow.json", "stacks": ["any"], "render": false},
+    {"from": "examples/release_steps.py", "to": "tools/workflow-runner/examples/release_steps.py", "stacks": ["any"]},
+    {"from": "github-actions/exporter.py", "to": "tools/workflow-runner/github-actions/exporter.py", "stacks": ["github"]},
+    {"from": "airflow/exporter.py", "to": "tools/workflow-runner/airflow/exporter.py", "stacks": ["airflow"]},
+    {"from": "step-functions/exporter.py", "to": "tools/workflow-runner/step-functions/exporter.py", "stacks": ["aws"]},
+    {"from": "azure-data-factory/exporter.py", "to": "tools/workflow-runner/azure-data-factory/exporter.py", "stacks": ["azure"]}
+  ],
+  "vars": {"project_name": "required"},
+  "post_steps": ["python tools/workflow-runner/workflow_runner.py validate --workflow workflows/example.workflow.json"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["aws", "azure", "gcp", "github", "airflow"],
+  "optional_siblings": ["llm-client"]
+}

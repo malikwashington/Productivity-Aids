@@ -1,0 +1,25 @@
+[
+  {
+    "id": "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-t1prod",
+    "tags": {
+      "tenant": "t1",
+      "env": "prod"
+    },
+    "virtualNetworkPeerings": [
+      {
+        "name": "t1-to-t2",
+        "peeringState": "Connected",
+        "remoteVirtualNetwork": {
+          "id": "/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-t2prod"
+        }
+      },
+      {
+        "name": "stale",
+        "peeringState": "Disconnected",
+        "remoteVirtualNetwork": {
+          "id": "/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-t2prod"
+        }
+      }
+    ]
+  }
+]

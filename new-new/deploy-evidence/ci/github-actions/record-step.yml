@@ -1,0 +1,15 @@
+# Snippet: add as the last step of a deploy job. NOT executed in this repo.
+# Assumes the job declares `environment: <env>` so required reviewers gate it, and that
+# deploy-evidence is vendored at tools/deploy-evidence/.
+# The ledger is uploaded to the WORM store (see ../../aws|azure|gcp) after this step.
+      - name: Record deployment evidence
+        if: success()
+        env:
+          DEPLOY_ENV: ${{ inputs.environment }}
+          DEPLOY_TENANT: ${{ inputs.tenant }}
+          CHANGE_REF: ${{ inputs.change_ref }}
+          DEPLOY_EVIDENCE_COMMITTER: ${{ github.event.head_commit.author.username }}
+        run: |
+          python tools/deploy-evidence/deploy_evidence.py collect --platform github-actions --out deploy.json
+          python tools/deploy-evidence/deploy_evidence.py record --from-json deploy.json --ledger evidence/ledger.jsonl
+          python tools/deploy-evidence/deploy_evidence.py verify --ledger evidence/ledger.jsonl

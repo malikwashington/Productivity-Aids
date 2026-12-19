@@ -1,0 +1,6 @@
+{
+  "notes": "NOT EXECUTED by the tests. Starts one Glue job run per chunk with --start/--end job arguments (read them with getResolvedOptions, as in Utilities/glue-job-scaffold/job_template.py). start-job-run returns at once; pair with a --workers value no larger than the job's MaxConcurrentRuns, and confirm completion with 'aws glue get-job-runs'.",
+  "cmd": ["aws", "glue", "start-job-run",
+          "--job-name", "<glue-job-name>",
+          "--arguments", "{\"--start\":\"{start}\",\"--end\":\"{end}\",\"--chunk_id\":\"{chunk_id}\"}"]
+}

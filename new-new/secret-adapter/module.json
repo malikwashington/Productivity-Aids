@@ -1,0 +1,19 @@
+{
+  "name": "secret-adapter",
+  "version": "0.1.0",
+  "category": "security",
+  "purpose": "Resolve secret://<tenant>/<env>/<name> through ordered backends; fail closed, namespace-bound, redacted, memory-only cache",
+  "stacks": ["any", "python"],
+  "entrypoints": {"check": "python secret_adapter.py --config secret-adapter.json --check secrets.json"},
+  "contributes": [
+    {"from": "secret_adapter.py", "to": "src/secret_adapter.py", "stacks": ["python"]},
+    {"from": "aws/aws_backend.py", "to": "src/aws/aws_backend.py", "stacks": ["python"]},
+    {"from": "azure/keyvault_backend.py", "to": "src/azure/keyvault_backend.py", "stacks": ["python"]},
+    {"from": "gcp/secretmanager_backend.py", "to": "src/gcp/secretmanager_backend.py", "stacks": ["python"]},
+    {"from": "vault/vault_backend.py", "to": "src/vault/vault_backend.py", "stacks": ["python"]}
+  ],
+  "vars": {},
+  "post_steps": ["python src/secret_adapter.py --config secret-adapter.json --check secrets.json"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["aws", "azure", "gcp", "vault"]
+}

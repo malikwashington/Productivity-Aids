@@ -1,0 +1,25 @@
+{
+  "name": "git-hooks",
+  "version": "0.1.0",
+  "category": "security",
+  "purpose": "Native git hooks via core.hooksPath (no framework): secrets, conflict markers, large/binary files, CRLF/BOM, whitespace, JSON, forbidden paths, conventional commits, branch names - on staged content",
+  "stacks": ["any"],
+  "entrypoints": {
+    "install": "sh install.sh --apply",
+    "install-windows": "powershell -File install.ps1 -Apply",
+    "ci": "python hook_runner.py --all-files"
+  },
+  "contributes": [
+    {"from": "hook_runner.py", "to": ".githooks/hook_runner.py", "stacks": ["any"]},
+    {"from": "hooks/pre-commit", "to": ".githooks/hooks/pre-commit", "stacks": ["any"]},
+    {"from": "hooks/commit-msg", "to": ".githooks/hooks/commit-msg", "stacks": ["any"]},
+    {"from": "hooks/pre-push", "to": ".githooks/hooks/pre-push", "stacks": ["any"]},
+    {"from": "install.sh", "to": ".githooks/install.sh", "stacks": ["any"]},
+    {"from": "install.ps1", "to": ".githooks/install.ps1", "stacks": ["any"]},
+    {"from": "git-hooks.example.json", "to": ".githooks.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": ["sh .githooks/install.sh", "python .githooks/hook_runner.py --all-files"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": []
+}

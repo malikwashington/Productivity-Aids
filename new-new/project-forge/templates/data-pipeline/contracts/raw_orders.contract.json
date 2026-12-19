@@ -1,0 +1,93 @@
+{
+  "$comment": "The agreement for the raw_orders feed of {{name}}. Edit it deliberately: it is the contract, not a cache.",
+  "contract_version": "0.1.0",
+  "name": "raw_orders",
+  "created_at": "2026-01-01T00:00:00Z",
+  "source": {
+    "kind": "csv",
+    "file": "raw_orders.csv"
+  },
+  "format": {
+    "encoding": "utf-8",
+    "bom": false,
+    "delimiter": ",",
+    "header": true,
+    "quotechar": "\""
+  },
+  "row_count": {
+    "sample": 80,
+    "min": 40,
+    "max": 121
+  },
+  "columns": [
+    {
+      "name": "tenant_key",
+      "type": "str",
+      "nullable": false,
+      "max_length": null,
+      "sample_max_length": 10,
+      "position": 1
+    },
+    {
+      "name": "order_id",
+      "type": "int",
+      "nullable": false,
+      "sample_max_length": 2,
+      "position": 2
+    },
+    {
+      "name": "customer_id",
+      "type": "int",
+      "nullable": false,
+      "sample_max_length": 4,
+      "position": 3
+    },
+    {
+      "name": "status",
+      "type": "str",
+      "nullable": false,
+      "max_length": null,
+      "sample_max_length": 7,
+      "position": 4
+    },
+    {
+      "name": "quantity",
+      "type": "int",
+      "nullable": false,
+      "sample_max_length": 1,
+      "position": 5
+    },
+    {
+      "name": "amount",
+      "type": "decimal",
+      "nullable": false,
+      "precision": 5,
+      "scale": 2,
+      "sample_max_length": 6,
+      "position": 6
+    },
+    {
+      "name": "ordered_at",
+      "type": "timestamp",
+      "nullable": false,
+      "format": "iso8601",
+      "sample_max_length": 19,
+      "position": 7
+    }
+  ],
+  "policy": {
+    "missing": "breaking",
+    "renamed": "breaking",
+    "widened": "breaking",
+    "type_changed": "breaking",
+    "format_changed": "breaking",
+    "null_in_required": "breaking",
+    "row_count_out_of_band": "breaking",
+    "delimiter_changed": "breaking",
+    "encoding_changed": "breaking",
+    "new": "additive",
+    "narrowed": "additive",
+    "reordered": "additive",
+    "bom_changed": "additive"
+  }
+}

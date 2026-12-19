@@ -1,0 +1,21 @@
+{
+  "name": "api-pull",
+  "version": "0.1.0",
+  "category": "data-platform",
+  "purpose": "Resumable, paginated JSON API ingestion to JSONL with a sha256 manifest and a redacted request log",
+  "stacks": ["any"],
+  "entrypoints": {
+    "pull": "python api_pull.py pull --config api.json --out landing/",
+    "resume": "python api_pull.py pull --config api.json --out landing/ --resume",
+    "replay": "python api_pull.py pull --config api.json --out landing/ --fixtures fixtures/",
+    "verify": "python api_pull.py manifest --out landing/"
+  },
+  "contributes": [
+    {"from": "api_pull.py", "to": "ingest/api_pull.py", "stacks": ["any"]},
+    {"from": "api-pull.example.json", "to": "ingest/{{project_name}}-api.json", "stacks": ["any"]}
+  ],
+  "vars": {"project_name": "required"},
+  "post_steps": ["python ingest/api_pull.py pull --config ingest/{{project_name}}-api.json --out landing/ --max-pages 1"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": []
+}

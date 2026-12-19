@@ -1,0 +1,15 @@
+{
+  "$comment": "Dockerfile is ignored only until its base image digest is filled in (risk R-01 in project.json): pin_check cannot see through FROM ${ARG}. Remove the ^Dockerfile$ entry then.",
+  "pin_check": {
+    "allowed_registries": ["registry.npmjs.org", "pypi.org", "files.pythonhosted.org"],
+    "strict": false,
+    "ignore_paths": ["^docs/", "^tests/fixtures/", "^tools/", "^Dockerfile$"],
+    "ignore_rules": []
+  },
+  "license": {
+    "allow": ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "0BSD", "Python-2.0", "MPL-2.0", "Unlicense", "CC0-1.0"],
+    "deny": ["AGPL-3.0-only", "AGPL-3.0-or-later", "GPL-3.0-only", "GPL-3.0-or-later", "SSPL-1.0", "LicenseRef-Proprietary"],
+    "unknown": "fail",
+    "waivers": []
+  }
+}

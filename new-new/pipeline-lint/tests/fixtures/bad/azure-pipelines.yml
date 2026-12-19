@@ -1,0 +1,25 @@
+trigger: [main]
+resources:
+  repositories:
+    - repository: templates
+      type: git
+      name: shared/templates
+    - repository: tools
+      type: github
+      name: example/tools
+      ref: refs/heads/main
+    - repository: pinned
+      type: git
+      name: shared/pinned
+      ref: refs/tags/v1.2.0
+  containers:
+    - container: build
+      image: ubuntu:22.04
+jobs:
+  - job: a
+    container: build
+    steps:
+      - script: echo "$(System.PullRequest.SourceBranch)"
+      - bash: echo "$BRANCH"
+        env:
+          BRANCH: $(Build.SourceBranchName)

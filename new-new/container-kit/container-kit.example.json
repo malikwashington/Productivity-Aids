@@ -1,0 +1,7 @@
+{
+  "container_lint": {
+    "allowed_registries": ["registry.example.com", "<second-internal-registry.example.com>"],
+    "allow_placeholder_digest": false,
+    "ignore_rules": []
+  }
+}

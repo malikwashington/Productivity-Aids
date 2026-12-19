@@ -1,0 +1,480 @@
+{
+  "name": "api-node",
+  "version": "0.1.0",
+  "description": "Node HTTP service (no dependencies): healthz/readyz/version contract, JSON logs, config contract, git hooks, ci.py with GitHub Actions and Azure DevOps wrappers, smoke probes, ADRs, handover manifest, hardened Dockerfile.",
+  "stack": "node",
+  "targets": [
+    "github",
+    "github-actions",
+    "azure-devops"
+  ],
+  "vars": {
+    "purpose": {
+      "default": "{{name}}: an HTTP service with the shared health, readiness and version contract.",
+      "description": "one line: what it does"
+    },
+    "version": {
+      "default": "0.1.0"
+    },
+    "owner_role": {
+      "default": "backend-lead",
+      "description": "accountable role (never a person)"
+    },
+    "base_url": {
+      "default": "https://{{name}}.example.com",
+      "description": "public base URL for the handover docs"
+    },
+    "project_summary": {
+      "default": "{{purpose}}"
+    },
+    "default_branch": {
+      "default": "main"
+    },
+    "setup_command": {
+      "default": "python ci.py --stage setup"
+    },
+    "owners_default": {
+      "default": "@example-org/dev-team"
+    },
+    "owners_platform": {
+      "default": "@example-org/platform-team"
+    },
+    "owners_docs": {
+      "default": "@example-org/dev-team"
+    },
+    "owners_security": {
+      "default": "@example-org/security-team"
+    },
+    "security_contact": {
+      "default": "security@example.com"
+    },
+    "security_url": {
+      "default": "https://example.com/security"
+    },
+    "security_ack_days": {
+      "default": "3"
+    },
+    "probes": {
+      "default": [
+        {
+          "name": "healthz",
+          "path": "/healthz",
+          "field": "$.status",
+          "expect": "ok"
+        },
+        {
+          "name": "readyz",
+          "path": "/readyz",
+          "field": "$.status",
+          "expect": "ready"
+        },
+        {
+          "name": "version",
+          "path": "/version",
+          "field": "$.name",
+          "expect": "{{name}}"
+        }
+      ]
+    }
+  },
+  "modules": [
+    {
+      "module": "repo-bootstrap",
+      "files": [
+        {
+          "from": "templates/common/CODEOWNERS",
+          "to": ".github/CODEOWNERS"
+        },
+        {
+          "from": "templates/common/pull_request_template.md",
+          "to": ".github/pull_request_template.md"
+        },
+        {
+          "from": "templates/common/bug_report.md",
+          "to": ".github/ISSUE_TEMPLATE/bug_report.md"
+        },
+        {
+          "from": "templates/common/feature_request.md",
+          "to": ".github/ISSUE_TEMPLATE/feature_request.md"
+        },
+        {
+          "from": "templates/github/ISSUE_TEMPLATE/config.yml",
+          "to": ".github/ISSUE_TEMPLATE/config.yml"
+        },
+        {
+          "from": "templates/common/editorconfig",
+          "to": ".editorconfig"
+        },
+        {
+          "from": "templates/common/gitattributes",
+          "to": ".gitattributes"
+        },
+        {
+          "from": "templates/common/SECURITY.md",
+          "to": "SECURITY.md"
+        },
+        {
+          "from": "templates/common/CONTRIBUTING.md",
+          "to": "CONTRIBUTING.md"
+        },
+        {
+          "from": "templates/common/CHANGELOG.md",
+          "to": "CHANGELOG.md"
+        },
+        {
+          "from": "templates/gitignore/base.gitignore",
+          "to": ".gitignore"
+        },
+        {
+          "from": "templates/gitignore/node.gitignore",
+          "to": ".gitignore",
+          "merge": "append"
+        }
+      ]
+    },
+    {
+      "module": "git-hooks",
+      "exclude": [
+        "git-hooks.example.json"
+      ]
+    },
+    {
+      "module": "config-contract",
+      "stacks": [
+        "node"
+      ],
+      "exclude": [
+        "config-contract.example.json",
+        "example/*"
+      ]
+    },
+    {
+      "module": "service-skeleton",
+      "files": [
+        {
+          "from": "node/service.js",
+          "to": "src/service.js"
+        },
+        {
+          "from": "contract.openapi.json",
+          "to": "api/contract.openapi.json"
+        }
+      ]
+    },
+    {
+      "module": "log-kit",
+      "stacks": [
+        "node"
+      ],
+      "exclude": [
+        "SCHEMA.md"
+      ],
+      "$comment": "SCHEMA.md trips the git-hooks url-credentials pattern; see README Notes"
+    },
+    {
+      "module": "ci-entrypoint"
+    },
+    {
+      "module": "smoke-probe",
+      "files": [
+        {
+          "from": "smoke_probe.py",
+          "to": "ops/smoke/smoke_probe.py"
+        }
+      ]
+    },
+    "adr-log",
+    {
+      "module": "handover-pack",
+      "files": [
+        {
+          "from": "handover_pack.py",
+          "to": "tools/handover_pack.py"
+        }
+      ]
+    },
+    {
+      "module": "container-kit",
+      "files": [
+        {
+          "from": "docker/node/Dockerfile",
+          "to": "Dockerfile"
+        },
+        {
+          "from": "docker/node/.dockerignore",
+          "to": ".dockerignore"
+        }
+      ]
+    },
+    {
+      "module": "pipeline-lint",
+      "exclude": [
+        "pipeline-lint.example.json"
+      ]
+    },
+    {
+      "module": "supply-chain-check",
+      "files": [
+        {
+          "from": "pin_check.py",
+          "to": "tools/supply-chain/pin_check.py"
+        },
+        {
+          "from": "lockfiles.py",
+          "to": "tools/supply-chain/lockfiles.py"
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "from": "templates/api-node/README.md",
+      "to": "README.md"
+    },
+    {
+      "from": "templates/api-node/ci.json",
+      "to": "ci.json"
+    },
+    {
+      "from": "templates/common/service.json",
+      "to": "service.json"
+    },
+    {
+      "from": "templates/api-node/local.json",
+      "to": "ops/smoke/local.json"
+    },
+    {
+      "from": "templates/common/ops/smoke/probes.json",
+      "to": "ops/smoke/probes.json"
+    },
+    {
+      "from": "templates/common/scripts/smoke_local.py",
+      "to": "scripts/smoke_local.py"
+    },
+    {
+      "from": "templates/common/config",
+      "to": "config"
+    },
+    {
+      "from": "templates/common/githooks.json",
+      "to": ".githooks.json"
+    },
+    {
+      "from": "templates/common/forge-pipeline-lint.json",
+      "to": "tools/pipeline-lint/pipeline-lint.json"
+    },
+    {
+      "from": "templates/common/supply-chain-check.json",
+      "to": "supply-chain-check.json"
+    },
+    {
+      "from": "templates/common/forge.gitignore",
+      "to": ".gitignore",
+      "merge": "append"
+    },
+    {
+      "from": "templates/api-node/package.json",
+      "to": "package.json"
+    },
+    {
+      "from": "templates/api-node/package-lock.json",
+      "to": "package-lock.json"
+    },
+    {
+      "from": "templates/api-node/scripts/build.js",
+      "to": "scripts/build.js"
+    },
+    {
+      "from": "templates/api-node/tests/service.test.js",
+      "to": "tests/service.test.js"
+    }
+  ],
+  "project": {
+    "purpose": "{{purpose}}",
+    "components": [
+      {
+        "name": "{{name}}",
+        "type": "service",
+        "stack": "node",
+        "owner_role": "{{owner_role}}",
+        "description": "Dependency-free Node HTTP service on the shared healthz/readyz/version contract.",
+        "repo": "<repo-url>/{{name}}",
+        "depends_on": [],
+        "endpoints": [
+          {
+            "name": "healthz",
+            "url": "{{base_url}}/healthz",
+            "purpose": "liveness"
+          },
+          {
+            "name": "readyz",
+            "url": "{{base_url}}/readyz",
+            "purpose": "readiness"
+          },
+          {
+            "name": "version",
+            "url": "{{base_url}}/version",
+            "purpose": "running build"
+          }
+        ],
+        "runbook": [
+          {
+            "symptom": "/readyz returns 503",
+            "why": "A readiness check failed, or the service is draining after SIGTERM, so the balancer correctly stops sending traffic.",
+            "check": [
+              "GET /readyz and read the failing check's detail.",
+              "Search the logs for event=shutdown.begin in the last 5 minutes."
+            ],
+            "fix": [
+              "Fix the failing dependency named in the check.",
+              "If draining, wait for the new instance; no action is needed."
+            ],
+            "not_applicable": "If /healthz also fails, the process is down: this is a crash, not readiness.",
+            "escalation": "{{owner_role}}, then platform-lead"
+          }
+        ]
+      }
+    ],
+    "externals": [],
+    "data_classes": [
+      {
+        "name": "internal",
+        "description": "service metadata and logs",
+        "handling": "standard access control; may be used in non-prod"
+      }
+    ],
+    "envs": [
+      {
+        "name": "dev",
+        "purpose": "integration of merged changes",
+        "approver_role": "tech-lead",
+        "data_classes": [
+          "internal"
+        ],
+        "url": "https://dev.{{name}}.example.com"
+      },
+      {
+        "name": "test",
+        "purpose": "release candidate verification",
+        "promotes_from": "dev",
+        "approver_role": "qa-lead",
+        "data_classes": [
+          "internal"
+        ],
+        "url": "https://test.{{name}}.example.com"
+      },
+      {
+        "name": "prod",
+        "purpose": "live service",
+        "promotes_from": "test",
+        "approver_role": "release-manager",
+        "data_classes": [
+          "internal"
+        ],
+        "url": "{{base_url}}"
+      }
+    ],
+    "slos": [
+      {
+        "component": "{{name}}",
+        "sli": "share of requests answered without a 5xx",
+        "objective": "99.5%",
+        "window": "30d",
+        "measurement": "logq count-by status --where event=http.request"
+      }
+    ],
+    "raci": [
+      {
+        "activity": "Production deploy",
+        "R": [
+          "{{owner_role}}"
+        ],
+        "A": [
+          "release-manager"
+        ],
+        "C": [
+          "qa-lead"
+        ],
+        "I": [
+          "service-desk"
+        ]
+      },
+      {
+        "activity": "Incident response",
+        "R": [
+          "on-call-engineer"
+        ],
+        "A": [
+          "operations-lead"
+        ],
+        "C": [
+          "{{owner_role}}"
+        ],
+        "I": [
+          "service-owner"
+        ]
+      }
+    ],
+    "risks": [
+      {
+        "id": "R-01",
+        "title": "Base image digest not yet pinned",
+        "likelihood": "medium",
+        "impact": "medium",
+        "mitigation": "Replace __PIN_DIGEST__ from the approved registry before the first build",
+        "owner_role": "platform-lead",
+        "status": "open"
+      }
+    ],
+    "oncall": {
+      "hours": "business hours",
+      "rotation_role": "on-call-engineer",
+      "channel": "<paging-channel>",
+      "routing": [
+        {
+          "severity": "sev1",
+          "meaning": "service down",
+          "response": "15 min",
+          "route_to_role": "on-call-engineer",
+          "channel": "<paging-channel>"
+        },
+        {
+          "severity": "sev3",
+          "meaning": "single user or workaround exists",
+          "response": "next business day",
+          "route_to_role": "service-desk",
+          "channel": "<ticket-queue>"
+        }
+      ],
+      "escalation": [
+        "on-call-engineer",
+        "{{owner_role}}",
+        "operations-lead"
+      ]
+    }
+  },
+  "post_steps": [
+    [
+      "{python}",
+      "tools/config-contract/config_contract.py",
+      "loader",
+      "--config",
+      "config/config.json",
+      "--lang",
+      "node",
+      "--out",
+      "src/configLoader.js"
+    ]
+  ],
+  "verify": [
+    {
+      "name": "ci.py --event pull_request",
+      "argv": [
+        "{python}",
+        "ci.py",
+        "--event",
+        "pull_request"
+      ]
+    }
+  ]
+}

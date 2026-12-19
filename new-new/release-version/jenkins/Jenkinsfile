@@ -1,0 +1,59 @@
+// Jenkinsfile - parameterised conventional-commit release.
+// NOT executed in the authoring environment.
+// Requires: an agent label "linux-python" with python3 + git; a credential id "release-git" (username +
+// token) with permission to push tags. Credentials are bound only around the push.
+pipeline {
+  agent { label 'linux-python' }
+  options {
+    timeout(time: 20, unit: 'MINUTES')
+    disableConcurrentBuilds()
+    buildDiscarder(logRotator(numToKeepStr: '30'))
+  }
+  parameters {
+    choice(name: 'PRE', choices: ['none', 'rc', 'beta', 'alpha'], description: 'pre-release channel')
+  }
+  stages {
+    stage('Check') {
+      steps {
+        sh 'git fetch --tags --force --prune'
+        sh 'python3 tools/release-version/release.py check'
+      }
+    }
+    stage('Version') {
+      steps {
+        script {
+          def pre = params.PRE == 'none' ? '' : "--pre ${params.PRE}"
+          env.RELEASE_VERSION = sh(returnStdout: true,
+            script: "python3 tools/release-version/release.py next --require-release ${pre}").trim()
+        }
+      }
+    }
+    stage('Build + attest') {
+      steps {
+        sh '''
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          python3 tools/release-version/release.py changelog --version "$RELEASE_VERSION" --dry-run > release-notes.md
+          python3 tools/artifact-attest/attest.py rebuild-check --src src
+          python3 tools/artifact-attest/attest.py build --src src --out "dist/app-${RELEASE_VERSION}.tar.gz"
+          python3 tools/artifact-attest/attest.py verify --dir dist --src src
+          cp release-notes.md dist/
+        '''
+      }
+    }
+    stage('Tag') {
+      steps {
+        sh '''
+          git config user.name "release-bot"
+          git config user.email "release-bot@example.com"
+          python3 tools/release-version/release.py tag --version "$RELEASE_VERSION" --apply
+        '''
+        withCredentials([gitUsernamePassword(credentialsId: 'release-git', gitToolName: 'Default')]) {
+          sh 'git push origin "v${RELEASE_VERSION}"'
+        }
+      }
+    }
+  }
+  post {
+    success { archiveArtifacts artifacts: 'dist/**', fingerprint: true }
+  }
+}

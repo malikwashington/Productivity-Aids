@@ -1,0 +1,21 @@
+{
+  "items": [
+    {
+      "id": 1,
+      "name": "widget",
+      "quantity": 3,
+      "status": "active",
+      "tags": [
+        "blue"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "gadget",
+      "quantity": 0,
+      "status": "archived",
+      "tags": [],
+      "owner_email": "owner@example.com"
+    }
+  ]
+}

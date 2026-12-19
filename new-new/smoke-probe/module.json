@@ -1,0 +1,27 @@
+{
+  "name": "smoke-probe",
+  "version": "0.1.0",
+  "category": "deploy",
+  "purpose": "Config-driven post-deploy smoke gate: HTTP, TCP, command and /version-digest probes, uptime watch and a capped smoke-level load check",
+  "stacks": ["any"],
+  "entrypoints": {
+    "run": "python smoke_probe.py run --config probes.json --junit smoke.xml",
+    "watch": "python smoke_probe.py watch --config probes.json --every 60 --count 60 --out uptime.jsonl",
+    "load": "python smoke_probe.py load --config probes.json --probe health --rps 10 --duration 30 --concurrency 4",
+    "from-openapi": "python smoke_probe.py from-openapi openapi.json --base-url https://<service-host>.example.com --out probes.json",
+    "run-powershell": "powershell -NoProfile -ExecutionPolicy Bypass -File powershell/smoke.ps1 -Config probes.json"
+  },
+  "contributes": [
+    {"from": "smoke_probe.py", "to": "ops/smoke/smoke_probe.py", "stacks": ["any"]},
+    {"from": "smoke-probe.example.json", "to": "ops/smoke/probes.json", "stacks": ["any"]},
+    {"from": "powershell/smoke.ps1", "to": "ops/smoke/smoke.ps1", "stacks": ["windows", "powershell"]},
+    {"from": "scheduled/crontab.txt", "to": "ops/smoke/scheduled/crontab.txt", "stacks": ["linux"], "render": false},
+    {"from": "scheduled/smoke-probe.service", "to": "ops/smoke/scheduled/smoke-probe.service", "stacks": ["linux"], "render": false},
+    {"from": "scheduled/smoke-probe.timer", "to": "ops/smoke/scheduled/smoke-probe.timer", "stacks": ["linux"], "render": false},
+    {"from": "scheduled/smoke-probe-task.xml", "to": "ops/smoke/scheduled/smoke-probe-task.xml", "stacks": ["windows", "powershell"], "render": false}
+  ],
+  "vars": {},
+  "post_steps": ["python ops/smoke/smoke_probe.py run --config ops/smoke/probes.json"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": []
+}

@@ -1,0 +1,24 @@
+{
+  "name": "redact",
+  "version": "0.1.0",
+  "category": "data-sanitation",
+  "purpose": "The one PII engine: scan files (labels and counts, never values), redact text (mask, HMAC token, reversible placeholder with a local TTL vault), per-column CSV actions, built-in precision/recall selftest, and a redaction manifest",
+  "stacks": ["any", "python"],
+  "entrypoints": {
+    "scan": "python redact.py scan <paths> --config redact.json --profile fixtures-gate",
+    "redact": "python redact.py redact --in prompt.txt --out prompt.redacted.txt --vault .vault.json",
+    "rehydrate": "python redact.py rehydrate --in reply.txt --vault .vault.json",
+    "columns": "python redact.py columns --input prod_extract.csv --out lower.csv --classes column_classes.csv --config redact.json --profile pipeline --source-env prod --target-env dev",
+    "selftest": "python redact.py selftest"
+  },
+  "contributes": [
+    {"from": "redact.py", "to": "tools/redact/redact.py", "stacks": ["any"]},
+    {"from": "_tokenizer.py", "to": "tools/redact/_tokenizer.py", "stacks": ["any"]},
+    {"from": "redact.example.json", "to": "tools/redact/redact.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": ["python tools/redact/redact.py selftest",
+                 "add *.vault.json and .vault.json to .gitignore"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": []
+}

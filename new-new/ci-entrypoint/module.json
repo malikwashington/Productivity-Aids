@@ -1,0 +1,35 @@
+{
+  "name": "ci-entrypoint",
+  "version": "0.1.0",
+  "category": "foundation",
+  "purpose": "One config-driven stage runner (ci.py) that is the pipeline locally and in every CI system",
+  "stacks": ["any", "python", "node", "dotnet", "java", "sql"],
+  "entrypoints": {
+    "list": "python ci.py --list",
+    "event": "python ci.py --event pull_request",
+    "plan": "python ci.py --event push --dry-run",
+    "doctor": "python ci.py --stage doctor"
+  },
+  "contributes": [
+    {"from": "ci.py", "to": "ci.py", "stacks": ["any"]},
+    {"from": "ci.sh", "to": "ci.sh", "stacks": ["any"]},
+    {"from": "ci.ps1", "to": "ci.ps1", "stacks": ["any"]},
+    {"from": "Makefile", "to": "Makefile", "stacks": ["any"]},
+    {"from": "presets/python.json", "to": "presets/python.json", "stacks": ["python"]},
+    {"from": "presets/node.json", "to": "presets/node.json", "stacks": ["node"]},
+    {"from": "presets/dotnet.json", "to": "presets/dotnet.json", "stacks": ["dotnet"]},
+    {"from": "presets/java.json", "to": "presets/java.json", "stacks": ["java"]},
+    {"from": "presets/sql-only.json", "to": "presets/sql-only.json", "stacks": ["sql"]},
+    {"from": "github-actions/ci-reusable.yml", "to": ".github/workflows/ci-reusable.yml", "stacks": ["github"]},
+    {"from": "github-actions/ci.yml", "to": ".github/workflows/ci.yml", "stacks": ["github"]},
+    {"from": "azure-devops/ci-template.yml", "to": "ci/azure-devops/ci-template.yml", "stacks": ["azure-devops"]},
+    {"from": "azure-devops/azure-pipelines.yml", "to": "azure-pipelines.yml", "stacks": ["azure-devops"]},
+    {"from": "gitlab/ci-template.yml", "to": "ci/gitlab/ci-template.yml", "stacks": ["gitlab"]},
+    {"from": "gitlab/.gitlab-ci.yml", "to": ".gitlab-ci.yml", "stacks": ["gitlab"]},
+    {"from": "jenkins/Jenkinsfile", "to": "Jenkinsfile", "stacks": ["jenkins"]}
+  ],
+  "vars": {},
+  "post_steps": ["python ci.py --stage doctor", "python ci.py --event local --dry-run"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["github-actions", "azure-devops", "gitlab", "jenkins"]
+}

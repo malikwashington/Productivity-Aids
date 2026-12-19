@@ -1,0 +1,22 @@
+{
+  "name": "feature-flags",
+  "version": "0.1.0",
+  "category": "app",
+  "purpose": "Local JSON feature flags with per-env overrides, stable percentage rollout, allowlists, and a CI lint for stale/undefined/unused flags",
+  "stacks": ["any", "python", "node"],
+  "entrypoints": {
+    "eval": "python flags.py eval --flags flags.json --env <env> --flag <name> --subject <id>",
+    "lint": "python flags_lint.py --flags flags.json --src src"
+  },
+  "contributes": [
+    {"from": "flags.py", "to": "src/flags.py", "stacks": ["python"]},
+    {"from": "js/flags.js", "to": "src/flags.js", "stacks": ["node"]},
+    {"from": "flags_lint.py", "to": "tools/flags_lint.py", "stacks": ["any"]},
+    {"from": "flags.py", "to": "tools/flags.py", "stacks": ["any"]},
+    {"from": "feature-flags.example.json", "to": "flags.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": ["python tools/flags_lint.py --flags flags.json --src src"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": []
+}

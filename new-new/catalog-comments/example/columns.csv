@@ -1,0 +1,9 @@
+table_schema,table_name,column_name,ordinal_position,data_type,character_maximum_length,numeric_precision,numeric_scale,is_nullable,comment
+sales,orders,order_id,1,integer,,32,0,NO,Surrogate key for an order.
+sales,orders,customer_id,2,integer,,32,0,NO,
+sales,orders,order_ts,3,timestamp,,,,YES,TBD
+sales,orders,amount,4,numeric,,12,2,YES,Order total in the order currency.
+sales,customers,customer_id,1,integer,,32,0,NO,
+sales,customers,email,2,varchar,200,,,YES,
+ref,status_codes,code,1,varchar,10,,,NO,Status code.
+ref,status_codes,label,2,varchar,100,,,NO,Display label.

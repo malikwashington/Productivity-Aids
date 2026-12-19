@@ -1,0 +1,13 @@
+{
+  "name": "{{name}}",
+  "version": "{{version}}",
+  "private": true,
+  "description": "{{purpose}}",
+  "license": "UNLICENSED",
+  "engines": {"node": ">=20"},
+  "scripts": {
+    "build": "node scripts/build.js",
+    "test": "node --test tests/service.test.js",
+    "start": "node src/service.js --config service.json"
+  }
+}

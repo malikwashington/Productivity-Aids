@@ -1,0 +1,21 @@
+{
+  "name": "access-policy-test",
+  "version": "0.1.0",
+  "category": "data-segregation",
+  "purpose": "Run queries as each role and fail on any cross-tenant row, unmasked value, small group or ungranted read; JUnit plus a Markdown evidence pack",
+  "stacks": ["any"],
+  "entrypoints": {
+    "run": "python access_policy_test.py run --matrix matrix.json --junit out/access-policy.xml --evidence out/access-policy-evidence.md",
+    "list": "python access_policy_test.py list --matrix matrix.json",
+    "seed-sql": "python access_policy_test.py seed-sql --matrix matrix.json"
+  },
+  "contributes": [
+    {"from": "access-policy-test.example.json", "to": "security/access-matrix.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": [
+    "python access_policy_test.py run --matrix security/access-matrix.json"
+  ],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["postgres", "snowflake", "sqlserver", "databricks"]
+}

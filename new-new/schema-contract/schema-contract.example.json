@@ -1,0 +1,25 @@
+{
+  "_comment": "Manifest config for `schema_contract.py manifest`. Copy to manifest.json and edit. Paths are relative to this file.",
+  "landing_dir": "<landing folder>",
+  "quarantine_dir": "quarantine",
+  "date_format": "%Y%m%d",
+  "sums_file": "<optional: SHA256SUMS_{date}.txt in sha256sum format>",
+  "flag_unexpected": true,
+  "files": [
+    {
+      "name": "<feed name>",
+      "glob": "<feed>_{date}*.csv",
+      "min_count": 1,
+      "max_count": 1,
+      "checksum": "sha256_sidecar",
+      "trailer_regex": "^TRL\\|(\\d+)$",
+      "header_rows": 1,
+      "contract": "<feed>.contract.json"
+    },
+    {
+      "name": "<reference feed>",
+      "glob": "<reference>_{date:%Y-%m-%d}.csv",
+      "checksum": "none"
+    }
+  ]
+}

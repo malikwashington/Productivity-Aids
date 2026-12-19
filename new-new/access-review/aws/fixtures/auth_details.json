@@ -1,0 +1,21 @@
+{
+  "UserDetailList": [
+    {"UserName": "ci-uploader", "Arn": "arn:aws:iam::123456789012:user/ci-uploader", "CreateDate": "2025-01-10T00:00:00Z",
+     "GroupList": [], "AttachedManagedPolicies": [{"PolicyName": "UploadOnly", "PolicyArn": "arn:aws:iam::123456789012:policy/UploadOnly"}], "UserPolicyList": []},
+    {"UserName": "analyst-1", "Arn": "arn:aws:iam::123456789012:user/analyst-1", "CreateDate": "2025-03-01T00:00:00Z",
+     "GroupList": ["readers"], "AttachedManagedPolicies": [], "UserPolicyList": [{"PolicyName": "inline-extra"}]}
+  ],
+  "GroupDetailList": [
+    {"GroupName": "readers", "AttachedManagedPolicies": [{"PolicyName": "ReadOnlyAccess", "PolicyArn": "arn:aws:iam::aws:policy/ReadOnlyAccess"}], "GroupPolicyList": []}
+  ],
+  "RoleDetailList": [
+    {"RoleName": "AWSReservedSSO_Operator_abc123", "Path": "/aws-reserved/sso.amazonaws.com/", "Arn": "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_Operator_abc123",
+     "CreateDate": "2025-02-01T00:00:00Z", "AssumeRolePolicyDocument": {"Statement": [{"Effect": "Allow", "Principal": {"Federated": "arn:aws:iam::123456789012:saml-provider/idp"}, "Action": "sts:AssumeRoleWithSAML"}]},
+     "AttachedManagedPolicies": [{"PolicyName": "PowerUserAccess"}], "RolePolicyList": [], "RoleLastUsed": {"LastUsedDate": "2026-12-01T10:00:00Z"}},
+    {"RoleName": "app-runtime", "Path": "/", "Arn": "arn:aws:iam::123456789012:role/app-runtime", "CreateDate": "2025-02-02T00:00:00Z",
+     "AssumeRolePolicyDocument": "%7B%22Statement%22%3A%5B%7B%22Principal%22%3A%7B%22Service%22%3A%22ecs-tasks.amazonaws.com%22%7D%7D%5D%7D",
+     "AttachedManagedPolicies": [], "RolePolicyList": [{"PolicyName": "app-data-rw"}], "RoleLastUsed": {}},
+    {"RoleName": "AWSServiceRoleForSupport", "Path": "/aws-service-role/support.amazonaws.com/", "Arn": "arn:aws:iam::123456789012:role/aws-service-role/support.amazonaws.com/AWSServiceRoleForSupport",
+     "CreateDate": "2024-01-01T00:00:00Z", "AttachedManagedPolicies": [{"PolicyName": "AWSSupportServiceRolePolicy"}], "RolePolicyList": []}
+  ]
+}

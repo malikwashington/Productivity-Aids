@@ -1,0 +1,25 @@
+{
+  "name": "change-detect",
+  "version": "0.1.0",
+  "category": "foundation",
+  "purpose": "Map changed files to affected modules (globs + transitive depends_on + global triggers) and emit a list or CI matrix",
+  "stacks": ["any"],
+  "entrypoints": {
+    "pr": "python change_detect.py --config change-detect.json --base origin/main --explain",
+    "matrix": "python change_detect.py --config change-detect.json --base origin/main --format matrix",
+    "all": "python change_detect.py --config change-detect.json --all --format matrix"
+  },
+  "contributes": [
+    {"from": "change_detect.py", "to": "tools/change-detect/change_detect.py", "stacks": ["any"]},
+    {"from": "change-detect.example.json", "to": "change-detect.json", "stacks": ["any"]},
+    {"from": "github-actions/changes.yml", "to": ".github/workflows/changes.yml", "stacks": ["github"]},
+    {"from": "azure-devops/changes.yml", "to": "ci/azure-devops/changes.yml", "stacks": ["azure-devops"]},
+    {"from": "gitlab/.gitlab-ci.yml", "to": "ci/gitlab/changes.gitlab-ci.yml", "stacks": ["gitlab"]},
+    {"from": "gitlab/module-job.yml", "to": "ci/gitlab/module-job.yml", "stacks": ["gitlab"]},
+    {"from": "jenkins/Jenkinsfile", "to": "ci/jenkins/changes.Jenkinsfile", "stacks": ["jenkins"]}
+  ],
+  "vars": {},
+  "post_steps": ["python tools/change-detect/change_detect.py --config change-detect.json --all --explain"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["github-actions", "azure-devops", "gitlab", "jenkins"]
+}

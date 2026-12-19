@@ -1,0 +1,30 @@
+{
+  "scheme": "generic",
+  "secret_env": ["WEBHOOK_SECRET", "WEBHOOK_SECRET_PREVIOUS"],
+  "listen": {"host": "127.0.0.1", "port": 8787, "path": "/hooks/<source-name>"},
+  "max_skew_seconds": 300,
+  "max_body_bytes": 1048576,
+  "require_delivery_id": true,
+  "accept_event_types": ["*"],
+  "queue": {
+    "db": "intake.db",
+    "spool_dir": "spool",
+    "visibility_timeout_seconds": 300,
+    "max_attempts": 5,
+    "backoff_seconds": 30,
+    "max_backoff_seconds": 3600
+  },
+  "dispatch": {
+    "type": "cmd",
+    "argv": ["{python}", "handlers/<handler>.py", "--event-file", "{payload_file}", "--idempotency-key", "{idempotency_key}"],
+    "timeout_seconds": 600
+  },
+  "routes": {
+    "<event-type-needing-a-workflow>": {
+      "type": "workflow",
+      "workflow": "workflows/<workflow>.json",
+      "runner": "../workflow-runner/workflow_runner.py",
+      "timeout_seconds": 1800
+    }
+  }
+}

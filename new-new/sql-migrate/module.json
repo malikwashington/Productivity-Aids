@@ -1,0 +1,22 @@
+{
+  "name": "sql-migrate",
+  "version": "0.1.0",
+  "category": "data-platform",
+  "purpose": "Versioned SQL migrations with Flyway-compatible names, a checksummed history table and an offline CI verify",
+  "stacks": ["any"],
+  "entrypoints": {
+    "verify": "python sql_migrate.py verify --migrations migrations",
+    "plan": "python sql_migrate.py plan --config sql-migrate.json --target <target>",
+    "apply": "python sql_migrate.py apply --config sql-migrate.json --target <target> --apply",
+    "baseline": "python sql_migrate.py baseline --config sql-migrate.json --target <target> --version <n> --apply",
+    "repair": "python sql_migrate.py repair --config sql-migrate.json --target <target> --by <name> --reason \"<why>\" --apply"
+  },
+  "contributes": [
+    {"from": "templates/V0001__init.sql", "to": "migrations/V0001__init.sql", "stacks": ["any"]},
+    {"from": "sql-migrate.example.json", "to": "sql-migrate.json", "stacks": ["any"]}
+  ],
+  "vars": {"project_name": "required"},
+  "post_steps": ["python sql_migrate.py verify --migrations migrations"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["postgres", "redshift", "snowflake", "databricks", "sqlserver"]
+}

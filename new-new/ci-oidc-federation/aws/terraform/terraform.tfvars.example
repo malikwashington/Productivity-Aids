@@ -1,0 +1,11 @@
+region            = "<region>"
+name_prefix       = "<project>-<env>"
+repository        = "<org>/<repo>"
+apply_environment = "prod"
+state_bucket_arn  = "arn:aws:s3:::<state-bucket>"
+state_kms_key_arn = "arn:aws:kms:<region>:123456789012:key/<key-id>"
+tags = {
+  owner         = "platform-owner"
+  environment   = "<env>"
+  "cost-center" = "<cost-center>"
+}

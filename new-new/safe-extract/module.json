@@ -1,0 +1,18 @@
+{
+  "name": "safe-extract",
+  "version": "0.1.0",
+  "category": "data-sanitation",
+  "purpose": "Make a query result fit to share (allowlist, masking, small-cell suppression, row cap) or refuse and write nothing",
+  "stacks": ["any"],
+  "entrypoints": {
+    "extract": "python safe_extract.py --config safe-extract.json --input result.csv --query query.sql --out share.csv",
+    "extract-db": "python safe_extract.py --config safe-extract.json --db <dsn> --query query.sql --out share.csv --registry reports.json --report <RPT-id>"
+  },
+  "contributes": [
+    {"from": "safe-extract.example.json", "to": "config/safe-extract.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": [],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": []
+}

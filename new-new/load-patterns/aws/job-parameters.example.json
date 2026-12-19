@@ -1,0 +1,9 @@
+{
+  "--glue_connection_name": "<redshift-connection>",
+  "--src_database": "<catalog-database>",
+  "--src_table": "<catalog-table>",
+  "--landing_table": "landing.orders",
+  "--load_sql_s3": "s3://<bucket>/glue/sql/load_orders.sql",
+  "--temp_dir": "s3://<bucket>/glue/tmp/",
+  "--redshift_iam_role": "arn:aws:iam::123456789012:role/<redshift-copy-role>"
+}

@@ -1,0 +1,10 @@
+# Snippet: add to the deployment job's steps after the deploy. NOT executed in this repo.
+          - script: |
+              python tools/deploy-evidence/deploy_evidence.py collect --platform azure-devops --out deploy.json
+              python tools/deploy-evidence/deploy_evidence.py record --from-json deploy.json --ledger evidence/ledger.jsonl
+              python tools/deploy-evidence/deploy_evidence.py verify --ledger evidence/ledger.jsonl
+            displayName: Record deployment evidence
+            env:
+              DEPLOY_ENV: $(Environment.Name)
+              DEPLOY_TENANT: $(tenant)
+              CHANGE_REF: $(changeRef)

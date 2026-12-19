@@ -1,0 +1,12 @@
+{
+  "engine": "redshift",
+  "transactional_ddl": true,
+  "argv": ["psql", "--no-psqlrc", "--quiet", "-v", "ON_ERROR_STOP=1", "--single-transaction", "-f", "{file}"],
+  "wrap": ["", ""],
+  "connection": "psql with PGHOST=<cluster endpoint>, PGPORT=5439, PGDATABASE, PGUSER, PGPASSWORD (or a temporary password from 'aws redshift get-cluster-credentials' exported to PGPASSWORD).",
+  "notes": [
+    "Most DDL is transactional, but CREATE/DROP EXTERNAL TABLE, CREATE EXTERNAL SCHEMA, ALTER TABLE ... ALTER COLUMN TYPE on some versions, VACUUM and ANALYZE COMPRESSION cannot run inside a transaction block: give each its own migration with '-- split: none' and a target without --single-transaction.",
+    "PRIMARY KEY is informational only in Redshift; installed_rank uniqueness comes from the runner, not the engine.",
+    "dbapi adapter: driver redshift_connector (paramstyle format) or psycopg."
+  ]
+}

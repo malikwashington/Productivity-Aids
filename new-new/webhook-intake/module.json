@@ -1,0 +1,26 @@
+{
+  "name": "webhook-intake",
+  "version": "0.1.0",
+  "category": "workflow",
+  "purpose": "Verified webhook receiver (HMAC, timestamp window, dedup, size cap) feeding a SQLite lease/ack queue with dead letters and idempotent dispatch",
+  "stacks": ["any"],
+  "entrypoints": {
+    "serve": "python webhook_intake.py serve --config intake.json",
+    "work": "python webhook_intake.py work --config intake.json --apply",
+    "stats": "python webhook_intake.py stats --config intake.json --fail-on-dead",
+    "replay": "python webhook_intake.py replay --config intake.json --all --by <role>"
+  },
+  "contributes": [
+    {"from": "webhook_intake.py", "to": "intake/webhook_intake.py", "stacks": ["any"]},
+    {"from": "webhook-intake.example.json", "to": "intake/intake.example.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": [
+    "copy intake.example.json to intake.json and replace every <placeholder>",
+    "set the env var named in secret_env (never commit the value)",
+    "python webhook_intake.py work --config intake.json"
+  ],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["github", "aws", "azure", "gcp"],
+  "optional_siblings": ["workflow-runner"]
+}

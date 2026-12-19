@@ -1,0 +1,19 @@
+{
+  "name": "dq-assert",
+  "version": "0.1.0",
+  "category": "data-quality",
+  "purpose": "Data quality checks declared in JSON, compiled to read-only failing-row SQL; compile offline, run via DB-API, export to dbt or Glue DQDL",
+  "stacks": ["any"],
+  "entrypoints": {
+    "compile": "python dq_assert.py compile --suite dq/suite.json --dialect postgres --out dq/compiled",
+    "run": "python dq_assert.py run --suite dq/suite.json --connect pg8000.dbapi --connect-env DQ_CONN_JSON --out dq/results",
+    "bootstrap": "python dq_assert.py bootstrap --columns <catalog>/columns.csv --classified column_classes.csv --out dq/suite.json",
+    "dbt": "python dbt/export_dbt.py --suite dq/suite.json --out models/schema.yml",
+    "dqdl": "python aws/export_dqdl.py --suite dq/suite.json --out dq/dqdl"
+  },
+  "contributes": [{"from": "dq-assert.example.json", "to": "dq/suite.json", "stacks": ["any"]}],
+  "vars": {},
+  "post_steps": ["python dq_assert.py compile --suite dq/suite.json --out dq/compiled"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["postgres", "snowflake", "databricks", "redshift", "dbt", "aws"]
+}

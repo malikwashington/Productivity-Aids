@@ -1,0 +1,10 @@
+{
+  "_note": "NOT EXECUTED. gcloud presets for a Pub/Sub pull subscription. Never use --auto-ack: it acks before the work is done.",
+  "receive": ["gcloud", "pubsub", "subscriptions", "pull", "projects/<project-id>/subscriptions/<subscription>", "--limit=1", "--format=json"],
+  "fields": {"lease_token": "[0].ackId", "event_id": "[0].message.messageId", "body": "[0].message.data (base64)",
+             "attempts": "[0].deliveryAttempt (set only when a dead-letter policy exists)"},
+  "ack": ["gcloud", "pubsub", "subscriptions", "ack", "projects/<project-id>/subscriptions/<subscription>", "--ack-ids={lease_token}"],
+  "nack": ["gcloud", "pubsub", "subscriptions", "modify-message-ack-deadline", "projects/<project-id>/subscriptions/<subscription>", "--ack-ids={lease_token}", "--ack-deadline={backoff_seconds}"],
+  "dead_letter_setup": ["gcloud", "pubsub", "subscriptions", "update", "<subscription>", "--dead-letter-topic=<dead-letter-topic>", "--max-delivery-attempts=5"],
+  "replay": ["gcloud", "pubsub", "subscriptions", "seek", "<subscription>", "--time=<rfc3339-timestamp>"]
+}

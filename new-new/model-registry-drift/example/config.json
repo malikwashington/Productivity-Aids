@@ -1,0 +1,10 @@
+{
+  "registry": "registry.json",
+  "require_staging_before_prod": true,
+  "promotion": {
+    "staging": {"auc": {"min": 0.70}, "calibration_error": {"max": 0.10}},
+    "prod":    {"auc": {"min": 0.78}, "calibration_error": {"max": 0.05}, "p95_latency_ms": {"max": 50}}
+  },
+  "drift": {"bins": 10, "binning": "quantile", "ignore": ["row_id"],
+            "defaults": {"psi": 0.2, "ks_pvalue": 0.01, "chi2_pvalue": 0.01, "null_rate_delta": 0.05}}
+}

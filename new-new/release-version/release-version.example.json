@@ -1,0 +1,6 @@
+{
+  "tag_prefix": "v",
+  "types": ["feat", "fix", "perf", "docs", "chore", "refactor", "test", "ci", "build", "style", "revert"],
+  "zero_major_minor": false,
+  "allow_merge_commits": true
+}

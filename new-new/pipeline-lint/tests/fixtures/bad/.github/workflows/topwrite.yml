@@ -1,0 +1,15 @@
+on: push
+permissions:
+  contents: write
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo hi
+  b:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # pipeline-lint: ignore GHA006
+      - run: echo "${{ github.head_ref }}"

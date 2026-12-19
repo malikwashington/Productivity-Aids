@@ -1,0 +1,9 @@
+# --- java ---
+target/
+build/
+.gradle/
+*.class
+*.log
+.idea/
+*.iml
+hs_err_pid*

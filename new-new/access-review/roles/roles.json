@@ -1,0 +1,56 @@
+{
+  "_doc": "Vendor-neutral role intents. Grant by intent, then map to the vendor role. 'vendor_examples' are starting points to be narrowed, not endorsements.",
+  "roles": [
+    {
+      "intent": "reader",
+      "purpose": "Read configuration and non-restricted data to support and diagnose.",
+      "may": ["list and describe resources", "read logs and metrics", "read non-restricted data"],
+      "must_not": ["change any resource", "read secrets or keys", "read restricted data"],
+      "standing_in_prod": true,
+      "principal_types": ["human", "service"],
+      "review_every_days": 180,
+      "vendor_examples": {"aws": "ReadOnlyAccess narrowed by SCP", "azure": "Reader", "gcp": "roles/viewer"}
+    },
+    {
+      "intent": "operator",
+      "purpose": "Run the service: restart, scale, rotate, fail over. No change to code or IAM.",
+      "may": ["restart and scale workloads", "run approved runbooks", "rotate credentials via the secret store"],
+      "must_not": ["deploy new artifacts", "modify IAM", "export data"],
+      "standing_in_prod": false,
+      "principal_types": ["human"],
+      "review_every_days": 90,
+      "vendor_examples": {"aws": "custom operator policy", "azure": "custom role from Contributor minus write on Microsoft.Authorization", "gcp": "custom role"}
+    },
+    {
+      "intent": "deployer",
+      "purpose": "Promote an already-built artifact by digest through the pipeline.",
+      "may": ["update workload definitions to a new digest", "run migrations through the pipeline"],
+      "must_not": ["be used interactively by a human", "modify IAM outside its own scope", "approve its own change"],
+      "standing_in_prod": true,
+      "principal_types": ["service"],
+      "review_every_days": 90,
+      "vendor_examples": {"aws": "pipeline role assumed via OIDC", "azure": "workload-identity service principal", "gcp": "service account via workload identity federation"}
+    },
+    {
+      "intent": "auditor",
+      "purpose": "Read IAM, policy and audit evidence. Cannot change anything, including logs.",
+      "may": ["read IAM and resource policies", "read audit logs", "run the exporters in aws/ azure/ gcp/"],
+      "must_not": ["change any resource", "delete or alter logs", "read restricted data content"],
+      "standing_in_prod": true,
+      "principal_types": ["human", "service"],
+      "review_every_days": 180,
+      "vendor_examples": {"aws": "SecurityAudit", "azure": "Reader + Security Reader", "gcp": "roles/iam.securityReviewer + roles/cloudasset.viewer"}
+    },
+    {
+      "intent": "break-glass",
+      "purpose": "Emergency full access when the normal path is broken. See ../BREAK-GLASS.md.",
+      "may": ["anything needed to restore service, within the time box"],
+      "must_not": ["be used without a record", "be used beyond the window", "be approved by its user"],
+      "standing_in_prod": false,
+      "principal_types": ["human"],
+      "review_every_days": 30,
+      "max_window_hours": 4,
+      "vendor_examples": {"aws": "dedicated role with MFA condition, alarmed on assume", "azure": "PIM-eligible Owner with approval", "gcp": "time-bound conditional binding"}
+    }
+  ]
+}

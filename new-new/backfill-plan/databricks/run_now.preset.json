@@ -1,0 +1,5 @@
+{
+  "notes": "NOT EXECUTED by the tests. Databricks CLI (v0.2xx unified CLI). 'jobs run-now' waits for the run to finish by default and exits non-zero when the run fails, so rc maps cleanly onto the ledger. Pass --no-wait only if you poll separately.",
+  "cmd": ["databricks", "jobs", "run-now", "<job-id>",
+          "--json", "{\"job_parameters\": {\"start\": \"{start}\", \"end\": \"{end}\", \"chunk_id\": \"{chunk_id}\"}}"]
+}

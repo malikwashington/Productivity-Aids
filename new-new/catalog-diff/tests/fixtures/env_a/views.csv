@@ -1,0 +1,3 @@
+table_schema,table_name,kind,definition
+sales_dev,v_open_orders,VIEW,"SELECT o.order_id, o.amount -- open only
+FROM sales_dev.orders o WHERE o.amount > 0;"

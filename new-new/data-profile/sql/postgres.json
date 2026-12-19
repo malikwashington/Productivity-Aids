@@ -1,0 +1,10 @@
+{
+ "_note": "PERCENTILE_CONT is an ordered-set aggregate; exact.",
+ "dialect": "postgres",
+ "quote": "\"{}\"",
+ "length": "LENGTH(CAST({col} AS TEXT))",
+ "profile": "SELECT COUNT(*) AS row_count, COUNT({col}) AS non_null, COUNT(DISTINCT {col}) AS distinct_count, MIN({col}) AS min_value, MAX({col}) AS max_value, MIN({len}) AS min_len, MAX({len}) AS max_len, AVG(CAST({len} AS DOUBLE PRECISION)) AS avg_len FROM {table}",
+ "top": "SELECT {col} AS v, COUNT(*) AS n FROM {table} WHERE {col} IS NOT NULL GROUP BY {col} ORDER BY COUNT(*) DESC, {col} LIMIT {n}",
+ "quantile_expr": "PERCENTILE_CONT({p}) WITHIN GROUP (ORDER BY {col})",
+ "quantile_query": "SELECT {exprs} FROM {table}"
+}

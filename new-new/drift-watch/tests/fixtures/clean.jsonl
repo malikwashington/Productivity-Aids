@@ -1,0 +1,2 @@
+{"@level":"info","@message":"Terraform 1.9.8","type":"version","terraform":"1.9.8","ui":"1.2"}
+{"@level":"info","@message":"No changes.","type":"change_summary","changes":{"add":0,"change":0,"remove":0,"operation":"plan"}}

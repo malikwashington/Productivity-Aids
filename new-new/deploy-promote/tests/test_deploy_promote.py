@@ -1,0 +1,253 @@
+"""Offline tests for deploy_promote.py. Deploy and smoke commands are tiny `python -c` programs."""
+import contextlib
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+MODULE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(MODULE))
+import deploy_promote as dp  # noqa: E402
+
+GOOD = "a" * 64
+GOOD2 = "b" * 64
+BAD = "f" * 64  # the smoke command fails for this digest
+
+# deploy writes "<env> <digest>" into deployed.txt; smoke exits 1 when digest == BAD
+DEPLOY = [sys.executable, "-c", "import sys;open('deployed.txt','a').write(sys.argv[1]+' '+sys.argv[2]+'\\n')",
+          "{env}", "{digest}"]
+SMOKE = [sys.executable, "-c", "import sys;sys.exit(1 if sys.argv[1]==sys.argv[2] else 0)", "{digest}", BAD]
+
+
+def run(*argv):
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+        rc = dp.main(list(argv))
+    return rc, buf.getvalue()
+
+
+class PromoteTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.cfg = {
+            "envs": [
+                {"name": "dev", "predecessor": None, "approvals_required": 0, "checks": []},
+                {"name": "test", "predecessor": "dev", "approvals_required": 1,
+                 "checks": [{"name": "release-notes", "path_exists": "notes.md"}]},
+                {"name": "prod", "predecessor": "test", "approvals_required": 2,
+                 "checks": [{"name": "always-ok", "command": [sys.executable, "-c", "pass"]}]},
+            ],
+            "deploy": DEPLOY, "smoke": SMOKE,
+        }
+        self.write_cfg()
+        (self.tmp / "notes.md").write_text("ok", encoding="utf-8")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def write_cfg(self):
+        self.path = str(self.tmp / "promote.json")
+        Path(self.path).write_text(json.dumps(self.cfg), encoding="utf-8")
+
+    def ledger(self):
+        p = self.tmp / "ledger.jsonl"
+        return [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
+
+    def apply(self, digest, env, *extra):
+        return run("apply", "--config", self.path, "--artifact", digest, "--to", env,
+                   "--who", "deployer", "--no-hooks", "--apply", *extra)
+
+    # -- gates
+    def test_bad_digest_is_exit_2(self):
+        rc, out = run("plan", "--config", self.path, "--artifact", "nothex", "--to", "dev")
+        self.assertEqual(rc, 2)
+
+    def test_unknown_env_is_exit_2(self):
+        rc, _ = run("plan", "--config", self.path, "--artifact", GOOD, "--to", "qa")
+        self.assertEqual(rc, 2)
+
+    def test_bad_config_predecessor_order(self):
+        self.cfg["envs"][1]["predecessor"] = "prod"
+        self.write_cfg()
+        rc, out = run("status", "--config", self.path)
+        self.assertEqual(rc, 2)
+
+    def test_plan_refuses_without_predecessor_health(self):
+        rc, out = run("plan", "--config", self.path, "--artifact", GOOD, "--to", "test", "--approved-by", "r1")
+        self.assertEqual(rc, 1)
+        self.assertIn("no healthy record in dev", out)
+
+    def test_entry_env_and_prefix(self):
+        rc, out = run("plan", "--config", self.path, "--artifact", "sha256:" + GOOD.upper(), "--to", "dev")
+        self.assertEqual(rc, 0, out)
+
+    def test_self_approval_not_counted(self):
+        self.assertEqual(self.apply(GOOD, "dev")[0], 0)
+        rc, out = run("plan", "--config", self.path, "--artifact", GOOD, "--to", "test",
+                      "--who", "deployer", "--approved-by", "deployer")
+        self.assertEqual(rc, 1)
+        self.assertIn("not counted", out)
+
+    def test_path_check_missing(self):
+        self.assertEqual(self.apply(GOOD, "dev")[0], 0)
+        (self.tmp / "notes.md").unlink()
+        rc, out = run("plan", "--config", self.path, "--artifact", GOOD, "--to", "test", "--approved-by", "r1")
+        self.assertEqual(rc, 1)
+        self.assertIn("missing", out)
+
+    # -- apply
+    def test_preview_runs_nothing(self):
+        rc, out = run("apply", "--config", self.path, "--artifact", GOOD, "--to", "dev", "--no-hooks")
+        self.assertEqual(rc, 0)
+        self.assertIn("preview only", out)
+        self.assertEqual(self.ledger(), [])
+        self.assertFalse((self.tmp / "deployed.txt").exists())
+
+    def test_promote_same_digest_through_all_envs(self):
+        self.assertEqual(self.apply(GOOD, "dev")[0], 0)
+        self.assertEqual(self.apply(GOOD, "test", "--approved-by", "r1")[0], 0)
+        rc, out = self.apply(GOOD, "prod", "--approved-by", "r1", "--approved-by", "r2")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([(r["env"], r["result"]) for r in self.ledger()],
+                         [("dev", "healthy"), ("test", "healthy"), ("prod", "healthy")])
+        self.assertIn("prod " + GOOD, (self.tmp / "deployed.txt").read_text())
+        self.assertFalse((self.tmp / ".promote.lock").exists())
+
+    def test_different_digest_cannot_skip_to_prod(self):
+        self.apply(GOOD, "dev")
+        self.apply(GOOD, "test", "--approved-by", "r1")
+        rc, _ = self.apply(GOOD2, "prod", "--approved-by", "r1", "--approved-by", "r2")
+        self.assertEqual(rc, 1)
+
+    def test_lock_held_refuses(self):
+        (self.tmp / ".promote.lock").write_text("{}", encoding="utf-8")
+        rc, out = self.apply(GOOD, "dev")
+        self.assertEqual(rc, 1)
+        self.assertIn("lock held", out)
+        self.assertEqual(self.ledger(), [])
+
+    def test_failed_smoke_rolls_back(self):
+        self.apply(GOOD, "dev", "--version", "1.0.0")
+        rc, out = self.apply(BAD, "dev", "--version", "1.1.0")
+        self.assertEqual(rc, 1)
+        rows = self.ledger()
+        self.assertEqual([(r["digest"], r["action"], r["result"]) for r in rows],
+                         [(GOOD, "deploy", "healthy"), (BAD, "deploy", "smoke_failed"), (GOOD, "rollback", "healthy")])
+        self.assertEqual(rows[-1]["version"], "1.0.0")
+        rc, out = run("status", "--config", self.path, "--json")
+        st = {r["env"]: r for r in json.loads(out)}
+        self.assertEqual(st["dev"]["current_digest"], GOOD)
+
+    def test_failed_smoke_with_nothing_to_return_to(self):
+        rc, out = self.apply(BAD, "dev")
+        self.assertEqual(rc, 1)
+        self.assertIn("ROLLBACK IMPOSSIBLE", out)
+        self.assertEqual(self.ledger()[-1]["result"], "rollback_failed")
+
+    def test_deploy_failure_recorded(self):
+        self.cfg["deploy"] = [sys.executable, "-c", "import sys;sys.exit(3)"]
+        self.write_cfg()
+        rc, out = self.apply(GOOD, "dev")
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.ledger()[-1]["result"], "deploy_failed")
+
+    def test_missing_command_is_not_a_crash(self):
+        self.cfg["deploy"] = ["definitely-not-a-real-binary-xyz"]
+        self.write_cfg()
+        rc, out = self.apply(GOOD, "dev")
+        self.assertEqual(rc, 1)
+        self.assertIn("command not found", self.ledger()[-1]["detail"])
+
+    # -- rollback / status
+    def test_manual_rollback(self):
+        self.apply(GOOD, "dev")
+        self.apply(GOOD2, "dev")
+        rc, out = run("rollback", "--config", self.path, "--env", "dev")
+        self.assertEqual(rc, 0)
+        self.assertIn("preview only", out)
+        rc, out = run("rollback", "--config", self.path, "--env", "dev", "--apply", "--who", "op")
+        self.assertEqual(rc, 0, out)
+        last = self.ledger()[-1]
+        self.assertEqual((last["digest"], last["action"], last["who"]), (GOOD, "rollback", "op"))
+
+    def test_rollback_to_never_healthy_refused(self):
+        self.apply(GOOD, "dev")
+        rc, _ = run("rollback", "--config", self.path, "--env", "dev", "--to", GOOD2, "--apply")
+        self.assertEqual(rc, 1)
+
+    def test_status_markdown(self):
+        self.apply(GOOD, "dev")
+        rc, out = run("status", "--config", self.path)
+        self.assertEqual(rc, 0)
+        self.assertIn("| dev | aaaaaaaaaaaa | healthy", out)
+        self.assertIn("| prod | - |", out)
+
+
+class HookTest(unittest.TestCase):
+    """Copy the script into a temp layout so sibling presence is controlled."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        mod = self.root / "deploy-promote"
+        mod.mkdir()
+        shutil.copy(MODULE / "deploy_promote.py", mod / "deploy_promote.py")
+        self.script = mod / "deploy_promote.py"
+        cfg = {"envs": [{"name": "dev"}], "deploy": [sys.executable, "-c", "pass"],
+               "smoke": [sys.executable, "-c", "pass"], "tenant": "tenant-a"}
+        self.cfg = mod / "promote.json"
+        self.cfg.write_text(json.dumps(cfg), encoding="utf-8")
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def run_script(self):
+        import subprocess
+        p = subprocess.run([sys.executable, str(self.script), "apply", "--config", str(self.cfg),
+                            "--artifact", GOOD, "--to", "dev", "--who", "deployer", "--apply"],
+                           capture_output=True, text=True)
+        return p.returncode, p.stdout + p.stderr
+
+    def sibling(self, name, script, body):
+        d = self.root / name
+        d.mkdir()
+        (d / script).write_text(body, encoding="utf-8")
+
+    def test_missing_siblings_skip_with_note(self):
+        rc, out = self.run_script()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("change-window not present", out)
+        self.assertIn("deploy-evidence not present", out)
+
+    def test_closed_change_window_refuses(self):
+        self.sibling("change-window", "change_window.py", "import sys; print('closed'); sys.exit(1)")
+        rc, out = self.run_script()
+        self.assertEqual(rc, 1)
+        self.assertIn("change-window is closed", out)
+        self.assertFalse((self.root / "deploy-promote" / "ledger.jsonl").exists())
+
+    def test_odd_change_window_exit_is_skipped(self):
+        self.sibling("change-window", "change_window.py", "import sys; sys.exit(2)")
+        rc, out = self.run_script()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("not a decision", out)
+
+    def test_evidence_record_receives_fields(self):
+        body = ("import json,sys\n"
+                "a=sys.argv; src=a[a.index('--from-json')+1]; dst=a[a.index('--ledger')+1]\n"
+                "open(dst,'w').write(open(src).read())\n")
+        self.sibling("deploy-evidence", "deploy_evidence.py", body)
+        rc, out = self.run_script()
+        self.assertEqual(rc, 0, out)
+        rec = json.loads((self.root / "deploy-promote" / "evidence.jsonl").read_text())
+        self.assertEqual(rec["artifacts"][0]["sha256"], GOOD)
+        self.assertEqual((rec["env"], rec["tenant"], rec["who"]), ("dev", "tenant-a", "deployer"))
+        for key in ("trigger", "committer", "approvers", "commit", "plan_sha256", "deployed_at", "change_ref"):
+            self.assertIn(key, rec)
+
+
+if __name__ == "__main__":
+    unittest.main()

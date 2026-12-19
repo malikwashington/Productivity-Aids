@@ -1,0 +1,8 @@
+Subject: Approval needed: {{step}} in run {{run_id}}
+
+Step {{step}} of run {{run_id}} is waiting for approval.
+
+Approve:  python workflow_runner.py approve --run {{run_id}} --step {{step}} --by <your-role> --note "<why>"
+Reject:   python workflow_runner.py reject  --run {{run_id}} --step {{step}} --by <your-role> --note "<why>"
+
+If nobody decides before {{deadline}}, the step is rejected automatically.

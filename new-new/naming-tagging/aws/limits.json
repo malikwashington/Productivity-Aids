@@ -1,0 +1,33 @@
+{
+  "vendor": "aws",
+  "tags": {
+    "attrs": ["tags_all", "tags"],
+    "max_count": 50,
+    "key_max": 128,
+    "value_max": 256,
+    "key_pattern": "^[\\w .:/=+@-]+$",
+    "value_pattern": "^[\\w .:/=+@-]*$",
+    "reserved_key_prefixes": ["aws:"],
+    "notes": "Tag keys and values are case sensitive; aws: is reserved. Use provider default_tags so tags_all carries them."
+  },
+  "kinds": {
+    "s3_bucket": {"min": 3, "max": 63, "separator": "-", "pattern": "^[a-z0-9][a-z0-9.-]*[a-z0-9]$",
+                  "forbid": ["\\.\\.", "^xn--", "^sthree-", "-s3alias$", "--ol-s3$", "^\\d+\\.\\d+\\.\\d+\\.\\d+$"],
+                  "notes": "globally unique; lowercase, digits, dots, hyphens; no underscores; avoid dots if you need TLS virtual-host access"},
+    "iam_role": {"min": 1, "max": 64, "separator": "-", "pattern": "^[\\w+=,.@-]+$"},
+    "lambda_function": {"min": 1, "max": 64, "separator": "-", "pattern": "^[A-Za-z0-9_-]+$"},
+    "dynamodb_table": {"min": 3, "max": 255, "separator": "-", "pattern": "^[A-Za-z0-9_.-]+$"},
+    "sqs_queue": {"min": 1, "max": 80, "separator": "-", "pattern": "^[A-Za-z0-9_-]+(\\.fifo)?$"},
+    "rds_instance": {"min": 1, "max": 63, "separator": "-", "pattern": "^[a-z][a-z0-9-]*[a-z0-9]$", "forbid": ["--"]},
+    "ecr_repository": {"min": 2, "max": 256, "separator": "-", "pattern": "^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*$"}
+  },
+  "terraform": {
+    "aws_s3_bucket": {"kind": "s3_bucket", "attr": "bucket"},
+    "aws_iam_role": {"kind": "iam_role", "attr": "name"},
+    "aws_lambda_function": {"kind": "lambda_function", "attr": "function_name"},
+    "aws_dynamodb_table": {"kind": "dynamodb_table", "attr": "name"},
+    "aws_sqs_queue": {"kind": "sqs_queue", "attr": "name"},
+    "aws_db_instance": {"kind": "rds_instance", "attr": "identifier"},
+    "aws_ecr_repository": {"kind": "ecr_repository", "attr": "name"}
+  }
+}

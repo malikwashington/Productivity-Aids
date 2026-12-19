@@ -1,0 +1,1 @@
+{"type": "linear", "link": "logistic", "features": ["tenure_months", "usage_score"], "weights": [-0.05, 1.2], "bias": -0.3}

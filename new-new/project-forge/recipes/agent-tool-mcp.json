@@ -1,0 +1,365 @@
+{
+  "name": "agent-tool-mcp",
+  "version": "0.1.0",
+  "description": "Governed MCP tool server (stdio, no SDK): example Python and command tools, mcp_probe contract tests in CI, Claude Code locked profile, llm-client in mock mode.",
+  "stack": "python",
+  "targets": [
+    "github",
+    "github-actions",
+    "azure-devops"
+  ],
+  "vars": {
+    "purpose": {
+      "default": "{{name}}: read-only tools an agent can call, with validated inputs and an audit trail.",
+      "description": "one line: what it does"
+    },
+    "version": {
+      "default": "0.1.0"
+    },
+    "owner_role": {
+      "default": "ai-engineering-lead",
+      "description": "accountable role (never a person)"
+    },
+    "project_summary": {
+      "default": "{{purpose}}"
+    },
+    "default_branch": {
+      "default": "main"
+    },
+    "setup_command": {
+      "default": "python ci.py --stage setup"
+    },
+    "owners_default": {
+      "default": "@example-org/dev-team"
+    },
+    "owners_platform": {
+      "default": "@example-org/platform-team"
+    },
+    "owners_docs": {
+      "default": "@example-org/dev-team"
+    },
+    "owners_security": {
+      "default": "@example-org/security-team"
+    },
+    "security_contact": {
+      "default": "security@example.com"
+    },
+    "security_url": {
+      "default": "https://example.com/security"
+    },
+    "security_ack_days": {
+      "default": "3"
+    }
+  },
+  "modules": [
+    {
+      "module": "repo-bootstrap",
+      "files": [
+        {
+          "from": "templates/common/CODEOWNERS",
+          "to": ".github/CODEOWNERS"
+        },
+        {
+          "from": "templates/common/pull_request_template.md",
+          "to": ".github/pull_request_template.md"
+        },
+        {
+          "from": "templates/common/bug_report.md",
+          "to": ".github/ISSUE_TEMPLATE/bug_report.md"
+        },
+        {
+          "from": "templates/common/feature_request.md",
+          "to": ".github/ISSUE_TEMPLATE/feature_request.md"
+        },
+        {
+          "from": "templates/github/ISSUE_TEMPLATE/config.yml",
+          "to": ".github/ISSUE_TEMPLATE/config.yml"
+        },
+        {
+          "from": "templates/common/editorconfig",
+          "to": ".editorconfig"
+        },
+        {
+          "from": "templates/common/gitattributes",
+          "to": ".gitattributes"
+        },
+        {
+          "from": "templates/common/SECURITY.md",
+          "to": "SECURITY.md"
+        },
+        {
+          "from": "templates/common/CONTRIBUTING.md",
+          "to": "CONTRIBUTING.md"
+        },
+        {
+          "from": "templates/common/CHANGELOG.md",
+          "to": "CHANGELOG.md"
+        },
+        {
+          "from": "templates/gitignore/base.gitignore",
+          "to": ".gitignore"
+        },
+        {
+          "from": "templates/gitignore/python.gitignore",
+          "to": ".gitignore",
+          "merge": "append"
+        }
+      ]
+    },
+    {
+      "module": "git-hooks",
+      "exclude": [
+        "git-hooks.example.json"
+      ]
+    },
+    {
+      "module": "ci-entrypoint",
+      "stacks": [
+        "python",
+        "github",
+        "azure-devops"
+      ]
+    },
+    {
+      "module": "mcp-stdio",
+      "files": [
+        {
+          "from": "mcp_stdio.py",
+          "to": "tools/mcp/mcp_stdio.py"
+        },
+        {
+          "from": "mcp_probe.py",
+          "to": "tools/mcp/mcp_probe.py"
+        }
+      ]
+    },
+    {
+      "module": "llm-client",
+      "exclude": [
+        "llm-client.example.json"
+      ]
+    },
+    {
+      "module": "claude-project-bootstrap",
+      "files": [
+        {
+          "from": "claude_project_bootstrap.py",
+          "to": "tools/claude-project-bootstrap/claude_project_bootstrap.py"
+        },
+        {
+          "from": "profiles.json",
+          "to": "tools/claude-project-bootstrap/profiles.json"
+        },
+        {
+          "from": "templates",
+          "to": "tools/claude-project-bootstrap/templates"
+        }
+      ],
+      "render": false,
+      "$comment": "copied byte-for-byte: its own {{slot}} placeholders are filled at init time"
+    },
+    "adr-log",
+    {
+      "module": "handover-pack",
+      "files": [
+        {
+          "from": "handover_pack.py",
+          "to": "tools/handover_pack.py"
+        }
+      ]
+    },
+    {
+      "module": "pipeline-lint",
+      "exclude": [
+        "pipeline-lint.example.json"
+      ]
+    }
+  ],
+  "files": [
+    {
+      "from": "templates/agent-tool-mcp/README.md",
+      "to": "README.md"
+    },
+    {
+      "from": "templates/agent-tool-mcp/ci.json",
+      "to": "ci.json"
+    },
+    {
+      "from": "templates/agent-tool-mcp/mcp",
+      "to": "mcp"
+    },
+    {
+      "from": "templates/agent-tool-mcp/tests/test_handlers.py",
+      "to": "tests/test_handlers.py"
+    },
+    {
+      "from": "templates/agent-tool-mcp/mcp.json",
+      "to": ".mcp.json"
+    },
+    {
+      "from": "templates/agent-tool-mcp/llm-client.json",
+      "to": "tools/llm-client/llm-client.json"
+    },
+    {
+      "from": "templates/agent-tool-mcp/claude-project-bootstrap.json",
+      "to": "tools/claude-project-bootstrap/claude-project-bootstrap.json"
+    },
+    {
+      "from": "templates/common/githooks.json",
+      "to": ".githooks.json"
+    },
+    {
+      "from": "templates/common/forge-pipeline-lint.json",
+      "to": "tools/pipeline-lint/pipeline-lint.json"
+    },
+    {
+      "from": "templates/common/forge.gitignore",
+      "to": ".gitignore",
+      "merge": "append"
+    }
+  ],
+  "project": {
+    "purpose": "{{purpose}}",
+    "components": [
+      {
+        "name": "{{name}}",
+        "type": "service",
+        "stack": "python",
+        "owner_role": "{{owner_role}}",
+        "description": "stdio MCP server started by the agent host; read-only tools, audited calls.",
+        "depends_on": [
+          "agent-host"
+        ],
+        "runbook": [
+          {
+            "symptom": "The agent reports a tool as missing",
+            "why": "The server failed to start (bad config or handler import error), so the host lists no tools.",
+            "check": [
+              "Run mcp_stdio.py check with the same --config and --handlers as .mcp.json.",
+              "Read the host's MCP server log for the stderr line."
+            ],
+            "fix": [
+              "Fix the reported config or handler error and restart the host session."
+            ],
+            "not_applicable": "If check lists the tool, the host is using a different .mcp.json: confirm the project folder it opened.",
+            "escalation": "{{owner_role}}"
+          }
+        ]
+      }
+    ],
+    "externals": [
+      {
+        "name": "agent-host",
+        "purpose": "the MCP client (for example Claude Code) that launches the server",
+        "contact_role": "ai-platform-team"
+      }
+    ],
+    "data_classes": [
+      {
+        "name": "internal",
+        "description": "tool inputs and outputs",
+        "handling": "audited by hash; no raw arguments in logs"
+      }
+    ],
+    "envs": [
+      {
+        "name": "dev",
+        "purpose": "local development and CI",
+        "approver_role": "tech-lead",
+        "data_classes": [
+          "internal"
+        ]
+      }
+    ],
+    "slos": [],
+    "raci": [
+      {
+        "activity": "Adding a write tool",
+        "R": [
+          "{{owner_role}}"
+        ],
+        "A": [
+          "security-architect"
+        ],
+        "C": [
+          "data-owner"
+        ],
+        "I": [
+          "operations-lead"
+        ]
+      }
+    ],
+    "risks": [
+      {
+        "id": "R-01",
+        "title": "Prompt injection through tool output",
+        "likelihood": "medium",
+        "impact": "medium",
+        "mitigation": "Read-only tools; write tools hidden unless allow_write_tools; injection-pack in CI when added",
+        "owner_role": "{{owner_role}}",
+        "status": "open"
+      }
+    ],
+    "oncall": {
+      "hours": "business hours",
+      "rotation_role": "ai-engineer-on-call",
+      "channel": "<ticket-queue>",
+      "routing": [
+        {
+          "severity": "sev3",
+          "meaning": "a tool returns errors for one user",
+          "response": "next business day",
+          "route_to_role": "ai-engineer-on-call",
+          "channel": "<ticket-queue>"
+        }
+      ],
+      "escalation": [
+        "ai-engineer-on-call",
+        "{{owner_role}}"
+      ]
+    }
+  },
+  "post_steps": [
+    [
+      "{python}",
+      "tools/claude-project-bootstrap/claude_project_bootstrap.py",
+      "init",
+      "--target",
+      ".",
+      "--profile",
+      "locked",
+      "--kit",
+      "none",
+      "--config",
+      "tools/claude-project-bootstrap/claude-project-bootstrap.json",
+      "--apply"
+    ]
+  ],
+  "verify": [
+    {
+      "name": "ci.py --event pull_request",
+      "argv": [
+        "{python}",
+        "ci.py",
+        "--event",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "claude-project-bootstrap check",
+      "argv": [
+        "{python}",
+        "tools/claude-project-bootstrap/claude_project_bootstrap.py",
+        "check",
+        "--target",
+        ".",
+        "--profile",
+        "locked",
+        "--kit",
+        "none",
+        "--config",
+        "tools/claude-project-bootstrap/claude-project-bootstrap.json"
+      ]
+    }
+  ]
+}

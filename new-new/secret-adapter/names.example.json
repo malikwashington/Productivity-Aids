@@ -1,0 +1,1 @@
+{"secrets": ["secret://<tenant>/<env>/db-password", "secret://<tenant>/<env>/api-key"]}

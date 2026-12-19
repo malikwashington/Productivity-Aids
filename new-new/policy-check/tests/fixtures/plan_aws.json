@@ -1,0 +1,78 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.9.8",
+  "resource_changes": [
+    {"address": "aws_s3_bucket.good", "mode": "managed", "type": "aws_s3_bucket", "name": "good",
+     "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["create"], "before": null,
+                "after": {"bucket": "example-good-bucket", "force_destroy": false,
+                          "tags": {"owner": "data-owner", "environment": "dev", "cost-center": "cc-000"}}}},
+    {"address": "aws_s3_bucket_public_access_block.good", "mode": "managed", "type": "aws_s3_bucket_public_access_block",
+     "name": "good", "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["create"], "before": null,
+                "after": {"block_public_acls": true, "block_public_policy": true, "ignore_public_acls": true,
+                          "restrict_public_buckets": true}}},
+    {"address": "aws_s3_bucket_server_side_encryption_configuration.good", "mode": "managed",
+     "type": "aws_s3_bucket_server_side_encryption_configuration", "name": "good",
+     "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["create"], "before": null,
+                "after": {"rule": [{"apply_server_side_encryption_by_default": [{"sse_algorithm": "aws:kms",
+                          "kms_master_key_id": "alias/example"}], "bucket_key_enabled": true}]}}},
+    {"address": "module.data.aws_s3_bucket.raw", "module_address": "module.data", "mode": "managed",
+     "type": "aws_s3_bucket", "name": "raw", "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["create"], "before": null,
+                "after": {"bucket": "example-raw-bucket", "tags": {"owner": "data-owner", "environment": "dev"}}}},
+    {"address": "aws_s3_bucket_public_access_block.weak", "mode": "managed", "type": "aws_s3_bucket_public_access_block",
+     "name": "weak", "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["create"], "before": null,
+                "after": {"bucket": "example-other-bucket", "block_public_acls": true, "block_public_policy": false,
+                          "ignore_public_acls": true, "restrict_public_buckets": true}}},
+    {"address": "aws_security_group.web", "mode": "managed", "type": "aws_security_group", "name": "web",
+     "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["update"],
+                "before": {"name": "web", "ingress": []},
+                "after": {"name": "web", "ingress": [
+                  {"from_port": 443, "to_port": 443, "protocol": "tcp", "cidr_blocks": ["0.0.0.0/0"], "ipv6_cidr_blocks": []},
+                  {"from_port": 22, "to_port": 22, "protocol": "tcp", "cidr_blocks": ["0.0.0.0/0"], "ipv6_cidr_blocks": []},
+                  {"from_port": 3389, "to_port": 3389, "protocol": "tcp", "cidr_blocks": ["10.0.0.0/8"], "ipv6_cidr_blocks": []}
+                ]}}},
+    {"address": "aws_instance.app", "mode": "managed", "type": "aws_instance", "name": "app",
+     "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["create"], "before": null,
+                "after": {"instance_type": "m6i.4xlarge", "ami": "ami-00000000000000000",
+                          "metadata_options": [{"http_tokens": "optional", "http_endpoint": "enabled"}],
+                          "root_block_device": [{"encrypted": true, "volume_size": 20}],
+                          "ebs_block_device": [],
+                          "tags": {"owner": "app-owner", "environment": "dev", "cost-center": "cc-000"}}}},
+    {"address": "aws_iam_policy.admin", "mode": "managed", "type": "aws_iam_policy", "name": "admin",
+     "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["create"], "before": null,
+                "after": {"name": "too-broad",
+                          "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Action\":\"*\",\"Resource\":\"*\",\"Condition\":{\"Bool\":{\"aws:SecureTransport\":\"false\"}}},{\"Effect\":\"Allow\",\"Action\":[\"s3:GetObject\",\"*\"],\"Resource\":\"*\"}]}"}}},
+    {"address": "aws_db_instance.main", "mode": "managed", "type": "aws_db_instance", "name": "main",
+     "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["create"], "before": null,
+                "after": {"instance_class": "db.t3.micro", "storage_encrypted": false, "deletion_protection": false,
+                          "publicly_accessible": false, "password": "not-a-real-secret-value", "manage_master_user_password": null,
+                          "tags": {"owner": "data-owner", "environment": "dev", "cost-center": "cc-000",
+                                   "auto-shutdown": "weekdays-19:00"}}}},
+    {"address": "aws_s3_bucket.retired", "mode": "managed", "type": "aws_s3_bucket", "name": "retired",
+     "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["delete"], "before": {"bucket": "example-retired", "acl": "public-read"}, "after": null}}
+  ],
+  "configuration": {
+    "root_module": {
+      "resources": [
+        {"address": "aws_s3_bucket.good", "type": "aws_s3_bucket", "expressions": {"bucket": {"constant_value": "example-good-bucket"}}},
+        {"address": "aws_s3_bucket_public_access_block.good", "type": "aws_s3_bucket_public_access_block",
+         "expressions": {"bucket": {"references": ["aws_s3_bucket.good.id", "aws_s3_bucket.good"]}}},
+        {"address": "aws_s3_bucket_server_side_encryption_configuration.good",
+         "type": "aws_s3_bucket_server_side_encryption_configuration",
+         "expressions": {"bucket": {"references": ["aws_s3_bucket.good.id", "aws_s3_bucket.good"]}}}
+      ],
+      "module_calls": {"data": {"source": "./modules/data", "module": {"resources": [
+        {"address": "aws_s3_bucket.raw", "type": "aws_s3_bucket", "expressions": {}}
+      ]}}}
+    }
+  }
+}

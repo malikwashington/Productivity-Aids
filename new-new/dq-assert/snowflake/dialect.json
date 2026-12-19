@@ -1,0 +1,10 @@
+{
+  "quote": "\"",
+  "regex_fail": "NOT REGEXP_LIKE({col}::varchar, {pat})",
+  "now_minus_hours": "DATEADD(hour, -{hours}, CURRENT_TIMESTAMP())",
+  "ts_cast": "{col}",
+  "limit": "{sql} LIMIT {n}",
+  "sqlglot": "snowflake",
+  "driver": {"module": "snowflake.connector", "connect_env_example": {"account": "<account>", "user": "<user>", "authenticator": "externalbrowser", "warehouse": "<wh>", "role": "<read-only role>"}},
+  "notes": "Quoted identifiers are case-sensitive: unquoted objects are stored UPPER CASE, so write table and column names in upper case in the suite. REGEXP_LIKE anchors the whole string implicitly."
+}

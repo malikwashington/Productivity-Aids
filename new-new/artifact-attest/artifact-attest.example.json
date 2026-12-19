@@ -1,0 +1,8 @@
+{
+  "src": "<path/to/src>",
+  "out": "dist/<artifact-name>-<version>.tar.gz",
+  "exclude": ["*.log", "tests/*", ".env", ".env.*"],
+  "sign_key": "<path to an OpenSSH private key, or null to skip signing>",
+  "allowed_signers": "<path to allowed_signers file: '<identity> <public key>' per line>",
+  "identity": "release-signer@example.com"
+}

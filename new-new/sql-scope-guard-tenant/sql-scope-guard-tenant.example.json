@@ -1,0 +1,15 @@
+{
+  "dialect": "databricks",
+  "sqlFields": ["sql", "query", "statement"],
+  "allowSelectStar": false,
+  "allowCountStar": true,
+  "requireNarrowingWhere": true,
+  "rejectAlwaysTrue": true,
+
+  "governedTables": {
+    "<schema>.<tenant table>": "tenant_id",
+    "<catalog>.<schema>.<other tenant table>": "<tenant column>"
+  },
+  "tenantValue": "bind_or_session",
+  "sessionFunctions": ["current_setting", "session_context", "sys_context"]
+}

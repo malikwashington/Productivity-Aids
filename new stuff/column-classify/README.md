@@ -1,0 +1,97 @@
+# Column Classify
+
+Tag catalog columns with data classes, then check the DDL actually gates them.
+
+**Technology:** Python 3.9+ (standard library only)
+
+## Why
+
+Answers *"which columns in this catalog hold personal or restricted data, and is each one actually
+protected where it is defined?"*
+
+Classifying is the easy half, and on its own it proves nothing. A spreadsheet saying `email` is a
+person identifier does not stop `email` being returned to everyone. So this reads the deployed DDL
+too and reports, per column, whether a masking or entitlement gate really wraps it.
+
+Two findings matter, and they point in opposite directions:
+
+| Finding | Means |
+|---|---|
+| `unmasked` | classified sensitive, **no gate found** in the DDL — a hole |
+| `gated_not_classified` | gated in the DDL, **no class** in the catalog — over-masking, or a class nobody wrote down |
+| `gated` | classified and gated — as intended |
+| `no_ddl` | classified, but no DDL to check against — unverified, not safe |
+| `allowlisted` | looks sensitive, and someone decided it isn't |
+
+This is about **columns in a catalog**. For keys and tokens in files being written, use
+`Gates and Hooks/secrets-scan/secrets_scan.py` — different job, different tool.
+
+## Usage
+
+```bash
+python column_classify.py --columns columns.csv --ddl-dir ./ddl
+python column_classify.py --columns columns.csv --ddl-dir ./ddl \
+                          --config column-classify.json --fail-on medium
+python column_classify.py --columns columns.csv --out /tmp/classes.csv --fail-on never
+```
+
+| Flag | Meaning |
+|---|---|
+| `--columns` | CSV with headers `table`, `column`, `definition` (renameable in the config) |
+| `--ddl-dir` | folder of `<object>.sql` files; the file stem is the object id. **Omit it and every column is `no_ddl`** |
+| `--config` | classes, patterns, gates, allowlist — copy `column-classify.example.json`. Omit for the built-in defaults |
+| `--out` | output CSV (default `column_classes.csv`) |
+| `--fail-on` | `high` (default) \| `medium` \| `any` \| `never` — the severity of `unmasked` that exits 1 |
+
+Feed it from `Lineage/catalog-harvest/harvest_pg_catalog.py` /
+`harvest_redshift_catalog.py` (columns *and* DDL, same object naming), or from
+`Lineage/sttm-extract/extract_sttm.py`'s `sttm_table_fields.csv`.
+
+Exit codes: 0 nothing at or above `--fail-on`, 1 findings at that level, 2 bad input.
+
+## Output
+
+`column_classes.csv`: `object, column, data_classes, severity, matched_on, gated, gate, finding, definition`
+
+```
+object,column,data_classes,severity,matched_on,gated,gate,finding,definition
+c.s.v_employee,email,person_identifier,high,name:email,true,may_see(,gated,Business email address...
+c.s.v_employee,mail_stop,person_identifier,high,name:mail_stop,false,,unmasked,Physical mail stop...
+c.s.v_employee,cost_center,,,,true,is_account_group_member(,gated_not_classified,Cost center code.
+```
+
+`matched_on` records *why* a column was classified (`name:mail_stop`, `definition:email address`),
+so a false positive is traceable to the pattern that caused it and fixable in one place.
+
+## How classification works
+
+- **Name patterns** match on `_`-delimited boundaries of the normalised column name, so `email`
+  matches `email_id` and `work_email` but not `emailing_preference_label`.
+- **Definition patterns** are case-insensitive substrings of the definition text — for columns whose
+  name gives nothing away.
+- A column can carry several classes; `severity` is the highest among them.
+- Bare `name` is deliberately **not** a pattern. It would classify `product_name`, `report_name` and
+  every other label in the catalog. Only qualified forms (`first_name`, `worker_name`, …) are used.
+
+## How gate verification works
+
+For each gate call found in an object's DDL, the text it plausibly guards is taken to be everything
+up to the next top-level comma (or the closing paren of the enclosing expression). A column counts as
+gated when its name appears in that window — which covers both of the usual shapes:
+
+```sql
+CASE WHEN may_see('person_identifier') THEN e.email_id END AS email   -- alias after the gate
+CASE WHEN is_account_group_member('finance') THEN e.cost_center END   -- column inside the gate
+```
+
+## Known limits
+
+- **A pattern list is a starting point, not a classification policy.** It finds the obvious columns
+  so a human can rule on the rest; it will miss a sensitive column with an opaque name
+  (`attr_17`, `x_flag`) entirely. Treat a clean run as "no *obvious* holes".
+- Gate detection is textual, not semantic. A gate that is present but wrong — the right function
+  guarding the wrong column, or checking a group that everyone is in — reads as `gated`.
+- A column gated one layer upstream (in a view this one selects from) reads as `unmasked` here. Run
+  it over the whole chain of harvested objects, not just the presentation layer.
+- `gated_not_classified` is informational and often legitimate (commercially restricted, not
+  personal). It is listed so the two lists can be reconciled, not so it can be driven to zero.

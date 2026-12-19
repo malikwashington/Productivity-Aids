@@ -1,0 +1,7 @@
+# pinned with hash
+requests==2.32.3 \
+    --hash=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+flask>=2.0  # range
+numpy
+-r other.txt
+urllib3==2.2.2

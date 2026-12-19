@@ -1,0 +1,13 @@
+{
+  "_note": "NOT EXECUTED. The az CLI is management-plane only for Service Bus (no receive). These presets use the documented REST peek-lock API with an Entra token from az.",
+  "token": ["az", "account", "get-access-token", "--resource", "https://servicebus.azure.net", "--query", "accessToken", "-o", "tsv"],
+  "receive": ["curl", "-sS", "-X", "POST", "-D", "-", "-H", "Authorization: Bearer {token}", "-H", "Content-Length: 0",
+              "https://<namespace>.servicebus.windows.net/<queue-name>/messages/head?timeout=30"],
+  "fields": {"lease_token": "BrokerProperties.LockToken (response header)", "event_id": "BrokerProperties.MessageId",
+             "attempts": "BrokerProperties.DeliveryCount", "body": "response body"},
+  "ack": ["curl", "-sS", "-X", "DELETE", "-H", "Authorization: Bearer {token}",
+          "https://<namespace>.servicebus.windows.net/<queue-name>/messages/{event_id}/{lease_token}"],
+  "nack": ["curl", "-sS", "-X", "PUT", "-H", "Authorization: Bearer {token}", "-H", "Content-Length: 0",
+           "https://<namespace>.servicebus.windows.net/<queue-name>/messages/{event_id}/{lease_token}"],
+  "dead_letter_path": "<queue-name>/$deadletterqueue"
+}

@@ -1,0 +1,8 @@
+{
+  "columns": {"query_text": "<query text column>", "duration_ms": "<elapsed column>"},
+  "duration_unit": "ms",
+  "rank": "time",
+  "top": 20,
+  "cost_per_tb": 5.0,
+  "exclude": ["^\\s*(show|describe|use|set)\\b", "information_schema"]
+}

@@ -1,0 +1,10 @@
+{
+  "entitlements": "entitlements.csv",
+  "attestations": "attestations.json",
+  "unused_days": 90,
+  "owners": [
+    {"owner": "tenant-a-prod-owner", "match": {"tenant": "tenant-a", "env": "prod"}},
+    {"owner": "tenant-a-nonprod-owner", "match": {"tenant": "tenant-a"}}
+  ],
+  "break_glass": {"events": "break_glass_events.jsonl", "records": "break_glass_records.json", "max_window_hours": 4}
+}

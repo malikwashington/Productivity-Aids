@@ -1,0 +1,24 @@
+# Example caller (rename to .tf in your stack). Not executed in this toolkit.
+module "naming" {
+  source      = "./modules/naming"
+  org         = "ex"
+  app         = "billing"
+  env         = "dev"
+  region      = "us-east-1"
+  component   = "raw"
+  nn          = 1
+  owner       = "team-data"
+  tenant      = "tenant-a"
+  cost_center = "cc-1001"
+  data_class  = "internal"
+  expires     = "2027-03-01"
+}
+
+provider "aws" {
+  region = "us-east-1"
+  default_tags { tags = module.naming.default_tags }
+}
+
+resource "aws_s3_bucket" "raw" {
+  bucket = module.naming.name # ex-billing-dev-use1-raw-01
+}

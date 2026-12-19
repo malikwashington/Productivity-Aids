@@ -1,0 +1,14 @@
+# azure-pipelines.yml - caller, at the repo root; the template lives in ci/azure-devops/ (or in a template repo
+# pinned to a tag: resources.repositories[].ref: refs/tags/<version>).
+trigger:
+  branches:
+    include: [main]
+pr:
+  branches:
+    include: [main]
+
+extends:
+  template: ci/azure-devops/ci-template.yml
+  parameters:
+    event: auto
+    images: [ubuntu-latest, windows-latest]

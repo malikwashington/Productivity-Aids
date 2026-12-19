@@ -1,0 +1,29 @@
+{
+  "vendor": "mlflow",
+  "notes": "NOT EXECUTED. MLflow has no CLI verb to register a model version, so these use the MLflow REST API (2.0) through curl. Upload the artifact to a run first; <tracking-uri> and <run-id> are placeholders. The token is read from the env var named MLFLOW_TRACKING_TOKEN, never written here.",
+  "mapping": {
+    "name": "registered_model.name",
+    "version": "model_version.tags.registry_version",
+    "artifact_sha256": "model_version.tags.artifact_sha256",
+    "data_sha256": "model_version.tags.training_data_sha256",
+    "owner_role": "model_version.tags.owner_role",
+    "metrics": "run metrics (log via mlflow.log_metric in the training run)",
+    "stage": "registered model alias (staging|prod); MLflow stages are deprecated in favour of aliases"
+  },
+  "commands": [
+    {"desc": "log the artifact to an existing run",
+     "argv": ["mlflow", "artifacts", "log-artifact", "--local-file", "{{artifact_file}}", "--run-id", "<run-id>", "--artifact-path", "model"]},
+    {"desc": "create the registered model (idempotent: a 400 RESOURCE_ALREADY_EXISTS is fine)",
+     "argv": ["curl", "-sS", "-X", "POST", "<tracking-uri>/api/2.0/mlflow/registered-models/create",
+              "-H", "Authorization: Bearer ${MLFLOW_TRACKING_TOKEN}", "-H", "Content-Type: application/json",
+              "-d", "{\"name\": \"{{name}}\"}"]},
+    {"desc": "create the model version with lineage tags",
+     "argv": ["curl", "-sS", "-X", "POST", "<tracking-uri>/api/2.0/mlflow/model-versions/create",
+              "-H", "Authorization: Bearer ${MLFLOW_TRACKING_TOKEN}", "-H", "Content-Type: application/json",
+              "-d", "{\"name\": \"{{name}}\", \"source\": \"runs:/<run-id>/model\", \"run_id\": \"<run-id>\", \"tags\": [{\"key\": \"artifact_sha256\", \"value\": \"{{artifact_sha256}}\"}, {\"key\": \"training_data_sha256\", \"value\": \"{{data_sha256}}\"}, {\"key\": \"owner_role\", \"value\": \"{{owner_role}}\"}, {\"key\": \"registry_version\", \"value\": \"{{version}}\"}]}"]},
+    {"desc": "point the stage alias at the version (after this registry's promote succeeded)",
+     "argv": ["curl", "-sS", "-X", "POST", "<tracking-uri>/api/2.0/mlflow/registered-models/alias",
+              "-H", "Authorization: Bearer ${MLFLOW_TRACKING_TOKEN}", "-H", "Content-Type: application/json",
+              "-d", "{\"name\": \"{{name}}\", \"alias\": \"{{stage}}\", \"version\": \"<mlflow-version>\"}"]}
+  ]
+}

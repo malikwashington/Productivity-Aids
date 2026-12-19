@@ -1,0 +1,6 @@
+project_id          = "<project-id>"
+repository          = "<org>/<repo>"
+repository_owner_id = "<numeric-owner-id>"
+apply_environment   = "prod"
+state_bucket        = "<state-bucket>"
+apply_roles         = ["roles/run.admin", "roles/storage.admin"]

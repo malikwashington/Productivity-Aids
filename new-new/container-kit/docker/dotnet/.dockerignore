@@ -1,0 +1,18 @@
+# Keep the build context minimal: secrets and history never enter a layer.
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+**/*.pem
+**/*.key
+**/id_rsa*
+.vscode/
+.idea/
+*.log
+Dockerfile*
+.dockerignore
+bin/
+obj/
+*.user
+TestResults/

@@ -1,0 +1,21 @@
+{
+  "name": "ci-oidc-federation",
+  "version": "0.1.0",
+  "category": "security",
+  "purpose": "Keyless CI-to-cloud federation: trust-policy lint, separation-of-duties check, Terraform and CI snippets.",
+  "stacks": ["any"],
+  "entrypoints": {
+    "trust-lint": "python trust_lint.py trust.json --protected-env prod",
+    "sod-check": "python sod_check.py --export environments.json"
+  },
+  "contributes": [
+    {"from": "ci/oidc-login.sh", "to": "tools/ci-oidc-federation/ci/oidc-login.sh", "stacks": ["any"]},
+    {"from": "ci/github-actions/deploy.yml", "to": ".github/workflows/deploy.yml", "stacks": ["github"]},
+    {"from": "ci/gitlab/.gitlab-ci.yml", "to": "ci/gitlab/deploy-oidc.gitlab-ci.yml", "stacks": ["gitlab"]},
+    {"from": "ci/azure-devops/azure-pipelines.yml", "to": "pipelines/deploy-oidc.yml", "stacks": ["azure-devops"]}
+  ],
+  "vars": {},
+  "post_steps": ["python trust_lint.py ci-oidc-federation.example.json", "python sod_check.py --export sod-export.example.json"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["aws", "azure", "gcp"]
+}

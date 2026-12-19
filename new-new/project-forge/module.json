@@ -1,0 +1,21 @@
+{
+  "name": "project-forge",
+  "version": "0.1.0",
+  "category": "workflow",
+  "purpose": "One-command, offline project generator composing the toolkit modules into a repo whose own CI and smoke probes pass, with sha256 manifest, verify and upgrade",
+  "stacks": ["any", "python", "node", "sql", "docs"],
+  "entrypoints": {
+    "list": "python forge.py list",
+    "plan": "python forge.py plan --recipe api-python --name <project-name>",
+    "new": "python forge.py new --recipe api-python --name <project-name> --out <dir> --apply --run-post",
+    "add": "python forge.py add <module> --project <dir> --apply",
+    "verify": "python forge.py verify --project <dir>",
+    "upgrade": "python forge.py upgrade --project <dir> --apply",
+    "demo": "python demo.py --all"
+  },
+  "contributes": [],
+  "vars": {"name": "required"},
+  "post_steps": [],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": []
+}

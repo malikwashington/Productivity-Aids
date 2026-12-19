@@ -1,0 +1,23 @@
+{
+  "name": "artifact-attest",
+  "version": "0.1.0",
+  "category": "deploy",
+  "purpose": "Byte-for-byte reproducible tar.gz/zip with SHA256SUMS, CycloneDX SBOM, provenance, verify, rebuild-check and optional ssh-keygen signing.",
+  "stacks": ["any"],
+  "entrypoints": {
+    "build": "python attest.py build --src src --out dist/{{project_name}}.tar.gz",
+    "verify": "python attest.py verify --dir dist --src src",
+    "rebuild-check": "python attest.py rebuild-check --src src"
+  },
+  "contributes": [
+    {"from": "attest.py", "to": "tools/artifact-attest/attest.py", "stacks": ["any"]},
+    {"from": "artifact-attest.example.json", "to": "tools/artifact-attest/artifact-attest.json", "stacks": ["any"]},
+    {"from": "github-actions/build-attest.yml", "to": ".github/workflows/build-attest.yml", "stacks": ["github"]},
+    {"from": "azure-devops/azure-pipelines.yml", "to": "pipelines/build-attest.yml", "stacks": ["azure-devops"]},
+    {"from": "gitlab/.gitlab-ci.yml", "to": "ci/build-attest.gitlab-ci.yml", "stacks": ["gitlab"]}
+  ],
+  "vars": {"project_name": "required"},
+  "post_steps": ["python attest.py rebuild-check --src src"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["github-actions", "azure-devops", "gitlab"]
+}

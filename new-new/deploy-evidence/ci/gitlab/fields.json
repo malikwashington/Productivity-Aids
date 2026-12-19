@@ -1,0 +1,15 @@
+{
+  "platform": "gitlab",
+  "note": "Protected-environment approvals are read with: glab api projects/:id/deployments/:deployment_id (approvals[]); add them before calling record.",
+  "fields": {
+    "who": ["DEPLOY_EVIDENCE_WHO", "GITLAB_USER_LOGIN"],
+    "trigger": ["GITLAB_USER_LOGIN"],
+    "trigger_event": ["CI_PIPELINE_SOURCE"],
+    "committer": ["DEPLOY_EVIDENCE_COMMITTER", "CI_COMMIT_AUTHOR"],
+    "commit": ["CI_COMMIT_SHA"],
+    "env": ["DEPLOY_ENV", "CI_ENVIRONMENT_NAME"],
+    "tenant": ["DEPLOY_TENANT"],
+    "change_ref": ["CHANGE_REF"],
+    "run_ref": ["CI_PIPELINE_ID"]
+  }
+}

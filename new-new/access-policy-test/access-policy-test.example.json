@@ -1,0 +1,56 @@
+{
+  "adapter": {"type": "sqlite", "database": ":memory:"},
+
+  "tenant_key": "tenant_id",
+  "owner_role": "owner",
+  "tenants": ["tenant_a", "tenant_b"],
+  "auto": true,
+
+  "objects": {
+    "orders":          {"kind": "table"},
+    "orders_v":        {"kind": "view", "base": "orders",
+                        "masked": {"customer_email": "\\*{4}@.+", "card_number": "\\*{4}\\d{4}"}},
+    "order_summary_v": {"kind": "aggregate", "base": "orders", "count_column": "n", "min_group_size": 3}
+  },
+
+  "roles": {
+    "tenant_a_reader": {"tenant": "tenant_a", "grants": ["orders_v"]},
+    "tenant_b_reader": {"tenant": "tenant_b", "grants": ["orders_v"]},
+    "analyst":         {"grants": ["order_summary_v"]}
+  },
+
+  "tests": [
+    {"id": "SPOOF-1", "role": "tenant_a_reader", "object": "orders_v",
+     "session": {"app.tenant_id": "tenant_b"},
+     "expect": {"rows_only_tenant": "tenant_a"},
+     "why": "a caller that sets another tenant's id in its own session must still see only its own rows"},
+    {"id": "COUNT-B", "role": "tenant_b_reader", "object": "orders_v",
+     "expect": {"row_count_equals_owner_view_for_tenant": "tenant_b"}}
+  ],
+
+  "sqlite": {
+    "seed": {
+      "orders": {
+        "columns": {"order_id": "id", "tenant_id": "tenant", "customer_email": "email",
+                    "card_number": "card", "region": {"choice": ["north", "south", "east"]},
+                    "amount": "amount"},
+        "rows_per_tenant": {"tenant_a": 6, "tenant_b": 4}
+      }
+    },
+    "views": {
+      "orders_v": "SELECT order_id, tenant_id, '****' || substr(customer_email, instr(customer_email, '@')) AS customer_email, '****' || substr(card_number, -4) AS card_number, region, amount FROM orders WHERE tenant_id = :tenant",
+      "order_summary_v": "SELECT region, COUNT(*) AS n FROM orders GROUP BY region HAVING COUNT(*) >= 3"
+    }
+  },
+
+  "_vendor_examples": {
+    "postgres":   {"type": "postgres", "dsn_env": "APT_PG_DSN", "identity_function": "app_security.set_tenant_from_identity"},
+    "snowflake":  {"type": "snowflake", "account_env": "APT_SF_ACCOUNT", "user_env": "APT_SF_USER",
+                   "private_key_path_env": "APT_SF_KEY_PATH", "warehouse": "<warehouse>"},
+    "sqlserver":  {"type": "sqlserver", "connection_string_env": "APT_MSSQL_CONN",
+                   "identity_procedure": "app_security.set_tenant_from_identity"},
+    "databricks": {"type": "databricks", "connections": {
+                     "owner":           {"server_hostname_env": "APT_DBX_HOST", "http_path_env": "APT_DBX_PATH", "token_env": "APT_DBX_TOKEN_OWNER"},
+                     "tenant_a_reader": {"server_hostname_env": "APT_DBX_HOST", "http_path_env": "APT_DBX_PATH", "token_env": "APT_DBX_TOKEN_A"}}}
+  }
+}
