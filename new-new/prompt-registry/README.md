@@ -54,7 +54,7 @@ Any other key is an error, so a typo cannot silently drop a field.
 | `--dir` | prompts folder (default `prompts/` beside the lock) |
 | `--lock` | lock file (default `prompts.lock.json` beside the prompts folder) |
 | `--var k=v` / `--vars-json` | render values |
-| `--eval-run` | with `mark-evaluated` (required), the llm-eval output folder with `run.json` and `results.jsonl`. Refused (exit 1) unless the sha256 of `results.jsonl` matches `results_sha256` in `run.json`, at least one case for the prompt id passed and none failed. Stores `evaluation_ref = llm-eval:<64 hex>`; `verify` checks that shape but does not re-read the folder |
+| `--eval-run` | with `mark-evaluated` (required), the llm-eval output folder with `run.json` and `results.jsonl`. Refused (exit 1) unless the sha256 of `results.jsonl` matches `results_sha256` in `run.json`, at least one case for the prompt id passed and none failed, and every case for the prompt id carries `prompt_sha256` equal to the current prompt's sha256 (a run of an older text cannot certify an edited prompt). Stores `evaluation_ref = llm-eval:<64 hex>`; `verify` checks that shape but does not re-read the folder |
 | `--sha` | with `mark-evaluated`, refuse unless the current sha starts with this one, so you mark exactly what was evaluated |
 
 ## Output

@@ -146,8 +146,11 @@ def parse_front_matter(text: str, path: Path):
 _REF_RE = re.compile(r"^llm-eval:[0-9a-f]{64}$")
 
 
-def check_eval_run(run_dir, pid: str) -> str:
-    """Return the evaluation_ref for a passing llm-eval run of this prompt, or raise RuntimeError."""
+def check_eval_run(run_dir, pid: str, prompt_sha: str) -> str:
+    """Return the evaluation_ref for a passing llm-eval run of this prompt, or raise RuntimeError.
+
+    Every case for the prompt must carry prompt_sha256 equal to prompt_sha, so a run of an
+    older text cannot certify the edited one."""
     run_dir = Path(run_dir)
     try:
         manifest = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
@@ -170,6 +173,10 @@ def check_eval_run(run_dir, pid: str) -> str:
                 cases.append(row)
     if not cases:
         raise RuntimeError(f"{pid}: no case for this prompt in {run_dir}")
+    other = sorted({str(c.get("prompt_sha256")) for c in cases if c.get("prompt_sha256") != prompt_sha})
+    if other:
+        raise RuntimeError(f"{pid}: {run_dir} evaluated prompt sha {', '.join(o[:12] for o in other)}, but the "
+                           f"current prompt sha is {prompt_sha[:12]}; the prompt changed after the run - re-run it")
     failed = [c.get("id") for c in cases if c.get("pass") is not True]
     if failed:
         raise RuntimeError(f"{pid}: {len(failed)} case(s) did not pass in {run_dir}: {', '.join(map(str, failed[:5]))}")
@@ -245,7 +252,7 @@ class Registry:
         p = self.get(pid)
         if not by or not by.strip():
             raise PromptError("--by is required: evaluation is an attributed act")
-        ref = check_eval_run(eval_run, pid)
+        ref = check_eval_run(eval_run, pid, p.sha256)
         if expected_sha and not p.sha256.startswith(expected_sha):
             raise RuntimeError(f"{pid}: current sha {p.sha256[:12]} is not the evaluated sha "
                                f"{expected_sha[:12]}; the prompt changed after evaluation - re-run it")

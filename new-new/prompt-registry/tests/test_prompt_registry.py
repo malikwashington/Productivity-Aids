@@ -30,9 +30,14 @@ class RegistryTests(unittest.TestCase):
         return pr.main(["--dir", str(self.d / "prompts"), "--lock", str(self.lock), *args])
 
     def run_dir(self, cases, name="run"):
-        """An llm-eval output folder: results.jsonl plus run.json pinning its sha256."""
+        """An llm-eval output folder: results.jsonl plus run.json pinning its sha256.
+
+        Cases without prompt_sha256 get the prompt's current sha, as llm-eval writes them."""
         d = self.d / name
         d.mkdir(exist_ok=True)
+        reg = self.reg()
+        cases = [dict(c, prompt_sha256=reg.get(c["prompt_id"]).sha256)
+                 if "prompt_sha256" not in c and c.get("prompt_id") in reg.prompts else c for c in cases]
         body = "".join(json.dumps(c, sort_keys=True) + "\n" for c in cases)
         (d / "results.jsonl").write_text(body, encoding="utf-8")
         sha = hashlib.sha256(body.encode("utf-8")).hexdigest()
@@ -158,6 +163,23 @@ class RegistryTests(unittest.TestCase):
         entry["evaluation_ref"] = "EVAL-1"
         self.lock.write_text(json.dumps({"prompts": {"triage-summary": entry}}))
         self.assertTrue(any("evaluation_ref" in p for p in self.reg().verify()))
+
+    def test_mark_evaluated_refuses_run_of_an_older_prompt(self):
+        self.cli("lock")
+        d, _ = self.run_dir([{"id": "a", "pass": True, "prompt_id": "triage-summary"}])
+        old = self.reg().get("triage-summary").sha256
+        p = self.d / "prompts" / "triage-summary.md"
+        p.write_text(p.read_text(encoding="utf-8") + "\nAlso say thank you.\n", encoding="utf-8")
+        new = self.reg().get("triage-summary").sha256
+        with self.assertRaisesRegex(RuntimeError, old[:12] + ".*" + new[:12] + "|" + new[:12] + ".*" + old[:12]):
+            self.reg().mark_evaluated("triage-summary", "eval-bot", d)
+        self.assertEqual(self.mark(d), 1)
+        self.assertIsNone(self.reg().lock["prompts"]["triage-summary"]["evaluated_at"])
+
+    def test_mark_evaluated_refuses_case_without_prompt_sha(self):
+        self.cli("lock")
+        d, _ = self.run_dir([{"id": "a", "pass": True, "prompt_id": "triage-summary", "prompt_sha256": None}])
+        self.assertEqual(self.mark(d), 1)
 
     def test_removed_prompt_flagged(self):
         self.cli("lock")
