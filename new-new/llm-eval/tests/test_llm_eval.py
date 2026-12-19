@@ -212,7 +212,22 @@ class EndToEnd(unittest.TestCase):
         for k in ("results_snapshot", "cases_snapshot"):
             bl.pop(k)
         bp.write_text(json.dumps(bl))
-        self.assertEqual(ev.main(["gate", "--config", c]), 0)
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            self.assertEqual(ev.main(["gate", "--config", c]), 0)
+        self.assertEqual(buf.getvalue().count("WARNING baseline hashes not verified (no snapshots)"), 1)
+        self.assertIn("python llm_eval.py baseline --config", buf.getvalue())
+
+    def test_hand_edited_baseline_cases_is_refused(self):
+        c = self._hand_baseline()
+        bp = self.d / "baseline.json"
+        bl = json.loads(bp.read_text())
+        bl["cases"]["a"] = False
+        bp.write_text(json.dumps(bl))
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            self.assertEqual(ev.main(["gate", "--config", c]), 2)
+        self.assertIn("recorded hashes (cases)", buf.getvalue())
 
     def test_self_judge_refused_exit_2(self):
         cfg = json.loads(self.cfg_path.read_text())

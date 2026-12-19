@@ -601,17 +601,31 @@ def make_baseline(results_path: Path, by: str, cases_path: Optional[Path] = None
 
 
 def verify_baseline(baseline: dict, baseline_dir: Path) -> None:
-    """Recompute the hashes the baseline recorded from the snapshots saved beside it."""
+    """Recompute the recorded hashes from the snapshots saved beside the baseline, then
+    cross-check the per-case fields the gate reads against the verified results snapshot."""
     bad = []
+    unverified = False
     for key, snap_key in (("results_sha256", "results_snapshot"), ("cases_sha256", "cases_snapshot")):
         snap, want = baseline.get(snap_key), baseline.get(key)
-        if not snap or not want:
-            continue                        # baseline written before snapshots existed: nothing to check
+        if not want:
+            continue
+        if not snap:
+            unverified = True               # written before snapshots existed
+            continue
         p = Path(baseline_dir) / snap
         if not p.is_file() or sha256_file(p) != want:
             bad.append(key)
+    if not bad and baseline.get("results_snapshot"):
+        res = read_results(Path(baseline_dir) / baseline["results_snapshot"])
+        if baseline.get("cases") != {r["id"]: bool(r["pass"]) for r in res}:
+            bad.append("cases")
+        if baseline.get("output_sha256") != {r["id"]: r.get("output_sha256") for r in res}:
+            bad.append("output_sha256")
     if bad:
         raise ConfigError(f"baseline does not match its recorded hashes ({', '.join(bad)})")
+    if unverified:
+        print("WARNING baseline hashes not verified (no snapshots); re-run "
+              "'python llm_eval.py baseline --config CONFIG --by NAME' to enable verification", file=sys.stderr)
 
 
 def gate(results: List[dict], baseline: Optional[dict], gate_cfg: dict,
