@@ -7,7 +7,9 @@
        "files": ["../policy-check/_tfjson.py", "../drift-watch/_tfjson.py"]},
       {"name": "service-dockerignore", "canonical": "../service-skeleton/python/.dockerignore",
        "files": ["../service-skeleton/python/.dockerignore", "../service-skeleton/node/.dockerignore", "../service-skeleton/dotnet/.dockerignore",
-                 "../service-skeleton/java/.dockerignore", "../service-skeleton/powershell/.dockerignore"]}
+                 "../service-skeleton/java/.dockerignore", "../service-skeleton/powershell/.dockerignore"]},
+      {"name": "holder-lock", "canonical": "../llm-audit/_holderlock.py",
+       "files": ["../llm-audit/_holderlock.py", "../llm-client/_holderlock.py"]}
     ]
   }
 }

@@ -20,7 +20,7 @@ backends, and every billable call lands in a ledger.
 # offline smoke test (mock mode, echo responder)
 python llm_client.py ask "hello" --config llm-client.example.json
 
-# live call with a hard spend cap (refused once the ledger total reaches it)
+# live call with a hard spend cap (refused if it could take the ledger past it)
 python llm_client.py ask "Summarise: ..." --config llm-client.json --mode live --budget-usd 5
 
 # record cassettes once, then replay forever in CI (a miss fails, it never goes live)
@@ -53,8 +53,8 @@ resp.text, resp.tool_calls, resp.usage, resp.cost_usd, resp.request_sha256
 | `timeouts` | `connect_s` and `read_s`, applied separately |
 | `retry` | `max_attempts`, `base_delay_s`, `max_delay_s`, `budget_s` (hard wall-clock cap across all attempts) |
 | `pricing` | path to a pricing file (copy `pricing.example.json` and fill it in) |
-| `budget_usd` / `--budget-usd` | refuse calls once the `ledger` total reaches this amount |
-| `ledger` | JSONL spend ledger, one line per live or record call |
+| `budget_usd` / `--budget-usd` | refuse a call if its estimated maximum cost, added to what the `ledger` has spent and reserved, would pass this amount. Needs `ledger` |
+| `ledger` | JSONL spend ledger, one line per live or record call, `cost_usd` as a decimal string. With a budget it also holds `reserve` and `release` lines |
 | `fixtures_dir` / `cassettes_dir` | mock fixtures and recorded cassettes, keyed by `request_sha256` |
 | `cache_dir` | optional exact-match response cache (there is no semantic cache, on purpose) |
 | `pre_send` | `"file.py:function"` that receives the `Request` before it is hashed or sent, e.g. `../redact` |
@@ -84,7 +84,9 @@ Exit codes: 0 ok, 1 the call failed, the budget refused it, or a replay or mock 
 ## Notes
 
 - **Retries** fire only on 408, 409, 429, 5xx and 529 (overloaded), and on connect or read failures. They use full-jitter exponential backoff and honor `retry-after` and `retry-after-ms`. Any other 4xx fails immediately.
-- **Pricing is yours to fill in.** Every hosted price in `pricing.example.json` is a placeholder string, so those models are *unpriced*. An unpriced model reports `cost_usd: null`, and if a budget is set its calls are refused (fail closed). Partner platforms (Bedrock, Vertex) price separately.
+- **Pricing is yours to fill in.** Every hosted price in `pricing.example.json` is a placeholder string, so those models are *unpriced*. A price is a number or a numeric string (`"3.00"`). An unpriced model reports `cost_usd: null`, and if a budget is set its calls are refused (fail closed). Partner platforms (Bedrock, Vertex) price separately.
+- **Cost is exact and never guessed.** It is computed with `decimal.Decimal`, with no rounding. Cache-read or cache-write tokens are priced only at the row's `cache_read` or `cache_write` price; if the row has none, the call is unpriced (`cost_usd: null`) rather than billed at the input price. Under a budget, a request that asks for caching (`cache_control`) is refused when the row has no cache prices. `compute_cost` returns a `Decimal`; `Response.cost_usd` is a float for callers.
+- **The budget holds across threads and processes.** Before sending, the client reserves the request's maximum cost in the ledger: its prompt's UTF-8 byte length (an upper bound on input tokens) at the input price, plus `max_tokens` at the output price. The reserve is settled to the actual cost afterwards and released on error. Reserve and settle happen under `<ledger>.lock` (`_holderlock.py`, a copy of `../llm-audit/_holderlock.py`). A budgeted call whose cost comes back unknown keeps its reserve as its cost, and so does a reserve left by a process that died mid-call. `cost` reports settled spend only.
 - Mock and replay calls are not written to the ledger, because they cost nothing. A cache hit reports `cost_usd: 0`.
 - If `audit` is configured and `../llm-audit` is missing, the client refuses to start. It does not quietly run without the trail.
 - **Current Claude models:** `claude-opus-5-5` and `claude-sonnet-5-5` reject forced `tool_choice` (`any` or `tool`) and reject non-default sampling parameters. Leave `temperature` as `None` for them; the adapter omits it then. `../structured-output/anthropic` handles the tool-choice difference.
