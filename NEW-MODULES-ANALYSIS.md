@@ -6,7 +6,7 @@ How it was checked: five read-only reviews, one per area. Each read the new modu
 
 ## Summary
 
-- `new-new/` is almost entirely new capability: about 70 modules, and only about five overlap with existing code. It and `new stuff/` should be split by kind into `libs/`, `tools/`, `guardrails/`, `delivery/`, `scaffolding/` and `standards/` (see Structure), with scaffolding still shipped as a standalone flatpack.
+- `new-new/` is almost entirely new capability: about 70 modules, and only about five overlap with existing code. It and `new stuff/` should be split by kind into `libs/`, `tools/`, `guardrails/`, `delivery/`, `scaffolding/` and `standards/` (see Structure), with scaffolding exported as a standalone flatpack that deploys outside this repo.
 - The overlaps are mostly with `llmkit`: model calls, JSON-schema checking, retrieval and prompt-injection screening. In each, one side is stronger on specific points, listed below.
 - Paths written for another repo layout (`Gates and Hooks/`, `Lineage/`, `Reports/`, `Utilities/`) silently switch off checks. Fix these before relying on the kit.
 
@@ -25,10 +25,26 @@ The repo holds different kinds of things, and the top level should say which is 
 
 When something fits two folders, it goes where it is mainly invoked. `sql-lint` mostly runs as a CI gate, so it is a guardrail; `data-profile` is run by hand, so it is a tool. Folders go two levels deep at most. That tie-break rule belongs in `standards/`.
 
-A module can appear in more than one place when each copy does a different job. `log-kit` is an example: its per-language loggers go into new projects through scaffolding, and `logq` is a tool. The same code in two places doing the same job is the drift problem listed under Known defects. Two ways to keep scaffolding a standalone flatpack without that:
+A module can appear in more than one place when each copy does a different job. `log-kit` is an example: its per-language loggers go into new projects through scaffolding, and `logq` is a tool.
 
-1. **One source, flatpack exported (recommended).** Each module lives once, in its functional home. `project-forge` finds modules by name through the registry (see "Finding things by name"), and a `forge pack` step exports a self-contained `scaffolding/` bundle for use outside this repo. Nothing is copied by hand, so nothing drifts.
-2. **Committed copies.** `scaffolding/` holds its own copies of the modules it composes, and the drift check lists every one. This needs no forge change, but every fix has to land twice, and the drift check covers only three helper groups today.
+Scaffolding is only useful when it can be deployed outside this repo, so it must ship as a self-contained flatpack. What it holds today, at 0b0d1b7:
+- There are no copies of modules inside the repo. `project-forge` reads each module's `contributes` list from `module.json` and copies files straight from the module's folder when it builds a project.
+- The only in-repo copies are small helpers that each module carries to stand alone, such as `_tokenizer.py` and `_tfjson.py`.
+
+Across 65 modules, the `contributes` lists name 322 files. A rough sort:
+
+| Kind | About | Examples |
+|---|---|---|
+| Parts made for the project | 160 | CI workflows per platform, Dockerfiles, k8s, the service skeleton, log-kit loggers, `flags.py`, `secret_adapter.py` in `src/`, ADR seeds, runbooks, Terraform |
+| Config made for the project | 65 | Each module's example config, rendered with the project name |
+| The tool's own code | 95 | Copied as-is into `tools/<module>/` of the new project |
+
+Copies in a generated project are deliberate snapshots. Forge records their hashes in `.forge/manifest.json` and updates them with `verify` / `upgrade`.
+
+The design that follows:
+- **One source.** Each module, together with its scaffolding parts, lives once in its functional home. Forge finds modules by name through the registry (see "Finding things by name").
+- **Flatpack exported.** A `forge pack` step exports `project-forge`, its recipes and every module the recipes name into one standalone bundle that runs outside this repo. The bundle records the source commit it came from. It is an output, never edited and never committed as a second source, so nothing drifts.
+- **Still open: where scaffolding-only parts live.** They can stay in their module's folder next to the tool, which is my preference because a change to the tool and its delivered files then lands together. Or they can move under `scaffolding/parts/<module>/`, which makes it plain what a new project gets. The pack step works either way.
 
 ### Placement
 
@@ -274,7 +290,7 @@ Marked for refactoring, not yet done.
 
 ## Open decisions
 
-- Scaffolding as one source plus an exported flatpack (recommended), or as committed copies.
+- Where scaffolding-only parts live: in their module's folder, or under `scaffolding/parts/`.
 - The registry's file name and whether its pre-commit refresh is mandatory or CI-only.
 - The new name for `new-new/notify` (see Refactoring queue).
 - Which side owns column masking: redact or mask-clone.
