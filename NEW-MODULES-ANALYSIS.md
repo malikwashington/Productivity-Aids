@@ -303,18 +303,60 @@ Marked for refactoring, not yet done.
 
 ## To build, outside the folds
 
-Work that came out of the folding discussion and is not part of any fold.
+Work that came out of the folding discussion and is not part of any fold. Much of it already exists as working code in two of Malik's earlier repos, `/Volumes/job search` and `/Volumes/skill-generator`. They predate this kit and serve other purposes, so they are sources to take ideas and code from, not copies to keep in step. They were read for this list on 2026-12-19, and the paths and line numbers below were checked then.
 
-- **Document classification through a citation engine.** Documents are generated in code, as `reports/` does now and as the job-search repo does. The engine mirrors the provenance workflow in `/Volumes/job search`:
-  - it traces each value or claim in a generated document to its source;
-  - the document inherits its sources' classifications, read from their manifests;
-  - it validates the result against the rules for the document's destination;
-  - it allows a classification for a specific document or a class of documents, through the decision system.
+### Document classification through a citation engine
 
-  It depends on manifests that carry classes, policy version and decision references, and on `resolve`/`explain` accepting a list of sources. The masking fold builds both.
-- **A message gate for outgoing messages** (notify, once renamed). Before a draft is written, check the rendered text with redact's detectors under the policy's `message` rules. Add a known-values list built from the classified columns of the data the message was rendered from. Patterns cannot catch names; this can. Refuse the draft if anything is left.
-- **A decision queue** with two-person sign-off and independent review. It is already in Malik's backlog. Classification entries carry a `decision:` reference in the format the skill-generator accountability records already use (`/Volumes/skill-generator`). The queue will issue the same references.
-- **A pattern-library entry for "the module that writes a format owns its reader".** A librarian adds it once this doc and the folding plan are committed; it counters `every-consumer-parses-the-shared-file-itself`.
+Documents are generated in code, as `reports/` does now and as the job-search repo does. The engine mirrors the job-search provenance workflow:
+- it traces each value or claim in a generated document to its source;
+- the document inherits its sources' classifications, read from their manifests;
+- it validates the result against the rules for the document's destination;
+- it allows a classification for a specific document or a class of documents, through the decision queue.
+
+It depends on manifests that carry classes, policy version and decision references, and on `resolve`/`explain` accepting a list of sources. The masking fold builds both.
+
+Parts to build from:
+- **Citations:** `llmkit/cite.py`, which is already ahead of the job-search copy. Each source leaf gets a path id, a citation is `{kind, id, supports}`, it is checked by lookup, and `resolved()` writes the source text next to each citation for audit.
+- **Regions that may and may not be cited:** job-search `profile_claims.py` (`CITABLE`/`NOT_CITABLE` at lines 48-60, `verify_span` at line 149). It refuses by default, with a reason for each refused region. A region's class and whether it may be cited are the same kind of declaration, so this becomes the source side of document classification. The region names and patterns move into config.
+- **Presence checks after rendering, without a model:** job-search `grounding.py` (68 lines) and the `check_*` functions in `score_gate.py`. Every closed-vocabulary identifier in the output must exist in the source. This becomes a `presence-check` module beside `llmkit/grounded.py`, which only covers generation time.
+- **Findings routed to an owner, with the verdict computed in code:** job-search `generate/gates/signals.py` and `verdict.py`.
+- **Resumable chains of gates:** job-search `testbench.py`. Each gate writes its full state forward, so a run can restart from any gate.
+- **Run-manifest extras:** job-search `observability/manifest.py` has `rubric_sha`, a hash of the exact rubric bytes, which the toolkit's `llmkit/manifest` lacks. Classification manifests should record it.
+
+### A message gate for outgoing messages
+
+For notify, once it is renamed. Before a draft is written, check the rendered text with redact's detectors under the policy's `message` rules. Add a known-values list built from the classified columns of the data the message was rendered from. Patterns cannot catch names; this can. Refuse the draft if anything is left.
+
+Parts to build from:
+- **Send guards that hold without a Claude Code session:** job-search `guards.py` (`assert_no_send` at line 229, `assert_not_secret_path` at line 303, `assert_not_human_authored` at line 331). It is the same deny floor as the PreToolUse hook, called from code, so it also holds under cron. It becomes `guardrails/send-floor`, minus the job-board vocabulary.
+- **A tripwire that refuses a source carrying a forbidden block before it goes to a subagent:** job-search `profile_privacy.py` (43 lines). The forbidden keys move into config; it can serve the `llm` destination rule.
+
+### A decision queue and review gate
+
+Two-person sign-off and independent review. It is already in Malik's backlog. No structured decision record with an id exists in either repo yet; job-search records decisions as prose. The closest working design is skill-generator's review gate (`shared/review-gate/review_gate.py`, 1,145 lines), and the toolkit has nothing like it:
+- **Attestation tied to a content hash:** `.review-attestation.json`. Any edit after review relocks the gate. `attest` is the only writer, and every attempt is appended to `.review-history.jsonl`.
+- **Override with a named owner:** `cmd_override`, line 831. It refuses without `--reviewer` ("Someone owns this decision"), requires a justification of at least 20 characters, and takes `--covers` globs; every later `check` repeats what nobody reviewed. This is the sign-off primitive. The queue adds a second signer and an independent-review field.
+- **Independent review:** `orchestrate.py` and `check_lens_coverage`. Each review lens needs its own run and evidence tied to the content hash, and unconfirmed findings go to a human.
+- **One writer for the records:** skill-generator `shared/hooks/guard.py` denies hand edits to attestation files. Generalised, the rule becomes "only the decision tool writes decision records", and it protects the queue's ledger and the classification `decision:` references.
+- **Code-side twin:** job-search `generate/gates/critique_gate.py` (233 lines) stops unreviewed items being marked shippable without a session.
+- **Keeping human decisions across resets:** job-search `preserve.py` (412 lines) snapshots every human-decided record before a reset and restores selectively.
+
+Until the queue exists, a classification entry carries `decision: {by, justification, covers}` in the override's shape, and it is written to an append-only history. Once the queue issues ids, `decision:` holds the id.
+
+Packaged as a review pack (review gate, orchestrator, lens rubric, tiers), it can gate any generated artifact: skills, reports, and documents from the citation engine.
+
+### Smaller items
+
+- **A registry of LLM handoffs:** job-search `judge/handoffs.py` (`Handoff` at line 148). It declares, for every step where a model answers a request file, the request and response shapes, how a missing answer fails, and which agent is confined to it. It becomes `libs/handoffs`, without the 13 pipeline-specific entries.
+- **An import-confinement check:** job-search `drift/shadow.py` (`scan_confinement` at line 193). An AST scan proves a package never imports a forbidden writer. The toolkit's `llmkit/drift/shadow.py` dropped it. It can show that classification and redaction code cannot write raw output.
+- **Docs generated from a git-aware inventory:** job-search `docgen/io/collect.py`. The toolkit has only the marker-splicing half (`llmkit/docmarkers.py`).
+- **Git-aware file listing for hashing,** which hashes what a clone would get: skill-generator `_shippable_via_git`. Wanted by `artifact-attest` and by manifest hashing.
+- **Hook nudges once per change, not once per turn:** skill-generator `review_gate_hook.py`. The toolkit's `claude-hooks/gate.py` repeats its nudge every turn while records stay pending.
+- **The worklist-contract rules** in skill-generator `PATTERN.md` (incident classes a-g) exist only as prose. They become a validator in `libs/` plus a `standards/` doc.
+
+### Library
+
+- **A pattern entry for "the module that writes a format owns its reader".** A librarian adds it once this doc and the folding plan are committed. It counters `every-consumer-parses-the-shared-file-itself`.
 
 ## Open decisions
 
