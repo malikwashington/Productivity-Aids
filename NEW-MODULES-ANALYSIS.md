@@ -127,7 +127,14 @@ Nothing else is thin enough to delete. Rarely needed modules such as egress-allo
 
 - `report-contract` and `param-template` go into `reports/report-registry/server/`. They are two halves of one feature: admission control for report requests. `report_core._where` binds filter values but never checks them against an allowed list. Calling `resolve()` before `_select` closes that.
 - `sql-scope-guard-tenant` goes into `claude-hooks/kit/sql-and-write-gates/` as `sql_scope_guard.py`, a third gate next to `sql_guardrail.py`. It needs an entry in `settings.example.json`. Once it is in place, the text-level WHERE check in `kit/guards/guard-sql.ps1` is only needed on machines without sqlglot.
-- Masking actions are implemented three times, with three config vocabularies: `redact columns`, `safe-extract` and `mask-clone`. Make `redact` or `mask-clone` the one engine. Only `_tokenizer.py` is shared, as a copy.
+- Masking: decided 2026-12-19, as small modules plus a pack, not a merge. Today the actions are implemented four times with four vocabularies (`redact columns`, `safe-extract`, `mask-clone`, and the generated views in `tenant-isolation`). Six tools parse column-classify's `column_classes.csv` themselves and disagree on allowlisted rows. `_tokenizer.py` is byte-identical in redact, mask-clone, safe-extract and sanitize, so moving it changes no token. The design:
+  - `column-actions` is the bottom layer. It holds one action vocabulary (`keep`, `drop`, `null`, `redact`, `mask`, `hmac`, `preserve`, `generalize`, `date_shift`, `fake`) in one config shape (`{"action": …, params}`), the strictness order, the tokenizer, `resolve` and `explain`, and the one manifest writer. It is a hard break, because nothing uses the old configs yet. A deployment that needs the old behaviour stays on the commit its pack recorded.
+  - `data-classes` is the client policy, agreed at kickoff and amended during the engagement. Each class has a severity and one rule per destination (`dev_copy`, `release`, `message`, `llm`). A missing rule fails closed. The file is versioned, every class carries a `decision:` reference, and every manifest records the policy version and hash it was classified under.
+  - Column classifications inherit from one or more data classes. A column can defer (no entry), agree (`extends` only), or supersede. Each override names one destination and carries a reason and a `decision:` reference. With several parents, the strictest rule wins for each destination unless an override says otherwise. A new classification that applies to a whole table or kind of data amends data-classes; one that applies to one column stays at the column level. The allowlist becomes a supersede with a reason.
+  - column-classify owns its CSV and the only reader for it, `load_classes(path, object=None)`. Each redact detector declares its class: EMAIL, PHONE and NATIONAL_ID are `person_identifier`; CARD and IBAN are `financial`; URL_CREDENTIALS is `credential`.
+  - redact, mask-clone, safe-extract, sanitize, data-profile and tenant-isolation call these modules through the registry. Each declares its destination and the actions it supports. safe-extract, for example, rejects `fake` and `date_shift`.
+  - The privacy pack (`packs/privacy.json`) contains data-classes, column-classify, column-actions, redact, mask-clone and safe-extract.
+  - The seam test gains an allowlisted row and a safe-extract run. Their absence is why it missed the reader drift.
 - Within the kit, each duplicated check should have one owner:
 
 | Check | Owner |
@@ -294,10 +301,23 @@ Marked for refactoring, not yet done.
 
   The workflow belongs in `standards/` as a written procedure. A `rename-module` script that does steps 1–3 and prints step 4's search belongs with the registry tooling in `guardrails/`.
 
+## To build, outside the folds
+
+Work that came out of the folding discussion and is not part of any fold.
+
+- **Document classification through a citation engine.** Documents are generated in code, as `reports/` does now and as the job-search repo does. The engine mirrors the provenance workflow in `/Volumes/job search`:
+  - it traces each value or claim in a generated document to its source;
+  - the document inherits its sources' classifications, read from their manifests;
+  - it validates the result against the rules for the document's destination;
+  - it allows a classification for a specific document or a class of documents, through the decision system.
+
+  It depends on manifests that carry classes, policy version and decision references, and on `resolve`/`explain` accepting a list of sources. The masking fold builds both.
+- **A message gate for outgoing messages** (notify, once renamed). Before a draft is written, check the rendered text with redact's detectors under the policy's `message` rules. Add a known-values list built from the classified columns of the data the message was rendered from. Patterns cannot catch names; this can. Refuse the draft if anything is left.
+- **A decision queue** with two-person sign-off and independent review. It is already in Malik's backlog. Classification entries carry a `decision:` reference in the format the skill-generator accountability records already use (`/Volumes/skill-generator`). The queue will issue the same references.
+- **A pattern-library entry for "the module that writes a format owns its reader".** A librarian adds it once this doc and the folding plan are committed; it counters `every-consumer-parses-the-shared-file-itself`.
+
 ## Open decisions
 
-- The registry's file name and whether its pre-commit refresh is mandatory or CI-only.
 - The new name for `new-new/notify` (see Refactoring queue).
-- Which side owns column masking: redact or mask-clone.
 - Whether `llm-client` becomes the transport under `llmkit`'s runners, or the two stay separate stacks.
 - Whether to keep the copy-the-helper convention for small helpers, now that modules can find each other by name. Either way, every copied helper needs a drift group.
