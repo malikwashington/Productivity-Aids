@@ -286,6 +286,15 @@ class TestRun(Base):
         self.assertEqual(code, 2)
         self.assertIn("no step is needs_review", err)
 
+    def test_force_on_run_is_refused(self):
+        counter = str(self.dir / "count.txt")
+        wf = self.bump_wf(counter)
+        code, _, err = self.cli("run", "--workflow", wf["_path"], "--run-id", "r1", "--force", "w")
+        self.assertEqual(code, 2)
+        self.assertIn("--force", err)
+        self.assertIn("resume", err)
+        self.assertFalse(Path(counter).exists())
+
     def test_explicit_idempotency_key(self):
         counter = str(self.dir / "c.txt")
         wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:bump",

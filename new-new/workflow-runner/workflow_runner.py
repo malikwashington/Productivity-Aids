@@ -965,6 +965,9 @@ def main(argv=None) -> int:
     ap.add_argument("--out")
     a = ap.parse_args(argv)
     try:
+        if a.force and a.command != "resume":
+            raise WorkflowError(f"--force is for resume only (re-run a needs_review step of an existing run); "
+                                f"it does nothing with {a.command}")
         if a.command in ("validate", "plan", "run", "resume", "graph", "export") and not a.workflow:
             raise WorkflowError("--workflow is required")
         wf = load_workflow(a.workflow) if a.workflow else None

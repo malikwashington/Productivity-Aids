@@ -51,7 +51,7 @@ python workflow_runner.py export   --workflow wf.json --target github-actions --
 |---|---|
 | `validate` | structure, types, cycles, unknown `needs`, templates that read steps outside `needs`, sandboxed branch expressions, irreversible-behind-approval. Prints `WARN` (exit stays 0) for a write step with no `idempotency_key` |
 | `plan` | topological order, effect, idempotency key where it can be resolved statically, and the gating approval of each irreversible step |
-| `run` / `resume` | execute; `resume` refuses if the workflow file changed since the run started (`--allow-changed` to override). `resume --force STEP` re-runs a step in `needs_review` (exit 2 if the step is in any other state) |
+| `run` / `resume` | execute; `resume` refuses if the workflow file changed since the run started (`--allow-changed` to override). `resume --force STEP` re-runs a step in `needs_review` (exit 2 if the step is in any other state; `--force` with any command other than `resume` is exit 2) |
 | `approve` / `reject` | resolve a pending approval with attribution; writes `<step>.decision.json` |
 | `status` | all runs, or one run's steps with attempts, errors and who decided |
 | `graph` | Mermaid: approvals as hexagons, branches as diamonds, irreversible steps red, `on_fail` goto dashed |
