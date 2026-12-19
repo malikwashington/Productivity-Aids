@@ -43,7 +43,8 @@ Outputs (stdout): one line per finding / pending migration / applied migration.
     apply   previews unless --apply. A protected target also needs --confirm <target name>.
             Each migration and its history row commit together where the engine allows it.
 
-Exit codes: 0 clean / nothing to do / preview, 1 verify findings or a migration failed, 2 bad input.
+Exit codes: 0 clean / nothing to do / preview, 1 verify findings or a migration failed, 2 bad input,
+            3 a migration was applied but its history row could not be written (state needs repair).
 Requires: nothing for sqlite and cli; the target's DB-API driver for adapter dbapi.
 """
 from __future__ import annotations
@@ -422,6 +423,8 @@ class DbapiAdapter:
                                f"({', '.join('?' for _ in COLUMNS)})", [row[c] for c in COLUMNS])
 
     def apply(self, m: Migration, row: dict):
+        """Run one migration. Returns (ok, message, unrecorded); unrecorded means the statements are
+        committed but no history row was written."""
         stmts = [m.text] if m.split_none else split_statements(m.text, self.dialect)
         done, t0 = 0, time.time()
         try:
@@ -433,26 +436,42 @@ class DbapiAdapter:
                 done += 1
                 if not self.transactional:
                     self.conn.commit()
-            row["execution_ms"] = int((time.time() - t0) * 1000)
-            self._insert(cur, row)
-            self.conn.commit()
-            return True, ""
         except Exception as e:
-            try:
-                self.conn.rollback()
-            except Exception:
-                pass
+            self._rollback()
             msg = f"statement {done + 1} of {len(stmts)}: {type(e).__name__}: {str(e)[:300]}"
             if not self.transactional and done:
                 msg += f" ({done} statement(s) already committed; {self.dialect} cannot roll back DDL)"
             row.update(success=FAILED, note=f"failed: {msg}", execution_ms=int((time.time() - t0) * 1000))
-            try:
-                self.begin()
-                self._insert(self.conn.cursor(), row)
-                self.conn.commit()
-            except Exception:
-                pass
-            return False, msg
+            if not self._write_failed_row(row) and not self.transactional and done:
+                msg += "; the failed-run history row could not be written either"
+            return False, msg, False
+        row["execution_ms"] = int((time.time() - t0) * 1000)
+        try:
+            self._insert(cur, row)
+            self.conn.commit()
+        except Exception as e:
+            self._rollback()
+            msg = f"history write failed: {type(e).__name__}: {str(e)[:300]}"
+            if self.transactional:
+                return False, msg + " (the migration was rolled back)", False
+            return False, msg + f" ({len(stmts)} statement(s) already committed)", True
+        return True, "", False
+
+    def _rollback(self):
+        try:
+            self.conn.rollback()
+        except Exception:
+            pass
+
+    def _write_failed_row(self, row: dict) -> bool:
+        try:
+            self.begin()
+            self._insert(self.conn.cursor(), row)
+            self.conn.commit()
+            return True
+        except Exception:
+            self._rollback()
+            return False
 
     def record(self, row: dict):
         self.ensure_history()
@@ -550,9 +569,13 @@ class CliAdapter:
         row["execution_ms"] = int((time.time() - t0) * 1000)
         if not ok:
             row.update(success=FAILED, note=f"failed: {err}")
-            self._run(self._terminated(insert_sql(self.table, row)) + "\n")
+            # the ledger mirrors the history table: add the failed row only if the database took it
+            if self._run(self._terminated(insert_sql(self.table, row)) + "\n")[0]:
+                self._append_ledger(row)
+            return False, err, False
+        # the migration and its history insert ran as one script, so success means the row is written
         self._append_ledger(row)
-        return ok, err
+        return True, "", False
 
     def record(self, row):
         self.ensure_history()
@@ -648,7 +671,13 @@ def cmd_apply(a, res, history, adapter, target_name, target) -> int:
     for m in todo:
         rank += 1
         row = new_row(rank, m, a.by)
-        ok, err = adapter.apply(m, row)
+        ok, err, unrecorded = adapter.apply(m, row)
+        if unrecorded:
+            print(f"APPLIED BUT UNRECORDED: {row['version']} - run 'sql_migrate.py baseline --version "
+                  f"{row['version']}' after checking the schema")
+            print(f"  {m.label()}: {err}")
+            print("STOPPED: later migrations were not run.")
+            return 3
         if not ok:
             print(f"FAILED    {m.label()}: {err}")
             print("STOPPED: later migrations were not run. Fix the file, then run repair and apply again.")

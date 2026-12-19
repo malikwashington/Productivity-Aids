@@ -9,6 +9,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -237,6 +238,60 @@ class TestSqliteApply(Base):
         self.assertEqual(run("baseline", "--migrations", self.mig, "--sqlite", self.db, "--version", "2")[0], 2)
 
 
+def _non_transactional_sqlite(self, path, table):
+    sm.DbapiAdapter.__init__(self, sm.sqlite3.connect(str(path), isolation_level=None), "qmark", table, "sqlite",
+                             sm.load_vendor("sqlite"))
+    self.transactional = False
+
+
+class TestHistoryWriteFailure(Base):
+    """Statements committed (no transactional DDL) but the history insert fails."""
+
+    def apply_with_failing_insert(self):
+        self.write("V0001__create.sql", "CREATE TABLE account (id INTEGER PRIMARY KEY);\n")
+
+        def boom(self_, cur, row):
+            raise sqlite3.OperationalError("disk I/O error")
+
+        with mock.patch.object(sm.SqliteAdapter, "__init__", _non_transactional_sqlite), \
+                mock.patch.object(sm.DbapiAdapter, "_insert", boom):
+            return run("apply", "--migrations", self.mig, "--sqlite", self.db, "--apply")
+
+    def test_unrecorded_apply_exits_3_and_says_so(self):
+        code, out = self.apply_with_failing_insert()
+        self.assertEqual(code, 3, out)
+        self.assertIn("APPLIED BUT UNRECORDED: 1 - run 'sql_migrate.py baseline --version 1' "
+                      "after checking the schema", out)
+        self.assertIn("account", self.tables())
+
+    def test_history_failure_message_names_history_not_statement(self):
+        code, out = self.apply_with_failing_insert()
+        self.assertNotIn("statement 2 of 1", out)
+        self.assertNotIn("statement", out.replace("statement(s)", ""))
+        self.assertIn("history", out)
+        self.assertIn("disk I/O error", out)
+
+    def test_statement_failure_still_exits_1(self):
+        self.write("V0001__bad.sql", "INSERT INTO no_such_table VALUES (1);\n")
+        code, out = run("apply", "--migrations", self.mig, "--sqlite", self.db, "--apply")
+        self.assertEqual(code, 1, out)
+        self.assertIn("statement 1 of 1", out)
+        self.assertNotIn("UNRECORDED", out)
+
+    def test_transactional_history_failure_rolls_back_and_exits_1(self):
+        self.write("V0001__create.sql", "CREATE TABLE account (id INTEGER PRIMARY KEY);\n")
+
+        def boom(self_, cur, row):
+            raise sqlite3.OperationalError("disk I/O error")
+
+        with mock.patch.object(sm.DbapiAdapter, "_insert", boom):
+            code, out = run("apply", "--migrations", self.mig, "--sqlite", self.db, "--apply")
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("account", self.tables())
+        self.assertIn("history", out)
+        self.assertNotIn("UNRECORDED", out)
+
+
 class TestCliAdapter(Base):
     def config(self):
         fake = self.tmp / "fake_cli.py"
@@ -264,6 +319,19 @@ class TestCliAdapter(Base):
         self.assertIn("simulated engine error", out)
         self.assertEqual(json.loads(ledger.read_text())[-1]["success"], 0)
         self.assertEqual(run("verify", "--config", cfg, "--target", "box")[0], 1)
+
+    def test_cli_adapter_ledger_not_written_on_history_failure(self):
+        self.basic()
+        cfg, ledger = self.config()
+        ledger.write_text("[]", encoding="utf-8")
+        # FAIL_ME is in the file name too, so the failed-row insert script also fails: the database
+        # gets no history row, and the ledger must not claim one
+        self.write("V0003__FAIL_ME.sql", "select 1; -- FAIL_ME\n")
+        (self.mig / "V0001__create_account.sql").unlink()
+        (self.mig / "V0002__seed.sql").unlink()
+        code, out = run("apply", "--config", cfg, "--target", "box", "--apply")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(json.loads(ledger.read_text()), [])
 
 
 if __name__ == "__main__":

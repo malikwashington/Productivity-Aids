@@ -89,7 +89,12 @@ by `repair`.
 `out_of_order`. `apply` refuses to run while any of them stands.
 
 Exit codes: 0 for clean, nothing to do, or a preview; 1 for verify findings or a failed migration;
-2 for bad input or config, a missing `--confirm`, a missing driver, or a missing ledger.
+2 for bad input or config, a missing `--confirm`, a missing driver, or a missing ledger; 3 for state
+needs repair: the statements were committed but no history row could be written. `apply` prints
+`APPLIED BUT UNRECORDED: <version> - run 'sql_migrate.py baseline --version <version>' after checking
+the schema` and stops. A history-write failure on an engine with transactional DDL rolls the
+migration back and exits 1, with a `history write failed` message instead of a statement number.
+Exit 3 is outside the kit's 0/1/2 convention on purpose, so it cannot be read as a finding.
 
 ## Notes
 
