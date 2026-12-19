@@ -256,40 +256,67 @@ def _kill_tree(proc, grace: float = 5.0) -> None:
         pass
 
 
+def _term_signals() -> list:
+    if os.name == "nt":
+        return []
+    return [s for s in (signal.SIGTERM, getattr(signal, "SIGHUP", None)) if s is not None]
+
+
 def run_step(argv: list, cwd: Path, env: dict, timeout: float, quiet: bool) -> dict:
     exe = shutil.which(argv[0], path=env.get("PATH")) or argv[0]
     started = time.time()
     tail = []
-    try:
-        proc = subprocess.Popen([exe] + argv[1:], cwd=str(cwd), env=env, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **_group_kwargs())
-    except (FileNotFoundError, PermissionError, OSError) as e:
-        return {"code": 127, "seconds": 0.0, "output": f"cannot start {argv[0]!r}: {e}", "timed_out": False}
 
-    def pump():
-        for raw in proc.stdout:
-            line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
-            tail.append(line)
-            if len(tail) > 200:
-                del tail[0]
-            if not quiet:
-                print(f"    | {line}", flush=True)
+    # The step runs in its own session, so a SIGTERM/SIGHUP sent to ci.py (a CI job cancel) no longer
+    # reaches it. Turn those signals into SystemExit(128+n); the cleanup below then kills the group.
+    saved = {}
 
-    t = threading.Thread(target=pump, daemon=True)
-    t.start()
-    timed_out = False
+    def on_signal(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    for sig in _term_signals():
+        try:
+            saved[sig] = signal.signal(sig, on_signal)
+        except ValueError:  # not the main thread: cannot install handlers
+            break
     try:
-        proc.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        _kill_tree(proc)
-        proc.wait()
-    except KeyboardInterrupt:
-        # the step is in its own session, so Ctrl-C no longer reaches it; stop it here
-        _kill_tree(proc)
-        proc.wait()
-        raise
-    t.join(5)
+        try:
+            proc = subprocess.Popen([exe] + argv[1:], cwd=str(cwd), env=env, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **_group_kwargs())
+        except (FileNotFoundError, PermissionError, OSError) as e:
+            return {"code": 127, "seconds": 0.0, "output": f"cannot start {argv[0]!r}: {e}", "timed_out": False}
+        try:
+            def pump():
+                for raw in proc.stdout:
+                    line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+                    tail.append(line)
+                    if len(tail) > 200:
+                        del tail[0]
+                    if not quiet:
+                        print(f"    | {line}", flush=True)
+
+            t = threading.Thread(target=pump, daemon=True)
+            t.start()
+            timed_out = False
+            try:
+                proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                _kill_tree(proc)
+                proc.wait()
+            t.join(5)
+            if not t.is_alive():
+                proc.stdout.close()
+        except BaseException:
+            # Ctrl-C, SIGTERM or any error: the step is in its own group, so stop it here.
+            for sig in saved:
+                signal.signal(sig, signal.SIG_IGN)  # a second signal must not interrupt the cleanup
+            _kill_tree(proc)
+            proc.wait()
+            raise
+    finally:
+        for sig, old in saved.items():
+            signal.signal(sig, old)
     code = proc.returncode if not timed_out else 124
     return {"code": code, "seconds": round(time.time() - started, 3), "output": "\n".join(tail), "timed_out": timed_out}
 
