@@ -22,7 +22,7 @@ Usage:
     python mask_clone.py plan   --classes column_classes.csv --config mask-clone.json [--out plan.json]
     python mask_clone.py run    --classes ... --config ... (--source-dir D --target-dir D |
                                 --source-db S --target-db T [--driver sqlite3])
-                                [--tenant-filter T1,T2] [--replace] [--apply] [--manifest M]
+                                [--tenant-filter T1,T2] [--replace] [--apply --source-env E --target-env E] [--manifest M]
     python mask_clone.py verify --classes ... --config ... (same source/target flags)
                                 [--tenant-filter T1,T2] [--sample 200] [--seed 7]
 
