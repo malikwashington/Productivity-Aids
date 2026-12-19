@@ -1,0 +1,259 @@
+# How new-new/ and new stuff/ fit the rest of the repo
+
+Analysis only, written 2026-12-19 against commit 0b0d1b7. Nothing has been moved or changed yet. This is the basis for deciding the reorganisation.
+
+How it was checked: five read-only reviews, one per area. Each read the new module's README and main file against the existing code it overlaps and ran the module's own tests. Claims marked *(checked)* I confirmed myself against the code. The rest come from the reviews and should be confirmed when the change is made. All `new-new/` suites ran offline. The seven `new stuff/` modules have no tests and no `module.json`.
+
+## Summary
+
+- `new-new/` is almost entirely new capability: about 70 modules, and only about five overlap with existing code. It and `new stuff/` should be split by kind into `libs/`, `tools/`, `guardrails/`, `delivery/`, `scaffolding/` and `standards/` (see Structure), with scaffolding still shipped as a standalone flatpack.
+- The overlaps are mostly with `llmkit`: model calls, JSON-schema checking, retrieval and prompt-injection screening. In each, one side is stronger on specific points, listed below.
+- Paths written for another repo layout (`Gates and Hooks/`, `Lineage/`, `Reports/`, `Utilities/`) silently switch off checks. Fix these before relying on the kit.
+
+## Structure
+
+The repo holds different kinds of things, and the top level should say which is which. The test for where something goes is how it is mainly used:
+
+| Folder | What goes in it | How it is used |
+|---|---|---|
+| `libs/` | Code other code imports | `import`, PYTHONPATH, later `pyproject.toml` (ROADMAP 7) |
+| `tools/` | Programs run by hand to get a job done | A person or an agent runs them on data or systems |
+| `guardrails/` | Checks that run on their own and block bad work | Claude hooks, git hooks, CI gates |
+| `delivery/` | The build, release and deploy path | The CI pipeline itself |
+| `scaffolding/` | What creates a new project | Shipped whole, as a flatpack |
+| `standards/` | The written rules | Read by people, cited by the checks |
+
+When something fits two folders, it goes where it is mainly invoked. `sql-lint` mostly runs as a CI gate, so it is a guardrail; `data-profile` is run by hand, so it is a tool. Folders go two levels deep at most. That tie-break rule belongs in `standards/`.
+
+A module can appear in more than one place when each copy does a different job. `log-kit` is an example: its per-language loggers go into new projects through scaffolding, and `logq` is a tool. The same code in two places doing the same job is the drift problem listed under Known defects. Two ways to keep scaffolding a standalone flatpack without that:
+
+1. **One source, flatpack exported (recommended).** Each module lives once, in its functional home. `project-forge` finds modules by name through the registry (see "Finding things by name"), and a `forge pack` step exports a self-contained `scaffolding/` bundle for use outside this repo. Nothing is copied by hand, so nothing drifts.
+2. **Committed copies.** `scaffolding/` holds its own copies of the modules it composes, and the drift check lists every one. This needs no forge change, but every fix has to land twice, and the drift check covers only three helper groups today.
+
+### Placement
+
+`*` marks a module that keeps a role in scaffolding as well, because `project-forge` composes it or a forge recipe names it.
+
+**libs/**
+- `llmkit/`, `finkit/`, `xlkit/`
+- `devtools/`: testkit, fixtures, run_tests, check_map, library_checklist. Its `templates/` move to scaffolding and its `skills/` move to `scaffolding/claude/`.
+
+**tools/**
+- `data/`: data-profile, schema-contract, dq-assert, recon, synth-data, api-pull, load-patterns\*, sql-migrate\*, backfill-plan, dag-spec\*, query-profile, catalog-diff, catalog-comments, kb-id, knowledge-pack, `utilities/read-tabular`.
+  - dq-assert also runs as a pipeline gate. It stays here because its checks are written per dataset, by hand.
+- `privacy/`: redact\*, sanitize, safe-extract, mask-clone, column-classify, tenant-isolation.
+- `audit/`: access-review, segregation-check, access-policy-test, credential-rotation, egress-allowlist, restore-drill, and the `evidence-fetchers/` scripts.
+- `ai/`: agent-loop\*, llm-client\*, llm-eval\*, llm-audit\*, structured-output\*, prompt-registry\*, rag-lite\*, mcp-stdio\*, injection-pack, model-registry-drift.
+- `reports/`: root-cause, finance, md2docx, reference-compare, report-profile, and report-registry (with report-contract and param-template folded in), plus report-pin and handover-pack.
+- `lineage/`: everything now in `lineage graph/` (build_lineage, catalog-harvest, glue-inventory, sttm-extract). The rename removes the space.
+- `ops/`: notify\*, webhook-intake\*, workflow-runner\*, `logq` (from log-kit), env-doctor, github-issues, markdown-checks, mdtable, swatch.
+
+**guardrails/**
+- `claude/`: everything now in `claude-hooks/` (guard, gate, and the kit: guards, phase-gates, secrets-scan, sql-and-write-gates). The tenant scope guard joins sql-and-write-gates.
+- `git/`: git-hooks\*. It calls `guardrails/claude/kit/secrets-scan` for secret patterns.
+- `ci/`: pipeline-lint\*, policy-check\*, sql-lint\*, supply-chain-check\*, contract-check\*, naming-tagging\*, drift-watch\*.
+
+**delivery/**
+- ci-entrypoint\*, change-detect\*, release-version\*, artifact-attest\*, deploy-promote\*, deploy-evidence\*, smoke-probe\*, change-window\*.
+
+**scaffolding/**
+- project-forge, `_integration`, and the forge recipes.
+- Project parts that exist only to go into new projects:
+  - repo-bootstrap, claude-project-bootstrap, service-skeleton, container-kit, tf-bootstrap, ci-oidc-federation
+  - config-contract (loaders and check), feature-flags, secret-adapter (runtime library), log-kit loggers, adr-log
+- `templates/`: from `devtools/templates`; repo-bootstrap absorbs the PR and CONTRIBUTING templates there.
+- glue-job-scaffold.
+
+**standards/**
+- `CONVENTIONS.md`: the kit's contract, rewritten to cover the whole repo.
+- The action-pinning policy: one checkout version, and an explicit owner allowlist that includes `astral-sh`.
+- The test discipline now in `devtools/templates/CONTRIBUTING.md`.
+- The tie-break rule above.
+- The adr-log seed decisions.
+- The naming convention file from naming-tagging.
+
+**Removed:** `new-new/`, `new stuff/`, `utilities/` (its contents are spread across tools and scaffolding), and `new stuff/sql-scope-guard`.
+
+Moving modules out of one flat folder breaks the kit's current assumptions, so the registry has to exist first:
+
+| What breaks | Where |
+|---|---|
+| Module discovery | `forge.py:155`, `run_all.py:54` |
+| Hard-coded `../<sibling>` paths | About 20, 7 of them to llm-client |
+| Seam tests that build module paths by name | 12 files |
+| Folder paths in the drift config | `golden-drift.json` |
+
+## Throw away
+
+| Module | Reason |
+|---|---|
+| `new stuff/sql-scope-guard` | `new-new/sql-scope-guard-tenant` is a strict superset. Rules 1–3 are unchanged, and it adds tenant pinning (rule 4), config validation and 56 tests. The old module has no tests, and the tenant README says not to run both. *(checked: the tenant version keeps every function and adds the tenant ones)* |
+
+Nothing else is thin enough to delete. Rarely needed modules such as egress-allowlist, restore-drill and model-registry-drift are real and tested, so they cost little to keep.
+
+## Supersedes
+
+| New | Replaces | Condition |
+|---|---|---|
+| `structured-output` | `llmkit/jsonschema_lite.py` and `runners.extract_json` | It must first match jsonschema_lite on two points. `validate(True, {"enum":[1]})` returns no errors *(checked)*, and a required `""` is reported to pass. |
+| `injection-pack` `screen()` | `llmkit/untrusted.scan` / `is_suspect` | Keep `untrusted.fence`. agent-loop's `wrap()` is weaker and should use `fence`. |
+| `llm-client` | The transport parts of `llmkit/anthropic_http.py` and `openai_compat.py` | It must first adopt llmkit's exact decimal pricing. `compute_cost` uses floats and bills cache writes at the input rate when no cache-write price is set *(checked)*. It also needs `output_config.format` and prompt-cache classification. `llmkit/pricing` and `promptcache` stay the source of truth. |
+| `repo-bootstrap` | The PR template and CONTRIBUTING in `devtools/templates` | It must first take devtools' stricter Verification and Review-record sections. `test-map`, `seam-tests` and `missing-tests` stay in devtools. |
+| `pipeline-lint` | The generic workflow-hardening asserts in `devtools/tests/test_templates.py` | devtools keeps its repo-specific asserts: pipefail, porcelain check, interpreter assert. Add `astral-sh` to `allowed_owners`. |
+
+## Fold into existing modules
+
+- `report-contract` and `param-template` go into `reports/report-registry/server/`. They are two halves of one feature: admission control for report requests. `report_core._where` binds filter values but never checks them against an allowed list. Calling `resolve()` before `_select` closes that.
+- `sql-scope-guard-tenant` goes into `claude-hooks/kit/sql-and-write-gates/` as `sql_scope_guard.py`, a third gate next to `sql_guardrail.py`. It needs an entry in `settings.example.json`. Once it is in place, the text-level WHERE check in `kit/guards/guard-sql.ps1` is only needed on machines without sqlglot.
+- Masking actions are implemented three times, with three config vocabularies: `redact columns`, `safe-extract` and `mask-clone`. Make `redact` or `mask-clone` the one engine. Only `_tokenizer.py` is shared, as a copy.
+- Within the kit, each duplicated check should have one owner:
+
+| Check | Owner |
+|---|---|
+| GitHub Actions pin rule | pipeline-lint (drop `gha-unpinned` from supply-chain-check) |
+| Dockerfile FROM digest | container-kit |
+| SBOM | supply-chain-check (artifact-attest calls it as a sibling) |
+| Terraform lock and mirror | tf-bootstrap |
+| Conventional-commit parsing | release-version (git-hooks uses it) |
+| Secret patterns | `claude-hooks/kit/secrets-scan` (git-hooks calls it) |
+
+## Build on
+
+| Module | Extend with |
+|---|---|
+| `_integration` + `ci-entrypoint` | Most of ROADMAP 6. Add a root `ci.json` / `check_all.py` that also runs every existing suite through `devtools/run_tests.py --fail-on-resource-warning` and pipeline-lint. |
+| `llm-eval` | A tamper-evident baseline using `llmkit/pins`: `gate()` records `results_sha256` and `cases_sha256` but is reported never to re-check them. Also run `drift.spread` over the judge's k samples. |
+| `rag-lite` | `chance_at_k` next to recall, and a `grounded`-style claim check in `answer`. Keep `vecindex` for indexes too large for SQLite. |
+| `redact` | A Claude hook mode (the guard ROADMAP 1 asks for) and an `llmkit` wrapper beside `untrusted.fence`. |
+| `column-classify` | Tests, a `module.json`, and an adapter for catalog-harvest output. |
+| `claude-project-bootstrap` | Point its default at `claude-hooks/kit`: line 57 uses `Gates and Hooks/`, so it currently wires no hooks. Offer `guard.py`/`gate.py`, and use the `devtools/skills/test-writer` skill in place of its generic agent. |
+| `lineage graph/catalog-harvest` | Four kit modules read its output, so add the fields they need: comment columns, Redshift privileges, `functions.csv` for Redshift procedures, and a `table`/`object` column for `tenant-isolation audit` and `column-classify`. As things stand, `catalog-comments` reports 0% coverage with no warning. |
+| `recon` | Copy `read_classified` from `reports/reference-compare`. Recon's copy keys tags without the values (`recon.py:398`), so stale tags survive, and it only warns on an unknown label (`recon.py:406-408`). |
+| `git-hooks` | Call `claude-hooks/kit/secrets-scan`, and fix the macOS install by using `pwd -P` in `install.sh`. |
+| `artifact-attest` | Use supply-chain-check's SBOM, keeping its own as the fallback. |
+| `report-pin` | Append certify events to a hash-chained log the way `llmkit/pins` does. |
+
+## Keep as they are
+
+These move unchanged to the places listed under Placement.
+
+- Foundation and workflow: config-contract, env-doctor, log-kit, contract-check, feature-flags, service-skeleton, adr-log, handover-pack, notify, webhook-intake, workflow-runner, project-forge.
+- Security, IaC and deploy: access-review, ci-oidc-federation, credential-rotation, egress-allowlist, policy-check, secret-adapter, supply-chain-check, drift-watch, naming-tagging, tf-bootstrap, change-window, container-kit, deploy-evidence, deploy-promote, release-version, smoke-probe, change-detect.
+  - deploy-promote's ledger is operational state and deploy-evidence is the audit trail. Document the split; do not merge them.
+- Data: data-profile, dq-assert, schema-contract, sql-lint, catalog-diff, catalog-comments, query-profile, load-patterns, sql-migrate, synth-data, backfill-plan, api-pull, restore-drill, dag-spec.
+  - `api-pull` is ingestion and `llmkit/fetch.py` is polite scraping. They share retry rules but should not be merged.
+- Sanitation and segregation: safe-extract, sanitize, access-policy-test, tenant-isolation, segregation-check.
+- AI: agent-loop, llm-audit, prompt-registry, mcp-stdio, golden-run, model-registry-drift.
+  - agent-loop does not duplicate `llmkit/agentloop.py`, which is the grading side and has no tool loop.
+  - model-registry-drift is classic ML and low priority. Its `drift.py` overlaps `data-profile diff`.
+- From `new stuff/`: report-pin, knowledge-pack, kb-id. kb-id chains into catalog-comments. Each needs tests and a `module.json`.
+
+## Known defects
+
+1. Stale paths that silently switch checks off *(checked by grep)*:
+   - `dq-assert` (`dq_assert.py:56`) and `recon` (`recon.py:59`) never run the sqlglot read-only gate; they fall back to a regex check.
+   - `agent-loop/tools/sql_read.py` is affected the same way.
+   - `git-hooks/hook_runner.py:43` uses its own weaker secret patterns.
+   - `claude-project-bootstrap` copies no hooks.
+   - `_integration/tests/test_kit_scans.py` and `test_seam_dag_lineage.py` skip.
+   - `env-doctor` and `config-contract` also contain the stale path.
+   - `drift-watch/README.md` cites `Utilities/`, which only resolves on a case-insensitive filesystem.
+2. `_integration/RESULTS.md` reports all green, but this Mac does not reproduce that. Two integration tests skip because of (1), and git-hooks has one failure: `install.sh` compares logical `pwd` with git's `/private/var` path.
+3. Defects in `new stuff/`, found by the librarian sweep and each reproduced on small inputs:
+   - `report_contract`: `--columns a,a` gets the basis "certified".
+   - `report_pin`: copies `status: certified` from the definitions file, so a report shows as certified with no hash behind it.
+   - `column_classify`: exits 0 when no DDL was read.
+   - `param_template` literal mode: turns `:p_region_code` into `'EU'_code`.
+4. Action pin skew. devtools templates pin `actions/checkout` v7.0.1 and every kit workflow pins v4.2.2. `CONVENTIONS.md` allows first-party `actions/*` only, while devtools uses `astral-sh/setup-uv`.
+5. Copied helpers have already drifted:
+   - four JSON-schema validators that disagree: agent-loop, mcp-stdio, structured-output, `llmkit/jsonschema_lite`;
+   - five copies of the SQL comment stripper;
+   - two RRF implementations and two offline embedders.
+
+   The kit's drift check (`_integration/golden-drift.json`) tracks only three helper groups, none of these.
+6. `llm-client` checks its budget against the ledger total before each call but reserves nothing, so parallel calls can overshoot it. `llmkit`'s `Spend` reserves first.
+7. Seven more defects, each reproduced on a scratch copy at 0b0d1b7. The two marked high are safety checks that fail open, and I read the code for both myself *(checked)*.
+
+| Module | Defect | Severity | Fix |
+|---|---|---|---|
+| deploy-promote | The change window fails open. A missing `../change-window` returns True (`deploy_promote.py:263-265`). Any exit code other than 0 or 1 is "skipped" and the deploy proceeds (`:274-275`). The shipped `promote.example.json` passes no `--config`, so change-window exits 2 and the check is skipped by default. *(checked)* | high | Only exit 0 proceeds. A missing script or any other code refuses unless the window is explicitly marked optional. Validate the args at config load. |
+| data-profile | `--sensitive` still writes quantiles (a real row value at p50 in the repro), value patterns that show each value's length and format, and the length histogram. This happens in CSV mode (`data_profile.py:286-304`) and DB mode (`:405-408`, `:457-461`). *(checked, CSV path)* | high | Suppress quantiles, patterns and histogram for sensitive columns, and skip the quantile SQL, in the CSV, DB and compile paths. |
+| deploy-promote | `approved_at` is set to the gate time for every approver (`:299-305`), because `--approved-by` takes only a name. | medium | Rename the field to `checked_at`, or accept `NAME@ISO8601`. |
+| workflow-runner | The effect is recorded only after dispatch (`workflow_runner.py:608-615`). A crash in between re-runs the side effect on resume, as reproduced. | medium | Write a `started` effect row before dispatch, and send `started`-without-`done` to `needs_review`. |
+| workflow-runner | A write step with no `idempotency_key` gets a key from its id plus inputs, in an effects table shared across runs (`:594`, `:642-644`). A fixed-argv step runs once ever; three runs gave one execution. | medium | Cache only steps that declare a key, or put `run.id` in the default key. Have `validate` warn on a write step with no key. |
+| mask-clone | The manifest has no `kind`, no `flow` and no top-level `outputs` (`mask_clone.py:515-522`), so `segregation-check` rejects it (`segregation_check.py:223-233`), even though its docstring says mask-clone is accepted. It fails closed. No seam test covers this pair. | medium | Write `kind`, `flow{source_env,target_env}` and `outputs[{sha256}]`, and add the seam test. |
+| sql-migrate | Partly confirmed. A failed history insert does exit 1. On a non-transactional engine, though, the DDL is already committed and the fallback FAILED-row write is swallowed (`sql_migrate.py:448-453`). The result is an applied migration with no history row, which the next apply re-runs. CliAdapter's JSON ledger can drift the same way (`:545-555`). | medium | Report "applied but unrecorded" with a distinct exit code. |
+| llm-audit | A lock older than 60 s is deleted with no owner check (`llm_audit.py:150-152`), and the old holder's exit then removes the new owner's lock (`:159-164`). Both were reproduced; the hash chain can fork. | medium | Put PID and a token in the lock, break it only if that PID is dead, and unlink only on a token match. |
+| prompt-registry | Partly confirmed. `llm-eval --mark-evaluated` is gated properly, but the standalone `mark-evaluated` takes free text `--ref` and certifies with no eval (`prompt_registry.py:211-224`), and `verify` accepts it. | medium | Require `--eval-run <dir>`, check its `results_sha256` and that the prompt's cases passed, and have `verify` re-check it. |
+
+## Finding things by name
+
+### The problem
+
+Code finds other code by a relative path written into it, such as `HERE.parent / "llm-client"` or `../../Gates and Hooks/...`. When a folder moves, the path goes stale. Where the dependency is optional, the code then falls back to something weaker and says nothing. This is behind most of Known defects item 1.
+
+The library records the general form as [Parts of a repo find each other by a hard-coded relative path](<../Projects/pattern library/anti-patterns/components-find-each-other-by-hard-coded-path.md>): a hard-coded path is a second copy of the layout, and nothing keeps it in step with the real one. The silent case here is [Optional sibling at a stale path degrades in silence](<../Projects/pattern library/anti-patterns/optional-sibling-at-a-stale-path-degrades-in-silence.md>).
+
+### The fix
+
+A registry file, `registry.json` at the repo root, maps stable names to paths. All cross-folder references go through it. This is the library's [Components resolved by name through a generated registry](<../Projects/pattern library/patterns/components-resolved-by-name-through-a-generated-registry.md>).
+
+- **Register components, not every file.** An entry is a module, meaning a folder with a manifest such as `module.json`, plus the specific files other code reaches into, which that manifest names (for example `secrets-scan.scan_text`).
+  - Files inside a module keep their relative paths, because they move with the module.
+  - A registry of every file would change on every commit and cause merge conflicts on every branch, while most files are never referenced from outside their folder.
+- **It is generated, never hand-edited.** A script builds it from the manifests. It rejects duplicate names and manifests that name files which do not exist.
+- **It is refreshed on commit and checked in CI.**
+  - A pre-commit hook regenerates it and stages the result, so a move and its registry change land in one commit, and a move shows up in review as a one-line diff.
+  - Hooks can be skipped, so CI regenerates it again and fails if the committed copy differs.
+- **Code resolves by name, and a missing name is an error.** A small `resolve("llm-client")` helper reads the registry.
+  - A dependency that is genuinely optional is declared optional in the manifest.
+  - When an optional dependency is missing, the helper prints one warning naming what is missing and what runs instead. It never falls back silently.
+- **A lint closes the back door.** A check fails on any path that leaves its own module (`../` across a module boundary, or a hard-coded folder name of another module) outside the resolver.
+- **Docs are covered by the link checker.** Markdown cannot call a resolver, so the registry also drives a link check that fails on a cross-folder link to a path no longer in the registry.
+
+`project-forge`, `_integration/run_all.py`, the seam tests and `golden-drift.json` all switch to resolving names. That is what lets modules move into the new layout.
+
+The registry, the resolver and the lint together are a reusable guardrail for any multi-part repo, so they belong in `guardrails/` (or `libs/` for the resolver alone).
+
+## ../cli-tools
+
+`/Users/malik/Documents/cli-tools` is a separate git repo, mostly Go:
+- `logq`: about 600 lines; SQL-like WHERE over JSONL.
+- `notify`: runs a command, then posts a macOS notification.
+- `portkill`.
+- An empty `Rust/` folder.
+- `TOOL-IDEAS.md`.
+- `kg/kg.txt`: design notes for a personal knowledge graph.
+
+None of it should move here.
+
+- **It serves a different purpose.** cli-tools holds compiled personal-workstation tools, and some of them exist to learn Go and Rust. This repo is the toolkit carried between engagements. `TOOL-IDEAS.md` and `kg.txt` also name an employer and describe the work machine, and this repo's README rules out that kind of content.
+- **There are two name clashes:**
+  - cli-tools `logq` and log-kit's `logq.py` both query JSONL logs. The Python one does more: follow a correlation id, count-by, slowest, and a CI fail-on gate. The Go one has an expression language with LIMIT.
+  - cli-tools `notify` (a desktop notification when a command ends) and the kit's `notify` (reviewed team messages, drafts unless `--send`) do different jobs.
+
+  Both pairs are legitimate repetition, but if both end up on PATH, one shadows the other. Rename one in each pair, or give the kit's Python tools a prefix.
+- **TOOL-IDEAS overlaps the kit in two places:**
+  - Idea 7, a Rust `redact`, is the kit's `redact`. Its detectors and its labelled self-test corpus could serve as the Rust port's specification and test set, rather than being designed again.
+  - The event log that ideas 1–3 want would use the same JSON-lines shape that log-kit defines in `SCHEMA.md`. Adopting it would let both `logq`s read it.
+
+## ROADMAP status after the move
+
+| Item | Status |
+|---|---|
+| 1 Personal data | Mostly closed by redact, column-classify, mask-clone and safe-extract. Missing: the hook that asks before unmasked data leaves. |
+| 2 Profiling and contracts | Mostly closed by data-profile, schema-contract and dq-assert. dq-assert cannot check a CSV directly. |
+| 3 Database access | Open. Read-only checks exist in several modules, but there is no shared DB-API layer with row/time caps, runlog logging and a schema dump. |
+| 4 Batch APIs | Open. llm-client is the natural place for it. |
+| 6 One check command | The pieces exist (see Build on). Fix git-hooks first or it fails on day one. |
+| 7 Packaging | Unchanged. Applies to the libraries only; the kit ships through project-forge. |
+| 8 Evaluation runner | Mostly closed by llm-eval. Missing: variants side by side in one run, and a baseline protected by `pins`. |
+| Smaller: shared response cache | Closed inside the kit by llm-client's `cache_dir`. llmkit does not use it. |
+
+## Open decisions
+
+- Scaffolding as one source plus an exported flatpack (recommended), or as committed copies.
+- The registry's file name and whether its pre-commit refresh is mandatory or CI-only.
+- Which side owns column masking: redact or mask-clone.
+- Whether `llm-client` becomes the transport under `llmkit`'s runners, or the two stay separate stacks.
+- Whether to keep the copy-the-helper convention for small helpers, now that modules can find each other by name. Either way, every copied helper needs a drift group.
