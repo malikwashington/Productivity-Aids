@@ -9,7 +9,8 @@
        "files": ["../service-skeleton/python/.dockerignore", "../service-skeleton/node/.dockerignore", "../service-skeleton/dotnet/.dockerignore",
                  "../service-skeleton/java/.dockerignore", "../service-skeleton/powershell/.dockerignore"]},
       {"name": "holder-lock", "canonical": "../llm-audit/_holderlock.py",
-       "files": ["../llm-audit/_holderlock.py", "../llm-client/_holderlock.py"]}
+       "files": ["../llm-audit/_holderlock.py", "../llm-client/_holderlock.py",
+                 "../deploy-evidence/_holderlock.py"]}
     ]
   }
 }

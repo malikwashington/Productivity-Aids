@@ -264,5 +264,31 @@ class PacketTests(unittest.TestCase):
         self.assertIn("not signed", msg)
 
 
+class ConcurrentAppendTests(unittest.TestCase):
+    def test_concurrent_appends_keep_one_chain(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        ledger = tmp / "ledger.jsonl"
+        code = ("import sys, json\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "import deploy_evidence as de\n"
+                "from pathlib import Path\n"
+                "base = json.loads(sys.argv[4])\n"
+                "for i in range(25):\n"
+                "    r = dict(base, change_ref='CHG-%s-%d' % (sys.argv[3], i))\n"
+                "    for _ in range(200):\n"
+                "        try:\n"
+                "            de.append_record(Path(sys.argv[2]), r); break\n"
+                "        except de.Finding:\n"
+                "            pass\n")
+        procs = [subprocess.Popen([sys.executable, "-B", "-c", code, str(HERE.parent), str(ledger),
+                                   str(n), json.dumps(rec())]) for n in range(8)]
+        for p in procs:
+            self.assertEqual(p.wait(), 0)
+        entries = de.read_ledger(ledger)
+        self.assertEqual(de.chain_problems(entries), [])
+        self.assertEqual(len(entries), 200)
+
+
 if __name__ == "__main__":
     unittest.main()

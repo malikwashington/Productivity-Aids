@@ -201,23 +201,34 @@ def normalise_record(raw: dict) -> dict:
     return rec
 
 
+def _ledger_lock(ledger: Path):
+    """Hold the ledger lock across the read, the chain check and the append, so concurrent
+    recorders cannot both take the same seq and fork the chain."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    from _holderlock import HolderLock
+    return HolderLock(ledger.with_name(ledger.name + ".lock"))
+
+
 def append_record(ledger: Path, raw: dict) -> dict:
     rec = normalise_record(raw)
     tripped = scan_secrets(canonical(rec))
     if tripped:
         raise Finding("refused: the record looks like it contains a secret "
                       f"({', '.join(tripped)}). Nothing was written.")
-    entries = read_ledger(ledger)
-    problems = chain_problems(entries)
-    if problems:
-        raise Finding("refused: the existing ledger does not verify - " + problems[0])
-    entry = {"ledger_version": LEDGER_VERSION, "seq": len(entries) + 1,
-             "prev_sha256": entries[-1]["sha256"] if entries else GENESIS,
-             "recorded_at": now(), **rec}
-    entry["sha256"] = entry_hash(entry)
     ledger.parent.mkdir(parents=True, exist_ok=True)
-    with open(ledger, "a", encoding="utf-8", newline="\n") as f:
-        f.write(canonical(entry) + "\n")
+    with _ledger_lock(ledger):
+        entries = read_ledger(ledger)
+        problems = chain_problems(entries)
+        if problems:
+            raise Finding("refused: the existing ledger does not verify - " + problems[0])
+        entry = {"ledger_version": LEDGER_VERSION, "seq": len(entries) + 1,
+                 "prev_sha256": entries[-1]["sha256"] if entries else GENESIS,
+                 "recorded_at": now(), **rec}
+        entry["sha256"] = entry_hash(entry)
+        with open(ledger, "a", encoding="utf-8", newline="\n") as f:
+            f.write(canonical(entry) + "\n")
     return entry
 
 
