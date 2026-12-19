@@ -1,0 +1,24 @@
+# ci-template.yml - GitLab include template. Every job only calls ci.sh -> ci.py.
+# Callers: include: [{local: ci/gitlab/ci-template.yml}] (or project: + ref: <tag> from a template repo).
+# Pin the image by digest: replace <digest> with the approved image's sha256.
+.ci-entrypoint:
+  image: python:3.12-slim@sha256:<digest>
+  timeout: 30m
+  variables:
+    GIT_DEPTH: "1"
+    CI_CONFIG: ci.json
+    CI_DIR: "."
+  script:
+    - |
+      case "$CI_PIPELINE_SOURCE" in
+        merge_request_event) CI_EVENT=pull_request ;;
+        schedule) CI_EVENT=schedule ;;
+        *) CI_EVENT=${CI_EVENT_OVERRIDE:-push} ;;
+      esac
+      sh "$CI_DIR/ci.sh" --config "$CI_CONFIG" --event "$CI_EVENT"
+  artifacts:
+    when: always
+    reports:
+      junit: ci-reports/ci-junit.xml
+    paths:
+      - ci-reports/

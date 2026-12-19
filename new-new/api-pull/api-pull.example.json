@@ -1,0 +1,12 @@
+{
+  "base_url": "https://api.example.com/v1/items",
+  "params": {"updated_since": "2026-01-01"},
+  "headers": {"User-Agent": "api-pull/0.1"},
+  "auth": {"env": "<API_TOKEN_ENV_VAR_NAME>", "header": "Authorization", "scheme": "Bearer"},
+  "pagination": {"style": "cursor", "cursor_param": "cursor", "cursor_path": "meta.next_cursor",
+                 "size_param": "limit", "page_size": 2},
+  "records_path": "data",
+  "retry": {"max_attempts": 5, "backoff_base_s": 1.0, "max_sleep_s": 60},
+  "timeout_s": 30,
+  "ca_bundle": null
+}

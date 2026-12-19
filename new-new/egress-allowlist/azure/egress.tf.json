@@ -1,0 +1,128 @@
+{
+  "variable": {
+    "firewall_policy_id": {
+      "type": "string"
+    },
+    "name_prefix": {
+      "type": "string"
+    },
+    "priority": {
+      "type": "number",
+      "default": 500
+    },
+    "source_addresses": {
+      "type": "list(string)"
+    }
+  },
+  "resource": {
+    "azurerm_firewall_policy_rule_collection_group": {
+      "egress": {
+        "name": "${var.name_prefix}-egress",
+        "firewall_policy_id": "${var.firewall_policy_id}",
+        "priority": "${var.priority}",
+        "application_rule_collection": [
+          {
+            "name": "egress-fqdn",
+            "priority": 100,
+            "action": "Allow",
+            "rule": [
+              {
+                "name": "000-pypi-mirror-example-com-443",
+                "description": "Python packages via internal mirror",
+                "source_addresses": "${var.source_addresses}",
+                "destination_fqdns": [
+                  "pypi-mirror.example.com"
+                ],
+                "protocols": [
+                  {
+                    "type": "Https",
+                    "port": 443
+                  }
+                ]
+              },
+              {
+                "name": "001-npm-mirror-example-com-443",
+                "description": "Node packages via internal mirror",
+                "source_addresses": "${var.source_addresses}",
+                "destination_fqdns": [
+                  "npm-mirror.example.com"
+                ],
+                "protocols": [
+                  {
+                    "type": "Https",
+                    "port": 443
+                  }
+                ]
+              },
+              {
+                "name": "002-registry-example-com-443",
+                "description": "Container images (pull-through cache)",
+                "source_addresses": "${var.source_addresses}",
+                "destination_fqdns": [
+                  "registry.example.com"
+                ],
+                "protocols": [
+                  {
+                    "type": "Https",
+                    "port": 443
+                  }
+                ]
+              },
+              {
+                "name": "003-api-example-com-443",
+                "description": "Partner API",
+                "source_addresses": "${var.source_addresses}",
+                "destination_fqdns": [
+                  "*.api.example.com"
+                ],
+                "protocols": [
+                  {
+                    "type": "Https",
+                    "port": 443
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "network_rule_collection": [
+          {
+            "name": "egress-ip",
+            "priority": 200,
+            "action": "Allow",
+            "rule": [
+              {
+                "name": "004-10-20-0-0-16-5432",
+                "description": "Shared database subnet",
+                "protocols": [
+                  "TCP"
+                ],
+                "source_addresses": "${var.source_addresses}",
+                "destination_addresses": [
+                  "10.20.0.0/16"
+                ],
+                "destination_ports": [
+                  "5432"
+                ]
+              },
+              {
+                "name": "005-10-30-1-10-389",
+                "description": "Directory lookups",
+                "protocols": [
+                  "TCP"
+                ],
+                "source_addresses": "${var.source_addresses}",
+                "destination_addresses": [
+                  "10.30.1.10/32"
+                ],
+                "destination_ports": [
+                  "389"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

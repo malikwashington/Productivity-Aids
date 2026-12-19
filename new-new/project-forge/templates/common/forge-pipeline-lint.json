@@ -1,0 +1,6 @@
+{
+  "allowed_owners": ["actions"],
+  "disable": [],
+  "ignore": [],
+  "deploy_job_pattern": "(?i)deploy|release|publish|promote"
+}

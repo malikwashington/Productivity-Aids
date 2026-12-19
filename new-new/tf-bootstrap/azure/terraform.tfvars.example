@@ -1,0 +1,9 @@
+subscription_id                 = "00000000-0000-0000-0000-000000000000"
+location                        = "<region>"
+name_prefix                     = "<project>np"
+tier                            = "nonprod"
+state_contributor_principal_ids = ["00000000-0000-0000-0000-000000000000"]
+monthly_budget                  = 500
+budget_start_date               = "2027-01-01T00:00:00Z"
+budget_contact_emails           = ["platform-alerts@example.com"]
+tags                            = { owner = "platform-owner", environment = "nonprod", "cost-center" = "<cost-center>" }

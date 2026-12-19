@@ -1,0 +1,83 @@
+# Azure DevOps: plan on PR, apply through a protected Environment (Approvals and checks on `prod`).
+# Azure: a workload-identity-federation service connection (no secret) - AzureCLI@2 logs in for you.
+# AWS/GCP: request the pipeline OIDC token via the REST endpoint and hand it to ci/oidc-login.sh.
+trigger:
+  branches:
+    include: [main]
+pr:
+  branches:
+    include: [main]
+
+pool:
+  name: <self-hosted-pool>
+
+variables:
+  CLOUD: aws
+  TF_IN_AUTOMATION: "1"
+  AZURE_SERVICE_CONNECTION_PLAN: <wif-connection-plan>
+  AZURE_SERVICE_CONNECTION_APPLY: <wif-connection-prod>
+
+stages:
+  - stage: plan
+    condition: eq(variables['Build.Reason'], 'PullRequest')
+    jobs:
+      - job: plan
+        timeoutInMinutes: 20
+        steps:
+          - checkout: self
+            persistCredentials: false
+          - task: AzureCLI@2
+            displayName: plan (azure, federated connection)
+            condition: eq(variables['CLOUD'], 'azure')
+            inputs:
+              azureSubscription: $(AZURE_SERVICE_CONNECTION_PLAN)
+              scriptType: bash
+              scriptLocation: inlineScript
+              addSpnToEnvironment: true          # exposes idToken / servicePrincipalId to the script
+              inlineScript: |
+                export ARM_USE_OIDC=true ARM_OIDC_TOKEN="$idToken" ARM_CLIENT_ID="$servicePrincipalId" ARM_TENANT_ID="$tenantId"
+                cd infra/envs/prod && terraform init -backend-config=backend.hcl -lockfile=readonly && terraform plan -lock=false
+          - bash: |
+              set -euo pipefail
+              umask 077
+              # Pipeline OIDC token for a generic service connection (aws/gcp trust the ADO issuer)
+              curl -sSf -X POST -H "Authorization: Bearer $SYSTEM_ACCESSTOKEN" -H "Content-Length: 0" \
+                "$SYSTEM_OIDCREQUESTURI?api-version=7.1&serviceConnectionId=$OIDC_SERVICE_CONNECTION_ID" \
+                | python3 -c 'import json,sys; sys.stdout.write(json.load(sys.stdin)["oidcToken"])' > "$AGENT_TEMPDIRECTORY/oidc.jwt"
+              export OIDC_TOKEN_FILE="$AGENT_TEMPDIRECTORY/oidc.jwt"
+              export AWS_SHARED_CREDENTIALS_FILE="$AGENT_TEMPDIRECTORY/aws/credentials" CLOUDSDK_CONFIG="$AGENT_TEMPDIRECTORY/gcloud"
+              bash tools/ci-oidc-federation/ci/oidc-login.sh "$CLOUD"
+              export AWS_PROFILE=ci
+              cd infra/envs/prod && terraform init -backend-config=backend.hcl -lockfile=readonly && terraform plan -lock=false
+            displayName: plan (aws/gcp, pipeline OIDC token)
+            condition: ne(variables['CLOUD'], 'azure')
+            env:
+              SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+              OIDC_SERVICE_CONNECTION_ID: <service-connection-guid>
+              AWS_ROLE_ARN: <plan-role-arn>
+              GCP_WIF_PROVIDER: <wif-provider>
+              GCP_SERVICE_ACCOUNT: <plan-sa-email>
+
+  - stage: apply
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), ne(variables['Build.Reason'], 'PullRequest'))
+    jobs:
+      - deployment: apply
+        environment: prod                # Approvals and checks live on the Environment; approver != requester
+        timeoutInMinutes: 45
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                  persistCredentials: false
+                - task: AzureCLI@2
+                  displayName: apply (azure, federated connection)
+                  condition: eq(variables['CLOUD'], 'azure')
+                  inputs:
+                    azureSubscription: $(AZURE_SERVICE_CONNECTION_APPLY)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    addSpnToEnvironment: true
+                    inlineScript: |
+                      export ARM_USE_OIDC=true ARM_OIDC_TOKEN="$idToken" ARM_CLIENT_ID="$servicePrincipalId" ARM_TENANT_ID="$tenantId"
+                      cd infra/envs/prod && terraform init -backend-config=backend.hcl -lockfile=readonly && terraform plan -out=tfplan && terraform apply tfplan

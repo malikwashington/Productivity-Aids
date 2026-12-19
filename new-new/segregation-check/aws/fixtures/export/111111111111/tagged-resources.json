@@ -1,0 +1,21 @@
+{
+  "ResourceTagMappingList": [
+    {
+      "ResourceARN": "arn:aws:s3:::t1-prod-data",
+      "Tags": [
+        {
+          "Key": "tenant",
+          "Value": "t1"
+        },
+        {
+          "Key": "env",
+          "Value": "prod"
+        },
+        {
+          "Key": "data_class",
+          "Value": "restricted"
+        }
+      ]
+    }
+  ]
+}

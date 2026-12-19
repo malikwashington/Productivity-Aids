@@ -1,0 +1,22 @@
+{
+  "who": "<deploy-identity>",
+  "trigger": "<user-who-started-the-run>",
+  "trigger_event": "workflow_dispatch",
+  "committer": "<commit-author>",
+  "approvers": [
+    {"name": "<approver-1>", "approved_at": "2026-01-15T09:30:00Z"},
+    {"name": "<approver-2>", "approved_at": "2026-01-15T09:41:00Z"}
+  ],
+  "commit": "<40-hex-commit-sha>",
+  "artifacts": [
+    {"name": "<app-image>", "sha256": "0000000000000000000000000000000000000000000000000000000000000000"}
+  ],
+  "plan_sha256": "",
+  "policy_sha256": "",
+  "tests_sha256": "",
+  "env": "prod",
+  "tenant": "<tenant-id>",
+  "deployed_at": "2026-01-15T10:05:00Z",
+  "change_ref": "CHG-<number>",
+  "run_ref": "<ci-run-id>"
+}

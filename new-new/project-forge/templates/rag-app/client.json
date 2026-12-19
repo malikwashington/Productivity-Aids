@@ -1,0 +1,11 @@
+{
+  "$comment": "llm-client config used by rag_lite.py answer: mock mode until a person switches it to live.",
+  "provider": "anthropic",
+  "model": "claude-sonnet-5-5",
+  "mode": "mock",
+  "api_key_env": "ANTHROPIC_API_KEY",
+  "pricing": "../llm-client/pricing.json",
+  "ledger": "../../out/ledger.jsonl",
+  "fixtures_dir": "fixtures",
+  "mock_default": "echo"
+}

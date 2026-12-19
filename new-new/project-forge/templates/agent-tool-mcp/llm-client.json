@@ -1,0 +1,20 @@
+{
+  "$comment": "llm-client for {{name}}: mock mode, so nothing leaves the machine until a person switches mode to live and names the key's env var.",
+  "provider": "anthropic",
+  "model": "claude-sonnet-5-5",
+  "mode": "mock",
+  "api_key_env": "ANTHROPIC_API_KEY",
+  "anthropic_version": "2023-06-01",
+  "timeouts": {"connect_s": 10, "read_s": 300},
+  "retry": {"max_attempts": 4, "base_delay_s": 1.0, "max_delay_s": 30.0, "budget_s": 600},
+  "pricing": "pricing.json",
+  "budget_usd": null,
+  "ledger": "out/ledger.jsonl",
+  "fixtures_dir": "fixtures",
+  "cassettes_dir": "cassettes",
+  "cache_dir": null,
+  "mock_default": "echo",
+  "pre_send": null,
+  "cassette_redact": null,
+  "audit": null
+}

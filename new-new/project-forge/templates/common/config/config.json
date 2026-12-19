@@ -1,0 +1,17 @@
+{
+  "$comment": "Config contract for {{name}}: every key declared once. check / doc / loader: tools/config-contract/config_contract.py",
+  "prefix": "APP_",
+  "environments": ["dev", "test", "prod"],
+  "prod_environments": ["prod"],
+  "prod_markers": ["\\bprod\\b", "\\.prod\\.example\\.com", "/prod/"],
+  "layers_dir": "layers",
+  "keys": [
+    {"name": "service.name", "type": "str", "required": true, "default": "{{name}}", "pattern": "[a-z][a-z0-9-]{1,62}", "description": "Service name used in logs and resource names"},
+    {"name": "log.level", "type": "enum", "allowed": ["debug", "info", "warn", "error"], "default": "info", "description": "Minimum log level",
+     "env": {"prod": {"allowed": ["info", "warn", "error"]}}},
+    {"name": "http.timeout", "type": "duration", "default": "10s", "description": "Outbound HTTP timeout"},
+    {"name": "upstream.token", "type": "str", "secret": true, "required": false, "description": "Upstream credential: a secret:// reference, never a literal"},
+    {"name": "feature.audit_trail", "type": "bool", "default": false, "description": "Write an audit record per request",
+     "env": {"prod": {"required": true, "default": true}}}
+  ]
+}

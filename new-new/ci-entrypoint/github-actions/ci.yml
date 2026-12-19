@@ -1,0 +1,38 @@
+# ci.yml - caller workflow. Copy to .github/workflows/ci.yml next to ci-reusable.yml.
+# Every job only calls the reusable workflow, which only calls ci.py.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # pull_request / push / schedule: the ci.json event name is the GitHub event name.
+  ci:
+    if: github.event_name != 'release'
+    uses: ./.github/workflows/ci-reusable.yml
+    with:
+      event: ${{ github.event_name == 'workflow_dispatch' && 'push' || github.event_name }}
+      # matrix example: the same ci.py on Linux and Windows runners
+      os-json: '["ubuntu-latest", "windows-latest"]'
+
+  # release: gated by the "production" environment (required reviewers are set on the environment).
+  release:
+    if: github.event_name == 'release'
+    uses: ./.github/workflows/ci-reusable.yml
+    with:
+      event: release
+      environment: production

@@ -1,0 +1,9 @@
+on: [push]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo hi
+  caller:
+    uses: ./.github/workflows/reusable.yml

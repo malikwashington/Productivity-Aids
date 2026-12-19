@@ -1,0 +1,29 @@
+{
+  "name": "config-contract",
+  "version": "0.1.0",
+  "category": "foundation",
+  "purpose": "Declare configuration once; layer, check (all errors, no values), document, diff and load it in any stack",
+  "stacks": ["any", "python", "node", "dotnet", "java", "sh", "powershell"],
+  "entrypoints": {
+    "check": "python config_contract.py check --config config.json --env dev",
+    "example": "python config_contract.py example --config config.json --out .env.example",
+    "env-diff": "python config_contract.py env-diff --example .env.example --env-file .env",
+    "doc": "python config_contract.py doc --config config.json --out CONFIG.md",
+    "preflight": "python config_contract.py preflight --config config.json --env prod",
+    "loader": "python config_contract.py loader --config config.json --lang python --out src/config_loader.py"
+  },
+  "contributes": [
+    {"from": "config_contract.py", "to": "tools/config-contract/config_contract.py", "stacks": ["any"]},
+    {"from": "templates/python/config_loader.py", "to": "tools/config-contract/templates/python/config_loader.py", "stacks": ["python"]},
+    {"from": "templates/node/configLoader.js", "to": "tools/config-contract/templates/node/configLoader.js", "stacks": ["node"]},
+    {"from": "templates/dotnet/ConfigLoader.cs", "to": "tools/config-contract/templates/dotnet/ConfigLoader.cs", "stacks": ["dotnet"]},
+    {"from": "templates/java/ConfigLoader.java", "to": "tools/config-contract/templates/java/ConfigLoader.java", "stacks": ["java"]},
+    {"from": "templates/sh/config_loader.sh", "to": "tools/config-contract/templates/sh/config_loader.sh", "stacks": ["sh"]},
+    {"from": "templates/powershell/ConfigLoader.ps1", "to": "tools/config-contract/templates/powershell/ConfigLoader.ps1", "stacks": ["powershell"]},
+    {"from": "config-contract.example.json", "to": "config.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": ["python tools/config-contract/config_contract.py check --config config.json --env dev"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": []
+}

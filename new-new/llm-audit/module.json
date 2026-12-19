@@ -1,0 +1,22 @@
+{
+  "name": "llm-audit",
+  "version": "0.1.0",
+  "category": "ai",
+  "purpose": "Append-only hash-chained JSONL log of every model call: verify detects gaps, edits and reordering; report, CSV export, CEF/syslog.",
+  "stacks": ["any", "python"],
+  "entrypoints": {
+    "verify": "python llm_audit.py verify --log out/llm-audit.jsonl",
+    "report": "python llm_audit.py report --log out/llm-audit.jsonl --out AUDIT.md",
+    "export": "python llm_audit.py export --log out/llm-audit.jsonl --csv audit.csv",
+    "siem": "python siem/cef.py --log out/llm-audit.jsonl --syslog"
+  },
+  "contributes": [
+    {"from": "llm_audit.py", "to": "tools/llm-audit/llm_audit.py", "stacks": ["any"]},
+    {"from": "siem/cef.py", "to": "tools/llm-audit/siem/cef.py", "stacks": ["any"]},
+    {"from": "llm-audit.example.json", "to": "tools/llm-audit/llm-audit.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": ["python tools/llm-audit/llm_audit.py verify --log out/llm-audit.jsonl"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["siem"]
+}

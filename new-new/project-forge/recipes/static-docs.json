@@ -1,0 +1,276 @@
+{
+  "name": "static-docs",
+  "version": "0.1.0",
+  "description": "Docs-only repository: ADRs, a handover pack rendered from project.json and verified in CI, markdown link/anchor checks, governance files, git hooks.",
+  "stack": "docs",
+  "targets": [
+    "github",
+    "github-actions",
+    "azure-devops"
+  ],
+  "vars": {
+    "purpose": {
+      "default": "{{name}}: the decisions, handover and operating documentation for one system.",
+      "description": "one line: what it documents"
+    },
+    "version": {
+      "default": "0.1.0"
+    },
+    "owner_role": {
+      "default": "tech-lead",
+      "description": "accountable role (never a person)"
+    },
+    "project_summary": {
+      "default": "{{purpose}}"
+    },
+    "default_branch": {
+      "default": "main"
+    },
+    "setup_command": {
+      "default": "python ci.py --event local"
+    },
+    "owners_default": {
+      "default": "@example-org/dev-team"
+    },
+    "owners_platform": {
+      "default": "@example-org/platform-team"
+    },
+    "owners_docs": {
+      "default": "@example-org/dev-team"
+    },
+    "owners_security": {
+      "default": "@example-org/security-team"
+    },
+    "security_contact": {
+      "default": "security@example.com"
+    },
+    "security_url": {
+      "default": "https://example.com/security"
+    },
+    "security_ack_days": {
+      "default": "3"
+    }
+  },
+  "modules": [
+    {
+      "module": "repo-bootstrap",
+      "files": [
+        {
+          "from": "templates/common/CODEOWNERS",
+          "to": ".github/CODEOWNERS"
+        },
+        {
+          "from": "templates/common/pull_request_template.md",
+          "to": ".github/pull_request_template.md"
+        },
+        {
+          "from": "templates/common/bug_report.md",
+          "to": ".github/ISSUE_TEMPLATE/bug_report.md"
+        },
+        {
+          "from": "templates/common/feature_request.md",
+          "to": ".github/ISSUE_TEMPLATE/feature_request.md"
+        },
+        {
+          "from": "templates/github/ISSUE_TEMPLATE/config.yml",
+          "to": ".github/ISSUE_TEMPLATE/config.yml"
+        },
+        {
+          "from": "templates/common/editorconfig",
+          "to": ".editorconfig"
+        },
+        {
+          "from": "templates/common/gitattributes",
+          "to": ".gitattributes"
+        },
+        {
+          "from": "templates/common/SECURITY.md",
+          "to": "SECURITY.md"
+        },
+        {
+          "from": "templates/common/CONTRIBUTING.md",
+          "to": "CONTRIBUTING.md"
+        },
+        {
+          "from": "templates/common/CHANGELOG.md",
+          "to": "CHANGELOG.md"
+        },
+        {
+          "from": "templates/gitignore/base.gitignore",
+          "to": ".gitignore"
+        }
+      ]
+    },
+    {
+      "module": "git-hooks",
+      "exclude": [
+        "git-hooks.example.json"
+      ]
+    },
+    {
+      "module": "ci-entrypoint",
+      "stacks": [
+        "github",
+        "azure-devops"
+      ]
+    },
+    "adr-log",
+    {
+      "module": "handover-pack",
+      "files": [
+        {
+          "from": "handover_pack.py",
+          "to": "tools/handover_pack.py"
+        }
+      ]
+    },
+    {
+      "module": "pipeline-lint",
+      "exclude": [
+        "pipeline-lint.example.json"
+      ]
+    }
+  ],
+  "files": [
+    {
+      "from": "templates/static-docs/README.md",
+      "to": "README.md"
+    },
+    {
+      "from": "templates/static-docs/ci.json",
+      "to": "ci.json"
+    },
+    {
+      "from": "templates/static-docs/docs/index.md",
+      "to": "docs/index.md"
+    },
+    {
+      "from": "templates/static-docs/scripts/md_check.py",
+      "to": "scripts/md_check.py"
+    },
+    {
+      "from": "templates/common/githooks.json",
+      "to": ".githooks.json"
+    },
+    {
+      "from": "templates/common/forge-pipeline-lint.json",
+      "to": "tools/pipeline-lint/pipeline-lint.json"
+    },
+    {
+      "from": "templates/common/forge.gitignore",
+      "to": ".gitignore",
+      "merge": "append"
+    }
+  ],
+  "project": {
+    "purpose": "{{purpose}}",
+    "components": [
+      {
+        "name": "{{name}}",
+        "type": "frontend",
+        "stack": "markdown",
+        "owner_role": "{{owner_role}}",
+        "description": "The documentation set itself: pages, decisions and the generated handover pack.",
+        "depends_on": [],
+        "runbook": [
+          {
+            "symptom": "CI fails on handover_pack verify",
+            "why": "project.json changed but the rendered pack in docs/handover was not rebuilt, so the documents no longer describe the system.",
+            "check": [
+              "Run python tools/handover_pack.py verify --manifest project.json --out docs/handover --html and read which page drifted."
+            ],
+            "fix": [
+              "Rebuild with handover_pack.py build and commit the regenerated pages with the manifest change."
+            ],
+            "not_applicable": "If verify reports a runbook for a removed component, use build --prune instead.",
+            "escalation": "{{owner_role}}"
+          }
+        ]
+      }
+    ],
+    "externals": [],
+    "data_classes": [
+      {
+        "name": "internal",
+        "description": "documentation",
+        "handling": "standard access control"
+      }
+    ],
+    "envs": [
+      {
+        "name": "dev",
+        "purpose": "pull request previews",
+        "approver_role": "tech-lead",
+        "data_classes": [
+          "internal"
+        ]
+      }
+    ],
+    "slos": [],
+    "raci": [
+      {
+        "activity": "Accepting an ADR",
+        "R": [
+          "{{owner_role}}"
+        ],
+        "A": [
+          "architecture-lead"
+        ],
+        "C": [
+          "security-architect"
+        ],
+        "I": [
+          "operations-lead"
+        ]
+      }
+    ],
+    "risks": [],
+    "oncall": {
+      "hours": "business hours",
+      "rotation_role": "{{owner_role}}",
+      "channel": "<ticket-queue>",
+      "routing": [
+        {
+          "severity": "sev4",
+          "meaning": "a page is wrong or missing",
+          "response": "best effort",
+          "route_to_role": "{{owner_role}}",
+          "channel": "<ticket-queue>"
+        }
+      ],
+      "escalation": [
+        "{{owner_role}}"
+      ]
+    }
+  },
+  "post_steps": [
+    [
+      "{python}",
+      "tools/adr_log.py",
+      "index",
+      "--dir",
+      "docs/adr"
+    ],
+    [
+      "{python}",
+      "tools/handover_pack.py",
+      "build",
+      "--manifest",
+      "project.json",
+      "--out",
+      "docs/handover",
+      "--html"
+    ]
+  ],
+  "verify": [
+    {
+      "name": "ci.py --event pull_request",
+      "argv": [
+        "{python}",
+        "ci.py",
+        "--event",
+        "pull_request"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+# Namespace with Pod Security Admission at "restricted": the API server rejects any pod that
+# k8s_lint.py would flag. Rename "app" to your namespace in all three manifests.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: app
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted

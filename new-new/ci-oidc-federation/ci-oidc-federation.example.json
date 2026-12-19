@@ -1,0 +1,54 @@
+[
+  {
+    "kind": "aws",
+    "name": "deploy-plan",
+    "purpose": "plan",
+    "document": {
+      "Version": "2012-10-17",
+      "Statement": [{
+        "Effect": "Allow",
+        "Principal": {"Federated": "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"},
+        "Action": "sts:AssumeRoleWithWebIdentity",
+        "Condition": {"StringEquals": {
+          "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+          "token.actions.githubusercontent.com:sub": ["repo:<org>/<repo>:pull_request", "repo:<org>/<repo>:ref:refs/heads/main"]
+        }}
+      }]
+    }
+  },
+  {
+    "kind": "aws",
+    "name": "deploy-apply",
+    "purpose": "apply",
+    "document": {
+      "Version": "2012-10-17",
+      "Statement": [{
+        "Effect": "Allow",
+        "Principal": {"Federated": "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"},
+        "Action": "sts:AssumeRoleWithWebIdentity",
+        "Condition": {"StringEquals": {
+          "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+          "token.actions.githubusercontent.com:sub": "repo:<org>/<repo>:environment:prod"
+        }}
+      }]
+    }
+  },
+  {
+    "kind": "azure",
+    "name": "deploy-apply-prod",
+    "purpose": "apply",
+    "document": {"name": "github-prod", "issuer": "https://token.actions.githubusercontent.com",
+                 "subject": "repo:<org>/<repo>:environment:prod", "audiences": ["api://AzureADTokenExchange"]}
+  },
+  {
+    "kind": "gcp",
+    "name": "deploy-apply",
+    "purpose": "apply",
+    "document": {
+      "name": "projects/000000000000/locations/global/workloadIdentityPools/ci/providers/github",
+      "attributeCondition": "assertion.repository == '<org>/<repo>'",
+      "oidc": {"issuerUri": "https://token.actions.githubusercontent.com", "allowedAudiences": ["https://iam.googleapis.com/projects/000000000000/locations/global/workloadIdentityPools/ci/providers/github"]}
+    },
+    "bindings": ["principal://iam.googleapis.com/projects/000000000000/locations/global/workloadIdentityPools/ci/subject/repo:<org>/<repo>:environment:prod"]
+  }
+]

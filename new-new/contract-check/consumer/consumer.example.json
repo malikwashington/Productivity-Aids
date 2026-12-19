@@ -1,0 +1,55 @@
+{
+  "$comment": "What this consumer actually reads from the provider - nothing more. Field paths: dotted, [] for every array element. Types: string|integer|number|boolean|object|array|null|any.",
+  "consumer": "web-frontend",
+  "provider": "items-api",
+  "interactions": [
+    {
+      "name": "list items for the grid",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/items"
+      },
+      "response": {
+        "status": 200,
+        "fields": {
+          "items": "array",
+          "items[].id": "integer",
+          "items[].name": "string",
+          "items[].status": "string"
+        }
+      }
+    },
+    {
+      "name": "item detail page",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/items/1"
+      },
+      "response": {
+        "status": 200,
+        "fields": {
+          "id": "integer",
+          "name": "string",
+          "quantity": "number",
+          "tags[]": "string"
+        }
+      }
+    },
+    {
+      "name": "owner link (optional)",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/items/1"
+      },
+      "response": {
+        "status": 200,
+        "fields": {
+          "owner_email": "string"
+        }
+      },
+      "optional": [
+        "owner_email"
+      ]
+    }
+  ]
+}

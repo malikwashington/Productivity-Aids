@@ -1,0 +1,8 @@
+query_text,duration_ms,bytes_scanned,user,role,started_at
+"select * from sales.orders where order_id = 101",120,2000000000,analyst_a,reporting,2026-01-05T08:00:00Z
+"SELECT *  FROM sales.orders WHERE order_id = 202",180,2000000000,analyst_b,reporting,2026-01-05T08:05:00Z
+"select * from sales.orders where order_id = 303 -- dashboard tile",150,2000000000,analyst_a,reporting,2026-01-05T09:00:00Z
+"select region, sum(amount) from sales.orders where status in ('open','held') group by region",42000,900000000000,etl_svc,batch,2026-01-05T02:00:00Z
+"select region, sum(amount) from sales.orders where status in ('open') group by region",39000,880000000000,etl_svc,batch,2026-01-06T02:00:00Z
+"insert into stage.events values (1,'a'),(2,'b')",30,1000,loader_svc,batch,2026-01-05T03:00:00Z
+"insert into stage.events values (3,'c')",25,1000,loader_svc,batch,2026-01-05T03:01:00Z

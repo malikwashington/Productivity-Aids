@@ -1,0 +1,18 @@
+{
+  "Vpcs": [
+    {
+      "VpcId": "vpc-t1prod",
+      "OwnerId": "111111111111",
+      "Tags": [
+        {
+          "Key": "tenant",
+          "Value": "t1"
+        },
+        {
+          "Key": "env",
+          "Value": "prod"
+        }
+      ]
+    }
+  ]
+}

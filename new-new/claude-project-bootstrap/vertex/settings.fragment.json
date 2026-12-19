@@ -1,0 +1,9 @@
+{
+  "env": {
+    "CLAUDE_CODE_USE_VERTEX": "1",
+    "CLOUD_ML_REGION": "<gcp-region>",
+    "ANTHROPIC_VERTEX_PROJECT_ID": "<gcp-project-id>",
+    "ANTHROPIC_MODEL": "<vertex-model-id-for-claude-sonnet-5-5>",
+    "ANTHROPIC_SMALL_FAST_MODEL": "<vertex-model-id-for-claude-haiku-5-5>"
+  }
+}

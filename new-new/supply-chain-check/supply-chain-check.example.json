@@ -1,0 +1,23 @@
+{
+  "pin_check": {
+    "allowed_registries": ["registry.npmjs.org", "<npm-mirror-host.example.com>"],
+    "strict": false,
+    "ignore_paths": ["^docs/", "^tests/fixtures/"],
+    "ignore_rules": []
+  },
+  "license": {
+    "allow": ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "0BSD", "Python-2.0", "MPL-2.0", "Unlicense", "CC0-1.0"],
+    "deny": ["AGPL-3.0-only", "AGPL-3.0-or-later", "GPL-3.0-only", "GPL-3.0-or-later", "SSPL-1.0", "LicenseRef-Proprietary"],
+    "unknown": "fail",
+    "waivers": [
+      {
+        "package": "<package-name>@<version>",
+        "license": "<SPDX id>",
+        "ticket": "<CHG-0000>",
+        "expires": "2027-06-30",
+        "approved_by": "legal-reviewer",
+        "reason": "<why this is acceptable until the expiry date>"
+      }
+    ]
+  }
+}

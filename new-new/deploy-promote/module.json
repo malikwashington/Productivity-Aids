@@ -1,0 +1,26 @@
+{
+  "name": "deploy-promote",
+  "version": "0.1.0",
+  "category": "deploy",
+  "purpose": "Build once, promote the same artifact digest through ordered environments with gates, a lock, smoke-triggered rollback and an append-only ledger",
+  "stacks": ["any"],
+  "entrypoints": {
+    "plan": "python deploy_promote.py plan --config promote.json --artifact <sha256> --to <env>",
+    "apply": "python deploy_promote.py apply --config promote.json --artifact <sha256> --to <env> --apply",
+    "status": "python deploy_promote.py status --config promote.json",
+    "rollback": "python deploy_promote.py rollback --config promote.json --env <env> --apply"
+  },
+  "contributes": [
+    {"from": "promote.example.json", "to": "deploy/promote.json", "stacks": ["any"]},
+    {"from": "deploy_promote.py", "to": "deploy/deploy_promote.py", "stacks": ["any"]},
+    {"from": "github-actions/promote.yml", "to": ".github/workflows/promote.yml", "stacks": ["github"]},
+    {"from": "azure-devops/azure-pipelines.promote.yml", "to": "azure-pipelines.promote.yml", "stacks": ["azure-devops"]},
+    {"from": "gitlab/.gitlab-ci.promote.yml", "to": ".gitlab-ci.promote.yml", "stacks": ["gitlab"]},
+    {"from": "jenkins/Jenkinsfile.promote", "to": "Jenkinsfile.promote", "stacks": ["jenkins"]}
+  ],
+  "vars": {},
+  "post_steps": ["python deploy/deploy_promote.py status --config deploy/promote.json"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["github-actions", "azure-devops", "gitlab", "jenkins"],
+  "optional_siblings": ["deploy-evidence", "change-window", "smoke-probe"]
+}

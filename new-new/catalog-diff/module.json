@@ -1,0 +1,16 @@
+{
+  "name": "catalog-diff",
+  "version": "0.1.0",
+  "category": "data-quality",
+  "purpose": "Diff two catalog-harvest folders: objects, columns, types, nullability, view/procedure bodies and privilege (segregation) drift",
+  "stacks": ["any"],
+  "entrypoints": {
+    "diff": "python catalog_diff.py --a <catalog A> --b <catalog B> --config catalog-diff.json",
+    "draft": "python catalog_diff.py --a <catalog A> --b <catalog B> --config catalog-diff.json --draft-migration migrations/"
+  },
+  "contributes": [{"from": "catalog-diff.example.json", "to": "config/catalog-diff.json", "stacks": ["any"]}],
+  "vars": {},
+  "post_steps": ["python catalog_diff.py --a <catalog A> --b <catalog B> --config config/catalog-diff.json"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": []
+}

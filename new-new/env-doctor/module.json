@@ -1,0 +1,18 @@
+{
+  "name": "env-doctor",
+  "version": "0.1.0",
+  "category": "foundation",
+  "purpose": "Day-one machine readiness report (tools, proxy, CA trust, long paths, disk, clock) with the fix for each finding",
+  "stacks": ["any"],
+  "entrypoints": {
+    "check": "python env_doctor.py --config env-doctor.json --stack <stack>",
+    "windows": "powershell -NoProfile -File powershell/env-doctor.ps1"
+  },
+  "contributes": [
+    {"from": "env-doctor.example.json", "to": "tools/env-doctor.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": ["python env_doctor.py --config env-doctor.json --stack <stack>"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": []
+}

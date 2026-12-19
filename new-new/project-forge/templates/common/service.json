@@ -1,0 +1,13 @@
+{
+  "$comment": "Service config. SERVICE_* environment variables override these; unknown keys fail startup.",
+  "name": "{{name}}",
+  "version": "{{version}}",
+  "env": "dev",
+  "host": "127.0.0.1",
+  "port": 8080,
+  "log_level": "info",
+  "request_timeout_s": 10,
+  "max_body_bytes": 65536,
+  "drain_delay_s": 0,
+  "shutdown_grace_s": 10
+}

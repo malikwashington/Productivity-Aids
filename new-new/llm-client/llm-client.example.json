@@ -1,0 +1,28 @@
+{
+  "provider": "anthropic",
+  "model": "claude-sonnet-5-5",
+  "mode": "mock",
+  "api_key_env": "ANTHROPIC_API_KEY",
+  "anthropic_version": "2023-06-01",
+  "timeouts": {"connect_s": 10, "read_s": 300},
+  "retry": {"max_attempts": 4, "base_delay_s": 1.0, "max_delay_s": 30.0, "budget_s": 600},
+  "pricing": "pricing.example.json",
+  "budget_usd": null,
+  "ledger": "out/ledger.jsonl",
+  "fixtures_dir": "fixtures",
+  "cassettes_dir": "cassettes",
+  "cache_dir": null,
+  "mock_default": "echo",
+  "pre_send": null,
+  "cassette_redact": null,
+  "audit": null,
+  "_examples": {
+    "pre_send": "../redact/redact.py:redact_request",
+    "audit": {"path": "out/llm-audit.jsonl", "content": "hash"},
+    "bedrock": {"provider": "bedrock", "region": "us-east-1", "model_map": {"claude-sonnet-5-5": "<bedrock-model-or-inference-profile-id>"}},
+    "vertex": {"provider": "vertex", "project_id": "<project-id>", "region": "global", "token_command": ["gcloud", "auth", "print-access-token"]},
+    "azure-openai": {"provider": "azure-openai", "endpoint": "https://<resource>.openai.azure.com", "deployments": {"<model>": "<deployment-name>"}, "api_key_env": "AZURE_OPENAI_API_KEY"},
+    "openai-compatible": {"provider": "openai-compatible", "base_url": "https://gateway.example.com/v1", "api_key_env": "GATEWAY_API_KEY"},
+    "ollama": {"provider": "ollama", "base_url": "http://localhost:11434", "model": "<local-model>"}
+  }
+}

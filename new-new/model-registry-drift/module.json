@@ -1,0 +1,27 @@
+{
+  "name": "model-registry-drift",
+  "version": "0.1.0",
+  "category": "ai",
+  "purpose": "File-based model registry with gated, attributed promotion and hash verification, plus a pure-Python feature drift check (PSI, KS, chi-square, null-rate, schema).",
+  "stacks": ["any", "python"],
+  "entrypoints": {
+    "register": "python model_registry.py register --config model-registry-drift.json --name <model> --version <n> --artifact <file> --data <train.csv> --metrics metrics.json --owner-role model-owner",
+    "promote": "python model_registry.py promote --config model-registry-drift.json --name <model> --version <n> --stage staging --by <approver-role>",
+    "verify": "python model_registry.py verify --config model-registry-drift.json --name <model> --stage prod --deployed-file <artifact>",
+    "card": "python model_registry.py card --config model-registry-drift.json --name <model> --version <n>",
+    "drift": "python drift.py compare --baseline baseline.csv --current current.csv --config model-registry-drift.json",
+    "serve-demo": "python serve_stub.py --model example/model.json"
+  },
+  "contributes": [
+    {"from": "model_registry.py", "to": "tools/model-registry-drift/model_registry.py", "stacks": ["any"]},
+    {"from": "drift.py", "to": "tools/model-registry-drift/drift.py", "stacks": ["any"]},
+    {"from": "model-registry-drift.example.json", "to": "tools/model-registry-drift/model-registry-drift.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": [
+    "Edit tools/model-registry-drift/model-registry-drift.json: set promotion thresholds and drift features",
+    "python tools/model-registry-drift/drift.py compare --baseline <baseline.csv> --current <current.csv> --config tools/model-registry-drift/model-registry-drift.json"
+  ],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["mlflow", "aws", "gcp", "azure"]
+}

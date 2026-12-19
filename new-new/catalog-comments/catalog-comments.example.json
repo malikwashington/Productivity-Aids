@@ -1,0 +1,15 @@
+{
+  "columns": "<harvest folder>/columns.csv",
+  "tables": "<harvest folder>/tables.csv",
+  "dictionary": "<path>/business_dictionary.csv",
+  "min_coverage": 80,
+  "gate": "projected",
+  "dialect": "<postgres | redshift | snowflake | databricks | dbt>",
+  "include_kb_id": false,
+  "databricks_style": "alter",
+  "dbt_kind": "models",
+  "commands": [
+    "python catalog_comments.py coverage --columns <harvest folder>/columns.csv --tables <harvest folder>/tables.csv --min-coverage 80",
+    "python catalog_comments.py generate --dictionary <path>/business_dictionary.csv --dialect <dialect> --columns <harvest folder>/columns.csv --out comments.sql"
+  ]
+}

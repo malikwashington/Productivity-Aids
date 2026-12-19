@@ -1,0 +1,77 @@
+# LLM Eval
+
+Regression-gated evaluation for prompts and models. Cases go in, a pass/fail gate comes out, and CI enforces it without calling a model on every pull request.
+
+**Technology:** Python 3.9+ standard library only. Uses `../llm-client`, `../structured-output` and `../prompt-registry` when they are present.
+
+## Why
+
+Answers *"did this prompt, model or config change make anything worse, and can CI prove it?"*.
+
+"It looked fine when I tried it" is how prompt regressions ship. This turns a folder of cases into
+a gate:
+
+- Cases run through `llm-client`: in **replay** mode on pull requests (recorded cassettes, no model traffic, no secret in the PR job) and **live** on a schedule, so model drift still gets caught.
+- Deterministic scorers do most of the grading. An LLM judge covers what they cannot, under rules that keep it honest:
+  - A different model must judge. The run refuses if the judge is the model under test.
+  - Every criterion needs a verbatim evidence quote, and a "pass" whose quote is not in the output counts as a fail.
+  - The judge samples k times and takes a majority.
+  - `calibrate` measures judge-vs-human agreement before anyone trusts it.
+- `gate` compares against a baseline that is **attributed** (`created_by`) and **pinned** (`results_sha256`, `cases_sha256`). After a passing gate it can mark the exact prompt shas as evaluated in `prompt-registry`.
+
+## Usage
+
+```bash
+python llm_eval.py run  --config llm-eval.example.json --mock-responses mock-responses.example.json  # offline demo
+python llm_eval.py run  --config evals/llm-eval.json --mode record     # once, with a key: records cassettes
+python llm_eval.py baseline --config evals/llm-eval.json --by eval-owner
+python llm_eval.py run  --config evals/llm-eval.json --mode replay     # every PR
+python llm_eval.py gate --config evals/llm-eval.json                   # exit 1 on regression
+python llm_eval.py gate --config evals/llm-eval.json --mark-evaluated --by eval-bot
+python llm_eval.py diff --a old/results.jsonl --b out/results.jsonl
+python llm_eval.py calibrate --config evals/llm-eval.json --labelled labelled.jsonl --min-agreement 0.8
+```
+
+CI templates (replay on PR, live on schedule):
+- `ci/github-actions/llm-eval.yml`: SHA-pinned `actions/*`, `contents: read`, a timeout on every job, the live job in a protected environment.
+- `ci/azure-devops/`, `ci/gitlab/`, `ci/jenkins/`: the same flow on those platforms.
+
+### Inputs
+
+| Config key | Meaning |
+|---|---|
+| `cases` | JSONL file. Each case has `id`, exactly one of `input` / `messages` / `prompt` (+`vars`), and optionally `expected`, `tags` and `scorers`. |
+| `model_under_test` | the model being evaluated |
+| `client_config` | an `llm-client` config. `--mode` overrides its mode. |
+| `prompts_dir` / `prompt_lock` | the prompt-registry folder and lock, for cases that name a `prompt` |
+| `judge` | `{model, k, client_config?, rubric?}`. The model must differ from `model_under_test`. |
+| `gate` | `min_pass_rate` per tag (`*` means all cases), `max_new_failures` versus the baseline, `require_baseline` |
+
+| Scorer | Spec |
+|---|---|
+| `exact` | `value` or `expected`; `ignore_case` |
+| `contains_all` / `contains_none` | `values` (case-insensitive by default) |
+| `regex` | `pattern`; `negate`, `ignore_case` |
+| `json_schema` | `schema` (inline, or a path); needs `../structured-output` |
+| `numeric_tolerance` | `expected`/`value`, `abs` or `rel`, optional `json_key` |
+| `set_f1` | `expected` list, `min_f1` (default 1.0); the output is a JSON array or lines/commas |
+| `citation_present` | `[id]` markers; `min`, `allowed`, `required` |
+| `max_latency_ms` / `max_cost_usd` | `value`; an unpriced cost fails unless `allow_unpriced` |
+| `judge` | `rubric: [{id, criterion, threshold}]`, `k` |
+
+## Output
+
+- `out/results.jsonl` has one line per case with `pass`, per-scorer `{scorer, pass, score, detail}`, `output_sha256`, `request_sha256`, latency, cost and the prompt id/sha.
+- `out/EVAL.md` shows the pass rate by tag and every failure with its reasons.
+- `out/run.json` is the run manifest.
+- `baseline.json` holds `created_by`, `created_at`, `results_sha256`, `cases_sha256`, and the pass/fail and output hash of each case.
+
+Exit codes: 0 ok or gate passed; 1 the gate failed, or calibration fell below `--min-agreement`; 2 bad config, including a judge that is the model under test.
+
+## Notes
+
+- A failed model call is a failed case with the error recorded. The run does not abort, so a flaky endpoint shows up as failures and never as a silently shorter run. A baseline case missing from the run also fails the gate.
+- Judge samples differ only by a `(sample i of k)` line. That is what makes each one a distinct request for replay cassettes. In replay, all k samples are replayed exactly.
+- `--mark-evaluated` passes the prompt sha recorded **at run time** as `--sha` to the registry. If someone edits the prompt between the run and the gate, marking is refused (exit 1).
+- `--mock-responses` is a scripted client for demos and tests that needs no `llm-client`. Judge answers are keyed `judge:<case id>`. The example includes one sample with a fabricated quote, to show it being rejected.
+- The GitHub Actions SHAs are written from known release tags. Verify each one against its tag before adopting, as for any pin.

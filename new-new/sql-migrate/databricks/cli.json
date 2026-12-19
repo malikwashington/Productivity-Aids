@@ -1,0 +1,13 @@
+{
+  "engine": "databricks",
+  "transactional_ddl": false,
+  "argv": ["dbsqlcli", "-e", "{file}"],
+  "wrap": ["", ""],
+  "connection": "dbsqlcli reads DBSQLCLI_HOST_NAME, DBSQLCLI_HTTP_PATH and DBSQLCLI_ACCESS_TOKEN from the environment (or its ~/.dbsqlcli/dbsqlclirc), so no secret is in argv.",
+  "notes": [
+    "No multi-statement transactions: each statement commits on its own. A failed migration leaves the statements before it applied.",
+    "Guard everything: CREATE TABLE/SCHEMA IF NOT EXISTS, CREATE OR REPLACE VIEW/FUNCTION, DROP ... IF EXISTS. ALTER TABLE ... ADD COLUMNS has no IF NOT EXISTS: put each in its own migration so a re-run after failure only repeats that one statement.",
+    "verify warns on unguarded CREATE / DROP for this dialect.",
+    "dbapi adapter: driver databricks.sql (databricks-sql-connector, paramstyle named) with connect keys server_hostname, http_path, access_token as env: references."
+  ]
+}

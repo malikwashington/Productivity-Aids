@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "<server-name>": {
+      "type": "stdio",
+      "command": "python",
+      "args": [
+        "<absolute-path-to>/mcp-stdio/mcp_stdio.py",
+        "serve",
+        "--config", "<absolute-path-to>/mcp-stdio.json",
+        "--handlers", "<absolute-path-to>/handlers.py"
+      ],
+      "env": {
+        "<STATUS_API_TOKEN_ENV_VAR>": "${<STATUS_API_TOKEN_ENV_VAR>}"
+      }
+    }
+  }
+}

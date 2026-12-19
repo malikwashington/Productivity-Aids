@@ -1,0 +1,26 @@
+{
+  "name": "dag-spec",
+  "version": "0.1.0",
+  "category": "workflow",
+  "purpose": "One JSON DAG spec: validate it, render Mermaid and lineage CSVs, export to Airflow, Step Functions, Glue workflows, Databricks Jobs or cron, and run it locally today",
+  "stacks": ["any"],
+  "entrypoints": {
+    "validate": "python dag_spec.py validate --spec dags/<dag>.json",
+    "render": "python dag_spec.py render mermaid --spec dags/<dag>.json --out docs/<dag>.mmd",
+    "export": "python dag_spec.py export airflow --spec dags/<dag>.json --out airflow_dags/<dag>.py",
+    "run": "python cron/run_dag.py --spec dags/<dag>.json --run-dir runs --lock runs/<dag>.lock"
+  },
+  "contributes": [
+    {"from": "dag_spec.py", "to": "tools/dag-spec/dag_spec.py", "stacks": ["any"]},
+    {"from": "dag-spec.example.json", "to": "dags/example_dag.json", "stacks": ["any"]},
+    {"from": "cron/run_dag.py", "to": "tools/dag-spec/cron/run_dag.py", "stacks": ["any"]},
+    {"from": "cron/export_cron.py", "to": "tools/dag-spec/cron/export_cron.py", "stacks": ["any"]},
+    {"from": "airflow/export_airflow.py", "to": "tools/dag-spec/airflow/export_airflow.py", "stacks": ["airflow"]},
+    {"from": "aws/export_aws.py", "to": "tools/dag-spec/aws/export_aws.py", "stacks": ["aws"]},
+    {"from": "databricks/export_databricks.py", "to": "tools/dag-spec/databricks/export_databricks.py", "stacks": ["databricks"]}
+  ],
+  "vars": {},
+  "post_steps": ["python tools/dag-spec/dag_spec.py validate --spec dags/example_dag.json"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["airflow", "aws", "databricks", "cron"]
+}

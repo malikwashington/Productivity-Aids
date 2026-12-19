@@ -1,0 +1,10 @@
+# CODEOWNERS for {{project_name}}. Roles, not people: every entry is a team handle.
+# The last matching pattern wins. Owners are requested for review automatically, and when the branch
+# rules require code-owner review, their approval is mandatory.
+*                       {{owners_default}}
+/.github/               {{owners_platform}}
+/ci/                    {{owners_platform}}
+/infra/                 {{owners_platform}}
+/docs/                  {{owners_docs}}
+SECURITY.md             {{owners_security}}
+CODEOWNERS              {{owners_platform}}

@@ -1,0 +1,25 @@
+{
+  "name": "policy-check",
+  "version": "0.1.0",
+  "category": "security",
+  "purpose": "Policy-as-code over terraform show -json: data rules, custom escape hatch, expiring waivers, SARIF.",
+  "stacks": ["terraform"],
+  "entrypoints": {
+    "check": "python policy_check.py --plan plan.json --env {{env}} --waivers waivers.json --sarif policy.sarif",
+    "list": "python policy_check.py --list-rules"
+  },
+  "contributes": [
+    {"from": "policy_check.py", "to": "tools/policy-check/policy_check.py", "stacks": ["any"]},
+    {"from": "_tfjson.py", "to": "tools/policy-check/_tfjson.py", "stacks": ["any"]},
+    {"from": "rules", "to": "tools/policy-check/rules", "stacks": ["any"]},
+    {"from": "aws/rules.json", "to": "tools/policy-check/aws/rules.json", "stacks": ["aws"]},
+    {"from": "azure/rules.json", "to": "tools/policy-check/azure/rules.json", "stacks": ["azure"]},
+    {"from": "gcp/rules.json", "to": "tools/policy-check/gcp/rules.json", "stacks": ["gcp"]},
+    {"from": "policy-check.example.json", "to": "policy-check.json", "stacks": ["any"]},
+    {"from": "ci/github-actions/policy-check.yml", "to": ".github/workflows/policy-check.yml", "stacks": ["terraform"]}
+  ],
+  "vars": {"env": "required"},
+  "post_steps": ["python policy_check.py --list-rules"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["aws", "azure", "gcp"]
+}

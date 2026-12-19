@@ -1,0 +1,17 @@
+#!/bin/sh
+# pre-commit - native git hook (core.hooksPath). Delegates to hook_runner.py; no framework, no downloads.
+# Interpreter: $GIT_HOOKS_PYTHON, else the first python3 / python / py -3 that actually runs.
+here=$(dirname -- "$0")
+# Git Bash / MSYS: hand a Windows Python a C:/... path rather than /c/...
+if command -v cygpath >/dev/null 2>&1; then here=$(cygpath -m "$here"); fi
+runner="$here/../hook_runner.py"
+for py in "${GIT_HOOKS_PYTHON:-}" python3 python "py -3"; do
+  [ -n "$py" ] || continue
+  # shellcheck disable=SC2086
+  if $py -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1; then
+    # shellcheck disable=SC2086
+    exec $py "$runner" pre-commit "$@"
+  fi
+done
+echo "git-hooks: no Python 3.9+ found; set GIT_HOOKS_PYTHON. Blocking pre-commit (fail closed)." >&2
+exit 1

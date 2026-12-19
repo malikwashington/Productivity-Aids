@@ -1,0 +1,24 @@
+{
+  "name": "backfill-plan",
+  "version": "0.1.0",
+  "category": "data-platform",
+  "purpose": "Chunk a date or key range into a ledger, run a command per chunk resumably with bounded parallelism and retries, and plan partition retention",
+  "stacks": ["any"],
+  "entrypoints": {
+    "plan": "python backfill_plan.py plan --start <yyyy-mm-dd> --end <yyyy-mm-dd> --grain day --ledger backfill/ledger.json",
+    "run": "python backfill_plan.py run --ledger backfill/ledger.json --preset backfill-plan.example.json --workers 4",
+    "status": "python backfill_plan.py status --ledger backfill/ledger.json",
+    "retention": "python backfill_plan.py retention --partitions partitions.txt --days 400"
+  },
+  "contributes": [
+    {"from": "backfill_plan.py", "to": "tools/backfill_plan.py", "stacks": ["any"]},
+    {"from": "aws/athena_wait.py", "to": "tools/aws/athena_wait.py", "stacks": ["aws"]},
+    {"from": "aws/athena_insert.preset.json", "to": "tools/aws/athena_insert.preset.json", "stacks": ["aws"]},
+    {"from": "aws/glue_job_run.preset.json", "to": "tools/aws/glue_job_run.preset.json", "stacks": ["aws"]},
+    {"from": "databricks/run_now.preset.json", "to": "tools/databricks/run_now.preset.json", "stacks": ["databricks"]}
+  ],
+  "vars": {},
+  "post_steps": ["python tools/backfill_plan.py --help"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["aws", "databricks"]
+}

@@ -1,0 +1,18 @@
+@Library('shared-lib') _
+@Library(['ok-lib@v1.2.0', 'other-lib']) _
+pipeline {
+    agent any
+    parameters { string(name: 'TARGET', defaultValue: 'dev') }
+    stages {
+        stage('x') {
+            steps {
+                sh "deploy.sh ${params.TARGET}"
+                sh 'deploy.sh "$TARGET"'
+                sh """
+                    echo ${params.TARGET}
+                """
+                bat "echo ${env.BUILD_ID}"
+            }
+        }
+    }
+}

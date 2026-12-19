@@ -1,0 +1,28 @@
+{
+  "env_allowlist": ["GITHUB_ACTIONS", "GITHUB_SHA", "GITHUB_REF", "GITHUB_RUN_ID", "RUNNER_*",
+                    "BUILD_BUILDID", "SYSTEM_TEAMPROJECT", "CI_PIPELINE_ID", "CI_COMMIT_SHA", "BUILD_NUMBER"],
+  "env": {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"},
+  "default_timeout": 900,
+  "reports_dir": "ci-reports",
+  "stages": {
+    "setup": {"steps": [["{python}", "--version"]]},
+    "lint": {"needs": ["setup"], "steps": [["{python}", "-m", "compileall", "-q", "ci.py"]], "timeout": 120},
+    "test:unit": {"needs": ["setup"], "steps": [["{python}", "-m", "unittest", "discover", "-s", "tests"]], "timeout": 600},
+    "scan": {"steps": [["{python}", "-c", "print('scan: wire your approved scanner here, e.g. a secrets scan')"]]},
+    "build": {"needs": ["lint", "test:unit"], "steps": [["{python}", "-c", "print('build: nothing to compile')"]]},
+    "package": {"needs": ["build"], "steps": [["{python}", "-m", "zipfile", "-c", "{reports}/ci-entrypoint.zip", "ci.py", "ci.sh", "ci.ps1"]]},
+    "deploy": {"needs": ["package"], "env_allowlist": ["DEPLOY_TARGET"],
+               "steps": [["{python}", "-c", "import os; print('deploy (preview) to', os.environ.get('DEPLOY_TARGET', '<target>'))"]]},
+    "smoke": {"steps": [["{python}", "-c", "print('smoke: probe the deployed endpoint here')"]]},
+    "clean": {"steps": [["{python}", "-c", "import shutil; shutil.rmtree('ci-reports', True)"]]},
+    "test:shell": {"needs": ["setup"], "steps": [["sh", "-c", "echo posix shell available"]],
+                   "os": {"windows": {"steps": [["powershell", "-NoProfile", "-Command", "Write-Output 'windows shell available'"]]}}}
+  },
+  "events": {
+    "pull_request": ["lint", "test:unit", "scan"],
+    "push": ["lint", "test:unit", "scan", "package"],
+    "release": ["package", "deploy", "smoke"],
+    "schedule": ["doctor", "scan"],
+    "local": ["lint", "test:unit"]
+  }
+}

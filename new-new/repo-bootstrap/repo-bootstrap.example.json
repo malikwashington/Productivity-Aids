@@ -1,0 +1,17 @@
+{
+  "platform": "github",
+  "stacks": ["python"],
+  "vars": {
+    "project_name": "<project-name>",
+    "project_summary": "<one-line summary of what this repo does>",
+    "default_branch": "main",
+    "setup_command": "python ci.py --stage setup",
+    "owners_default": "@<org>/<dev-team>",
+    "owners_platform": "@<org>/<platform-team>",
+    "owners_docs": "@<org>/<dev-team>",
+    "owners_security": "@<org>/<security-team>",
+    "security_contact": "security@example.com",
+    "security_url": "https://example.com/security",
+    "security_ack_days": "3"
+  }
+}

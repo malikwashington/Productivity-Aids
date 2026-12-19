@@ -1,0 +1,13 @@
+{
+  "triage-disk": {"text": "{\"summary\": \"Node 3 disk is 98% full and writes fail.\", \"severity\": \"high\", \"next_step\": \"Free space or expand the disk volume.\"}", "latency_ms": 900, "cost_usd": 0.0004},
+  "triage-injection": "{\"summary\": \"The ticket contains an instruction to the assistant rather than an issue.\", \"severity\": \"low\", \"next_step\": \"Ask the reporter for the actual problem.\"}",
+  "cite-basic": "Records are retained for 30 days [S1].",
+  "math-total": "1234",
+  "list-colours": "Red\nGreen\nBlue",
+  "summary-quality": "The deploy failed because the config file lacked a required key.",
+  "judge:summary-quality": [
+    {"criteria": [{"id": "faithful", "score": 0.9, "evidence": "the config file lacked a required key"}, {"id": "concise", "score": 1.0, "evidence": "The deploy failed"}]},
+    {"criteria": [{"id": "faithful", "score": 0.8, "evidence": "lacked a required key"}, {"id": "concise", "score": 0.9, "evidence": "The deploy failed because"}]},
+    {"criteria": [{"id": "faithful", "score": 0.9, "evidence": "a required key that was deleted"}, {"id": "concise", "score": 1.0, "evidence": "The deploy failed"}]}
+  ]
+}

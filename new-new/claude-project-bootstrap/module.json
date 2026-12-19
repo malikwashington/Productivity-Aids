@@ -1,0 +1,19 @@
+{
+  "name": "claude-project-bootstrap",
+  "version": "0.1.0",
+  "category": "ai",
+  "purpose": "One command for a governed Claude Code project: CLAUDE.md, deny-by-default settings wired to the hook kit, agents, skills; drift check.",
+  "stacks": ["any"],
+  "entrypoints": {
+    "preview": "python claude_project_bootstrap.py init --target {{project_dir}} --config claude-project-bootstrap.json",
+    "apply": "python claude_project_bootstrap.py init --target {{project_dir}} --config claude-project-bootstrap.json --apply",
+    "check": "python claude_project_bootstrap.py check --target {{project_dir}} --config claude-project-bootstrap.json"
+  },
+  "contributes": [],
+  "vars": {"project_dir": "required", "profile": "optional (locked)"},
+  "post_steps": [
+    "python claude_project_bootstrap.py check --target {{project_dir}} --config claude-project-bootstrap.json"
+  ],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["aws", "gcp", "gateway"]
+}

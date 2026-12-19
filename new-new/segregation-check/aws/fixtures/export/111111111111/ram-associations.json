@@ -1,0 +1,22 @@
+{
+  "resourceShareAssociations": [
+    {
+      "resourceShareArn": "arn:aws:ram:us-east-1:111111111111:resource-share/abc",
+      "associatedEntity": "222222222222",
+      "associationType": "PRINCIPAL",
+      "status": "ASSOCIATED"
+    },
+    {
+      "resourceShareArn": "arn:aws:ram:us-east-1:111111111111:resource-share/def",
+      "associatedEntity": "arn:aws:organizations::111111111111:ou/o-exampleorg/ou-ab12",
+      "associationType": "PRINCIPAL",
+      "status": "ASSOCIATED"
+    },
+    {
+      "resourceShareArn": "arn:aws:ram:us-east-1:111111111111:resource-share/ghi",
+      "associatedEntity": "444444444444",
+      "associationType": "PRINCIPAL",
+      "status": "DISASSOCIATED"
+    }
+  ]
+}

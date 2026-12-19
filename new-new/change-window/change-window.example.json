@@ -1,0 +1,23 @@
+{
+  "default_timezone": "UTC",
+  "fallback_utc_offsets": {
+    "America/Chicago": "-06:00",
+    "Europe/London": "+00:00"
+  },
+  "overrides_log": "overrides.jsonl",
+  "override_ticket_pattern": "^(CHG|INC)-\\d+$",
+  "environments": {
+    "dev":     {},
+    "staging": { "timezone": "America/Chicago",
+                 "windows": [ { "days": ["Mon", "Tue", "Wed", "Thu", "Fri"], "start": "07:00", "end": "20:00" } ] },
+    "prod":    { "timezone": "America/Chicago",
+                 "windows": [ { "days": ["Tue", "Wed", "Thu"], "start": "09:00", "end": "15:00" },
+                              { "days": ["Sat"], "start": "22:00", "end": "04:00" } ] }
+  },
+  "freezes": [
+    { "name": "year-end", "start": "2026-12-19T00:00", "end": "2027-01-04T00:00", "timezone": "America/Chicago",
+      "envs": ["prod", "staging"], "allow_override": true, "reason": "<reduced staffing / peak period>" },
+    { "name": "<audit-close>", "start": "2027-03-29T00:00", "end": "2027-04-02T00:00", "timezone": "America/Chicago",
+      "envs": ["prod"], "allow_override": false, "reason": "<no overrides: evidence snapshot in progress>" }
+  ]
+}

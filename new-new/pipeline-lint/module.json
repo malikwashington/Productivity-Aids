@@ -1,0 +1,24 @@
+{
+  "name": "pipeline-lint",
+  "version": "0.1.0",
+  "category": "security",
+  "purpose": "Stdlib security/hygiene lint for GitHub Actions, Azure Pipelines, GitLab CI and Jenkinsfiles (pins, permissions, injection, timeouts, environments)",
+  "stacks": ["any"],
+  "entrypoints": {
+    "lint": "python pipeline_lint.py . --config pipeline-lint.json",
+    "json": "python pipeline_lint.py . --format json",
+    "rules": "python pipeline_lint.py --list-rules"
+  },
+  "contributes": [
+    {"from": "pipeline_lint.py", "to": "tools/pipeline-lint/pipeline_lint.py", "stacks": ["any"]},
+    {"from": "github-actions/rules.py", "to": "tools/pipeline-lint/github-actions/rules.py", "stacks": ["any"]},
+    {"from": "azure-devops/rules.py", "to": "tools/pipeline-lint/azure-devops/rules.py", "stacks": ["any"]},
+    {"from": "gitlab/rules.py", "to": "tools/pipeline-lint/gitlab/rules.py", "stacks": ["any"]},
+    {"from": "jenkins/rules.py", "to": "tools/pipeline-lint/jenkins/rules.py", "stacks": ["any"]},
+    {"from": "pipeline-lint.example.json", "to": "tools/pipeline-lint/pipeline-lint.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": ["python tools/pipeline-lint/pipeline_lint.py . --config tools/pipeline-lint/pipeline-lint.json"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["github-actions", "azure-devops", "gitlab", "jenkins"]
+}

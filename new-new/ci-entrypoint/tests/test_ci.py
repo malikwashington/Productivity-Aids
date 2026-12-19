@@ -1,0 +1,232 @@
+import io
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout, redirect_stderr
+from pathlib import Path
+from unittest import mock
+
+MODULE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(MODULE))
+import ci  # noqa: E402
+
+PY = "{python}"
+
+
+def run(argv, env=None):
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        if env is not None:
+            with mock.patch.dict(os.environ, env):
+                code = ci.main(argv)
+        else:
+            code = ci.main(argv)
+    return code, out.getvalue(), err.getvalue()
+
+
+class CiTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def write(self, cfg):
+        p = self.tmp / "ci.json"
+        p.write_text(json.dumps(cfg), encoding="utf-8")
+        return str(p)
+
+    def base(self):
+        return {"stages": {
+            "setup": {"steps": [[PY, "-c", "open('setup.done','w').write('1')"]]},
+            "lint": {"needs": ["setup"], "steps": [[PY, "-c", "print('lint ok')"]]},
+            "test:unit": {"needs": ["setup"], "steps": [[PY, "-c", "import sys; sys.exit(0)"]]},
+            "build": {"needs": ["lint", "test:unit"], "steps": [[PY, "-c", "print('built')"]]},
+        }, "events": {"pull_request": ["build"], "local": ["lint"]}}
+
+    def test_dependency_order_and_reports(self):
+        cfg = self.write(self.base())
+        code, out, _ = run(["--config", cfg, "--event", "pull_request", "--quiet"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("plan: setup -> lint -> test:unit -> build", out)
+        self.assertTrue((self.tmp / "setup.done").exists())
+        xml = (self.tmp / "ci-reports" / "ci-junit.xml").read_text(encoding="utf-8")
+        self.assertIn('tests="4" failures="0"', xml)
+        md = (self.tmp / "ci-reports" / "ci-summary.md").read_text(encoding="utf-8")
+        self.assertIn("| `build` | passed |", md)
+
+    def test_failure_skips_dependents_and_exit_1(self):
+        c = self.base()
+        c["stages"]["test:unit"]["steps"] = [[PY, "-c", "print('boom'); import sys; sys.exit(3)"]]
+        cfg = self.write(c)
+        code, out, _ = run(["--config", cfg, "--event", "pull_request", "--quiet", "--keep-going"])
+        self.assertEqual(code, 1)
+        self.assertIn("[build] SKIPPED (needs failed stage test:unit)", out)
+        self.assertIn("[lint] passed", out)
+        xml = (self.tmp / "ci-reports" / "ci-junit.xml").read_text(encoding="utf-8")
+        self.assertIn("<failure", xml)
+        self.assertIn("boom", xml)
+        self.assertIn("<skipped", xml)
+
+    def test_allow_failure(self):
+        c = self.base()
+        c["stages"]["lint"]["steps"] = [[PY, "-c", "import sys; sys.exit(1)"]]
+        c["stages"]["lint"]["allow_failure"] = True
+        code, out, _ = run(["--config", self.write(c), "--event", "pull_request", "--quiet"])
+        self.assertEqual(code, 0, out)
+
+    def test_timeout(self):
+        c = self.base()
+        c["stages"]["lint"] = {"steps": [[PY, "-c", "import time; time.sleep(10)"]], "timeout": 1}
+        code, out, _ = run(["--config", self.write(c), "--stage", "lint", "--quiet"])
+        self.assertEqual(code, 1)
+        self.assertIn("timed out", out)
+
+    def test_dry_run_runs_nothing(self):
+        code, out, _ = run(["--config", self.write(self.base()), "--event", "pull_request", "--dry-run"])
+        self.assertEqual(code, 0)
+        self.assertFalse((self.tmp / "setup.done").exists())
+        self.assertIn("$ " + sys.executable, out)
+
+    def test_no_deps(self):
+        code, out, _ = run(["--config", self.write(self.base()), "--stage", "build", "--no-deps", "--dry-run"])
+        self.assertIn("plan: build", out)
+
+    def test_config_errors_exit_2(self):
+        cases = [
+            {"stages": {"compile": {"steps": [["x"]]}}},                       # not a fixed verb
+            {"stages": {"lint": {"steps": ["echo hi"]}}},                      # shell string, not argv
+            {"stages": {"lint": {"needs": ["test"], "steps": []}, "test": {"needs": ["lint"]}}},  # cycle
+            {"stages": {"lint": {"needs": ["nope"]}}},
+            {"stages": {"lint": {"step": []}}},                                # unknown key
+            {"stages": {"lint": {"os": {"solaris": {}}}}},
+        ]
+        for c in cases:
+            code, _, err = run(["--config", self.write(c), "--stage", "lint"])
+            self.assertEqual(code, 2, (c, err))
+        code, _, err = run(["--config", self.write(self.base()), "--event", "nope"])
+        self.assertEqual(code, 2)
+        code, _, err = run(["--config", self.write(self.base()), "--stage", "deploy"])
+        self.assertEqual(code, 2)
+
+    def test_env_is_stripped_to_allowlist(self):
+        c = self.base()
+        c["env_allowlist"] = ["KEEP_ME", "RUNNER_*", "EXACT_TOKEN"]
+        c["env"] = {"FIXED": "{os}"}
+        c["stages"]["lint"]["steps"] = [[PY, "-c",
+            "import os, json; open('env.json','w').write(json.dumps(sorted(os.environ)))"]]
+        env = {"KEEP_ME": "1", "DROP_ME": "1", "RUNNER_OS": "x", "RUNNER_TOKEN": "s", "EXACT_TOKEN": "t"}
+        code, out, _ = run(["--config", self.write(c), "--stage", "lint", "--no-deps", "--quiet"], env)
+        self.assertEqual(code, 0, out)
+        keys = {k.upper() for k in json.loads((self.tmp / "env.json").read_text())}
+        self.assertIn("KEEP_ME", keys)
+        self.assertIn("RUNNER_OS", keys)
+        self.assertIn("FIXED", keys)
+        self.assertIn("EXACT_TOKEN", keys)          # listed by exact name: allowed
+        self.assertNotIn("RUNNER_TOKEN", keys)      # matched only by a glob: dropped
+        self.assertNotIn("DROP_ME", keys)
+
+    def test_os_override(self):
+        c = self.base()
+        c["stages"]["lint"]["os"] = {ci.os_key(): {"steps": [[PY, "-c", "print('from-override')"]]}}
+        code, out, _ = run(["--config", self.write(c), "--stage", "lint", "--no-deps"])
+        self.assertEqual(code, 0)
+        self.assertIn("from-override", out)
+
+    def test_github_step_summary_appended(self):
+        summary = self.tmp / "summary.md"
+        summary.write_text("# before\n", encoding="utf-8")
+        code, _, _ = run(["--config", self.write(self.base()), "--event", "local", "--quiet"],
+                         {"GITHUB_STEP_SUMMARY": str(summary)})
+        self.assertEqual(code, 0)
+        text = summary.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("# before"))
+        self.assertIn("## ci (local): passed", text)
+
+    def test_doctor_reports_missing_tool(self):
+        c = self.base()
+        c["stages"]["scan"] = {"steps": [["definitely-not-a-tool-xyz", "--version"]]}
+        code, out, _ = run(["--config", self.write(c), "--stage", "doctor", "--quiet"])
+        self.assertEqual(code, 1)
+        self.assertIn("MISSING  definitely-not-a-tool-xyz", out)
+
+    def test_presets_and_example_validate(self):
+        for p in sorted((MODULE / "presets").glob("*.json")):
+            code, out, err = run(["--preset", p.stem, "--list"])
+            self.assertEqual(code, 0, (p.name, err))
+        self.assertEqual({p.stem for p in (MODULE / "presets").glob("*.json")},
+                         {"python", "node", "dotnet", "java", "sql-only"})
+        code, out, err = run(["--config", str(MODULE / "ci.example.json"), "--list"])
+        self.assertEqual(code, 0, err)
+        for verb in ci.VERBS:
+            if verb != "doctor":
+                self.assertRegex(out, r"\n  %s[: ]" % re.escape(verb))
+
+    def test_preset_override_and_removal(self):
+        stages = {"build": None, "lint": {"steps": [[PY, "-c", "print(1)"]]}}
+        events = {"pull_request": ["lint", "test"], "push": ["lint"]}
+        code, _, err = run(["--config", self.write({"preset": "python", "stages": stages, "events": events}), "--list"])
+        self.assertEqual(code, 2)  # package still needs the removed build stage
+        self.assertIn("'build'", err)
+        stages["package"] = None
+        code, out, err = run(["--config", self.write({"preset": "python", "stages": stages, "events": events}), "--list"])
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("  build ", out)
+        self.assertIn("  scan ", out)
+
+
+class WrapperTests(unittest.TestCase):
+    """Vendor YAML is not executed here; these line scans pin the properties that matter."""
+
+    def read(self, rel):
+        return (MODULE / rel).read_text(encoding="utf-8")
+
+    def test_every_wrapper_only_calls_ci(self):
+        for rel in ("github-actions/ci-reusable.yml", "azure-devops/ci-template.yml", "gitlab/ci-template.yml",
+                    "jenkins/Jenkinsfile", "Makefile", "ci.sh", "ci.ps1"):
+            text = self.read(rel)
+            self.assertRegex(text, r"ci\.(sh|ps1|py)", rel)
+
+    def test_github_actions_hardening(self):
+        for rel in ("github-actions/ci-reusable.yml", "github-actions/ci.yml"):
+            text = self.read(rel)
+            self.assertRegex(text, r"(?m)^permissions:\n  contents: read$", rel)
+            for line in text.splitlines():
+                m = re.search(r"uses:\s*(\S+)", line)
+                if m and not m.group(1).startswith("./"):
+                    self.assertRegex(m.group(1), r"^actions/[\w.-]+@[0-9a-f]{40}$", line)
+                    self.assertIn("# v", line)
+                if "run:" in line:
+                    self.assertNotIn("${{", line, "event data must go through env:")
+        reusable = self.read("github-actions/ci-reusable.yml")
+        self.assertEqual(reusable.count("timeout-minutes:"), 2)
+        self.assertEqual(reusable.count("persist-credentials: false"), reusable.count("actions/checkout@"))
+        self.assertIn("workflow_call:", reusable)
+        self.assertIn("matrix:", reusable)
+        self.assertIn("environment: ${{ inputs.environment }}", reusable)
+
+    def test_other_vendors(self):
+        ado = self.read("azure-devops/ci-template.yml")
+        self.assertIn("persistCredentials: false", ado)
+        self.assertIn("timeoutInMinutes:", ado)
+        self.assertIn("extends:", self.read("azure-devops/azure-pipelines.yml"))
+        gl = self.read("gitlab/ci-template.yml")
+        self.assertRegex(gl, r"image: \S+@sha256:")
+        self.assertIn("local: ci/gitlab/ci-template.yml", self.read("gitlab/.gitlab-ci.yml"))
+        jf = self.read("jenkins/Jenkinsfile")
+        self.assertIn("pipeline {", jf)
+        self.assertNotRegex(jf, r'sh\s+"[^"]*\$\{params\.', "no Groovy interpolation of params into sh")
+
+    def test_makefile_targets_cover_verbs(self):
+        mk = self.read("Makefile")
+        for verb in ci.VERBS:
+            self.assertIn(verb, mk)
+        self.assertIn("\t$(CI) --stage $@", mk)
+
+
+if __name__ == "__main__":
+    unittest.main()

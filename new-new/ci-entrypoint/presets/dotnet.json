@@ -1,0 +1,20 @@
+{
+  "env": {"DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1", "DOTNET_SKIP_FIRST_TIME_EXPERIENCE": "1"},
+  "env_allowlist": ["DOTNET_ROOT", "NUGET_PACKAGES", "PROGRAMFILES", "PROGRAMDATA", "APPDATA", "LOCALAPPDATA"],
+  "stages": {
+    "setup": {"description": "restore against packages.lock.json only",
+              "steps": [["dotnet", "restore", "--locked-mode"]]},
+    "lint": {"needs": ["setup"], "steps": [["dotnet", "format", "--verify-no-changes", "--no-restore"]]},
+    "build": {"needs": ["setup"], "steps": [["dotnet", "build", "--no-restore", "-c", "Release", "-warnaserror"]]},
+    "test": {"needs": ["build"], "steps": [["dotnet", "test", "--no-build", "-c", "Release",
+                                             "--logger", "junit;LogFilePath={reports}/dotnet-tests.xml"]]},
+    "scan": {"needs": ["setup"], "steps": [["dotnet", "list", "package", "--vulnerable", "--include-transitive"]]},
+    "package": {"needs": ["test"], "steps": [["dotnet", "publish", "--no-build", "-c", "Release", "-o", "{reports}/publish"]]},
+    "clean": {"steps": [["dotnet", "clean"]]}
+  },
+  "events": {
+    "pull_request": ["lint", "test", "scan"],
+    "push": ["lint", "test", "scan", "package"],
+    "local": ["build", "test"]
+  }
+}

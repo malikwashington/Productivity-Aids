@@ -1,0 +1,4 @@
+# smoke-probe uptime watch - crontab template (install with `crontab -e`).
+# One round every minute; each round appends one JSONL line. Edit the paths.
+# Secrets come from an env file readable only by the service user, never from this line.
+*/1 * * * * cd /opt/smoke-probe && . ./smoke.env && /usr/bin/python3 smoke_probe.py watch --config probes.json --every 0 --count 1 --out /var/log/smoke-probe/uptime.jsonl >> /var/log/smoke-probe/cron.log 2>&1

@@ -1,0 +1,2 @@
+table_schema,table_name,kind,definition
+sales_prod,v_open_orders,VIEW,"SELECT o.order_id,   o.amount FROM sales_prod.orders o WHERE o.amount > 100"

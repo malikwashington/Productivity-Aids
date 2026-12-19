@@ -1,0 +1,71 @@
+# Promote one artifact digest. NOT executed in the authoring environment.
+# Approvals and checks: configure them on each Azure DevOps Environment (Pipelines > Environments >
+# Approvals and checks). Set "exclusive lock" there too, so only one run deploys an env at a time.
+trigger: none
+pr: none
+
+parameters:
+  - name: digest
+    displayName: artifact sha256 digest
+    type: string
+  - name: environment
+    type: string
+    values: [dev, test, prod]
+  - name: version
+    type: string
+    default: ''
+  - name: approvers
+    displayName: approvers of record (space separated; must match the environment approval)
+    type: string
+    default: ''
+
+variables:
+  DIGEST: ${{ parameters.digest }}
+  TARGET_ENV: ${{ parameters.environment }}
+  VERSION: ${{ parameters.version }}
+  APPROVERS: ${{ parameters.approvers }}
+
+stages:
+  - stage: plan
+    jobs:
+      - job: plan
+        timeoutInMinutes: 10
+        pool: {vmImage: ubuntu-latest}
+        steps:
+          - checkout: self
+            persistCredentials: false
+          - script: <fetch-ledger-command> deploy/ledger.jsonl
+            displayName: Fetch ledger
+          - script: |
+              python deploy/deploy_promote.py plan --config deploy/promote.json \
+                --artifact "$DIGEST" --to "$TARGET_ENV" --version "$VERSION" --who "$BUILD_REQUESTEDFOR"
+            displayName: Plan
+            continueOnError: true
+
+  - stage: deploy
+    dependsOn: plan
+    lockBehavior: sequential
+    jobs:
+      - deployment: promote
+        timeoutInMinutes: 60
+        pool: {vmImage: ubuntu-latest}
+        environment: ${{ parameters.environment }}
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                  persistCredentials: false
+                - script: <fetch-ledger-command> deploy/ledger.jsonl
+                  displayName: Fetch ledger
+                - script: |
+                    args=()
+                    for a in $APPROVERS; do args+=(--approved-by "$a"); done
+                    PROMOTE_TRIGGER="$BUILD_REASON" python deploy/deploy_promote.py apply \
+                      --config deploy/promote.json --artifact "$DIGEST" --to "$TARGET_ENV" \
+                      --version "$VERSION" --who "$BUILD_REQUESTEDFOR" --commit "$BUILD_SOURCEVERSION" \
+                      "${args[@]}" --apply
+                  displayName: Apply
+                - script: <store-ledger-command> deploy/ledger.jsonl
+                  displayName: Store ledger
+                  condition: always()

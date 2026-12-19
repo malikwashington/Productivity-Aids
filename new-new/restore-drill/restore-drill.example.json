@@ -1,0 +1,19 @@
+{
+  "drill_id": "<system>-db-pitr",
+  "source": {"name": "<source-db-instance>", "tenant": "<tenant>", "env": "prod"},
+  "target": {"name": "<source-db-instance>-drill", "tenant": "<tenant>", "env": "prod", "scratch": true},
+  "objectives": {"rpo_minutes": 15, "rto_minutes": 120},
+  "restore_point": "2026-12-18T05:00:00Z",
+  "preset": "aws/rds-pitr",
+  "params": {"region": "<region>", "subnet_group": "<drill-subnet-group>", "security_group_id": "sg-00000000000000000"},
+  "verify": [
+    {"name": "row counts vs source", "type": "row_counts", "tolerance_pct": 0.5,
+     "source_argv": ["psql", "service=<source-service>", "-At", "-F", ",", "-f", "sql/row_counts.sql"],
+     "target_argv": ["psql", "service=<drill-service>", "-At", "-F", ",", "-f", "sql/row_counts.sql"]},
+    {"name": "report parity", "type": "command", "expect_exit": 0,
+     "argv": ["python", "../../Reports/reference-compare/reference_compare.py", "--actual", "drill_extract.csv",
+              "--reference", "prod_extract.csv", "--keys", "order_id"]}
+  ],
+  "rpo_probe": {"name": "newest committed row",
+                "argv": ["psql", "service=<drill-service>", "-At", "-c", "select max(updated_at) at time zone 'UTC' from <schema>.<table>"]}
+}

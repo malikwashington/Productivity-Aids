@@ -1,0 +1,24 @@
+{
+  "name": "access-review",
+  "version": "0.1.0",
+  "category": "security",
+  "purpose": "Periodic access review over one entitlements CSV: diff vs attested baseline, unused grants, owner packets, hash-bound attestation, break-glass coverage.",
+  "stacks": ["any"],
+  "entrypoints": {
+    "diff": "python access_review.py diff --config access-review.json",
+    "unused": "python access_review.py unused --config access-review.json --days 90",
+    "packet": "python access_review.py packet --config access-review.json --out review/",
+    "attest": "python access_review.py attest --config access-review.json --by <reviewer-role> --date <YYYY-MM-DD>",
+    "break-glass": "python access_review.py break-glass --config access-review.json"
+  },
+  "contributes": [
+    {"from": "access_review.py", "to": "governance/access-review/access_review.py", "stacks": ["any"]},
+    {"from": "access-review.example.json", "to": "governance/access-review/access-review.json", "stacks": ["any"]},
+    {"from": "BREAK-GLASS.md", "to": "governance/access-review/BREAK-GLASS.md", "stacks": ["any"]},
+    {"from": "roles/roles.json", "to": "governance/access-review/roles.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": ["python access_review.py diff --config access-review.json"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["aws", "azure", "gcp"]
+}

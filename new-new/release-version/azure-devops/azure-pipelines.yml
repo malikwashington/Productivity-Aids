@@ -1,0 +1,59 @@
+# azure-pipelines.yml - manual conventional-commit release for an Azure Repos (or GitHub) repository.
+# NOT executed in the authoring environment.
+# Prerequisites: the "<Project> Build Service" identity needs "Contribute" + "Create tag" on the repo;
+# the job uses System.AccessToken (persistCredentials) only to push the tag.
+trigger: none
+
+parameters:
+  - name: pre
+    displayName: Pre-release channel (rc, beta) - "none" for stable
+    type: string
+    default: none
+    values: [none, rc, beta, alpha]
+
+pool:
+  vmImage: ubuntu-latest
+
+jobs:
+  - job: release
+    timeoutInMinutes: 20
+    steps:
+      - checkout: self
+        fetchDepth: 0
+        fetchTags: true
+        persistCredentials: true
+
+      - task: UsePythonVersion@0
+        inputs:
+          versionSpec: "3.12"
+
+      - script: python tools/release-version/release.py check
+        displayName: Conventional commits since last tag
+
+      - script: |
+          if [ "$PRE" = "none" ]; then V="$(python tools/release-version/release.py next --require-release)"
+          else V="$(python tools/release-version/release.py next --require-release --pre "$PRE")"; fi
+          echo "##vso[task.setvariable variable=releaseVersion]$V"
+        displayName: Compute version
+        env:
+          PRE: ${{ parameters.pre }}
+
+      - script: |
+          python tools/release-version/release.py changelog --version "$VERSION" --dry-run > dist-notes.md
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          python tools/artifact-attest/attest.py build --src src --out "dist/${REPO_NAME}-${VERSION}.tar.gz"
+          python tools/artifact-attest/attest.py verify --dir dist --src src
+          mv dist-notes.md dist/release-notes.md
+          git config user.name "release-bot"
+          git config user.email "release-bot@example.com"
+          python tools/release-version/release.py tag --version "$VERSION" --apply
+          git push origin "v${VERSION}"
+        displayName: Build, attest, tag
+        env:
+          VERSION: $(releaseVersion)
+          REPO_NAME: $(Build.Repository.Name)
+
+      - task: PublishPipelineArtifact@1
+        inputs:
+          targetPath: dist
+          artifact: release-$(releaseVersion)

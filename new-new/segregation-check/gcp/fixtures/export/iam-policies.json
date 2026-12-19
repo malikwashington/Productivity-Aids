@@ -1,0 +1,56 @@
+[
+  {
+    "resource": "//cloudresourcemanager.googleapis.com/projects/t1-prod-proj",
+    "project": "projects/1001",
+    "assetType": "cloudresourcemanager.googleapis.com/Project",
+    "policy": {
+      "bindings": [
+        {
+          "role": "roles/editor",
+          "members": [
+            "user:ops@example.com",
+            "serviceAccount:deployer@t1-prod-proj.iam.gserviceaccount.com",
+            "serviceAccount:service-1001@gcp-sa-example.iam.gserviceaccount.com"
+          ]
+        },
+        {
+          "role": "roles/viewer",
+          "members": [
+            "serviceAccount:reader@t2-prod-proj.iam.gserviceaccount.com",
+            "user:someone@partner.example.net"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "resource": "//cloudresourcemanager.googleapis.com/organizations/42",
+    "assetType": "cloudresourcemanager.googleapis.com/Organization",
+    "policy": {
+      "bindings": [
+        {
+          "role": "roles/browser",
+          "members": [
+            "group:all-staff@example.com"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "resource": "//storage.googleapis.com/t1-prod-bucket",
+    "project": "projects/1001",
+    "assetType": "storage.googleapis.com/Bucket",
+    "policy": {
+      "bindings": [
+        {
+          "role": "roles/storage.objectViewer",
+          "members": [
+            "allUsers",
+            "serviceAccount:1002-compute@developer.gserviceaccount.com"
+          ]
+        }
+      ]
+    }
+  }
+]

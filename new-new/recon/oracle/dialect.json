@@ -1,0 +1,16 @@
+{
+  "quote": "\"",
+  "string": "TRIM(TO_CHAR({col}))",
+  "int": "TO_CHAR(TRUNC({col}))",
+  "decimal": "TRIM(TO_CHAR(ROUND({col}, {scale}), 'FM99999999999999999999999999990.{zeros}'))",
+  "date": "TO_CHAR({col}, 'YYYY-MM-DD')",
+  "timestamp": "TO_CHAR(SYS_EXTRACT_UTC(CAST({col} AS TIMESTAMP WITH TIME ZONE)), 'YYYY-MM-DD\"T\"HH24:MI:SS')",
+  "null": "COALESCE({expr}, '')",
+  "concat": "op",
+  "hash": {"md5": "LOWER(RAWTOHEX(STANDARD_HASH({expr}, 'MD5')))", "sha256": "LOWER(RAWTOHEX(STANDARD_HASH({expr}, 'SHA256')))"},
+  "hex8_int": "TO_NUMBER(SUBSTR({hex}, 1, 8), 'XXXXXXXX')",
+  "mod": "MOD({a}, {n})",
+  "limit": "{sql} FETCH FIRST {n} ROWS ONLY",
+  "sqlglot": "oracle",
+  "notes": "Oracle treats '' as NULL, so COALESCE(x, '') is NULL; || treats NULL as empty, so row strings still match other engines. A single-column all-NULL key hashes to NULL: include a second key column or avoid NULL keys. STANDARD_HASH needs 12c+."
+}

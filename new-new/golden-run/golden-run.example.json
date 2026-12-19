@@ -1,0 +1,34 @@
+{
+  "golden_dir": "golden",
+  "normalize": {"timestamps": true, "paths": true, "uuids": true, "hex": true, "hex_min_len": 12,
+                "replace": [["build \\d+", "build <N>"]]},
+  "cases": [
+    {
+      "name": "greet-default",
+      "cmd": ["{python}", "sample_cli.py"],
+      "cwd": "example",
+      "compare": ["stdout"],
+      "files": ["out/report.txt"]
+    },
+    {
+      "name": "greet-env-stdin",
+      "cmd": ["{python}", "sample_cli.py", "tester"],
+      "cwd": "example",
+      "env": {"GREETING": "hi"},
+      "stdin": "line one\nline two\n",
+      "compare": ["stdout", "stderr"]
+    },
+    {
+      "name": "refuses",
+      "cmd": ["{python}", "sample_cli.py", "--fail"],
+      "cwd": "example",
+      "expect_exit": 3,
+      "compare": ["stdout", "stderr"]
+    }
+  ],
+  "drift": {
+    "groups": [
+      {"name": "junit-writer", "canonical": "<module-a>/junit.py", "files": ["<module-a>/junit.py", "<module-b>/junit.py"]}
+    ]
+  }
+}

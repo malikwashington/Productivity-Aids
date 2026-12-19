@@ -1,0 +1,65 @@
+{
+  "defaults": {
+    "timeout_s": 10,
+    "max_ms": 1500,
+    "retries": 2,
+    "backoff_s": 1,
+    "deadline_s": 90,
+    "ca_bundle": null,
+    "proxy": null
+  },
+  "probes": [
+    {
+      "name": "health",
+      "type": "http",
+      "method": "GET",
+      "url": "https://<service-host>.example.com/health",
+      "expect_status": 200,
+      "asserts": [
+        {"path": "$.status", "equals": "ok"},
+        {"path": "$.checks[0].ok", "equals": true}
+      ],
+      "max_ms": 800
+    },
+    {
+      "name": "authenticated-read",
+      "type": "http",
+      "url": "https://<service-host>.example.com/api/items?limit=1",
+      "headers": {"Accept": "application/json"},
+      "headers_env": {"Authorization": "<SMOKE_TOKEN_ENV_VAR>"},
+      "header_prefix": {"Authorization": "Bearer "},
+      "expect_status": [200, 204]
+    },
+    {
+      "name": "write-path",
+      "type": "http",
+      "method": "POST",
+      "url": "https://<service-host>.example.com/api/echo",
+      "json_body": {"probe": "smoke"},
+      "expect_status": 201,
+      "asserts": [{"path": "$.echo.probe", "equals": "smoke"}]
+    },
+    {
+      "name": "deployed-build",
+      "type": "version",
+      "url": "https://<service-host>.example.com/version",
+      "path": "$.digest",
+      "expect_digest_env": "<EXPECTED_DIGEST_ENV_VAR>"
+    },
+    {
+      "name": "database-port",
+      "type": "tcp",
+      "host": "<db-host>.example.com",
+      "port": 5432,
+      "max_ms": 500
+    },
+    {
+      "name": "cli-check",
+      "type": "command",
+      "argv": ["<cli>", "<subcommand>", "--output", "json"],
+      "expect_exit": 0,
+      "stdout_regex": "\"state\":\\s*\"ready\"",
+      "timeout_s": 30
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+ "_note": "PERCENTILE_CONT is window-only in SQL Server, hence OVER () and DISTINCT. COUNT(DISTINCT) on text/ntext/image columns fails; cast first. LEN ignores trailing spaces.",
+ "dialect": "sqlserver",
+ "quote": "[{}]",
+ "length": "LEN(CAST({col} AS NVARCHAR(MAX)))",
+ "profile": "SELECT COUNT_BIG(*) AS row_count, COUNT({col}) AS non_null, COUNT(DISTINCT {col}) AS distinct_count, MIN({col}) AS min_value, MAX({col}) AS max_value, MIN({len}) AS min_len, MAX({len}) AS max_len, AVG(CAST({len} AS FLOAT)) AS avg_len FROM {table}",
+ "top": "SELECT TOP {n} {col} AS v, COUNT_BIG(*) AS n FROM {table} WHERE {col} IS NOT NULL GROUP BY {col} ORDER BY COUNT_BIG(*) DESC, {col}",
+ "quantile_expr": "PERCENTILE_CONT({p}) WITHIN GROUP (ORDER BY {col}) OVER ()",
+ "quantile_query": "SELECT DISTINCT {exprs} FROM {table}"
+}

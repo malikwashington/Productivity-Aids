@@ -1,0 +1,26 @@
+[
+  {
+    "principalName": "ops-user@example.com",
+    "principalType": "User",
+    "roleDefinitionName": "Contributor",
+    "scope": "/subscriptions/11111111-1111-1111-1111-111111111111"
+  },
+  {
+    "principalName": "t1-prod-deployer",
+    "principalType": "ServicePrincipal",
+    "roleDefinitionName": "Contributor",
+    "scope": "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/app"
+  },
+  {
+    "principalName": "platform-sp",
+    "principalType": "ServicePrincipal",
+    "roleDefinitionName": "Reader",
+    "scope": "/providers/Microsoft.Management/managementGroups/mg-root"
+  },
+  {
+    "principalName": "vendor_example.net#EXT#@example.onmicrosoft.com",
+    "principalType": "User",
+    "roleDefinitionName": "Reader",
+    "scope": "/subscriptions/11111111-1111-1111-1111-111111111111"
+  }
+]

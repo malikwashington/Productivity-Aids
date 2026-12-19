@@ -1,0 +1,20 @@
+{
+  "name": "restore-drill",
+  "version": "0.1.0",
+  "category": "data-platform",
+  "purpose": "Run backup restore drills into same-tenant scratch targets, time them against RPO/RTO, keep a sha256-chained evidence log.",
+  "stacks": ["any"],
+  "entrypoints": {
+    "preview": "python restore_drill.py run --plan drill.json",
+    "run": "python restore_drill.py run --plan drill.json --apply --log drills.jsonl",
+    "report": "python restore_drill.py report --log drills.jsonl --out drills.md"
+  },
+  "contributes": [
+    {"from": "DR-RUNBOOK.md", "to": "docs/DR-RUNBOOK.md", "stacks": ["any"]},
+    {"from": "restore-drill.example.json", "to": "drills/drill.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": ["python restore_drill.py run --plan drills/drill.json"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["aws", "azure", "gcp"]
+}

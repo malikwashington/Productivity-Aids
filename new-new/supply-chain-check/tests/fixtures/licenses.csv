@@ -1,0 +1,5 @@
+name,version,license,ecosystem
+requests,2.32.3,Apache-2.0,pypi
+numpy,,BSD-3-Clause,pypi
+oddlib,0.9,(MIT OR GPL-2.0-only),pypi
+closedlib,1.0,LicenseRef-Proprietary,pypi

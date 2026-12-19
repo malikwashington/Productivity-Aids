@@ -1,0 +1,22 @@
+{
+  "name": "deploy-evidence",
+  "version": "0.1.0",
+  "category": "deploy",
+  "purpose": "Hash-chained deployment ledger with SoD checks, CAB ticket text and sealed change packets",
+  "stacks": ["any"],
+  "entrypoints": {
+    "record": "python deploy_evidence.py record --from-json deploy.json",
+    "verify": "python deploy_evidence.py verify",
+    "sod": "python deploy_evidence.py sod",
+    "packet": "python deploy_evidence.py packet --change change.json --base <base> --head HEAD"
+  },
+  "contributes": [
+    {"from": "deploy_evidence.py", "to": "tools/deploy-evidence/deploy_evidence.py", "stacks": ["any"]},
+    {"from": "ci", "to": "tools/deploy-evidence/ci", "stacks": ["any"]},
+    {"from": "change.example.json", "to": "change.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": ["python tools/deploy-evidence/deploy_evidence.py check --change change.json"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["aws", "azure", "gcp", "github-actions", "azure-devops", "gitlab"]
+}

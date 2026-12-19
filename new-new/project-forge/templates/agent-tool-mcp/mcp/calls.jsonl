@@ -1,0 +1,10 @@
+{"id": "echo-roundtrip", "tool": "echo_text", "arguments": {"text": "hello {{name}}"}, "expect": {"isError": false, "equals": "hello {{name}}"}}
+{"id": "echo-missing-arg", "tool": "echo_text", "arguments": {}, "expect": {"error_code": -32602}}
+{"id": "echo-extra-arg", "tool": "echo_text", "arguments": {"text": "x", "shell": "rm"}, "expect": {"error_code": -32602}}
+{"id": "lookup-known", "tool": "lookup_item", "arguments": {"item_id": "A-100"}, "expect": {"isError": false, "contains": ["widget"]}}
+{"id": "lookup-bad-shape", "tool": "lookup_item", "arguments": {"item_id": "drop table"}, "expect": {"error_code": -32602}}
+{"id": "lookup-unknown", "tool": "lookup_item", "arguments": {"item_id": "Z-999"}, "expect": {"isError": true}}
+{"id": "count", "tool": "count_by_category", "arguments": {}, "expect": {"contains": ["parts"]}}
+{"id": "unknown-method", "method": "tools/frobnicate", "params": {}, "expect": {"error_code": -32601}}
+{"id": "resource", "method": "resources/read", "params": {"uri": "docs://{{name}}/catalogue"}, "expect": {"contains": ["Example catalogue"]}}
+{"id": "prompt", "method": "prompts/get", "params": {"name": "describe_item", "arguments": {"item_id": "B-300"}}, "expect": {"contains": ["'B-300'"]}}

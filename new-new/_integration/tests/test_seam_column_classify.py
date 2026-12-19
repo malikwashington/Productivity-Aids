@@ -1,0 +1,175 @@
+"""Seam: column-classify's real column_classes.csv -> redact columns, mask-clone plan/run/verify,
+sanitize --classes and data-profile --sensitive.
+
+column-classify lives outside new-new (`new stuff/column-classify/`) and is used read-only: it is
+run on a fixture and writes only into a temp dir. Every consumer must act on the classified
+columns and none may write a classified raw value to its output."""
+import csv
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+KIT = Path(__file__).resolve().parents[2]
+CLASSIFY = KIT.parent / "new stuff" / "column-classify" / "column_classify.py"
+REDACT = KIT / "redact" / "redact.py"
+MASK = KIT / "mask-clone" / "mask_clone.py"
+SANITIZE = KIT / "sanitize" / "sanitize.py"
+PROFILE = KIT / "data-profile" / "data_profile.py"
+
+CATALOG = """table,column,definition
+sales.customer,customer_id,surrogate key
+sales.customer,email,customer email address
+sales.customer,phone_number,contact phone
+sales.customer,first_name,given name
+sales.customer,birth_date,date of birth
+sales.customer,status,account status
+"""
+DATA = """customer_id,email,phone_number,first_name,birth_date,status
+1,a.person@example.com,555-0100,Testy,1990-01-02,open
+2,b.person@example.com,555-0101,Sample,1985-05-06,closed
+3,not-an-email,555-0102,Demo,1979-11-30,open
+"""
+SENSITIVE = {"email", "phone_number", "first_name", "birth_date"}
+KEY = "0123456789abcdef0123456789abcdef"  # test-only key, obviously fake
+
+
+def run(*argv, cwd, env=None):
+    e = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", **(env or {}))
+    p = subprocess.run([sys.executable, "-B", *map(str, argv)], cwd=str(cwd), capture_output=True, text=True, env=e)
+    return p.returncode, p.stdout + p.stderr
+
+
+def raw_values():
+    rows = list(csv.DictReader(DATA.splitlines()))
+    return {r[c] for r in rows for c in SENSITIVE}
+
+
+@unittest.skipUnless(CLASSIFY.is_file(), "new stuff/column-classify not present")
+class ColumnClassifySeam(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.d = Path(cls.tmp.name)
+        (cls.d / "catalog.csv").write_text(CATALOG, encoding="utf-8")
+        (cls.d / "customer.csv").write_text(DATA, encoding="utf-8", newline="\n")
+        rc, out = run(CLASSIFY, "--columns", "catalog.csv", "--out", "column_classes.csv", "--fail-on", "never",
+                      cwd=cls.d)
+        if rc != 0:
+            raise AssertionError(f"column-classify failed: {out}")
+        with open(cls.d / "column_classes.csv", encoding="utf-8", newline="") as fh:
+            cls.classes = {r["column"]: r for r in csv.DictReader(fh)}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_fixture_is_classified_as_expected(self):
+        got = {c for c, r in self.classes.items() if r["data_classes"]}
+        self.assertEqual(got, SENSITIVE)
+
+    @unittest.skipUnless(REDACT.is_file(), "redact missing")
+    def test_redact_columns(self):
+        cfg = {"default_profile": "pipeline", "profiles": {"pipeline": {
+            "detectors": "all", "mode": "token", "key_env": "REDACT_TOKEN_KEY",
+            "class_actions": {"person_identifier": "hmac", "credential": "drop", "person_attribute": "mask",
+                              "financial": "mask", "special_category": "null"},
+            "default_action": "keep"}}}
+        (self.d / "redact.json").write_text(json.dumps(cfg), encoding="utf-8")
+        rc, out = run(REDACT, "columns", "--input", "customer.csv", "--out", "redacted.csv",
+                      "--classes", "column_classes.csv", "--config", "redact.json", "--profile", "pipeline",
+                      "--manifest", "redact-manifest.json", "--source-env", "prod", "--target-env", "dev",
+                      cwd=self.d, env={"REDACT_TOKEN_KEY": KEY})
+        self.assertEqual(rc, 0, out)
+        text = (self.d / "redacted.csv").read_text(encoding="utf-8")
+        for v in raw_values():
+            self.assertNotIn(v, text)
+        self.assertIn("open", text)  # unclassified columns are kept
+
+    @unittest.skipUnless(REDACT.is_file(), "redact missing")
+    def test_redact_reports_a_gap_for_an_unmapped_class(self):
+        cfg = {"profiles": {"p": {"detectors": "all", "mode": "token", "key_env": "REDACT_TOKEN_KEY",
+                                  "class_actions": {}, "default_action": "keep"}}, "default_profile": "p"}
+        (self.d / "redact-gap.json").write_text(json.dumps(cfg), encoding="utf-8")
+        rc, out = run(REDACT, "columns", "--input", "customer.csv", "--out", "gap.csv",
+                      "--classes", "column_classes.csv", "--config", "redact-gap.json",
+                      cwd=self.d, env={"REDACT_TOKEN_KEY": KEY})
+        self.assertEqual(rc, 1, out)
+
+    @unittest.skipUnless(MASK.is_file(), "mask-clone missing")
+    def test_mask_clone_plan_run_verify(self):
+        cfg = {"key_env": "MASK_CLONE_KEY", "tenant_column": "tenant_id", "require_tenant_filter": False,
+               "reference_tables": [], "tables": ["customer"], "primary_keys": {"customer": "customer_id"},
+               "joins": [],
+               "strategies_by_class": {"person_identifier": "hmac", "person_attribute": "null",
+                                       "financial": "null", "credential": "null", "special_category": "null"},
+               "strategies_by_column": {"customer.birth_date": {"strategy": "date_shift"}},
+               "date_shift": {"span_days": 30, "key_columns": {"customer": "customer_id"}}}
+        (self.d / "mask-clone.json").write_text(json.dumps(cfg), encoding="utf-8")
+        rc, out = run(MASK, "plan", "--classes", "column_classes.csv", "--config", "mask-clone.json",
+                      "--out", "plan.json", cwd=self.d)
+        self.assertEqual(rc, 0, out)
+        plan = json.loads((self.d / "plan.json").read_text(encoding="utf-8"))
+        self.assertEqual({e["column"] for e in plan["entries"]}, SENSITIVE)
+        src, tgt = self.d / "src", self.d / "tgt"
+        src.mkdir(exist_ok=True)
+        (src / "customer.csv").write_text(DATA, encoding="utf-8", newline="\n")
+        env = {"MASK_CLONE_KEY": KEY}
+        rc, out = run(MASK, "run", "--classes", "column_classes.csv", "--config", "mask-clone.json",
+                      "--source-dir", src, "--target-dir", tgt, "--apply", "--manifest", "mask-manifest.json",
+                      cwd=self.d, env=env)
+        self.assertEqual(rc, 0, out)
+        text = (tgt / "customer.csv").read_text(encoding="utf-8")
+        for v in raw_values():
+            self.assertNotIn(v, text)
+        rc, out = run(MASK, "verify", "--classes", "column_classes.csv", "--config", "mask-clone.json",
+                      "--source-dir", src, "--target-dir", tgt, cwd=self.d, env=env)
+        self.assertEqual(rc, 0, out)
+
+    @unittest.skipUnless(MASK.is_file(), "mask-clone missing")
+    def test_mask_clone_plan_gap_for_unmapped_class(self):
+        cfg = {"key_env": "MASK_CLONE_KEY", "tables": ["customer"], "strategies_by_class": {}}
+        (self.d / "mask-gap.json").write_text(json.dumps(cfg), encoding="utf-8")
+        rc, out = run(MASK, "plan", "--classes", "column_classes.csv", "--config", "mask-gap.json", cwd=self.d)
+        self.assertEqual(rc, 1, out)
+
+    @unittest.skipUnless(SANITIZE.is_file(), "sanitize missing")
+    def test_sanitize_never_quarantines_a_classified_raw_value(self):
+        rules = {"global": [{"rule": "trim"}],
+                 "columns": {"email": [{"rule": "regex", "pattern": "[^@\\s]+@[^@\\s]+\\.[A-Za-z]{2,}",
+                                        "on_fail": "reject"}]}}
+        (self.d / "sanitize.json").write_text(json.dumps(rules), encoding="utf-8")
+        rc, out = run(SANITIZE, "run", "--input", "customer.csv", "--rules", "sanitize.json", "--out", "clean.csv",
+                      "--quarantine", "quarantine.csv", "--flags", "flags.csv", "--audit", "audit.json",
+                      "--classes", "column_classes.csv", "--max-reject-rate", "0.9", cwd=self.d)
+        self.assertEqual(rc, 0, out)
+        with open(self.d / "quarantine.csv", encoding="utf-8", newline="") as fh:
+            q = list(csv.DictReader(fh))
+        self.assertEqual(len(q), 1)
+        self.assertEqual(q[0]["column"], "email")
+        self.assertEqual(q[0]["value"], "")          # classified: hash only
+        self.assertTrue(q[0]["value_hash"])
+        audit = json.loads((self.d / "audit.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(audit["classified_columns"]), SENSITIVE)
+
+    @unittest.skipUnless(PROFILE.is_file(), "data-profile missing")
+    def test_data_profile_suppresses_classified_columns(self):
+        rc, out = run(PROFILE, "profile", "--csv", "customer.csv", "--sensitive", "column_classes.csv",
+                      "--out-json", "profile.json", "--out-md", "profile.md", cwd=self.d)
+        self.assertEqual(rc, 0, out)
+        prof = json.loads((self.d / "profile.json").read_text(encoding="utf-8"))
+        cols = {c["name"]: c for c in prof["tables"][0]["columns"]}
+        self.assertEqual({n for n, c in cols.items() if c["sensitive"]}, SENSITIVE)
+        for n in SENSITIVE:
+            self.assertEqual(cols[n]["top_values"], "suppressed")
+            self.assertEqual(cols[n]["min"], "suppressed")
+        both = (self.d / "profile.json").read_text(encoding="utf-8") + (self.d / "profile.md").read_text(encoding="utf-8")
+        for v in raw_values():
+            self.assertNotIn(v, both)
+
+
+if __name__ == "__main__":
+    unittest.main()

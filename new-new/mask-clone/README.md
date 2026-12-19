@@ -1,0 +1,118 @@
+# Mask Clone
+
+Plan, run and verify a masked, tenant-subset copy of a dataset for a lower environment.
+
+**Technology:** Python 3.9+ (standard library only; DB-API, `sqlite3` as the reference adapter). Vendor folders emit SQL for Postgres, Snowflake, Databricks and Redshift and never connect.
+
+## Why
+
+Answers *"can this copy go to dev/test, and can I prove nothing real leaked into it?"*
+
+A lower environment is where production data goes to be forgotten: wider access, weaker monitoring,
+longer retention. "We ran the masking script" isn't evidence. This makes the copy a three-step job,
+and each step can fail on its own:
+
+| Step | Fails (exit 1) when |
+|---|---|
+| `plan` | a classified column has no strategy. column-classify's `unmasked` finding becomes a checklist |
+| `run` | the plan has gaps, or a tenant filter would copy a table that has no tenant column and isn't declared reference data |
+| `verify` | a sampled classified value equals its source value, rows are missing, a non-approved tenant got through, or a join that matched in the source no longer matches |
+
+Masking is keyed (HMAC-SHA256 via `_tokenizer.py`). The same key and label always give the same token,
+so `orders.customer_id` still joins to `customer.customer_id`. Nobody without the key can reverse a
+token or recompute one.
+
+## Usage
+
+```bash
+export MASK_CLONE_KEY=...        # from the vault; never in a file. Missing -> exit 2
+
+# 1. every classified column needs a strategy (exit 1 lists the gaps)
+python mask_clone.py plan --classes column_classes.csv --config mask-clone.json --out plan.json
+
+# 2. preview, then copy (CSV folder -> CSV folder, or DB-API -> DB-API)
+python mask_clone.py run --classes column_classes.csv --config mask-clone.json \
+    --source-db prod_extract.sqlite --target-db dev.sqlite --tenant-filter T-SYNTH-01
+python mask_clone.py run ... --apply
+
+# 3. prove it
+python mask_clone.py verify --classes column_classes.csv --config mask-clone.json \
+    --source-db prod_extract.sqlite --target-db dev.sqlite --tenant-filter T-SYNTH-01 --sample 500
+
+# or do it inside the warehouse: generate SQL from the same plan, review, run with the approved client
+python postgres/postgres_mask_clone.py   --plan plan.json --source-schema prod --target-schema dev --tenant-filter T-SYNTH-01
+python snowflake/snowflake_mask_clone.py --plan plan.json --source-db PROD_DB --target-db DEV_DB --unmask-role <role>
+python databricks/databricks_mask_clone.py --plan plan.json --source cat.prod --target cat.dev --unmask-group <group>
+python redshift/redshift_mask_clone.py   --plan plan.json --source-schema prod --target-schema dev
+```
+
+### Inputs
+
+| Flag | Meaning |
+|---|---|
+| `--classes` | column-classify's `column_classes.csv` (`object, column, data_classes`, classes `;`-separated), or a plain `table, column, data_class` list. The object's last dotted part is the table |
+| `--config` | copy `mask-clone.example.json` |
+| `--source-dir` / `--target-dir` | CSV mode: one `<table>.csv` per table |
+| `--source-db` / `--target-db` | DB-API mode. `--driver` defaults to `sqlite3` (a file path). Other drivers are imported lazily and get the connect string as-is (qmark/format paramstyles) |
+| `--tenant-filter` | comma list of tenant values to keep |
+| `--apply` | `run` previews without it |
+| `--replace` | overwrite existing target tables or files |
+| `--sample`, `--seed` | `verify` sample size (default 200) and RNG seed |
+
+Config keys:
+
+| Key | Meaning |
+|---|---|
+| `key_env` | NAME of the env var that holds the key |
+| `strategies_by_class` | data class → strategy. If a column has several classes, every class needs a strategy, and the most restrictive one wins (`null < redact < hmac < synth < format_preserving < date_shift < generalize`) |
+| `strategies_by_column` | `table.column` → strategy; overrides the class |
+| `label` (in a spec) | token prefix and MAC domain. **Join keys must share a label** |
+| `date_shift.key_columns` | table → the entity column whose HMAC picks the offset; `span_days` is the ±range |
+| `tenant_column`, `reference_tables`, `require_tenant_filter` | tenant subsetting |
+| `primary_keys` | table → key column, so `verify` can align rows after masking |
+| `joins` | `["child.col", "parent.col"]` pairs `verify` re-checks |
+
+### Strategies
+
+| Strategy | Result | Params |
+|---|---|---|
+| `hmac` | `LABEL_3f9a0c1d2b4e` | `label` |
+| `format_preserving` | digits stay digits, the length and punctuation are kept (one-way, not reversible FPE) | `keep_last`, `letters` |
+| `redact` | constant | `text` (default `[REDACTED]`) |
+| `null` | empty | |
+| `date_shift` | the date moves by an offset in ±`span_days` (never 0). The offset is the same for every row of that entity, so intervals survive | `key_column`, `span_days` |
+| `generalize` | `year`, `month`, `zip3`, `prefix:N`, `bucket:N` (`42` → `40-49`) | `rule` |
+| `synth` | fake but well-formed: `user_ab12cd34@example.com`, `555-01xx`, `Person AB12CD`, `SYN_…` | `kind` = email/phone/name |
+
+## Output
+
+- `plan.json`: the resolved strategy per classified column, plus the gaps. The vendor generators read it.
+- The target tables or files. In DB mode every target column is created as `TEXT`.
+- `mask-clone-manifest.json` (CSV mode: in the target folder; DB mode: `<target>.manifest.json`). It holds
+  config and classes sha256, `key_env` and a key **fingerprint** (never the key), the tenant filter,
+  rows read and written per table, the strategy per column, counts per strategy, and the sha256 of each
+  output.
+- `verify` prints a `PASS`/`FAIL` line per table and join.
+
+Exit codes: 0 clean, 1 gaps / refused / verify failure, 2 bad input or missing key.
+
+## Notes
+
+- **Vendor SQL is a different token space.** Only Postgres has a real HMAC in SQL (pgcrypto). Its
+  expressions reproduce the Python tokens exactly, using the key from `current_setting('mask.key')`.
+  Snowflake, Databricks and Redshift use `SHA2(salt || label || value)` with the salt behind a secure
+  function or secret scope. That is keyed and one-way, but the tokens differ from the Python ones, so
+  don't mix the two paths in one dataset. `format_preserving` is hashed in SQL.
+- **Dynamic masking is not de-identification.** A Snowflake masking policy, a Databricks column mask or
+  Redshift DDM leaves the real value stored. A privileged role, or anyone with access to the files
+  under a Databricks shallow clone, sees it. Use `--physical` (or the Postgres generator, which is always
+  physical) when the copy must not hold real values. The generated SQL also purges old row versions:
+  `VACUUM FULL`, Time Travel retention 0, Delta `VACUUM RETAIN 0 HOURS`, `VACUUM DELETE ONLY`.
+- Policies and functions are declared over `STRING`/`VARCHAR`. A DATE or NUMBER column needs the
+  signature changed to its type, and a tokenized numeric key column must become text first.
+- `verify` compares sampled rows aligned by `primary_keys`, or by position when no key is configured
+  (and then only when the counts match). A `generalize` result that happens to equal its source value
+  (a source that is already only a year) is reported as a leak. Review it; don't suppress it.
+- An unparseable date under `date_shift` or `generalize:year` becomes empty rather than passing through.
+- Unclassified columns are copied unchanged. A sensitive column with an opaque name is only as safe
+  as column-classify's coverage. Review `column_classes.csv` before trusting the plan.

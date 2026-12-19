@@ -1,0 +1,33 @@
+{
+  "tools": [
+    {
+      "name": "sql_read",
+      "description": "Run ONE read-only SQL SELECT against the ticket database (table: ticket(id, opened, severity, status, title)). Returns at most max_rows rows.",
+      "effect": "read",
+      "handler": "tools/sql_read.py:run",
+      "config": {"db": "out/example.db", "max_rows": 200},
+      "input_schema": {"type": "object", "additionalProperties": false, "required": ["sql"],
+                       "properties": {"sql": {"type": "string", "minLength": 1, "maxLength": 4000}}}
+    },
+    {
+      "name": "write_note",
+      "description": "Write a Markdown note into the notes folder.",
+      "effect": "write",
+      "handler": "tools/notes.py:write_note",
+      "config": {"notes_dir": "out/notes"},
+      "input_schema": {"type": "object", "additionalProperties": false, "required": ["title", "body"],
+                       "properties": {"title": {"type": "string", "minLength": 1, "maxLength": 120},
+                                      "body": {"type": "string", "maxLength": 20000}}}
+    },
+    {
+      "name": "send_notification",
+      "description": "Send a message to a team channel. Cannot be undone.",
+      "effect": "irreversible",
+      "handler": "tools/notes.py:send_notification",
+      "config": {"outbox": "out/outbox.jsonl"},
+      "input_schema": {"type": "object", "additionalProperties": false, "required": ["channel", "message"],
+                       "properties": {"channel": {"enum": ["ops", "on-call"]},
+                                      "message": {"type": "string", "minLength": 1, "maxLength": 1000}}}
+    }
+  ]
+}

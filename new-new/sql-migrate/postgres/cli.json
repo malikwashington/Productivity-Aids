@@ -1,0 +1,12 @@
+{
+  "engine": "postgres",
+  "transactional_ddl": true,
+  "argv": ["psql", "--no-psqlrc", "--quiet", "-v", "ON_ERROR_STOP=1", "--single-transaction", "-f", "{file}"],
+  "wrap": ["", ""],
+  "connection": "psql reads PGHOST, PGPORT, PGDATABASE, PGUSER and PGPASSWORD (or a ~/.pgpass / PGSERVICE entry) from the environment, so no secret appears in argv.",
+  "notes": [
+    "DDL is transactional: --single-transaction commits the migration and its history row together, or neither.",
+    "CREATE INDEX CONCURRENTLY, ALTER TYPE ... ADD VALUE (before 12), VACUUM and CREATE DATABASE cannot run inside a transaction: put them in their own migration with '-- split: none' and run that one with a target whose argv drops --single-transaction.",
+    "dbapi adapter: driver psycopg (paramstyle pyformat) or pg8000.dbapi (format)."
+  ]
+}

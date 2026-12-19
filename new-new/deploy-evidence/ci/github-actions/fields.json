@@ -1,0 +1,15 @@
+{
+  "platform": "github-actions",
+  "note": "First non-empty env var wins. Approvers are not in the environment; add them from the environment-protection review (gh api repos/{owner}/{repo}/actions/runs/{run_id}/approvals) before calling record.",
+  "fields": {
+    "who": ["DEPLOY_EVIDENCE_WHO", "GITHUB_ACTOR"],
+    "trigger": ["GITHUB_TRIGGERING_ACTOR", "GITHUB_ACTOR"],
+    "trigger_event": ["GITHUB_EVENT_NAME"],
+    "committer": ["DEPLOY_EVIDENCE_COMMITTER"],
+    "commit": ["GITHUB_SHA"],
+    "env": ["DEPLOY_ENV"],
+    "tenant": ["DEPLOY_TENANT"],
+    "change_ref": ["CHANGE_REF"],
+    "run_ref": ["GITHUB_RUN_ID"]
+  }
+}

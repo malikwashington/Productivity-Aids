@@ -1,0 +1,21 @@
+# .gitlab-ci.yml - reproducible archive + attestation files as job artifacts.
+# Expects this module at tools/artifact-attest/. NOT executed in the authoring environment.
+# Pin the image by digest from your internal registry (see ../../container-kit/).
+stages: [build]
+
+build-attest:
+  stage: build
+  image: registry.example.com/base/python:3.12-slim@sha256:__PIN_DIGEST__
+  timeout: 15 minutes
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    - export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+    - python tools/artifact-attest/attest.py rebuild-check --src src
+    - python tools/artifact-attest/attest.py build --src src --out "dist/${CI_PROJECT_NAME}-${CI_COMMIT_TAG}.tar.gz"
+    - python tools/artifact-attest/attest.py verify --dir dist --src src
+  artifacts:
+    paths: [dist/]
+    expire_in: 30 days

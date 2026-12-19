@@ -1,0 +1,9 @@
+{
+  "$comment": "scripts/smoke_local.py: how to start this service for a local smoke run.",
+  "command": ["{python}", "src/service.py", "--config", "service.json", "--port", "{port}"],
+  "env": {"SERVICE_ENV": "local", "SERVICE_LOG_LEVEL": "warn"},
+  "probes": "ops/smoke/probes.json",
+  "base_url": "http://127.0.0.1:8080",
+  "ready_path": "/healthz",
+  "startup_timeout_s": 15
+}

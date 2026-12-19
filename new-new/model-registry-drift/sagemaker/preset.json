@@ -1,0 +1,24 @@
+{
+  "vendor": "sagemaker",
+  "notes": "NOT EXECUTED. Uses the aws CLI (SageMaker Model Registry). <bucket>, <region>, <image-uri>, <model-package-arn> are placeholders; the account id is 123456789012. Approval status mirrors this registry's promote: only set Approved after promote --stage prod succeeded.",
+  "mapping": {
+    "name": "ModelPackageGroupName",
+    "version": "CustomerMetadataProperties.registry_version",
+    "artifact_sha256": "CustomerMetadataProperties.artifact_sha256",
+    "data_sha256": "CustomerMetadataProperties.training_data_sha256",
+    "owner_role": "CustomerMetadataProperties.owner_role",
+    "metrics": "ModelMetrics (upload a metrics JSON to S3 and reference it)",
+    "stage": "ModelApprovalStatus: none/staging -> PendingManualApproval, prod -> Approved"
+  },
+  "commands": [
+    {"desc": "upload the artifact", "argv": ["aws", "s3", "cp", "{{artifact_file}}", "s3://<bucket>/models/{{name}}/{{version}}/{{artifact_file}}", "--region", "<region>"]},
+    {"desc": "create the package group once", "argv": ["aws", "sagemaker", "create-model-package-group", "--model-package-group-name", "{{name}}", "--region", "<region>"]},
+    {"desc": "register the version, pending approval",
+     "argv": ["aws", "sagemaker", "create-model-package", "--model-package-group-name", "{{name}}",
+              "--model-approval-status", "PendingManualApproval",
+              "--customer-metadata-properties", "artifact_sha256={{artifact_sha256}},training_data_sha256={{data_sha256}},owner_role={{owner_role}},registry_version={{version}}",
+              "--inference-specification", "{\"Containers\":[{\"Image\":\"<image-uri>\",\"ModelDataUrl\":\"s3://<bucket>/models/{{name}}/{{version}}/{{artifact_file}}\"}],\"SupportedContentTypes\":[\"application/json\"],\"SupportedResponseMIMETypes\":[\"application/json\"]}",
+              "--region", "<region>"]},
+    {"desc": "approve (prod only, after promote)", "argv": ["aws", "sagemaker", "update-model-package", "--model-package-arn", "<model-package-arn>", "--model-approval-status", "Approved", "--approval-description", "promoted by registry to {{stage}}", "--region", "<region>"]}
+  ]
+}

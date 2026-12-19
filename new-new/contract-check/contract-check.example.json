@@ -1,0 +1,21 @@
+{
+  "$comment": "Copy and edit. 'file' is relative to this config. 'request_path' is the concrete path used with --live. 'path' is the spec template; it is inferred from request_path when omitted.",
+  "spec": "examples/api.v1.json",
+  "cases": [
+    {
+      "name": "list_items",
+      "file": "examples/responses/list_items.json",
+      "request_path": "/api/v1/items",
+      "path": "/api/v1/items",
+      "method": "get",
+      "status": 200
+    },
+    {
+      "name": "get_item",
+      "file": "examples/responses/get_item.json",
+      "request_path": "/api/v1/items/1",
+      "method": "get",
+      "status": 200
+    }
+  ]
+}

@@ -8,3 +8,16 @@ node_modules/
 Thumbs.db
 .DS_Store
 .*
+
+# Tool output folders (may contain harvested metadata)
+Lineage/glue-inventory/scripts/
+
+# Python bytecode (embeds absolute local paths)
+__pycache__/
+*.pyc
+
+# new-new/ ships dotfile templates (.gitlab-ci.yml, .dockerignore, .github/, .env.example...)
+!new-new/**/.*
+# ...but never a real env file
+new-new/**/.env
+new-new/**/.env.local

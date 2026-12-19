@@ -1,0 +1,4 @@
+table_schema,table_name,table_type
+sales_prod,orders,BASE TABLE
+sales_prod,customer,BASE TABLE
+sales_prod,v_open_orders,VIEW

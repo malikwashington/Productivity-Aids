@@ -1,0 +1,6 @@
+{
+  "log": {"level": "warn"},
+  "db": {"host": "db.prod.example.com", "password": "secret://tenant-a/prod/db-password"},
+  "api": {"base_url": "https://api.prod.example.com/v1"},
+  "feature": {"audit_trail": true}
+}

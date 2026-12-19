@@ -1,0 +1,20 @@
+{
+  "name": "golden-run",
+  "version": "0.1.0",
+  "category": "foundation",
+  "purpose": "Snapshot (golden-file) tests for any CLI, with normalizers, --bless, JUnit, and a drift check for copied helpers",
+  "stacks": ["any"],
+  "entrypoints": {
+    "run": "python golden_run.py run --config golden.json",
+    "bless": "python golden_run.py run --config golden.json --bless",
+    "drift": "python golden_run.py drift --config golden.json"
+  },
+  "contributes": [
+    {"from": "golden_run.py", "to": "tools/golden-run/golden_run.py", "stacks": ["any"]},
+    {"from": "golden-run.example.json", "to": "tools/golden-run/golden.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": ["python tools/golden-run/golden_run.py run --config tools/golden-run/golden.json --bless"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": []
+}

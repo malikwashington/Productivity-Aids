@@ -1,0 +1,18 @@
+{
+  "name": "catalog-comments",
+  "version": "0.1.0",
+  "category": "data-platform",
+  "purpose": "Report catalog comment coverage and generate dialect-correct COMMENT DDL or dbt descriptions from a business dictionary",
+  "stacks": ["any", "sql", "dbt"],
+  "entrypoints": {
+    "coverage": "python catalog_comments.py coverage --columns columns.csv --tables tables.csv --min-coverage 80",
+    "generate": "python catalog_comments.py generate --dictionary dictionary.csv --dialect postgres --columns columns.csv --out comments.sql"
+  },
+  "contributes": [
+    {"from": "catalog_comments.py", "to": "tools/catalog_comments.py", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": ["python tools/catalog_comments.py coverage --columns <harvest folder>/columns.csv"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["postgres", "redshift", "snowflake", "databricks"]
+}

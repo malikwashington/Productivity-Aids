@@ -1,0 +1,33 @@
+{
+  "tenants": ["t1", "t2"],
+  "envs": ["dev", "prod"],
+  "prod_envs": ["prod"],
+  "cells": [
+    {"tenant": "t1", "env": "prod", "account": "111111111111", "tier": "T1"},
+    {"tenant": "t2", "env": "prod", "account": "222222222222", "tier": "T1"},
+    {"tenant": "t1", "env": "dev", "account": "333333333333", "tier": "T2",
+     "networks": ["vpc-t1dev"], "kms_keys": ["key-t1dev"],
+     "roles": ["arn:aws:iam::333333333333:role/t1-dev-deployer"]},
+    {"tenant": "t2", "env": "dev", "account": "333333333333", "tier": "T2",
+     "networks": ["vpc-t2dev"], "kms_keys": ["key-t2dev"],
+     "roles": ["arn:aws:iam::333333333333:role/t2-dev-deployer"]}
+  ],
+  "platform_accounts": [
+    {"account": "999999999999", "purpose": "network hub (transit) - routes nothing between cells unless a flow says so"}
+  ],
+  "data_classes": {
+    "dev": ["public", "internal", "synthetic"],
+    "prod": ["public", "internal", "confidential", "restricted"]
+  },
+  "prod_only_classes": ["restricted", "confidential"],
+  "flows": [
+    {"id": "F-REDACT-T1", "kind": "data", "from": {"tenant": "t1", "env": "prod"},
+     "to": {"tenant": "t1", "env": "dev"}, "redaction": true,
+     "via": "masking ETL job; output is data_class synthetic",
+     "justification": "dev needs production-shaped data; identifiers are tokenised before load"}
+  ],
+  "break_glass_principals": ["arn:aws:iam::111111111111:role/break-glass",
+                             "arn:aws:iam::222222222222:role/break-glass"],
+  "tag_keys": {"tenant": "tenant", "env": "env", "data_class": "data_class"},
+  "sod": {"conflicting_roles": [["deploy", "approv"], ["deploy", "audit"]]}
+}

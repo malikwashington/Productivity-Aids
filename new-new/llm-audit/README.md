@@ -1,0 +1,65 @@
+# LLM Audit
+
+An append-only, hash-chained JSONL log of every model call. `verify` exits 1 if a line is edited, removed or reordered.
+
+**Technology:** Python 3.9+ standard library only
+
+## Why
+
+Answers *"who asked which model what, for which purpose, at what cost, and can you prove nobody has
+touched the log since?"*.
+
+When someone asks to see the AI usage trail, a plain application log is not evidence. Anyone with
+write access can delete the embarrassing line. Here every record carries the sha256 of the record
+before it. Editing a line breaks its own hash. Recomputing that hash breaks the link from the next
+record. Deleting or reordering lines breaks the sequence. By default the log holds **no prompt
+content at all**, only hashes, so the log does not become a second copy of sensitive data.
+
+## Usage
+
+```bash
+# llm-client writes here automatically when its config has "audit": {"path": "out/llm-audit.jsonl"}
+python llm_audit.py append --log out/llm-audit.jsonl --event @event.json      # manual / other tools
+
+python llm_audit.py verify --log out/llm-audit.jsonl          # CI or a scheduled check; exit 1 on a break
+python llm_audit.py report --log out/llm-audit.jsonl --out AUDIT.md
+python llm_audit.py export --log out/llm-audit.jsonl --csv audit.csv
+python siem/cef.py --log out/llm-audit.jsonl --syslog --host <hostname> | <your approved shipper>
+```
+
+```python
+from llm_audit import AuditLog, verify
+log = AuditLog("out/llm-audit.jsonl", content="hash", rotate="daily")
+log.append({"actor": "svc-report", "purpose": "summary", "model": "claude-sonnet-5-5",
+            "tokens": {"input_tokens": 10, "output_tokens": 5}, "cost": None,
+            "prompt": "...", "response": "..."})       # prompt/response are hashed, not stored
+problems = verify("out/llm-audit.jsonl")             # [] when clean
+```
+
+### Inputs
+
+| Option | Meaning |
+|---|---|
+| `--log` / `path` | the log. With daily rotation, pass the base path; `<stem>-YYYY-MM-DD.jsonl` siblings are found automatically. |
+| `content` | `hash` (default) \| `redacted` \| `full` (see below) |
+| `rotate` | `daily`, or omit for one file |
+| `redact` | a `str -> str` function for `redacted` mode. The default is a basic built-in (emails, key-like strings, bearer tokens, long digit runs). |
+| `--allow-truncated-head` | verify a log whose old files were archived, so it no longer starts at seq 1 |
+
+Event keys: `actor, purpose, provider, model, params, prompt_sha256, response_sha256, redaction_profile, tokens, cost, tool_calls, approval_ref`, plus optional `prompt` / `response` text. Any other key is kept under `extra`.
+
+## Output
+
+One JSON object per line:
+`seq, ts, actor, purpose, provider, model, params, prompt_sha256, response_sha256, redaction_profile, tokens, cost, tool_calls, approval_ref, content_mode, [content | content_ref], [extra], prev_sha256, sha256`.
+
+`verify` reports `edited`, `gap`, `reordered or duplicated`, `does not link`, and `head truncated`. It also checks that every `content_ref` in `full` mode matches a line in the content file.
+
+Exit codes: 0 ok, 1 verify found a problem, 2 bad input.
+
+## Notes
+
+- **Content modes.** `hash` keeps the log safe to share with auditors. `redacted` stores what the redaction hook left. Pair it with `../redact` and record the profile name. `full` writes content to a separate `<log>.content.jsonl`, created owner-only (0600) where POSIX modes apply. On Windows, put the log folder under a restrictive ACL instead.
+- The hash chain proves *integrity*, not *authenticity*: someone with write access could rewrite the whole chain. For that threat, ship the lines to a SIEM or write-once store as they are written (`siem/cef.py`), or periodically anchor the latest `sha256` somewhere the writer cannot change, such as a ticket, a signed commit or WORM storage.
+- Appends take a lock file (`<log>.lock`), so concurrent writers on one host do not interleave. A lock older than 60 seconds is treated as stale.
+- CEF severity is 3 for a normal call, 6 when tools were called, and 8 when an `approval_ref` is present.

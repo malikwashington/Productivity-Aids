@@ -1,0 +1,8 @@
+{
+  "//": "Docker Engine: /etc/docker/daemon.json. registry-mirrors only applies to Docker Hub pulls; reference other registries by their mirror path explicitly.",
+  "registry-mirrors": ["https://{{registry_mirror_host}}"],
+  "insecure-registries": [],
+  "features": {"containerd-snapshotter": true},
+  "log-driver": "json-file",
+  "log-opts": {"max-size": "10m", "max-file": "3"}
+}

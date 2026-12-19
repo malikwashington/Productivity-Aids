@@ -1,0 +1,23 @@
+{
+  "name": "nightly_orders",
+  "description": "Example pipeline: extract two sources, build a fact table, publish, check.",
+  "schedule": "30 2 * * *",
+  "timezone": "UTC",
+  "start_date": "2026-01-01",
+  "owner_role": "data-engineering",
+  "sla_minutes": 120,
+  "defaults": {"retries": 2, "retry_delay_seconds": 60, "timeout_seconds": 3600},
+  "tasks": [
+    {"id": "extract_orders", "cmd": ["python", "jobs/extract_orders.py", "--ds", "{ds}"],
+     "reads": ["src.orders"], "writes": ["stg.orders"], "glue_job": "<glue-job-extract-orders>"},
+    {"id": "extract_customers", "cmd": ["python", "jobs/extract_customers.py", "--ds", "{ds}"],
+     "reads": ["src.customers"], "writes": ["stg.customers"], "timeout_seconds": 1800},
+    {"id": "build_fact_orders", "cmd": ["python", "jobs/build_fact_orders.py", "--ds", "{ds}"],
+     "depends_on": ["extract_orders", "extract_customers"],
+     "reads": ["stg.orders", "stg.customers"], "writes": ["mart.fact_orders"]},
+    {"id": "dq_checks", "cmd": ["python", "jobs/run_checks.py", "--table", "mart.fact_orders"],
+     "depends_on": ["build_fact_orders"], "owner": "data-quality", "retries": 0},
+    {"id": "publish", "cmd": ["python", "jobs/publish.py", "--ds", "{ds}"],
+     "depends_on": ["dq_checks"], "reads": ["mart.fact_orders"]}
+  ]
+}

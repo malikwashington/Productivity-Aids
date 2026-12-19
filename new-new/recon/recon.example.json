@@ -1,0 +1,16 @@
+{
+  "dialect": "sqlite",
+  "source": {"table": "<source_schema>.orders", "where": "ordered_at >= '2026-01-01'"},
+  "target": {"table": "<target_schema>.orders", "dialect": "sqlite", "map": {"amount": "order_amount"}},
+  "key": ["order_id"],
+  "columns": [
+    {"name": "order_id", "type": "int"},
+    {"name": "customer_name", "type": "string"},
+    {"name": "amount", "type": "decimal", "scale": 2},
+    {"name": "ordered_at", "type": "timestamp"}
+  ],
+  "measures": ["amount"],
+  "bucket": {"by": "date", "column": "ordered_at", "grain": "day"},
+  "hash": "md5",
+  "drill_cap": 1000
+}

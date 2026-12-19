@@ -1,0 +1,18 @@
+{
+  "format_version": "1.0",
+  "values": {"root_module": {
+    "resources": [
+      {"address": "aws_s3_bucket.a", "mode": "managed", "type": "aws_s3_bucket", "name": "a",
+       "provider_name": "registry.terraform.io/hashicorp/aws", "values": {"bucket": "example-a"}},
+      {"address": "data.aws_caller_identity.me", "mode": "data", "type": "aws_caller_identity", "name": "me",
+       "provider_name": "registry.terraform.io/hashicorp/aws", "values": {"account_id": "123456789012"}}
+    ],
+    "child_modules": [{"address": "module.net", "resources": [
+        {"address": "module.net.aws_security_group.x", "mode": "managed", "type": "aws_security_group", "name": "x",
+         "provider_name": "registry.terraform.io/hashicorp/aws",
+         "values": {"ingress": [{"from_port": 0, "to_port": 0, "protocol": "-1", "cidr_blocks": ["0.0.0.0/0"]}]}}],
+      "child_modules": [{"address": "module.net.module.inner", "resources": [
+        {"address": "module.net.module.inner.aws_ebs_volume.v", "mode": "managed", "type": "aws_ebs_volume", "name": "v",
+         "provider_name": "registry.terraform.io/hashicorp/aws", "values": {"encrypted": false}}]}]}]
+  }}
+}

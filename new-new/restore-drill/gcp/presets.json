@@ -1,0 +1,32 @@
+{
+  "_comment": "gcloud presets. Run after gcloud auth login --cred-file (ci-oidc-federation). Commands run without a shell.",
+  "cloudsql-clone": {
+    "params": ["project"],
+    "steps": [
+      {"name": "clone to point in time", "timeout_s": 14400,
+       "argv": ["gcloud", "sql", "instances", "clone", "{{source}}", "{{target}}", "--point-in-time", "{{restore_point}}",
+                "--project", "{{project}}", "--format", "json"]},
+      {"name": "confirm runnable", "timeout_s": 120,
+       "argv": ["gcloud", "sql", "instances", "describe", "{{target}}", "--project", "{{project}}", "--format", "value(state)"],
+       "until": {"stdout_equals": "RUNNABLE", "fail_stdout": ["FAILED", "MAINTENANCE"], "interval_s": 30, "max_s": 3600}}
+    ],
+    "cleanup": [
+      {"name": "delete clone", "argv": ["gcloud", "sql", "instances", "delete", "{{target}}", "--project", "{{project}}", "--quiet"]}
+    ]
+  },
+  "gcs-version-restore": {
+    "params": ["bucket", "object", "generation"],
+    "_note": "Copies one noncurrent generation to the scratch bucket named by target. List generations: gcloud storage ls --all-versions gs://<bucket>/<object>",
+    "steps": [
+      {"name": "copy generation to scratch", "timeout_s": 900,
+       "argv": ["gcloud", "storage", "cp", "gs://{{bucket}}/{{object}}#{{generation}}", "gs://{{target}}/{{object}}"]}
+    ],
+    "verify": [
+      {"name": "object present in scratch", "type": "command", "expect_exit": 0,
+       "argv": ["gcloud", "storage", "objects", "describe", "gs://{{target}}/{{object}}", "--format", "value(name)"]}
+    ],
+    "cleanup": [
+      {"name": "delete scratch copy", "argv": ["gcloud", "storage", "rm", "gs://{{target}}/{{object}}"]}
+    ]
+  }
+}

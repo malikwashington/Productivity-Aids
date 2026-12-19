@@ -1,0 +1,11 @@
+{
+  "_note": "NOT EXECUTED. CLI presets for pulling from an SQS queue instead of receiving HTTP. The visibility timeout and redrive policy (maxReceiveCount -> DLQ) live on the queue itself.",
+  "receive": ["aws", "sqs", "receive-message", "--queue-url", "https://sqs.<region>.amazonaws.com/123456789012/<queue-name>",
+              "--max-number-of-messages", "1", "--visibility-timeout", "300", "--wait-time-seconds", "20",
+              "--attribute-names", "ApproximateReceiveCount", "--message-attribute-names", "All", "--output", "json"],
+  "fields": {"event_id": "Messages[0].MessageId", "body": "Messages[0].Body", "lease_token": "Messages[0].ReceiptHandle",
+             "attempts": "Messages[0].Attributes.ApproximateReceiveCount"},
+  "ack": ["aws", "sqs", "delete-message", "--queue-url", "https://sqs.<region>.amazonaws.com/123456789012/<queue-name>", "--receipt-handle", "{lease_token}"],
+  "nack": ["aws", "sqs", "change-message-visibility", "--queue-url", "https://sqs.<region>.amazonaws.com/123456789012/<queue-name>", "--receipt-handle", "{lease_token}", "--visibility-timeout", "{backoff_seconds}"],
+  "replay_dead_letters": ["aws", "sqs", "start-message-move-task", "--source-arn", "arn:aws:sqs:<region>:123456789012:<queue-name>-dlq"]
+}

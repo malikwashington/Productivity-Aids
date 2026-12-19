@@ -1,0 +1,16 @@
+{
+ "url": "https://api.example.com/v1/items?updated_since=2026-01-01&cursor=c2",
+ "status": 200,
+ "headers": {},
+ "body": {
+  "data": [
+   {
+    "id": "rec-003",
+    "status": "active"
+   }
+  ],
+  "meta": {
+   "next_cursor": null
+  }
+ }
+}

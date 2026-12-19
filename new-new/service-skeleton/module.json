@@ -1,0 +1,35 @@
+{
+  "name": "service-skeleton",
+  "version": "0.1.0",
+  "category": "app",
+  "purpose": "Smallest production-shaped HTTP service (healthz/readyz/version contract) in Python, Node, .NET, Java and PowerShell, no framework",
+  "stacks": ["python", "node", "dotnet", "java", "powershell"],
+  "entrypoints": {
+    "serve": "python service_skeleton.py serve --config service.json",
+    "conform": "python service_skeleton.py conform --url http://127.0.0.1:8080"
+  },
+  "contributes": [
+    {"from": "contract.openapi.json", "to": "api/contract.openapi.json", "stacks": ["any"]},
+    {"from": "python/service.py", "to": "src/service.py", "stacks": ["python"]},
+    {"from": "python/Dockerfile", "to": "src/Dockerfile", "stacks": ["python"]},
+    {"from": "node/service.js", "to": "src/service.js", "stacks": ["node"]},
+    {"from": "node/Dockerfile", "to": "src/Dockerfile", "stacks": ["node"]},
+    {"from": "dotnet/Program.cs", "to": "src/Program.cs", "stacks": ["dotnet"]},
+    {"from": "dotnet/Service.csproj", "to": "src/Service.csproj", "stacks": ["dotnet"]},
+    {"from": "dotnet/Dockerfile", "to": "src/Dockerfile", "stacks": ["dotnet"]},
+    {"from": "java/Service.java", "to": "src/Service.java", "stacks": ["java"]},
+    {"from": "java/Dockerfile", "to": "src/Dockerfile", "stacks": ["java"]},
+    {"from": "powershell/service.ps1", "to": "src/service.ps1", "stacks": ["powershell"]},
+    {"from": "service-skeleton.example.json", "to": "service.json", "stacks": ["any"]},
+    {"from": "powershell/Dockerfile", "to": "src/Dockerfile", "stacks": ["powershell"]},
+    {"from": "python/.dockerignore", "to": "src/.dockerignore", "stacks": ["python"]},
+    {"from": "node/.dockerignore", "to": "src/.dockerignore", "stacks": ["node"]},
+    {"from": "dotnet/.dockerignore", "to": "src/.dockerignore", "stacks": ["dotnet"]},
+    {"from": "java/.dockerignore", "to": "src/.dockerignore", "stacks": ["java"]},
+    {"from": "powershell/.dockerignore", "to": "src/.dockerignore", "stacks": ["powershell"]}
+  ],
+  "vars": {},
+  "post_steps": ["python service_skeleton.py conform --url http://127.0.0.1:8080"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": []
+}

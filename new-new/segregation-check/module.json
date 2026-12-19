@@ -1,0 +1,24 @@
+{
+  "name": "segregation-check",
+  "version": "0.1.0",
+  "category": "data-segregation",
+  "purpose": "Prove tenant and environment isolation against a declared model; negative probes against canaries",
+  "stacks": ["any"],
+  "entrypoints": {
+    "check": "python segregation_check.py check --model segregation.json --inventory inventory.json --out report",
+    "probe": "python segregation_probe.py --config probes.json",
+    "normalise-aws": "python aws/normalize_aws.py --in export/aws --out inventory.aws.json",
+    "normalise-azure": "python azure/normalize_azure.py --in export/azure --out inventory.azure.json",
+    "normalise-gcp": "python gcp/normalize_gcp.py --in export/gcp --out inventory.gcp.json"
+  },
+  "contributes": [
+    {"from": "segregation_check.py", "to": "tools/segregation-check/segregation_check.py", "stacks": ["any"]},
+    {"from": "segregation_probe.py", "to": "tools/segregation-check/segregation_probe.py", "stacks": ["any"]},
+    {"from": "segregation.example.json", "to": "segregation.json", "stacks": ["any"]},
+    {"from": "probes.example.json", "to": "probes.json", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": ["python tools/segregation-check/segregation_check.py check --model segregation.json --inventory inventory.json"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["aws", "azure", "gcp"]
+}

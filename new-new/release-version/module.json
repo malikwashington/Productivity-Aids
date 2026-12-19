@@ -1,0 +1,26 @@
+{
+  "name": "release-version",
+  "version": "0.1.0",
+  "category": "deploy",
+  "purpose": "Next semantic version, grouped changelog, annotated tag, version-file bump and commit-message gate from conventional commits - stdlib only.",
+  "stacks": ["any"],
+  "entrypoints": {
+    "next": "python release.py next",
+    "changelog": "python release.py changelog --version <X.Y.Z>",
+    "bump": "python release.py bump --version <X.Y.Z> --version-file pyproject.toml",
+    "tag": "python release.py tag --version <X.Y.Z>",
+    "check": "python release.py check"
+  },
+  "contributes": [
+    {"from": "release.py", "to": "tools/release-version/release.py", "stacks": ["any"]},
+    {"from": "release-version.example.json", "to": "release-version.json", "stacks": ["any"]},
+    {"from": "github-actions/release.yml", "to": ".github/workflows/release.yml", "stacks": ["github"]},
+    {"from": "azure-devops/azure-pipelines.yml", "to": "pipelines/release.yml", "stacks": ["azure-devops"]},
+    {"from": "gitlab/.gitlab-ci.yml", "to": "ci/gitlab/release.gitlab-ci.yml", "stacks": ["gitlab"]},
+    {"from": "jenkins/Jenkinsfile", "to": "ci/release.Jenkinsfile", "stacks": ["jenkins"]}
+  ],
+  "vars": {},
+  "post_steps": ["python tools/release-version/release.py check"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["github-actions", "azure-devops", "gitlab", "jenkins"]
+}

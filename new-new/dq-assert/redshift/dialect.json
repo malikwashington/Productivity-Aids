@@ -1,0 +1,10 @@
+{
+  "quote": "\"",
+  "regex_fail": "NOT ({col}::varchar ~ {pat})",
+  "now_minus_hours": "DATEADD(hour, -{hours}, GETDATE())",
+  "ts_cast": "{col}",
+  "limit": "{sql} LIMIT {n}",
+  "sqlglot": "redshift",
+  "driver": {"module": "redshift_connector", "connect_env_example": {"host": "<cluster endpoint>", "port": 5439, "database": "<db>", "user": "<user>", "password": "<from secret store>"}},
+  "notes": "GETDATE() is UTC on Redshift. Identifiers are case-insensitive unless enable_case_sensitive_identifier is on. ~ is POSIX regex."
+}

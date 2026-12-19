@@ -1,0 +1,4 @@
+{
+  "log": {"level": "info"},
+  "feature": {"audit_trail": true}
+}

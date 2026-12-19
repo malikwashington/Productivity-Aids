@@ -1,0 +1,3 @@
+grantee,table_schema,table_name,privilege_type
+analyst_role,sales_dev,orders,SELECT
+analyst_role,sales_dev,customer,SELECT

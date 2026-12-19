@@ -1,0 +1,8 @@
+[
+  {"principalName": "reader@example.com", "principalId": "00000000-0000-0000-0000-000000000001", "principalType": "User",
+   "roleDefinitionName": "Reader", "scope": "/subscriptions/00000000-0000-0000-0000-00000000aaaa", "createdOn": "2025-04-01T00:00:00Z"},
+  {"principalName": "app-deployer", "principalId": "00000000-0000-0000-0000-000000000002", "principalType": "ServicePrincipal",
+   "roleDefinitionName": "Contributor", "scope": "/subscriptions/00000000-0000-0000-0000-00000000bbbb/resourceGroups/rg-app", "createdOn": "2025-05-01T00:00:00Z"},
+  {"principalName": "", "principalId": "00000000-0000-0000-0000-000000000003", "principalType": "MSI",
+   "roleDefinitionName": "Storage Blob Data Reader", "scope": "/subscriptions/00000000-0000-0000-0000-00000000bbbb", "createdOn": "2025-06-01T00:00:00Z"}
+]

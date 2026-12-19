@@ -1,0 +1,30 @@
+{
+  "denied_patterns": ["AccessDenied", "Forbidden", "\\b403\\b", "AuthorizationFailed", "AuthorizationPermissionMismatch", "PERMISSION_DENIED"],
+  "canaries": [
+    {
+      "id": "t1-prod-canary",
+      "cell": {"tenant": "t1", "env": "prod"},
+      "resource": "s3://<t1-prod-canary-bucket>/canary.txt",
+      "attempts": [
+        {"as_role": "t2-prod-reader", "argv": ["aws", "s3", "cp", "s3://<t1-prod-canary-bucket>/canary.txt", "-", "--profile", "<t2-prod-reader-profile>"], "timeout_s": 60},
+        {"as_role": "t1-dev-deployer", "argv": ["aws", "s3", "cp", "s3://<t1-prod-canary-bucket>/canary.txt", "-", "--profile", "<t1-dev-deployer-profile>"], "timeout_s": 60}
+      ]
+    },
+    {
+      "id": "t1-prod-blob-canary",
+      "cell": {"tenant": "t1", "env": "prod"},
+      "resource": "https://<t1prodacct>.blob.core.windows.net/canary/canary.txt",
+      "attempts": [
+        {"as_role": "t2-dev-identity (az login --identity or a dedicated az config dir)", "argv": ["az", "storage", "blob", "download", "--auth-mode", "login", "--account-name", "<t1prodacct>", "-c", "canary", "-n", "canary.txt", "-f", "-"]}
+      ]
+    },
+    {
+      "id": "t1-prod-gcs-canary",
+      "cell": {"tenant": "t1", "env": "prod"},
+      "resource": "gs://<t1-prod-canary>/canary.txt",
+      "attempts": [
+        {"as_role": "t2-dev-sa", "argv": ["gcloud", "storage", "cat", "gs://<t1-prod-canary>/canary.txt", "--impersonate-service-account", "<t2-dev-sa>@<project>.iam.gserviceaccount.com"]}
+      ]
+    }
+  ]
+}

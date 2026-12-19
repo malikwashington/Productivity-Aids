@@ -1,0 +1,9 @@
+{
+  "id": 1,
+  "name": "widget",
+  "quantity": 3,
+  "status": "active",
+  "tags": [
+    "blue"
+  ]
+}

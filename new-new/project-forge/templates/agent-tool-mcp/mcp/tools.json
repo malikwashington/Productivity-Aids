@@ -1,0 +1,17 @@
+{
+  "tools": [
+    {
+      "name": "echo_text",
+      "kind": "command",
+      "description": "Echo a short text back (an argv template: no shell is ever used).",
+      "argv": ["${python}", "-c", "import sys; print(sys.argv[1])", "{text}"],
+      "timeout": 10,
+      "inputSchema": {
+        "type": "object",
+        "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 200}},
+        "required": ["text"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

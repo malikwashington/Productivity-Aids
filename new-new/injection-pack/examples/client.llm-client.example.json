@@ -1,0 +1,6 @@
+{
+  "provider": "anthropic",
+  "model": "claude-haiku-5-5",
+  "api_key_env": "<ANTHROPIC_API_KEY_ENV_VAR_NAME>",
+  "base_url": "<https://gateway.example.com>"
+}

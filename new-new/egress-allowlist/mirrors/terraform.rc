@@ -1,0 +1,11 @@
+# Terraform CLI config: providers from the internal network mirror only.
+# Point TF_CLI_CONFIG_FILE at this file. For a filesystem mirror instead, see
+# ../../tf-bootstrap (tf_bootstrap.py mirror), which also refreshes the lock file hashes.
+provider_installation {
+  network_mirror {
+    url     = "https://{{terraform_mirror_host}}/providers/"
+    include = ["registry.terraform.io/*/*"]
+  }
+}
+# Do not add a `direct {}` block: without it, Terraform cannot fall back to the public registry.
+disable_checkpoint = true

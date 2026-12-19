@@ -1,0 +1,5 @@
+{
+  "service": {"name": "sample-service"},
+  "db": {"port": 5432},
+  "http": {"timeout": "30s"}
+}

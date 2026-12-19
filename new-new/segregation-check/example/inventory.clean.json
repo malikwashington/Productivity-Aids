@@ -1,0 +1,216 @@
+{
+  "generated_by": "hand-written example",
+  "accounts": [
+    {
+      "id": "111111111111",
+      "provider": "aws"
+    },
+    {
+      "id": "222222222222",
+      "provider": "aws"
+    },
+    {
+      "id": "333333333333",
+      "provider": "aws"
+    },
+    {
+      "id": "999999999999",
+      "provider": "aws"
+    }
+  ],
+  "principals": [
+    {
+      "id": "arn:aws:iam::111111111111:role/t1-prod-deployer",
+      "type": "service",
+      "account": "111111111111",
+      "grants": [
+        {
+          "account": "111111111111",
+          "level": "write"
+        }
+      ]
+    },
+    {
+      "id": "arn:aws:iam::111111111111:role/t1-prod-reader",
+      "type": "human",
+      "account": "111111111111",
+      "grants": [
+        {
+          "account": "111111111111",
+          "level": "read"
+        }
+      ]
+    },
+    {
+      "id": "arn:aws:iam::222222222222:role/t2-prod-deployer",
+      "type": "service",
+      "account": "222222222222",
+      "grants": [
+        {
+          "account": "222222222222",
+          "level": "write"
+        }
+      ]
+    },
+    {
+      "id": "arn:aws:iam::333333333333:role/t1-dev-deployer",
+      "type": "service",
+      "account": "333333333333",
+      "grants": [
+        {
+          "account": "333333333333",
+          "level": "write"
+        }
+      ]
+    },
+    {
+      "id": "arn:aws:iam::333333333333:role/t2-dev-deployer",
+      "type": "service",
+      "account": "333333333333",
+      "grants": [
+        {
+          "account": "333333333333",
+          "level": "write"
+        }
+      ]
+    },
+    {
+      "id": "arn:aws:iam::111111111111:role/break-glass",
+      "type": "human",
+      "account": "111111111111",
+      "grants": [
+        {
+          "account": "111111111111",
+          "level": "admin"
+        },
+        {
+          "account": "333333333333",
+          "level": "admin"
+        }
+      ]
+    }
+  ],
+  "resource_policies": [
+    {
+      "resource": "arn:aws:s3:::t1-prod-data",
+      "owner_account": "111111111111",
+      "grants": [
+        {
+          "principal": "arn:aws:iam::111111111111:role/t1-prod-deployer",
+          "principal_account": "111111111111"
+        },
+        {
+          "principal": "*",
+          "principal_account": "",
+          "conditions": {
+            "StringEquals": {
+              "aws:PrincipalOrgID": "o-exampleorg"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "networks": [
+    {
+      "id": "vpc-t1prod",
+      "account": "111111111111"
+    },
+    {
+      "id": "vpc-hub",
+      "account": "999999999999"
+    }
+  ],
+  "network_edges": [
+    {
+      "id": "tgw-attach-1",
+      "type": "transit",
+      "a": {
+        "network": "vpc-t1prod",
+        "account": "111111111111"
+      },
+      "b": {
+        "network": "tgw-hub",
+        "account": "999999999999"
+      }
+    },
+    {
+      "id": "tgw-attach-2",
+      "type": "transit",
+      "a": {
+        "network": "vpc-hub",
+        "account": "999999999999"
+      },
+      "b": {
+        "network": "tgw-hub",
+        "account": "999999999999"
+      }
+    }
+  ],
+  "data_movements": [
+    {
+      "id": "etl-mask-t1",
+      "kind": "etl",
+      "source": {
+        "resource": "arn:aws:s3:::t1-prod-data",
+        "account": "111111111111"
+      },
+      "target": {
+        "resource": "arn:aws:s3:::t1-dev-data",
+        "account": "333333333333"
+      },
+      "data_class": "synthetic"
+    }
+  ],
+  "kms_keys": [
+    {
+      "id": "key-t1prod",
+      "account": "111111111111",
+      "users": [
+        {
+          "principal": "arn:aws:iam::111111111111:role/t1-prod-deployer",
+          "account": "111111111111"
+        }
+      ]
+    },
+    {
+      "id": "key-t1dev",
+      "account": "333333333333",
+      "users": [
+        {
+          "principal": "arn:aws:iam::333333333333:role/t1-dev-deployer",
+          "account": "333333333333"
+        }
+      ]
+    }
+  ],
+  "resources": [
+    {
+      "id": "arn:aws:s3:::t1-prod-data",
+      "account": "111111111111",
+      "tags": {
+        "tenant": "t1",
+        "env": "prod",
+        "data_class": "restricted"
+      }
+    },
+    {
+      "id": "arn:aws:s3:::t1-dev-data",
+      "account": "333333333333",
+      "tags": {
+        "tenant": "t1",
+        "env": "dev",
+        "data_class": "synthetic"
+      }
+    },
+    {
+      "id": "arn:aws:s3:::t2-dev-data",
+      "account": "333333333333",
+      "tags": {
+        "tenant": "t2",
+        "env": "dev",
+        "data_class": "internal"
+      }
+    }
+  ]
+}

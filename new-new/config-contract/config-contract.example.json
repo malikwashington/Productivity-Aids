@@ -1,0 +1,20 @@
+{
+  "prefix": "APP_",
+  "environments": ["dev", "test", "prod"],
+  "prod_environments": ["prod"],
+  "prod_markers": ["\\bprod\\b", "\\.prod\\.example\\.com", "/prod/"],
+  "layers_dir": "example/config",
+  "keys": [
+    {"name": "service.name", "type": "str", "required": true, "default": "sample-service", "pattern": "[a-z][a-z0-9-]{2,40}", "description": "Service name used in logs and resource names"},
+    {"name": "log.level", "type": "enum", "allowed": ["debug", "info", "warn", "error"], "default": "info", "description": "Minimum log level",
+     "env": {"prod": {"allowed": ["info", "warn", "error"]}}},
+    {"name": "db.host", "type": "str", "required": true, "description": "Database host name"},
+    {"name": "db.port", "type": "int", "default": 5432, "description": "Database port"},
+    {"name": "db.password", "type": "str", "required": true, "secret": true, "description": "Database password; a secret:// reference resolved by secret-adapter"},
+    {"name": "api.base_url", "type": "url", "required": true, "description": "Upstream API base URL"},
+    {"name": "http.timeout", "type": "duration", "default": "30s", "description": "Outbound HTTP timeout"},
+    {"name": "feature.audit_trail", "type": "bool", "default": false, "description": "Write an audit trail record per request",
+     "env": {"prod": {"required": true, "default": true}}},
+    {"name": "storage.root", "type": "path", "default": "./data", "description": "Local working folder"}
+  ]
+}

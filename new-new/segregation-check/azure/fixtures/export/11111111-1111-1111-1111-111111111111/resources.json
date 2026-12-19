@@ -1,0 +1,10 @@
+[
+  {
+    "id": "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/data/providers/Microsoft.Storage/storageAccounts/t1data",
+    "type": "Microsoft.Storage/storageAccounts",
+    "tags": {
+      "tenant": "t1",
+      "env": "prod"
+    }
+  }
+]

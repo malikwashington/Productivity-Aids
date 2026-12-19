@@ -1,0 +1,29 @@
+{
+  "vendor": "gcp",
+  "tags": {
+    "attrs": ["labels"],
+    "max_count": 64,
+    "key_max": 63,
+    "value_max": 63,
+    "key_pattern": "^[a-z][a-z0-9_-]*$",
+    "value_pattern": "^[a-z0-9_-]*$",
+    "reserved_key_prefixes": ["goog"],
+    "notes": "GCP labels: lowercase letters, digits, _ and -; keys start with a letter; 63 chars max each; 64 labels max. Emails and dots are not allowed in values."
+  },
+  "kinds": {
+    "gcs_bucket": {"min": 3, "max": 63, "separator": "-", "pattern": "^[a-z0-9][a-z0-9._-]*[a-z0-9]$", "forbid": ["^goog", "google", "\\.\\."], "notes": "globally unique; names with dots may be up to 222 chars across components"},
+    "project_id": {"min": 6, "max": 30, "separator": "-", "pattern": "^[a-z][a-z0-9-]*[a-z0-9]$", "notes": "globally unique and permanent"},
+    "compute_instance": {"min": 1, "max": 63, "separator": "-", "pattern": "^[a-z]([-a-z0-9]*[a-z0-9])?$"},
+    "service_account": {"min": 6, "max": 30, "separator": "-", "pattern": "^[a-z][-a-z0-9]*[a-z0-9]$", "notes": "the account_id, before @<project>.iam.gserviceaccount.com"},
+    "bigquery_dataset": {"min": 1, "max": 1024, "separator": "_", "pattern": "^[A-Za-z0-9_]+$"},
+    "pubsub_topic": {"min": 3, "max": 255, "separator": "-", "pattern": "^[A-Za-z][A-Za-z0-9._~+%-]*$", "forbid": ["^goog"]}
+  },
+  "terraform": {
+    "google_storage_bucket": {"kind": "gcs_bucket", "attr": "name"},
+    "google_project": {"kind": "project_id", "attr": "project_id"},
+    "google_compute_instance": {"kind": "compute_instance", "attr": "name"},
+    "google_service_account": {"kind": "service_account", "attr": "account_id"},
+    "google_bigquery_dataset": {"kind": "bigquery_dataset", "attr": "dataset_id"},
+    "google_pubsub_topic": {"kind": "pubsub_topic", "attr": "name"}
+  }
+}

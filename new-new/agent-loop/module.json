@@ -1,0 +1,26 @@
+{
+  "name": "agent-loop",
+  "version": "0.1.0",
+  "category": "ai",
+  "purpose": "Tool-using agent loop you own end to end: schema-checked tool args, effect-based approval (irreversible always approved), hard budgets, loop detection, untrusted-output wrapping, audit of every step.",
+  "stacks": ["any", "python"],
+  "entrypoints": {
+    "run": "python agent_loop.py run \"task\" --config agent-loop.json",
+    "mock": "python agent_loop.py run \"task\" --config agent-loop.json --mock mock-script.json",
+    "tools": "python agent_loop.py tools --config agent-loop.json"
+  },
+  "contributes": [
+    {"from": "agent_loop.py", "to": "tools/agent-loop/agent_loop.py", "stacks": ["any"]},
+    {"from": "tools/sql_read.py", "to": "tools/agent-loop/tools/sql_read.py", "stacks": ["any"]},
+    {"from": "tools/notes.py", "to": "tools/agent-loop/tools/notes.py", "stacks": ["any"]},
+    {"from": "tools.example.json", "to": "tools/agent-loop/tools.json", "stacks": ["any"]},
+    {"from": "agent-loop.example.json", "to": "tools/agent-loop/agent-loop.json", "stacks": ["any"]},
+    {"from": "anthropic/translate.py", "to": "tools/agent-loop/anthropic/translate.py", "stacks": ["any"]},
+    {"from": "openai-compatible/translate.py", "to": "tools/agent-loop/openai-compatible/translate.py", "stacks": ["any"]}
+  ],
+  "vars": {},
+  "post_steps": ["python tools/agent-loop/tools/sql_read.py --make-example tools/agent-loop/out/example.db",
+                 "python tools/agent-loop/agent_loop.py run \"list open high tickets\" --config tools/agent-loop/agent-loop.json --mock tools/agent-loop/mock-script.json --approver deny"],
+  "tests": "python -m unittest discover -s tests",
+  "vendors": ["anthropic", "openai-compatible"]
+}

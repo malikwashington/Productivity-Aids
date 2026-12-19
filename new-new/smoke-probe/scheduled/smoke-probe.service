@@ -1,0 +1,21 @@
+# systemd unit: one smoke-probe round. Triggered by smoke-probe.timer.
+# Install: copy both files to /etc/systemd/system/, then
+#   systemctl daemon-reload && systemctl enable --now smoke-probe.timer
+[Unit]
+Description=smoke-probe uptime round
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=smoke-probe
+WorkingDirectory=/opt/smoke-probe
+# KEY=value lines, mode 0600, owned by the service user; holds the env vars named in probes.json
+EnvironmentFile=/etc/smoke-probe/smoke.env
+ExecStart=/usr/bin/python3 /opt/smoke-probe/smoke_probe.py watch --config /opt/smoke-probe/probes.json --every 0 --count 1 --out /var/log/smoke-probe/uptime.jsonl
+# hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/log/smoke-probe

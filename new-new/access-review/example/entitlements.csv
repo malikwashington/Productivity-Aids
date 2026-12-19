@@ -1,0 +1,5 @@
+principal,principal_type,role,scope,tenant,env,granted_at,last_used
+reader@example.com,human,reader,123456789012,tenant-a,prod,2025-01-01,2026-12-10
+ops@example.com,human,operator,123456789012,tenant-a,prod,2025-01-01,2026-05-01
+deploy-bot,service,deployer,123456789012,tenant-a,prod,2025-01-01,2026-12-17
+dev@example.com,human,admin,210987654321,tenant-a,dev,2025-06-01,

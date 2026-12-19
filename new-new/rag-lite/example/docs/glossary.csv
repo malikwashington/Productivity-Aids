@@ -1,0 +1,4 @@
+term,definition,owner_role
+data-owner,The role accountable for a dataset and its classification,governance
+restricted,The highest classification; never leaves the approved platform,security-reviewer
+smoke probe,A short post-deploy check that every consumer still responds,platform-engineer

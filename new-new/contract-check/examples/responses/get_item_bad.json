@@ -1,0 +1,11 @@
+{
+  "id": 0,
+  "name": "",
+  "quantity": "3",
+  "status": "deleted",
+  "tags": [
+    1
+  ],
+  "owner_email": "not-an-email",
+  "extra": true
+}

@@ -1,0 +1,40 @@
+{
+  "migrations_dir": "migrations",
+  "history_table": "schema_history",
+  "targets": {
+    "local": {
+      "adapter": "sqlite",
+      "database": "<local/dev.db>"
+    },
+    "dev": {
+      "adapter": "dbapi",
+      "dialect": "postgres",
+      "driver": "psycopg",
+      "connect": {
+        "host": "env:PG_HOST",
+        "dbname": "env:PG_DATABASE",
+        "user": "env:PG_USER",
+        "password": "env:PG_PASSWORD"
+      }
+    },
+    "prod": {
+      "adapter": "cli",
+      "dialect": "postgres",
+      "protected": true,
+      "history_json": "<history/prod_schema_history.json>"
+    },
+    "warehouse": {
+      "adapter": "cli",
+      "dialect": "snowflake",
+      "protected": true,
+      "history_json": "<history/warehouse_schema_history.json>",
+      "vars": {"connection": "<snowsql connection name>"}
+    },
+    "reporting": {
+      "adapter": "cli",
+      "dialect": "sqlserver",
+      "history_json": "<history/reporting_schema_history.json>",
+      "vars": {"server": "env:SQL_SERVER", "database": "env:SQL_DATABASE"}
+    }
+  }
+}

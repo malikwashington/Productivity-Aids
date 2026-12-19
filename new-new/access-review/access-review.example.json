@@ -1,0 +1,15 @@
+{
+  "entitlements": "<path/to/entitlements.csv>",
+  "attestations": "<path/to/attestations.json>",
+  "unused_days": 90,
+  "owners": [
+    {"owner": "<tenant-a-prod-owner>", "match": {"tenant": "<tenant-a>", "env": "prod"}},
+    {"owner": "<platform-owner>", "match": {"principal_type": "service"}},
+    {"owner": "<tenant-a-nonprod-owner>", "match": {"tenant": "<tenant-a>"}}
+  ],
+  "break_glass": {
+    "events": "<path/to/break_glass_events.jsonl>",
+    "records": "<path/to/break_glass_records.json>",
+    "max_window_hours": 4
+  }
+}
