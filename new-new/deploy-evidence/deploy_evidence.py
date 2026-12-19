@@ -27,7 +27,7 @@ Usage:
 
 Inputs:
     deploy.json    record fields (see deploy-evidence.example.json): who, trigger, committer,
-                   approvers [{name, approved_at}], commit, artifacts [{name, sha256}], plan_sha256,
+                   approvers [{name, approved_at?, checked_at?}], commit, artifacts [{name, sha256}], plan_sha256,
                    policy_sha256, tests_sha256, env, tenant, deployed_at, change_ref, run_ref,
                    result (e.g. healthy | smoke_failed | rolled_back)
     change.json    id, title, ticket_id, risk, implementation, rollback, test_plan (all required)
@@ -188,8 +188,10 @@ def normalise_record(raw: dict) -> dict:
     parse_ts(rec["deployed_at"], "deployed_at")
     for a in rec["approvers"]:
         if not isinstance(a, dict) or not a.get("name"):
-            raise BadInput("each approver needs {name, approved_at}")
-        parse_ts(a.get("approved_at", ""), f"approved_at for {a['name']}")
+            raise BadInput("each approver needs {name} and, optionally, approved_at / checked_at")
+        for key in ("approved_at", "checked_at"):
+            if key in a:
+                parse_ts(a[key], f"{key} for {a['name']}")
     for a in rec["artifacts"]:
         if not isinstance(a, dict) or not re.fullmatch(r"[0-9a-f]{64}", str(a.get("sha256", ""))):
             raise BadInput("each artifact needs {name, sha256} with a 64-hex sha256")
@@ -288,9 +290,10 @@ def sod_problems(entries: list, min_approvers: int) -> list:
                 out.append(f"{tag}: the {role} ({e.get(role)}) is also an approver")
         deployed = parse_ts(e.get("deployed_at", ""), "deployed_at")
         for a in e.get("approvers", []):
-            if parse_ts(a.get("approved_at", ""), "approved_at") > deployed:
-                out.append(f"{tag}: {a.get('name')} approved at {a.get('approved_at')}, "
-                           f"after the deploy at {e.get('deployed_at')}")
+            for key, verb in (("approved_at", "approved at"), ("checked_at", "approval checked at")):
+                if key in a and parse_ts(a[key], key) > deployed:
+                    out.append(f"{tag}: {a.get('name')} {verb} {a[key]}, "
+                               f"after the deploy at {e.get('deployed_at')}")
     return out
 
 
@@ -301,7 +304,8 @@ def md_escape(v) -> str:
 
 
 def approvers_text(e: dict) -> str:
-    return "; ".join(f"{a.get('name')} @ {a.get('approved_at')}" for a in e.get("approvers", [])) or "(none)"
+    return "; ".join(f"{a.get('name')} @ {a.get('approved_at') or '(time not given)'}"
+                     for a in e.get("approvers", [])) or "(none)"
 
 
 def artifacts_text(e: dict) -> str:

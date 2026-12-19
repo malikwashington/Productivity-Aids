@@ -108,6 +108,17 @@ class LedgerTests(unittest.TestCase):
         src.write_text(json.dumps(rec(bogus=1)))
         self.assertEqual(run("record", "--from-json", str(src), "--ledger", str(self.ledger))[0], 2)
 
+    def test_approver_without_approved_at_is_accepted(self):
+        src = self.tmp / "d.json"
+        src.write_text(json.dumps(rec(approvers=[{"name": "lead-b", "checked_at": "2026-01-15T09:00:00Z"}])))
+        self.assertEqual(run("record", "--from-json", str(src), "--ledger", str(self.ledger))[0], 0)
+        self.assertEqual(run("sod", "--ledger", str(self.ledger))[0], 0)
+        de.append_record(self.ledger, rec(change_ref="CHG-9", approvers=[
+            {"name": "lead-b", "checked_at": "2026-01-15T11:00:00Z"}]))
+        code, out = run("sod", "--ledger", str(self.ledger), "--change-ref", "CHG-9")
+        self.assertEqual(code, 1)
+        self.assertIn("after the deploy", out)
+
     def test_sod(self):
         de.append_record(self.ledger, rec())
         self.assertEqual(run("sod", "--ledger", str(self.ledger))[0], 0)

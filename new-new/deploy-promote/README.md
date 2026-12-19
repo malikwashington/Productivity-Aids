@@ -50,8 +50,10 @@ python deploy_promote.py rollback --config promote.json --env prod --to <64-hex>
 | `ledger`, `lock`, `evidence_ledger` | file paths (defaults `ledger.jsonl`, `.promote.lock`, `evidence.jsonl`). |
 | `timeout_seconds` | per command (default 900). |
 | `tenant`, `artifact_name` | copied into the evidence record. |
-| `hooks.change_window_args` | extra argv passed to `../change-window` (e.g. its `--config`). |
+| `hooks.change_window` | `"required"` (default) or `"optional"`. Required fails closed: see the hook table below. |
+| `hooks.change_window_args` | list of strings passed to `../change-window`. Must contain `--config` when `change_window` is `required`, else config load exits 2. |
 | `--artifact` | 64 hex characters, optional `sha256:` prefix; case-insensitive. Anything else is exit 2. |
+| `--approved-by` | `NAME` or `NAME@<ISO-8601 with timezone>`, repeatable. |
 | `--who` | deployer; defaults to `$PROMOTE_WHO`, then the OS user. |
 | `--no-hooks` | skip the sibling hooks. |
 
@@ -73,10 +75,10 @@ Exit codes: 0 allowed / deployed healthy, 1 refused, failed or rolled back, 2 ba
 
 | Sibling | When | Behaviour |
 |---|---|---|
-| `../change-window/change_window.py check --env <env>` | before the lock | exit 0 proceeds, exit 1 refuses, any other exit is "not a decision" and skipped with a note |
-| `../deploy-evidence/deploy_evidence.py record --from-json <tmp> --ledger <evidence_ledger>` | after the deploy | records who, trigger, committer, approvers, commit, artifact digest, env, tenant, `deployed_at`, `change_ref` |
+| `../change-window/change_window.py check --env <env>` | before the lock | exit 0 proceeds, exit 1 refuses. Any other exit, or a missing script, refuses with `REFUSED: change-window check could not decide (<reason>)` unless `hooks.change_window` is `"optional"`, which prints one `note:` line and proceeds |
+| `../deploy-evidence/deploy_evidence.py record --from-json <tmp> --ledger <evidence_ledger>` | after the deploy | records who, trigger, committer, approvers (`name`, `checked_at` = the gate time, and `approved_at` only for an approver given as `NAME@<time>`), commit, artifact digest, env, tenant, `deployed_at`, `change_ref` |
 
-A missing sibling is skipped with a printed note. A failing evidence record prints a warning; the
+A missing deploy-evidence sibling is skipped with a printed note. A failing evidence record prints a warning; the
 deploy ledger entry still stands. `PROMOTE_TRIGGER` sets the evidence `trigger` (default `manual`).
 
 ## Vendor wrappers (not executed here)

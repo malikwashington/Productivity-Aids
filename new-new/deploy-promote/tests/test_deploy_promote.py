@@ -42,6 +42,7 @@ class PromoteTest(unittest.TestCase):
                  "checks": [{"name": "always-ok", "command": [sys.executable, "-c", "pass"]}]},
             ],
             "deploy": DEPLOY, "smoke": SMOKE,
+            "hooks": {"change_window": "optional"},
         }
         self.write_cfg()
         (self.tmp / "notes.md").write_text("ok", encoding="utf-8")
@@ -196,18 +197,22 @@ class HookTest(unittest.TestCase):
         mod.mkdir()
         shutil.copy(MODULE / "deploy_promote.py", mod / "deploy_promote.py")
         self.script = mod / "deploy_promote.py"
-        cfg = {"envs": [{"name": "dev"}], "deploy": [sys.executable, "-c", "pass"],
+        cfg = self.base = {"envs": [{"name": "dev"}], "deploy": [sys.executable, "-c", "pass"],
                "smoke": [sys.executable, "-c", "pass"], "tenant": "tenant-a"}
         self.cfg = mod / "promote.json"
+        self.write_hooks({"change_window": "optional"})
+
+    def write_hooks(self, hooks):
+        cfg = dict(self.base, hooks=hooks)
         self.cfg.write_text(json.dumps(cfg), encoding="utf-8")
 
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def run_script(self):
+    def run_script(self, *extra):
         import subprocess
         p = subprocess.run([sys.executable, str(self.script), "apply", "--config", str(self.cfg),
-                            "--artifact", GOOD, "--to", "dev", "--who", "deployer", "--apply"],
+                            "--artifact", GOOD, "--to", "dev", "--who", "deployer", *extra, "--apply"],
                            capture_output=True, text=True)
         return p.returncode, p.stdout + p.stderr
 
@@ -229,11 +234,66 @@ class HookTest(unittest.TestCase):
         self.assertIn("change-window is closed", out)
         self.assertFalse((self.root / "deploy-promote" / "ledger.jsonl").exists())
 
-    def test_odd_change_window_exit_is_skipped(self):
+    def test_missing_change_window_refuses_when_required(self):
+        self.write_hooks({"change_window": "required", "change_window_args": ["--config", "cw.json"]})
+        rc, out = self.run_script()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("REFUSED: change-window check could not decide (", out)
+        self.assertFalse((self.root / "deploy-promote" / "ledger.jsonl").exists())
+
+    def test_undecided_exit_refuses_when_required(self):
+        self.write_hooks({"change_window": "required", "change_window_args": ["--config", "cw.json"]})
+        self.sibling("change-window", "change_window.py", "import sys; sys.exit(2)")
+        rc, out = self.run_script()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("REFUSED: change-window check could not decide (", out)
+        self.assertFalse((self.root / "deploy-promote" / "ledger.jsonl").exists())
+
+    def test_optional_change_window_missing_proceeds_with_note(self):
+        rc, out = self.run_script()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out.count("note: change-window"), 1)
+
+    def test_optional_undecided_exit_proceeds_with_note(self):
         self.sibling("change-window", "change_window.py", "import sys; sys.exit(2)")
         rc, out = self.run_script()
         self.assertEqual(rc, 0, out)
         self.assertIn("not a decision", out)
+
+    def test_open_window_still_deploys(self):
+        self.write_hooks({"change_window": "required", "change_window_args": ["--config", "cw.json"]})
+        self.sibling("change-window", "change_window.py", "import sys; sys.exit(0)")
+        rc, out = self.run_script()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("change-window: open", out)
+
+    def test_required_without_config_arg_is_config_error(self):
+        for hooks in ({}, {"change_window": "required"}, {"change_window": "required", "change_window_args": ["--x"]}):
+            self.write_hooks(hooks)
+            rc, out = self.run_script()
+            self.assertEqual(rc, 2, (hooks, out))
+
+    def test_bad_change_window_value_is_config_error(self):
+        self.write_hooks({"change_window": "sometimes"})
+        self.assertEqual(self.run_script()[0], 2)
+
+    def test_approval_time_recorded_only_when_given(self):
+        body = ("import sys\n"
+                "a=sys.argv; src=a[a.index('--from-json')+1]; dst=a[a.index('--ledger')+1]\n"
+                "open(dst,'w').write(open(src).read())\n")
+        self.sibling("deploy-evidence", "deploy_evidence.py", body)
+        rc, out = self.run_script("--approved-by", "alice@2026-12-19T10:00:00Z", "--approved-by", "bob")
+        self.assertEqual(rc, 0, out)
+        rec = json.loads((self.root / "deploy-promote" / "evidence.jsonl").read_text())
+        alice, bob = rec["approvers"]
+        self.assertEqual((alice["name"], alice["approved_at"]), ("alice", "2026-12-19T10:00:00Z"))
+        self.assertEqual(bob["name"], "bob")
+        self.assertNotIn("approved_at", bob)
+        self.assertTrue(alice["checked_at"] and bob["checked_at"])
+
+    def test_bad_approval_time_is_config_error(self):
+        rc, out = self.run_script("--approved-by", "alice@2026-13-45T99:00:00Z")
+        self.assertEqual(rc, 2, out)
 
     def test_evidence_record_receives_fields(self):
         body = ("import json,sys\n"

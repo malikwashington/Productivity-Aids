@@ -23,8 +23,10 @@ Inputs:
                    approvals_required, checks), the `deploy` and `smoke` argv lists with
                    {digest} / {env} / {version} placeholders, and optional ledger / lock paths.
     --artifact     the artifact digest, 64 hex characters, with or without a "sha256:" prefix.
-    --approved-by  one per approver. Distinct names are counted; the deployer (--who) never
-                   counts as their own approver.
+    --approved-by  one per approver, NAME or NAME@<ISO-8601 with timezone>. Distinct names are
+                   counted; the deployer (--who) never counts as their own approver. The evidence
+                   record gets `approved_at` only for an approver given a time, and `checked_at`
+                   (the gate time) for all.
     checks         preflight-style gates per env: {"path_exists": "<path>"} or
                    {"command": [argv...]} (must exit 0). Paths resolve beside the config.
 
@@ -38,7 +40,9 @@ Outputs:
     Hooks (apply --apply, unless --no-hooks):
                    ../change-window/change_window.py check --env <env>   before the deploy
                    ../deploy-evidence/deploy_evidence.py record ...      after the deploy
-                   used only if present; otherwise skipped with a note.
+                   the change-window check is required by default: a missing script or any exit
+                   other than 0 or 1 refuses (hooks.change_window "optional" skips with a note
+                   instead); deploy-evidence is used only if present, else skipped with a note.
 
 Exit codes: 0 allowed / deployed healthy, 1 refused or failed (or rolled back), 2 bad input.
 Standard library only. Commands run with shell=False; the config is argv, never a shell string.
@@ -57,6 +61,7 @@ import tempfile
 from pathlib import Path
 
 LEDGER_VERSION = "0.1.0"
+ISO_DATE_RE = re.compile(r"^\s*\d{4}-\d{2}-\d{2}T")
 DIGEST_RE = re.compile(r"^(?:sha256:)?([0-9a-fA-F]{64})$")
 HERE = Path(__file__).resolve().parent
 DEFAULT_TIMEOUT = 900
@@ -117,6 +122,18 @@ def load_config(path: str) -> dict:
     for key in ("deploy", "smoke"):
         if not _is_argv(cfg.get(key)):
             raise ConfigError("config `%s` must be a non-empty argv list of strings" % key)
+    hooks = cfg.get("hooks", {})
+    if not isinstance(hooks, dict):
+        raise ConfigError("config `hooks` must be an object")
+    mode = hooks.get("change_window", "required")
+    if mode not in ("required", "optional"):
+        raise ConfigError("hooks.change_window must be \"required\" or \"optional\", got %r" % (mode,))
+    cw_args = hooks.get("change_window_args", [])
+    if not isinstance(cw_args, list) or not all(isinstance(x, str) for x in cw_args):
+        raise ConfigError("hooks.change_window_args must be a list of strings")
+    if mode == "required" and "--config" not in cw_args:
+        raise ConfigError("hooks.change_window is \"required\", so hooks.change_window_args must contain "
+                          "--config <change-window config>; or set hooks.change_window to \"optional\"")
     base = p.resolve().parent
     cfg["_base"] = base
     cfg["_ledger"] = base / cfg.get("ledger", "ledger.jsonl")
@@ -259,12 +276,22 @@ def sibling(name: str, script: str) -> Path:
 
 
 def hook_change_window(cfg: dict, env: str) -> bool:
-    """True when the deploy may proceed."""
+    """True when the deploy may proceed. Only exit 0 from the check proceeds, unless the hook is
+    optional, in which case a check that cannot decide is noted and skipped."""
+    hooks = cfg.get("hooks", {})
+    optional = hooks.get("change_window", "required") == "optional"
+
+    def undecided(reason: str) -> bool:
+        if optional:
+            print("note: change-window check skipped (%s)" % reason)
+            return True
+        print("REFUSED: change-window check could not decide (%s)" % reason)
+        return False
+
     script = sibling("change-window", "change_window.py")
     if not script.is_file():
-        print("note: ../change-window not present; change-window check skipped")
-        return True
-    argv = [sys.executable, str(script), "check", "--env", env] + list(cfg.get("hooks", {}).get("change_window_args", []))
+        return undecided("../change-window not present")
+    argv = [sys.executable, str(script), "check", "--env", env] + list(hooks.get("change_window_args", []))
     rc, out = run_argv(argv, 120, script.parent)
     if rc == 0:
         print("change-window: open for %s" % env)
@@ -272,8 +299,7 @@ def hook_change_window(cfg: dict, env: str) -> bool:
     if rc == 1:
         print("REFUSED: change-window is closed for %s\n%s" % (env, out.strip()))
         return False
-    print("note: change-window check exited %d (not a decision); skipped" % rc)
-    return True
+    return undecided("exit %d, not a decision" % rc)
 
 
 def hook_evidence(cfg: dict, record: dict) -> None:
@@ -295,14 +321,36 @@ def hook_evidence(cfg: dict, record: dict) -> None:
         os.unlink(tmp)
 
 
-def evidence_record(cfg, args, digest, approvers, result, deployed_at, gated_at=None) -> dict:
-    # Approvals were asserted (--approved-by) and checked at gate time, before the deploy ran, so
-    # the gate time is the latest moment each approval is known to have existed.
+def parse_approval(item: str) -> tuple:
+    """`NAME` or `NAME@<ISO-8601>` -> (name, approved_at or None). The time is kept as given."""
+    name, sep, when = item.rpartition("@")
+    if not sep or not ISO_DATE_RE.match(when):
+        return item.strip(), None
+    try:
+        ts = dt.datetime.fromisoformat(when.strip().replace("Z", "+00:00"))
+    except ValueError:
+        raise ConfigError("--approved-by time is not ISO-8601: %r" % item)
+    if ts.tzinfo is None:
+        raise ConfigError("--approved-by time needs a timezone (e.g. a Z suffix): %r" % item)
+    if not name.strip():
+        raise ConfigError("--approved-by needs a name before the time: %r" % item)
+    return name.strip(), when.strip()
+
+
+def evidence_record(cfg, args, digest, approvals, result, deployed_at, gated_at=None) -> dict:
+    # `checked_at` is when the gate counted the approval, which is all promote observed.
+    # `approved_at` is written only for an approver whose time the caller supplied.
     gated_at = gated_at or deployed_at
+    approvers = []
+    for name, approved_at in approvals:
+        row = {"name": name, "checked_at": gated_at}
+        if approved_at:
+            row["approved_at"] = approved_at
+        approvers.append(row)
     return {
         "who": args.who, "trigger": os.environ.get("PROMOTE_TRIGGER", "manual"),
         "committer": args.committer or "",
-        "approvers": [{"name": a, "approved_at": gated_at} for a in approvers],
+        "approvers": approvers,
         "commit": args.commit or "",
         "artifacts": [{"name": cfg.get("artifact_name", ""), "sha256": digest}],
         "plan_sha256": "", "policy_sha256": "", "tests_sha256": "",
@@ -349,18 +397,20 @@ def do_rollback(cfg: dict, env: str, target: dict, who: str, reason: str) -> boo
 
 def cmd_plan(cfg, args) -> int:
     digest = normalise_digest(args.artifact)
+    approvals = [parse_approval(a) for a in args.approved_by]
     print("plan: %s -> %s (version %s, by %s)" % (digest[:12], args.to, args.version or "-", args.who))
-    allowed = print_gates(evaluate(cfg, digest, args.to, args.approved_by, args.who, args.version))
+    allowed = print_gates(evaluate(cfg, digest, args.to, [n for n, _ in approvals], args.who, args.version))
     print("ALLOWED" if allowed else "REFUSED")
     return 0 if allowed else 1
 
 
 def cmd_apply(cfg, args) -> int:
     digest = normalise_digest(args.artifact)
+    approvals = [parse_approval(a) for a in args.approved_by]
     print("%s: %s -> %s (version %s, by %s)" % ("apply" if args.apply else "apply preview",
                                                  digest[:12], args.to, args.version or "-", args.who))
     gated_at = now()
-    if not print_gates(evaluate(cfg, digest, args.to, args.approved_by, args.who, args.version)):
+    if not print_gates(evaluate(cfg, digest, args.to, [n for n, _ in approvals], args.who, args.version)):
         print("REFUSED")
         return 1
     if not args.apply:
@@ -390,7 +440,7 @@ def cmd_apply(cfg, args) -> int:
     finally:
         release_lock(cfg["_lock"])
     if not args.no_hooks:
-        hook_evidence(cfg, evidence_record(cfg, args, digest, args.approved_by, result, deployed_at, gated_at))
+        hook_evidence(cfg, evidence_record(cfg, args, digest, approvals, result, deployed_at, gated_at))
     return 0 if ok else 1
 
 
