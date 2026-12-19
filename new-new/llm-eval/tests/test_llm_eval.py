@@ -168,6 +168,16 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(ev.main(["gate", "--config", c, "--mark-evaluated", "--by", "eval-bot"]), 0)
         lock = json.loads((self.d / "prompts.lock.json").read_text())
         self.assertEqual(lock["prompts"]["triage-summary"]["evaluated_by"], "eval-bot")
+        # the registry reads results.jsonl + run.json from the folder, so gate only that file
+        other = self.d / "out" / "renamed.jsonl"
+        shutil.copy(self.d / "out" / "results.jsonl", other)
+        self.assertEqual(ev.main(["gate", "--config", c, "--results", str(other),
+                                  "--mark-evaluated", "--by", "eval-bot"]), 2)
+        (self.d / "lone").mkdir()
+        shutil.copy(self.d / "out" / "results.jsonl", self.d / "lone" / "results.jsonl")
+        self.assertEqual(ev.main(["gate", "--config", c, "--results", str(self.d / "lone" / "results.jsonl"),
+                                  "--mark-evaluated", "--by", "eval-bot"]), 2)
+        self.assertEqual(ev.main(["gate", "--config", c, "--results", str(other)]), 0)   # gating alone is fine
         # regression: the math case breaks
         m = json.loads(self.mock.read_text())
         m["math-total"] = "1243"

@@ -778,6 +778,11 @@ def main(argv=None) -> int:
                   f"by {bl['created_by']}, results {bl['results_sha256'][:12]}")
             return 0
         if a.cmd == "gate":
+            if a.mark_evaluated and (results_path.name != "results.jsonl"
+                                     or not (results_path.parent / "run.json").is_file()):
+                # the registry re-reads <folder>/results.jsonl and run.json; gate the same file
+                raise ConfigError(f"--mark-evaluated needs the gated file to be a run's results.jsonl with "
+                                  f"run.json beside it; got {results_path}")
             results = read_results(results_path)
             baseline = json.loads(baseline_path.read_text(encoding="utf-8")) if baseline_path.is_file() else None
             problems = gate(results, baseline, cfg.get("gate") or {}, baseline_path.parent)
