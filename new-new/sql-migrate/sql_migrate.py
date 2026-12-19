@@ -21,6 +21,7 @@ Usage:
     python sql_migrate.py plan     --config sql-migrate.json --target dev
     python sql_migrate.py apply    --config sql-migrate.json --target dev [--apply] [--confirm <target>]
     python sql_migrate.py baseline --config sql-migrate.json --target prod --version 4 [--apply]
+    python sql_migrate.py mark-applied --config sql-migrate.json --target dev --version 4 [--apply]
     python sql_migrate.py repair   --config sql-migrate.json --target dev --by <name> --reason "<why>" [--apply]
     (--sqlite <file.db> is a shortcut target for the built-in sqlite3 adapter)
 
@@ -44,7 +45,8 @@ Outputs (stdout): one line per finding / pending migration / applied migration.
             Each migration and its history row commit together where the engine allows it.
 
 Exit codes: 0 clean / nothing to do / preview, 1 verify findings or a migration failed, 2 bad input,
-            3 a migration was applied but its history row could not be written (state needs repair).
+            3 a migration was applied (or partly applied) but its history row could not be written
+            (state needs repair; `mark-applied` records a fully applied one).
 Requires: nothing for sqlite and cli; the target's DB-API driver for adapter dbapi.
 """
 from __future__ import annotations
@@ -423,8 +425,10 @@ class DbapiAdapter:
                                f"({', '.join('?' for _ in COLUMNS)})", [row[c] for c in COLUMNS])
 
     def apply(self, m: Migration, row: dict):
-        """Run one migration. Returns (ok, message, unrecorded); unrecorded means the statements are
-        committed but no history row was written."""
+        """Run one migration. Returns (ok, message, state). state is "" when ok, else one of:
+        "failed" (statement failed, nothing needs repair), "history_failed" (history insert failed and
+        the migration rolled back), "unrecorded" (all statements committed, no history row),
+        "partial" (some statements committed, no history row)."""
         stmts = [m.text] if m.split_none else split_statements(m.text, self.dialect)
         done, t0 = 0, time.time()
         try:
@@ -439,12 +443,13 @@ class DbapiAdapter:
         except Exception as e:
             self._rollback()
             msg = f"statement {done + 1} of {len(stmts)}: {type(e).__name__}: {str(e)[:300]}"
-            if not self.transactional and done:
+            committed = not self.transactional and done
+            if committed:
                 msg += f" ({done} statement(s) already committed; {self.dialect} cannot roll back DDL)"
             row.update(success=FAILED, note=f"failed: {msg}", execution_ms=int((time.time() - t0) * 1000))
-            if not self._write_failed_row(row) and not self.transactional and done:
-                msg += "; the failed-run history row could not be written either"
-            return False, msg, False
+            if not self._write_failed_row(row) and committed:
+                return False, msg + "; no history row exists for it", "partial"
+            return False, msg, "failed"
         row["execution_ms"] = int((time.time() - t0) * 1000)
         try:
             self._insert(cur, row)
@@ -453,9 +458,9 @@ class DbapiAdapter:
             self._rollback()
             msg = f"history write failed: {type(e).__name__}: {str(e)[:300]}"
             if self.transactional:
-                return False, msg + " (the migration was rolled back)", False
-            return False, msg + f" ({len(stmts)} statement(s) already committed)", True
-        return True, "", False
+                return False, msg + " (the migration was rolled back)", "history_failed"
+            return False, msg + f" ({len(stmts)} statement(s) already committed)", "unrecorded"
+        return True, "", ""
 
     def _rollback(self):
         try:
@@ -562,20 +567,34 @@ class CliAdapter:
             raise BadInput(f"could not create history table {self.table}: {err}")
 
     def apply(self, m: Migration, row: dict):
+        """Same contract as DbapiAdapter.apply. Without transactional DDL the statements and the
+        history insert run as two scripts, so "applied, history failed" is told apart from "failed"."""
         t0 = time.time()
-        body = "\n".join(x for x in (self.wrap[0], self._terminated(m.text),
-                                     self._terminated(insert_sql(self.table, row)), self.wrap[1]) if x)
-        ok, err = self._run(body + "\n")
+        insert = self._terminated(insert_sql(self.table, row)) + "\n"
+        if self.transactional:
+            body = "\n".join(x for x in (self.wrap[0], self._terminated(m.text),
+                                         self._terminated(insert_sql(self.table, row)), self.wrap[1]) if x)
+            ok, err = self._run(body + "\n")
+        else:
+            ok, err = self._run(self._terminated(m.text) + "\n")
         row["execution_ms"] = int((time.time() - t0) * 1000)
         if not ok:
             row.update(success=FAILED, note=f"failed: {err}")
             # the ledger mirrors the history table: add the failed row only if the database took it
             if self._run(self._terminated(insert_sql(self.table, row)) + "\n")[0]:
                 self._append_ledger(row)
-            return False, err, False
-        # the migration and its history insert ran as one script, so success means the row is written
+                return False, err, "failed"
+            if not self.transactional:
+                return (False, err + "; some statements may be committed and no history row exists for it",
+                        "partial")
+            return False, err + "; no history row was written for the failure", "failed"
+        if not self.transactional:
+            ok, err = self._run(insert)
+            if not ok:
+                return False, f"history write failed: {err} (the statements ran)", "unrecorded"
+        # transactional: migration and history insert ran as one script, so success means the row is written
         self._append_ledger(row)
-        return True, "", False
+        return True, "", ""
 
     def record(self, row):
         self.ensure_history()
@@ -671,16 +690,25 @@ def cmd_apply(a, res, history, adapter, target_name, target) -> int:
     for m in todo:
         rank += 1
         row = new_row(rank, m, a.by)
-        ok, err, unrecorded = adapter.apply(m, row)
-        if unrecorded:
-            print(f"APPLIED BUT UNRECORDED: {row['version']} - run 'sql_migrate.py baseline --version "
-                  f"{row['version']}' after checking the schema")
+        ok, err, state = adapter.apply(m, row)
+        if state == "unrecorded":
+            print(f"APPLIED BUT UNRECORDED: {row['version']} - run 'sql_migrate.py mark-applied --version "
+                  f"{row['version']} --apply' after checking the schema")
+            print(f"  {m.label()}: {err}")
+            print("STOPPED: later migrations were not run.")
+            return 3
+        if state == "partial":
+            print(f"PARTLY APPLIED, NO HISTORY ROW: {row['version']} - check the schema and repair it by hand "
+                  f"before applying again; applying again would re-run committed statements")
             print(f"  {m.label()}: {err}")
             print("STOPPED: later migrations were not run.")
             return 3
         if not ok:
             print(f"FAILED    {m.label()}: {err}")
-            print("STOPPED: later migrations were not run. Fix the file, then run repair and apply again.")
+            if state == "history_failed":
+                print("STOPPED: nothing was applied. Fix the history table problem, then apply again.")
+            else:
+                print("STOPPED: later migrations were not run. Fix the file, then run repair and apply again.")
             return 1
         print(f"APPLIED   {m.label()}  ({row['execution_ms']} ms)")
     return 0
@@ -703,6 +731,30 @@ def cmd_baseline(a, history, adapter, target_name, target) -> int:
                     "script": "<< baseline >>", "checksum": "", "applied_by": a.by, "applied_at": now(),
                     "execution_ms": 0, "success": OK, "note": a.reason or ""})
     print("RECORDED baseline.")
+    return 0
+
+
+def cmd_mark_applied(a, files, history, adapter, target_name, target) -> int:
+    if not a.version:
+        raise BadInput("mark-applied needs --version <n>.")
+    vtuple = parse_version(a.version)
+    m = next((x for x in files["V"] if x.version == vtuple), None)
+    if m is None:
+        raise BadInput(f"mark-applied: no versioned migration file for version {a.version}.")
+    if any(r["success"] == OK and r["type"] == "V" and r["version"] and parse_version(r["version"]) == vtuple
+           for r in history):
+        raise BadInput(f"mark-applied: V{m.vstr} already has an applied history row.")
+    print(f"MARK-APPLIED  {m.label()}  [{m.script}] on {target_name}: records it as applied without running it.")
+    if not a.apply:
+        print("PREVIEW: check the schema, then re-run with --apply to record it.")
+        return 0
+    if target.get("protected") and a.confirm != target_name:
+        raise BadInput(f"target {target_name} is protected; add --confirm {target_name}.")
+    rank = max((r["installed_rank"] for r in history), default=0) + 1
+    row = new_row(rank, m, a.by)
+    row["note"] = f"marked applied by {a.by} at {now()}" + (f": {a.reason}" if a.reason else "")
+    adapter.record(row)
+    print(f"RECORDED  {m.label()}")
     return 0
 
 
@@ -795,6 +847,8 @@ def run(a) -> int:
             return cmd_apply(a, res, history or [], adapter, target_name, target)
         if a.command == "baseline":
             return cmd_baseline(a, history or [], adapter, target_name, target)
+        if a.command == "mark-applied":
+            return cmd_mark_applied(a, files, history or [], adapter, target_name, target)
         return cmd_repair(a, files, history or [], adapter, target_name, target)
     finally:
         if adapter is not None:
@@ -814,11 +868,11 @@ def main(argv=None) -> int:
     common.add_argument("--confirm", help="the target name, required to write to a protected target")
     common.add_argument("--by", help="who is applying / repairing (default: the OS user)")
     common.add_argument("--reason", help="why (repair: required; baseline: recorded as the note)")
-    common.add_argument("--version", help="baseline version")
+    common.add_argument("--version", help="baseline / mark-applied version")
     common.add_argument("--out-of-order", action="store_true", help="apply: allow pending migrations older than applied")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="command", required=True)
-    for name in ("plan", "verify", "apply", "baseline", "repair"):
+    for name in ("plan", "verify", "apply", "baseline", "mark-applied", "repair"):
         sub.add_parser(name, parents=[common])
     a = ap.parse_args(argv)
     try:

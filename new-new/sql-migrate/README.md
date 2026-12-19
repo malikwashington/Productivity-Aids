@@ -91,9 +91,14 @@ by `repair`.
 Exit codes: 0 for clean, nothing to do, or a preview; 1 for verify findings or a failed migration;
 2 for bad input or config, a missing `--confirm`, a missing driver, or a missing ledger; 3 for state
 needs repair: the statements were committed but no history row could be written. `apply` prints
-`APPLIED BUT UNRECORDED: <version> - run 'sql_migrate.py baseline --version <version>' after checking
-the schema` and stops. A history-write failure on an engine with transactional DDL rolls the
-migration back and exits 1, with a `history write failed` message instead of a statement number.
+`APPLIED BUT UNRECORDED: <version> - run 'sql_migrate.py mark-applied --version <version> --apply' after
+checking the schema` and stops. A migration that committed only some statements and has no history row
+also exits 3, with `PARTLY APPLIED, NO HISTORY ROW`: repair the schema by hand before applying again.
+`mark-applied --version <v>` previews by default; with `--apply` it writes one applied history row (and the
+cli ledger entry) for a migration file that has none. It exits 2 if the version has no file or is already
+recorded as applied. A history-write failure on an engine with transactional DDL rolls the
+migration back and exits 1, with a `history write failed` message instead of a statement number; fix the
+history table, then apply again.
 Exit 3 is outside the kit's 0/1/2 convention on purpose, so it cannot be read as a finding.
 
 ## Notes

@@ -260,7 +260,7 @@ class TestHistoryWriteFailure(Base):
     def test_unrecorded_apply_exits_3_and_says_so(self):
         code, out = self.apply_with_failing_insert()
         self.assertEqual(code, 3, out)
-        self.assertIn("APPLIED BUT UNRECORDED: 1 - run 'sql_migrate.py baseline --version 1' "
+        self.assertIn("APPLIED BUT UNRECORDED: 1 - run 'sql_migrate.py mark-applied --version 1 --apply' "
                       "after checking the schema", out)
         self.assertIn("account", self.tables())
 
@@ -290,6 +290,52 @@ class TestHistoryWriteFailure(Base):
         self.assertNotIn("account", self.tables())
         self.assertIn("history", out)
         self.assertNotIn("UNRECORDED", out)
+        self.assertIn("nothing was applied", out)
+        self.assertNotIn("run repair", out)
+
+    def test_partial_apply_without_history_row_exits_3(self):
+        self.write("V0001__two.sql", "CREATE TABLE a (id INT);\nINSERT INTO no_such_table VALUES (1);\n")
+
+        def boom(self_, cur, row):
+            raise sqlite3.OperationalError("disk I/O error")
+
+        with mock.patch.object(sm.SqliteAdapter, "__init__", _non_transactional_sqlite), \
+                mock.patch.object(sm.DbapiAdapter, "_insert", boom):
+            code, out = run("apply", "--migrations", self.mig, "--sqlite", self.db, "--apply")
+        self.assertEqual(code, 3, out)
+        self.assertIn("NO HISTORY ROW", out)
+        self.assertIn("1 statement(s) already committed", out)
+        self.assertIn("check the schema", out)
+
+    def test_mark_applied_repairs_unrecorded_state(self):
+        self.write("V0001__one.sql", "CREATE TABLE a (id INT);\n")
+        self.assertEqual(run("apply", "--migrations", self.mig, "--sqlite", self.db, "--apply")[0], 0)
+        self.write("V0002__two.sql", "CREATE TABLE b (id INT);\n")
+        real_insert = sm.DbapiAdapter._insert
+
+        def boom(self_, cur, row):
+            raise sqlite3.OperationalError("disk I/O error")
+
+        with mock.patch.object(sm.SqliteAdapter, "__init__", _non_transactional_sqlite), \
+                mock.patch.object(sm.DbapiAdapter, "_insert", boom):
+            code, out = run("apply", "--migrations", self.mig, "--sqlite", self.db, "--apply")
+        self.assertEqual(code, 3, out)
+        self.assertIn("run 'sql_migrate.py mark-applied --version 2 --apply' after checking the schema", out)
+        args = ("mark-applied", "--migrations", self.mig, "--sqlite", self.db, "--version", "2")
+        code, out = run(*args)                                    # preview writes nothing
+        self.assertEqual(code, 0, out)
+        self.assertIn("PREVIEW", out)
+        self.assertEqual(len(self.history()), 1)
+        code, out = run(*args, "--apply")
+        self.assertEqual(code, 0, out)
+        self.assertEqual([r[0] for r in self.history()], ["1", "2"])
+        self.assertEqual(run("verify", "--migrations", self.mig, "--sqlite", self.db)[0], 0)
+        code, out = run("apply", "--migrations", self.mig, "--sqlite", self.db, "--apply")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Nothing pending", out)
+        self.assertEqual(run(*args, "--apply")[0], 2)             # already recorded
+        self.assertEqual(run("mark-applied", "--migrations", self.mig, "--sqlite", self.db,
+                             "--version", "9", "--apply")[0], 2)  # no such file
 
 
 class TestCliAdapter(Base):
@@ -331,6 +377,31 @@ class TestCliAdapter(Base):
         (self.mig / "V0002__seed.sql").unlink()
         code, out = run("apply", "--config", cfg, "--target", "box", "--apply")
         self.assertEqual(code, 1, out)
+        self.assertEqual(json.loads(ledger.read_text()), [])
+
+    def test_cli_without_transactional_ddl_separates_history_failure(self):
+        self.write("V0001__one.sql", "CREATE TABLE a (id INT);\n")
+        fake = self.tmp / "fake_cli_nohist.py"
+        fake.write_text(FAKE_CLI.replace('if "FAIL_ME" in text:', 'if "INSERT INTO schema_history" in text:'),
+                        encoding="utf-8")
+        ledger = self.tmp / "ledger.json"
+        ledger.write_text("[]", encoding="utf-8")
+        cfg = self.tmp / "cfg.json"
+        cfg.write_text(json.dumps({"migrations_dir": "migrations", "targets": {"box": {
+            "adapter": "cli", "dialect": "sqlite", "history_json": "ledger.json",
+            "argv": [sys.executable, str(fake), "{file}", "{db}"], "vars": {"db": str(self.db)}}}}),
+            encoding="utf-8")
+
+        def init(self_, target, table, dialect, vendor, ledger_):
+            orig_init(self_, target, table, dialect, vendor, ledger_)
+            self_.transactional = False
+
+        orig_init = sm.CliAdapter.__init__
+        with mock.patch.object(sm.CliAdapter, "__init__", init):
+            code, out = run("apply", "--config", cfg, "--target", "box", "--apply")
+        self.assertEqual(code, 3, out)
+        self.assertIn("APPLIED BUT UNRECORDED: 1 - run 'sql_migrate.py mark-applied --version 1 --apply'", out)
+        self.assertIn("a", self.tables())
         self.assertEqual(json.loads(ledger.read_text()), [])
 
 
