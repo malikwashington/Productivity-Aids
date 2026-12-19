@@ -1,0 +1,52 @@
+{
+  "pipelineAgents": ["<pipeline-agent-a>", "<pipeline-agent-b>"],
+  "outputRoot": "out",
+  "reviewedScriptDirs": [".claude/scripts", "scripts", "tests"],
+  "shellScriptDirs": [".claude", "scripts", "tests"],
+  "powershellScriptDirs": [".claude/hooks", ".claude/scripts", "scripts", "tests"],
+  "protectedPaths": [".git", ".claude/hooks"],
+  "credentialFileNames": [".mcp.json", ".env"],
+  "pipelinePositionalOutputs": { "<render-script>.js": 2 },
+  "pipelineFileFlagIsInput": ["<measure-script>.js"],
+  "devMode": {
+    "markerPath": ".claude/guard-dev-mode.json",
+    "ttlMinutes": 480
+  },
+  "write": {
+    "allowedRoots": ["out/reports", "out/state"],
+    "scriptExtensions": [".py", ".sh", ".ps1", ".js", ".mjs", ".cjs", ".bash", ".zsh"],
+    "agentAllowFiles": {
+      "<reviewer-agent>": {
+        "files": ["review.md"],
+        "reason": "The reviewer grades the deliverable, so it writes exactly one file; a reviewer that can edit what it grades is no longer independent."
+      },
+      "<author-agent>": {
+        "files": ["report-model.json", "detailed.md", "summary.md"],
+        "reason": "The author writes the model and markdown only; rendered output is produced from the model by a script, and inputs are owned by the workflow."
+      }
+    },
+    "agentConfine": {
+      "<audit-agent>": {
+        "roots": ["audits"],
+        "protectedFiles": ["README.md"],
+        "reason": "An auditor that can edit what it audits is grading a codebase it had the chance to change."
+      }
+    },
+    "agentDeniedFiles": [
+      { "pattern": "computed-*.json", "reason": "Computed values are written by the script that computed them, so a recorded number is one that was measured, not reported." },
+      { "pattern": "sql-executed.jsonl", "reason": "A query ledger is the record of what actually ran; an agent able to write it could manufacture proof of its own claim." },
+      { "pattern": "runstamp.json", "reason": "The run identity decides what the gates grade; an agent must not be able to re-point it." }
+    ]
+  },
+  "sql": {
+    "sqlFields": ["sql", "query", "statement"],
+    "postgresToolPattern": "postgres",
+    "redshiftToolPattern": "redshift",
+    "explainToolPattern": "__explain$",
+    "requireBoundedScan": true
+  },
+  "publish": {
+    "patterns": ["<publish-script>\\.ps1", "jira.*attach", "gh\\s+issue\\s+comment.*--body-file"],
+    "guidance": "Publishing must be a step a human chose. Open the output for review; the human runs the publish command after approving it."
+  }
+}

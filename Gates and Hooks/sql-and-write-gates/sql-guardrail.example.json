@@ -1,0 +1,8 @@
+{
+  "dialect": "databricks",
+  "sqlFields": ["sql", "query", "statement"],
+  "allowedSchemas": ["<catalog>.<curated-schema>", "<catalog>.<reports-schema>"],
+  "functionSchemas": ["<reports-schema>"],
+  "measures": [],
+  "maxRows": 1000
+}

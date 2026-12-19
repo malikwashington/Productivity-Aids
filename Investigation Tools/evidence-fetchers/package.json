@@ -1,0 +1,12 @@
+{
+  "name": "evidence-fetchers",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Read-only catalog, DDL and metric evidence fetchers for Postgres/Redshift",
+  "dependencies": {
+    "pg": "^8.22.0"
+  },
+  "engines": {
+    "node": ">=16.0.0"
+  }
+}

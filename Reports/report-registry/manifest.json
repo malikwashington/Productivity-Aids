@@ -1,0 +1,66 @@
+{
+  "manifest_version": "0.3",
+  "name": "report-registry",
+  "display_name": "Report Registry",
+  "version": "0.1.0",
+  "description": "List, run, filter and export the reports in reports.json from Databricks, as you.",
+  "long_description": "Ask Claude for any report in the registry. Claude lists and describes the reports, runs them on Databricks under your own sign-in, filters them, and exports them to Excel or CSV in your export folder. On first use your browser opens for the Databricks sign-in.",
+  "author": { "name": "Report Registry maintainers" },
+  "server": {
+    "type": "python",
+    "entry_point": "server/bootstrap.py",
+    "mcp_config": {
+      "command": "python",
+      "args": ["${__dirname}/server/bootstrap.py"],
+      "env": {
+        "PYTHONUNBUFFERED": "1",
+        "PYTHONUTF8": "1",
+        "REPORTS_HOST": "${user_config.host}",
+        "REPORTS_WAREHOUSE_ID": "${user_config.warehouse_id}",
+        "REPORTS_OUTPUT": "${user_config.output_schema}",
+        "REPORTS_EXPORT_DIR": "${user_config.export_dir}"
+      },
+      "platform_overrides": {
+        "darwin": { "command": "python3" },
+        "linux": { "command": "python3" }
+      }
+    }
+  },
+  "tools": [
+    { "name": "list_reports", "description": "List the registered reports, with id, Databricks object and notes." },
+    { "name": "describe_report", "description": "Columns of a report with business definitions and lineage." },
+    { "name": "run_report", "description": "Run a report with optional filters; returns up to 1000 rows." },
+    { "name": "export_report", "description": "Export a full report to Excel or CSV." }
+  ],
+  "user_config": {
+    "host": {
+      "type": "string",
+      "title": "Databricks workspace URL",
+      "description": "The workspace that holds the report objects.",
+      "required": true
+    },
+    "warehouse_id": {
+      "type": "string",
+      "title": "SQL warehouse ID",
+      "description": "Databricks SQL warehouse used to run the reports.",
+      "required": true
+    },
+    "output_schema": {
+      "type": "string",
+      "title": "Report schema",
+      "description": "catalog.schema that holds the report objects (leave empty to use the registry's).",
+      "required": false
+    },
+    "export_dir": {
+      "type": "directory",
+      "title": "Export folder",
+      "description": "Where Excel / CSV exports are saved.",
+      "default": "${HOME}/Documents/Reports",
+      "required": false
+    }
+  },
+  "compatibility": {
+    "platforms": ["win32", "darwin"],
+    "runtimes": { "python": ">=3.10" }
+  }
+}

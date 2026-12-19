@@ -1,0 +1,7 @@
+{
+  "sqlMcpTool": "(?i)(execute_sql|run_sql|sql_exec|run_query|__query$|mcp__<sql-server>__)",
+  "commsSend": "(?i)(teams_message|teams_reply|send_mail|mail_send|send_email|slack_post|chat_postMessage|mcp__<mail-server>__send)",
+  "commsDraftOk": "(?i)(save_draft|create_draft)",
+  "trackerDelete": "(?i)(delete_issue|issue_delete|mcp__<tracker-server>__.*delete)",
+  "regeneratedPaths": "(?i)/plugins/(?:cache|marketplaces)/|/<generated-dir>/"
+}

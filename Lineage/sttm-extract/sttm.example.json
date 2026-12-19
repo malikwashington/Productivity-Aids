@@ -1,0 +1,9 @@
+{
+  "tab_to_package": {
+    "<mapping tab name>": "<package or model name>"
+  },
+  "query_tab_dialect": {
+    "<query tab name>": ["oracle", [null]]
+  },
+  "default_dialect": ["redshift", ["postgres", null]]
+}

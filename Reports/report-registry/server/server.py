@@ -1,0 +1,105 @@
+"""report-registry: Claude Desktop extension (MCP server) for the reports listed in reports.json, run on Databricks.
+
+Tools: list_reports, describe_report, run_report, export_report. Configuration (environment, or the extension's
+user_config in ../manifest.json):
+  REPORTS_HOST          Databricks workspace URL (or DATABRICKS_HOST)
+  REPORTS_WAREHOUSE_ID  SQL warehouse that runs the queries
+  REPORTS_OUTPUT        catalog.schema of the report objects (default: the registry's output_catalog.output_schema)
+  REPORTS_EXPORT_DIR    export folder (default ~/Documents/Reports)
+  REPORTS_AUTH          'external-browser' (default) or 'profile:<databricks-cli-profile>'
+  REPORTS_REGISTRY      registry JSON (default server/reports.json; start from reports.example.json)
+
+Registry: {"output_catalog", "output_schema", "output_prefix", "access_contact",
+           "reports": [{"id", "name", "output", "source_views", "notes"}]}
+Each report is a view or table <output_catalog>.<output_schema>.<output_prefix><output>; adding a report is a
+registry change, not a code change.
+
+Package as a Claude Desktop extension from this folder's parent: `npx @anthropic-ai/mcpb pack` (exclude
+__pycache__ and cli.py). Run locally: `python server/bootstrap.py`.
+"""
+from __future__ import annotations
+
+from typing import Any, Literal, Optional
+
+import anyio
+from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
+
+from report_core import ReportError, ReportRegistry
+
+READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True)
+LOCAL_WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True)
+INSTRUCTIONS = """You help users get the reports listed in this extension's registry. The data is in Databricks and every
+query runs under the user's own Databricks sign-in; the first query opens a browser to sign in.
+
+How to work:
+1. Find the report with list_reports (search by part of its name or by id). If several match, ask which one.
+2. Before filtering, call describe_report to get the exact column names, their definitions and lineage.
+3. Use run_report to show results (up to 1000 rows). Filters: {column: value}, {column: [v1, v2]},
+   {column: {"from": a, "to": b}}, {column: {"contains": "text"}}, {column: null}.
+4. When the user wants the whole report or a file, use export_report (Excel by default, CSV on request) and give
+   them the file path.
+
+Rules:
+- Say which report and filters the numbers come from. If truncated is true, say that only the first rows are shown
+  and offer an export.
+- Read each report's notes: some reports are drafts or have inferred filters; say so when you show them.
+- Never invent columns or values; if a column is not in describe_report, say so.
+- If a tool returns an error about access, pass on the error text: it names who grants access.
+"""
+
+svc = ReportRegistry()
+mcp = FastMCP('report-registry', instructions=INSTRUCTIONS)
+
+
+def _safe(fn, *a, **k):
+    try:
+        return fn(*a, **k)
+    except ReportError as e:
+        return {'error': str(e)}
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def list_reports(search: Optional[str] = None) -> dict:
+    """List the registered reports: id, name, the Databricks object that holds it, the source views and notes.
+    search: part of a report name or id, e.g. 'Sales' or 'RPT-001'."""
+    reports = svc.list_reports(search)
+    return {'count': len(reports), 'reports': reports}
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def describe_report(report: str) -> dict:
+    """Columns of one report with their business definitions and lineage, read from Databricks. report: id, name
+    or object name. Call this before filtering, to use the exact column names."""
+    return await anyio.to_thread.run_sync(lambda: _safe(svc.describe_report, report))
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def run_report(report: str, filters: Optional[dict[str, Any]] = None, columns: Optional[list[str]] = None,
+                     limit: int = 200) -> dict:
+    """Run one report on Databricks as the signed-in user and return up to `limit` rows (max 1000).
+    filters: {column: value} for equality, {column: [v1, v2]} for a list, {column: {'from': a, 'to': b}} for a
+    range, {column: {'contains': 'text'}} for text search, {column: null} for empty values.
+    columns: optional subset of columns. For the full result use export_report."""
+    def go():
+        r = svc.run_report(report, filters, columns, limit)
+        return {'report': r.report, 'columns': r.columns, 'rows': r.rows, 'rows_returned': len(r.rows),
+                'total_rows': r.total_rows if r.total_rows is not None else f'more than {len(r.rows)}',
+                'truncated': r.truncated, 'sql': r.sql}
+    return await anyio.to_thread.run_sync(lambda: _safe(go))
+
+
+@mcp.tool(annotations=LOCAL_WRITE)
+async def export_report(report: str, filters: Optional[dict[str, Any]] = None, columns: Optional[list[str]] = None,
+                        format: Literal['xlsx', 'csv'] = 'xlsx') -> dict:
+    """Export the FULL result of one report (same filters as run_report) to Excel or CSV in the user's
+    export folder and return the file path, row and column counts."""
+    return await anyio.to_thread.run_sync(lambda: _safe(svc.export_report, report, filters, columns, format))
+
+
+def main():
+    mcp.run()
+
+
+if __name__ == '__main__':
+    main()
