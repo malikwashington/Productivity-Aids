@@ -172,7 +172,7 @@ These move unchanged to the places listed under Placement.
 
    The kit's drift check (`_integration/golden-drift.json`) tracks only three helper groups, none of these.
 6. `llm-client` checks its budget against the ledger total before each call but reserves nothing, so parallel calls can overshoot it. `llmkit`'s `Spend` reserves first.
-7. Seven more defects, each reproduced on a scratch copy at 0b0d1b7. The two marked high are safety checks that fail open, and I read the code for both myself *(checked)*.
+7. More defects. The seven verifier items were each reproduced on a scratch copy at 0b0d1b7. The two marked high are safety checks that fail open, and I read the code for both myself *(checked)*.
 
 | Module | Defect | Severity | Fix |
 |---|---|---|---|
@@ -185,6 +185,9 @@ These move unchanged to the places listed under Placement.
 | sql-migrate | Partly confirmed. A failed history insert does exit 1. On a non-transactional engine, though, the DDL is already committed and the fallback FAILED-row write is swallowed (`sql_migrate.py:448-453`). The result is an applied migration with no history row, which the next apply re-runs. CliAdapter's JSON ledger can drift the same way (`:545-555`). | medium | Report "applied but unrecorded" with a distinct exit code. |
 | llm-audit | A lock older than 60 s is deleted with no owner check (`llm_audit.py:150-152`), and the old holder's exit then removes the new owner's lock (`:159-164`). Both were reproduced; the hash chain can fork. | medium | Put PID and a token in the lock, break it only if that PID is dead, and unlink only on a token match. |
 | prompt-registry | Partly confirmed. `llm-eval --mark-evaluated` is gated properly, but the standalone `mark-evaluated` takes free text `--ref` and certifies with no eval (`prompt_registry.py:211-224`), and `verify` accepts it. | medium | Require `--eval-run <dir>`, check its `results_sha256` and that the prompt's cases passed, and have `verify` re-check it. |
+| ci-entrypoint | On timeout, `ci.py` kills only the direct child (`proc.kill()`, about line 253). The step is not started in its own process group, so its grandchildren, such as a test runner's workers or a server, keep running. Found by the library audit; I read the code *(checked)*. | medium | Start each step with `start_new_session=True` and kill the group (`os.killpg`) on timeout. |
+
+Not yet confirmed: `deploy-evidence` appends to its hash-chained ledger with no lock or exclusive create, so concurrent appends may fork the chain. Nobody has reproduced it.
 
 ## Finding things by name
 
