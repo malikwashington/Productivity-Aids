@@ -1,8 +1,8 @@
 """_holderlock.py - a cross-process lock file that is broken only when its holder is provably dead.
 
-Copied byte-for-byte into every module that needs it (llm-audit, llm-client); the copies are checked
-by the golden-drift group "holder-lock" in _integration/golden-drift.json. Edit the copy in llm-audit
-and re-copy it.
+Copied byte-for-byte into every module that needs it (llm-audit, llm-client, deploy-evidence); the
+copies are checked by the golden-drift group "holder-lock" in _integration/golden-drift.json. Edit
+the copy in llm-audit and re-copy it.
 
     with HolderLock(Path("ledger.jsonl.lock"), timeout=10.0):
         ...   # one process at a time, on this host or a shared filesystem
