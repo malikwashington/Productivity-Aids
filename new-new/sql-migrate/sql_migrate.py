@@ -213,6 +213,17 @@ def parse_version(text: str) -> tuple:
     return tuple(int(x) for x in re.split(r"[._]", str(text)) if x != "")
 
 
+def cli_version(text) -> tuple:
+    """parse_version for a --version argument: bad input exits 2 instead of a traceback."""
+    try:
+        v = parse_version(text)
+    except ValueError:
+        v = ()
+    if not v:
+        raise BadInput(f"--version {text!r} is not a version number (use digits separated by . or _).")
+    return v
+
+
 def discover(folder: Path) -> dict:
     if not folder.is_dir():
         raise BadInput(f"migrations folder {folder} not found.")
@@ -691,6 +702,12 @@ def cmd_apply(a, res, history, adapter, target_name, target) -> int:
         rank += 1
         row = new_row(rank, m, a.by)
         ok, err, state = adapter.apply(m, row)
+        if state == "unrecorded" and not row["version"]:
+            print(f"APPLIED BUT UNRECORDED: {m.script} - check the schema, then apply again "
+                  f"(the repeatable will be re-run)")
+            print(f"  {m.label()}: {err}")
+            print("STOPPED: later migrations were not run.")
+            return 3
         if state == "unrecorded":
             print(f"APPLIED BUT UNRECORDED: {row['version']} - run 'sql_migrate.py mark-applied --version "
                   f"{row['version']} --apply' after checking the schema")
@@ -719,7 +736,7 @@ def cmd_baseline(a, history, adapter, target_name, target) -> int:
         raise BadInput("baseline needs --version <n>.")
     if any(r["success"] == OK and r["type"] in ("V", "B") for r in history):
         raise BadInput("history already has applied migrations or a baseline; baseline is for a fresh history.")
-    vstr = ".".join(str(x) for x in parse_version(a.version))
+    vstr = ".".join(str(x) for x in cli_version(a.version))
     print(f"BASELINE  V{vstr} on {target_name}: migrations at or below it are treated as applied.")
     if not a.apply:
         print("PREVIEW: re-run with --apply to record it.")
@@ -737,7 +754,7 @@ def cmd_baseline(a, history, adapter, target_name, target) -> int:
 def cmd_mark_applied(a, files, history, adapter, target_name, target) -> int:
     if not a.version:
         raise BadInput("mark-applied needs --version <n>.")
-    vtuple = parse_version(a.version)
+    vtuple = cli_version(a.version)
     m = next((x for x in files["V"] if x.version == vtuple), None)
     if m is None:
         raise BadInput(f"mark-applied: no versioned migration file for version {a.version}.")

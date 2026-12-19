@@ -271,6 +271,28 @@ class TestHistoryWriteFailure(Base):
         self.assertIn("history", out)
         self.assertIn("disk I/O error", out)
 
+    def test_unrecorded_repeatable_names_file_and_says_reapply(self):
+        self.write("R__views.sql", "CREATE TABLE v (id INT);\n")
+
+        def boom(self_, cur, row):
+            raise sqlite3.OperationalError("disk I/O error")
+
+        with mock.patch.object(sm.SqliteAdapter, "__init__", _non_transactional_sqlite), \
+                mock.patch.object(sm.DbapiAdapter, "_insert", boom):
+            code, out = run("apply", "--migrations", self.mig, "--sqlite", self.db, "--apply")
+        self.assertEqual(code, 3, out)
+        self.assertIn("APPLIED BUT UNRECORDED: R__views.sql", out)
+        self.assertIn("apply again", out)
+        self.assertNotIn("None", out)
+        self.assertNotIn("mark-applied", out)
+
+    def test_non_numeric_version_exits_2(self):
+        self.write("V0001__one.sql", "CREATE TABLE a (id INT);\n")
+        for cmd in ("mark-applied", "baseline"):
+            code, out = run(cmd, "--migrations", self.mig, "--sqlite", self.db, "--version", "None", "--apply")
+            self.assertEqual(code, 2, out)
+            self.assertIn("not a version number", out)
+
     def test_statement_failure_still_exits_1(self):
         self.write("V0001__bad.sql", "INSERT INTO no_such_table VALUES (1);\n")
         code, out = run("apply", "--migrations", self.mig, "--sqlite", self.db, "--apply")
