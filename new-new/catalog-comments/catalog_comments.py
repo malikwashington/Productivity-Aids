@@ -304,6 +304,8 @@ def generate(a) -> int:
     unknown = 0
     if a.columns:
         tables, _, ccol = load_catalog(a.columns, a.tables)
+        if ccol is None:
+            raise InputError(f"no comment column found in {a.columns} (looked for: {', '.join(COMMENT_COLS)})")
         kept = []
         for e in entries:
             info = match_table(tables, e["object"])
@@ -359,7 +361,9 @@ def main(argv=None) -> int:
     try:
         if a.cmd == "generate":
             return generate(a)
-        tables, has_tc, _ = load_catalog(a.columns, a.tables)
+        tables, has_tc, ccol = load_catalog(a.columns, a.tables)
+        if ccol is None:
+            raise InputError(f"no comment column found in {a.columns} (looked for: {', '.join(COMMENT_COLS)})")
         dictionary = load_dictionary(a.dictionary) if a.dictionary else None
         rep = coverage(tables, has_tc, dictionary)
         sys.stdout.write(render_coverage(rep, a.format, a.list_missing, dictionary is not None))

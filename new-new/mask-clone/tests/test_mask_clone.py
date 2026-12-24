@@ -165,10 +165,30 @@ class PlanTests(Base):
 class RunVerifyCsvTests(Base):
     def test_missing_key_fails_closed(self):
         os.environ.pop(KEY_ENV)
-        code, text = run(self.csv_args("run") + ["--apply"])
+        code, text = run(self.csv_args("run") + ["--apply", "--source-env", "prod", "--target-env", "dev"])
         self.assertEqual(code, 2)
         self.assertIn(KEY_ENV, text)
         self.assertFalse((self.d / "tgt").exists())
+
+    def test_apply_without_envs_is_config_error(self):
+        code, text = run(self.csv_args("run") + ["--apply"])
+        self.assertEqual(code, 2, text)
+        self.assertIn("--source-env", text)
+        self.assertFalse((self.d / "tgt").exists())
+        code, text = run(self.csv_args("run") + ["--apply", "--source-env", "prod"])
+        self.assertEqual(code, 2, text)
+        self.assertIn("--target-env", text)
+
+    def test_manifest_has_kind_flow_and_outputs(self):
+        code, text = run(self.csv_args("run") + ["--apply", "--source-env", "prod", "--target-env", "dev"])
+        self.assertEqual(code, 0, text)
+        m = json.loads((self.d / "tgt" / "mask-clone-manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(m["kind"], "redaction-manifest")
+        self.assertEqual(m["flow"], {"source_env": "prod", "target_env": "dev"})
+        self.assertEqual({o["table"] for o in m["outputs"]}, {"customer", "orders"})
+        for o in m["outputs"]:
+            self.assertEqual(o["sha256"], m["tables"][o["table"]]["sha256"])
+            self.assertEqual(len(o["sha256"]), 64)
 
     def test_preview_writes_nothing(self):
         code, text = run(self.csv_args("run"))
@@ -177,7 +197,7 @@ class RunVerifyCsvTests(Base):
         self.assertFalse((self.d / "tgt").exists())
 
     def test_run_apply_then_verify_passes(self):
-        code, text = run(self.csv_args("run") + ["--apply", "--tenant-filter", "T-A"])
+        code, text = run(self.csv_args("run") + ["--apply", "--source-env", "prod", "--target-env", "dev", "--tenant-filter", "T-A"])
         self.assertEqual(code, 0, text)
         cust = read_csv(self.d / "tgt" / "customer.csv")
         orders = read_csv(self.d / "tgt" / "orders.csv")
@@ -203,7 +223,7 @@ class RunVerifyCsvTests(Base):
         self.assertIn("child row(s) still match", text)
 
     def test_date_shift_is_consistent_per_entity(self):
-        run(self.csv_args("run") + ["--apply"])
+        run(self.csv_args("run") + ["--apply", "--source-env", "prod", "--target-env", "dev"])
         orders = read_csv(self.d / "tgt" / "orders.csv")
         # O1 and O2 belong to C001: 8 days apart in the source, still 8 days apart after shifting
         import datetime as dt
@@ -213,7 +233,7 @@ class RunVerifyCsvTests(Base):
         self.assertNotEqual(orders[0]["order_date"], "2026-03-01")
 
     def test_verify_catches_leaked_value(self):
-        run(self.csv_args("run") + ["--apply"])
+        run(self.csv_args("run") + ["--apply", "--source-env", "prod", "--target-env", "dev"])
         path = self.d / "tgt" / "customer.csv"
         rows = read_csv(path)
         rows[0]["email"] = CUSTOMERS[0]["email"]
@@ -225,7 +245,7 @@ class RunVerifyCsvTests(Base):
     def test_verify_catches_broken_join(self):
         self.cfg["strategies_by_column"]["orders.customer_id"] = {"strategy": "hmac", "label": "OTHER"}
         self.save_cfg()
-        run(self.csv_args("run") + ["--apply"])
+        run(self.csv_args("run") + ["--apply", "--source-env", "prod", "--target-env", "dev"])
         code, text = run(self.csv_args("verify"))
         self.assertEqual(code, 1)
         self.assertIn("join orders.customer_id -> customer.customer_id", text)
@@ -233,7 +253,7 @@ class RunVerifyCsvTests(Base):
     def test_verify_catches_stray_tenant(self):
         self.cfg["tenant_column"] = "tenant_id"
         self.save_cfg()
-        run(self.csv_args("run") + ["--apply"])           # no filter: both tenants copied
+        run(self.csv_args("run") + ["--apply", "--source-env", "prod", "--target-env", "dev"])           # no filter: both tenants copied
         code, text = run(self.csv_args("verify") + ["--tenant-filter", "T-A"])
         self.assertEqual(code, 1)
         self.assertIn("outside the filter", text)
@@ -242,23 +262,23 @@ class RunVerifyCsvTests(Base):
         write_csv(self.src / "lookup.csv", [{"code": "X", "label": "fake"}])
         self.cfg["tables"] = ["customer", "orders", "lookup"]
         self.save_cfg()
-        code, text = run(self.csv_args("run") + ["--apply", "--tenant-filter", "T-A"])
+        code, text = run(self.csv_args("run") + ["--apply", "--source-env", "prod", "--target-env", "dev", "--tenant-filter", "T-A"])
         self.assertEqual(code, 1)
         self.assertIn("REFUSED  lookup", text)
         self.cfg["reference_tables"] = ["lookup"]
         self.save_cfg()
-        code, text = run(self.csv_args("run") + ["--apply", "--tenant-filter", "T-A"])
+        code, text = run(self.csv_args("run") + ["--apply", "--source-env", "prod", "--target-env", "dev", "--tenant-filter", "T-A"])
         self.assertEqual(code, 0, text)
 
     def test_existing_target_needs_replace(self):
-        self.assertEqual(run(self.csv_args("run") + ["--apply"])[0], 0)
-        self.assertEqual(run(self.csv_args("run") + ["--apply"])[0], 2)
-        self.assertEqual(run(self.csv_args("run") + ["--apply", "--replace"])[0], 0)
+        self.assertEqual(run(self.csv_args("run") + ["--apply", "--source-env", "prod", "--target-env", "dev"])[0], 0)
+        self.assertEqual(run(self.csv_args("run") + ["--apply", "--source-env", "prod", "--target-env", "dev"])[0], 2)
+        self.assertEqual(run(self.csv_args("run") + ["--apply", "--source-env", "prod", "--target-env", "dev", "--replace"])[0], 0)
 
     def test_run_refuses_plan_with_gaps(self):
         del self.cfg["strategies_by_class"]["financial"]
         self.save_cfg()
-        code, text = run(self.csv_args("run") + ["--apply"])
+        code, text = run(self.csv_args("run") + ["--apply", "--source-env", "prod", "--target-env", "dev"])
         self.assertEqual(code, 1)
         self.assertIn("REFUSED", text)
 
@@ -275,7 +295,7 @@ class SqliteTests(Base):
         con.commit()
         con.close()
         args = ["--source-db", str(sdb), "--target-db", str(tdb), "--tenant-filter", "T-B"]
-        code, text = run(self.base("run") + args + ["--apply"])
+        code, text = run(self.base("run") + args + ["--apply", "--source-env", "prod", "--target-env", "dev"])
         self.assertEqual(code, 0, text)
         con = sqlite3.connect(tdb)
         rows = con.execute("SELECT customer_id, tenant_id, email FROM customer").fetchall()

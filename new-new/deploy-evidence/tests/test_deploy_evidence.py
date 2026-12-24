@@ -108,6 +108,17 @@ class LedgerTests(unittest.TestCase):
         src.write_text(json.dumps(rec(bogus=1)))
         self.assertEqual(run("record", "--from-json", str(src), "--ledger", str(self.ledger))[0], 2)
 
+    def test_approver_without_approved_at_is_accepted(self):
+        src = self.tmp / "d.json"
+        src.write_text(json.dumps(rec(approvers=[{"name": "lead-b", "checked_at": "2026-01-15T09:00:00Z"}])))
+        self.assertEqual(run("record", "--from-json", str(src), "--ledger", str(self.ledger))[0], 0)
+        self.assertEqual(run("sod", "--ledger", str(self.ledger))[0], 0)
+        de.append_record(self.ledger, rec(change_ref="CHG-9", approvers=[
+            {"name": "lead-b", "checked_at": "2026-01-15T11:00:00Z"}]))
+        code, out = run("sod", "--ledger", str(self.ledger), "--change-ref", "CHG-9")
+        self.assertEqual(code, 1)
+        self.assertIn("after the deploy", out)
+
     def test_sod(self):
         de.append_record(self.ledger, rec())
         self.assertEqual(run("sod", "--ledger", str(self.ledger))[0], 0)
@@ -252,6 +263,49 @@ class PacketTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("not signed", msg)
 
+
+class ConcurrentAppendTests(unittest.TestCase):
+    def test_concurrent_appends_keep_one_chain(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        ledger = tmp / "ledger.jsonl"
+        code = ("import sys, json\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "import deploy_evidence as de\n"
+                "from pathlib import Path\n"
+                "base = json.loads(sys.argv[4])\n"
+                "for i in range(25):\n"
+                "    r = dict(base, change_ref='CHG-%s-%d' % (sys.argv[3], i))\n"
+                "    for _ in range(200):\n"
+                "        try:\n"
+                "            de.append_record(Path(sys.argv[2]), r); break\n"
+                "        except de.Finding:\n"
+                "            pass\n")
+        procs = [subprocess.Popen([sys.executable, "-B", "-c", code, str(HERE.parent), str(ledger),
+                                   str(n), json.dumps(rec())]) for n in range(8)]
+        for p in procs:
+            self.assertEqual(p.wait(), 0)
+        entries = de.read_ledger(ledger)
+        self.assertEqual(de.chain_problems(entries), [])
+        self.assertEqual(len(entries), 200)
+
+
+class HeldLockTests(unittest.TestCase):
+    def test_held_ledger_lock_is_exit_2_naming_the_lock(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        ledger, src = tmp / "ledger.jsonl", tmp / "rec.json"
+        src.write_text(json.dumps(rec()))
+        from _holderlock import HolderLock
+        real = de._ledger_lock
+        de._ledger_lock = lambda path: HolderLock(path.with_name(path.name + ".lock"), timeout=0.2)
+        self.addCleanup(setattr, de, "_ledger_lock", real)
+        with HolderLock(tmp / "ledger.jsonl.lock"):          # another recorder holds it (this live pid)
+            code, out = run("record", "--from-json", str(src), "--ledger", str(ledger))
+        self.assertEqual(code, 2, out)
+        self.assertIn("ledger.jsonl.lock", out)
+        self.assertNotIn("Traceback", out)
+        self.assertFalse(ledger.exists())
 
 if __name__ == "__main__":
     unittest.main()

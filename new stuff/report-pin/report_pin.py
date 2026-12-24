@@ -37,7 +37,7 @@ Outputs:
     pins.json      objects (hash, source file, pinned_at) and reports (sql_sha256, objects_sha256,
                    certified_sha256, certified_at / certified_by, status)
     verify prints one line per object and report:
-                   ok | changed | missing | new | LOST CERTIFIED
+                   ok | changed | missing | new | LOST CERTIFIED | UNCERTIFIED
 
 Exit codes: 0 clean, 1 drift found (verify), 2 bad input.
 Requires sqlglot only for --normalize ast.
@@ -197,15 +197,22 @@ def build(sql_dirs, reports, mode, dialect, base: Path, old: dict) -> dict:
             sql_hash = hash_file(resolved, mode, dialect)
         obj_hash, missing = objects_hash(report["objects"], objects)
         was = (old.get("reports") or {}).get(report_id, {})
+        # A status in the definitions file is a claim, not a certification: certified needs the
+        # pin file's certified_sha256, which only `certify` writes.
+        claimed = report.get("status", was.get("status", "draft"))
+        has_cert = bool(was.get("certified_sha256"))
+        status = "certified" if has_cert else ("draft" if claimed == "certified" else claimed)
         entry = {
             "sql_sha256": sql_hash,
             "objects_sha256": obj_hash,
             "objects": sorted({o.lower() for o in report["objects"]}),
-            "status": report.get("status", was.get("status", "draft")),
+            "status": status,
             "certified_sha256": was.get("certified_sha256"),
             "certified_at": was.get("certified_at"),
             "certified_by": was.get("certified_by"),
         }
+        if claimed == "certified" and not has_cert:
+            entry["uncertified_claim"] = True
         if missing:
             entry["missing_objects"] = list(missing)
         pinned_reports[report_id] = entry
@@ -228,6 +235,9 @@ def cmd_pin(args) -> int:
     pins_path = Path(args.pins) if args.pins else base / "pins.json"
     old = load_json(pins_path, "pins") if pins_path.is_file() else {}
     fresh = build(args.sql_dir, read_reports(args.reports), args.normalize, args.dialect, base, old)
+    for report_id, entry in fresh["reports"].items():
+        if entry.pop("uncertified_claim", None):
+            print(f"{report_id}  uncertified (status claimed in definitions, no certification)")
     # A pin run never grants certification; it only carries forward one that still holds.
     for report_id, entry in fresh["reports"].items():
         if entry.get("certified_sha256") and entry["certified_sha256"] != certification(entry):
@@ -288,6 +298,9 @@ def cmd_verify(args) -> int:
         if was.get("objects_sha256") != is_["objects_sha256"]:
             print(f"CHANGED    report  {report_id}  an object it reads changed")
             drift += 1
+        if is_.get("uncertified_claim"):
+            print(f"UNCERTIFIED  {report_id}  uncertified (status claimed in definitions, no certification)")
+            drift += 1
         if was.get("certified_sha256"):
             if was["certified_sha256"] != certification(is_):
                 print(f"LOST CERTIFIED  {report_id}  certified {was.get('certified_at')} "
@@ -334,7 +347,15 @@ def cmd_show(args) -> int:
     for report_id, entry in sorted((pins.get("reports") or {}).items()):
         if args.report and report_id != args.report:
             continue
-        mark = "certified" if entry.get("certified_sha256") else entry.get("status", "draft")
+        held = entry.get("certified_sha256")
+        if held and held == certification(entry):
+            mark = "certified"
+        elif held:
+            mark = "LOST CERTIFIED"
+        elif entry.get("status") == "certified":
+            mark = "uncertified (status claimed, no certification)"
+        else:
+            mark = entry.get("status", "draft")
         print(f"\n{report_id}  [{mark}]")
         print(f"  sql      {(entry.get('sql_sha256') or '-')[:16]}")
         print(f"  objects  {(entry.get('objects_sha256') or '-')[:16]}  ({len(entry.get('objects') or [])})")

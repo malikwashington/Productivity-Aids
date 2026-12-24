@@ -14,9 +14,15 @@ half-failed, someone re-runs the whole thing, and the publish step runs twice. O
 out without anyone recording who said yes. This runner keeps three promises:
 
 1. **Resume skips what is done.** Every step's status and output is in one SQLite file.
-2. **A side effect never runs twice, even across runs.** `write` and `irreversible` steps get an
-   idempotency key: `sha256(step id + resolved inputs)`, or `sha256(step id + idempotency_key template)`.
-   A key that has already succeeded in *any* run returns its recorded output instead of running again.
+2. **A side effect never runs twice by accident.** `write` and `irreversible` steps get an
+   idempotency key: `sha256(step id + idempotency_key template)` if you set one, otherwise
+   `sha256(step id + run id + resolved inputs)`. An explicit key that has already succeeded in *any*
+   run returns its recorded output instead of running again; a keyless step runs once per run.
+   The effect is written as `started` before the step is dispatched and `done` after. If the process
+   dies in between, `resume` marks the step `needs_review`, stops with exit 1 and prints
+   `step <id>: side effect may have run; review then re-run with --force <id>`. It is never
+   silently re-run and never silently skipped. A step that times out (python thread abandoned, or cmd killed) gets the same treatment, since it may have acted; it is not retried. A `needs_review` step stays that way across `resume` even if the step is not reached, and the run never ends `succeeded` while one exists. Check whether the effect happened, then
+   `resume --run ID --force <id>` runs just that step (repeat `--force` for several).
 3. **Irreversible means approved.** `validate` refuses a workflow in which an `effect: irreversible`
    step has no `approval` among its transitive `needs`. An approval is attributed (`--by`, `--note`),
    cannot come from the role that started the run, can be limited to named approver roles, and
@@ -43,9 +49,9 @@ python workflow_runner.py export   --workflow wf.json --target github-actions --
 
 | Command | Does |
 |---|---|
-| `validate` | structure, types, cycles, unknown `needs`, templates that read steps outside `needs`, sandboxed branch expressions, irreversible-behind-approval |
+| `validate` | structure, types, cycles, unknown `needs`, templates that read steps outside `needs`, sandboxed branch expressions, irreversible-behind-approval. Prints `WARN` (exit stays 0) for a write step with no `idempotency_key` |
 | `plan` | topological order, effect, idempotency key where it can be resolved statically, and the gating approval of each irreversible step |
-| `run` / `resume` | execute; `resume` refuses if the workflow file changed since the run started (`--allow-changed` to override) |
+| `run` / `resume` | execute; `resume` refuses if the workflow file changed since the run started (`--allow-changed` to override). `resume --force STEP` re-runs a step in `needs_review` (exit 2 if the step is in any other state; `--force` with any command other than `resume` is exit 2) |
 | `approve` / `reject` | resolve a pending approval with attribution; writes `<step>.decision.json` |
 | `status` | all runs, or one run's steps with attempts, errors and who decided |
 | `graph` | Mermaid: approvals as hexagons, branches as diamonds, irreversible steps red, `on_fail` goto dashed |
@@ -62,7 +68,7 @@ Copy `workflow-runner.example.json`. Step fields:
 | `retry` | `{"max": 2, "backoff": 5}`: retries after the first attempt, exponential backoff in seconds |
 | `timeout` | seconds per attempt; for an approval, the decision deadline |
 | `effect` | `read`, `write` or `irreversible`. Default `write` for cmd/python, `read` otherwise. Only `write`/`irreversible` (or any step with an `idempotency_key`) are cached |
-| `idempotency_key` | template whose rendered value, with the step id, forms the key, e.g. `publish-{{params.env}}-{{steps.build.output.json.artifact}}` |
+| `idempotency_key` | template whose rendered value, with the step id, forms the key, e.g. `publish-{{params.env}}-{{steps.build.output.json.artifact}}`. Cross-run: the same key in another run reuses the recorded output. Omit it and the key includes the run id, so each run executes the step again |
 | `on_fail` | `stop` (default), `continue` (dependents skipped, others carry on), `goto:<id>` (run that step and its descendants, then stop) |
 | `handler` | `true`: the step only ever runs as a goto target (rollback, cleanup, alert) |
 
@@ -100,8 +106,10 @@ problems, 2 bad input or config.
   step for work that must be hard-killed.
 - Steps run sequentially in topological order. There is no parallelism; that is deliberate, for
   traceability.
-- The idempotency cache is keyed on *resolved inputs*. If a side effect must run again with the
-  same inputs, change the `idempotency_key` template (for example add `{{run.id}}`). Do not delete rows.
+- Cross-run deduplication needs an explicit `idempotency_key`; without one the key includes the run id.
+  If an explicit-key side effect must run again, change the template (for example add `{{run.id}}`).
+  Do not delete rows. A `started` effect row is evidence a step may have run; only `--force` replaces it.
+- State written by an older version is upgraded in place: existing effect rows become `done`.
 - One writer per state dir. SQLite is not a distributed lock.
 - `contributes` is empty: the files contain `{{...}}` templates that project-forge would try to
   render. Copy the module folder into the project instead.

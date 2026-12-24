@@ -1,5 +1,5 @@
 {
-  "_README": "PLACEHOLDERS ONLY. Every price below is a string placeholder, so every model is UNPRICED until you replace it with a number you have verified against your contract or the provider's current price page. An unpriced model has cost_usd = null, and a call with a budget set is REFUSED for an unpriced model (fail closed).",
+  "_README": "PLACEHOLDERS ONLY. Every price below is a string placeholder, so every model is UNPRICED until you replace it with a number (or numeric string such as \"3.00\") you have verified against your contract or the provider's current price page. An unpriced model has cost_usd = null, and a call with a budget set is REFUSED for an unpriced model (fail closed).",
   "currency": "USD",
   "unit": "per 1,000,000 tokens",
   "verified_by": "<role that verified these prices>",

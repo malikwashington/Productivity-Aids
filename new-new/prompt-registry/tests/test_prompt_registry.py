@@ -1,3 +1,4 @@
+import hashlib
 import json
 import shutil
 import sys
@@ -27,6 +28,24 @@ class RegistryTests(unittest.TestCase):
 
     def cli(self, *args):
         return pr.main(["--dir", str(self.d / "prompts"), "--lock", str(self.lock), *args])
+
+    def run_dir(self, cases, name="run"):
+        """An llm-eval output folder: results.jsonl plus run.json pinning its sha256.
+
+        Cases without prompt_sha256 get the prompt's current sha, as llm-eval writes them."""
+        d = self.d / name
+        d.mkdir(exist_ok=True)
+        reg = self.reg()
+        cases = [dict(c, prompt_sha256=reg.get(c["prompt_id"]).sha256)
+                 if "prompt_sha256" not in c and c.get("prompt_id") in reg.prompts else c for c in cases]
+        body = "".join(json.dumps(c, sort_keys=True) + "\n" for c in cases)
+        (d / "results.jsonl").write_text(body, encoding="utf-8")
+        sha = hashlib.sha256(body.encode("utf-8")).hexdigest()
+        (d / "run.json").write_text(json.dumps({"results_sha256": sha, "n": len(cases)}), encoding="utf-8")
+        return d, sha
+
+    def mark(self, d, pid="triage-summary", by="eval-bot"):
+        return self.cli("mark-evaluated", "--id", pid, "--by", by, "--eval-run", str(d))
 
     def edit(self, old, new, name="triage-summary.md"):
         p = self.d / "prompts" / name
@@ -76,8 +95,10 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(self.cli("lock"), 0)
         self.assertEqual(self.reg().status("triage-summary"), "never-evaluated")
         self.assertEqual(self.cli("verify"), 1)
+        d, _ = self.run_dir([{"id": "a", "pass": True, "prompt_id": "triage-summary"},
+                             {"id": "b", "pass": True, "prompt_id": "cited-answer"}])
         self.assertEqual(self.cli("mark-evaluated", "--id", "triage-summary", "--id", "cited-answer",
-                                  "--by", "eval-bot", "--ref", "EVAL-1"), 0)
+                                  "--by", "eval-bot", "--eval-run", str(d)), 0)
         self.assertEqual(self.cli("verify"), 0)
         entry = json.loads(self.lock.read_text())["prompts"]["triage-summary"]
         self.assertEqual(entry["evaluated_by"], "eval-bot")
@@ -98,14 +119,73 @@ class RegistryTests(unittest.TestCase):
 
     def test_mark_refuses_wrong_sha_and_needs_by(self):
         self.cli("lock")
-        self.assertEqual(self.cli("mark-evaluated", "--id", "triage-summary", "--by", "x", "--sha", "deadbeef"), 1)
-        self.assertEqual(self.cli("mark-evaluated", "--id", "triage-summary", "--by", "  "), 2)
+        d, _ = self.run_dir([{"id": "a", "pass": True, "prompt_id": "triage-summary"}])
+        er = ("--eval-run", str(d))
+        self.assertEqual(self.cli("mark-evaluated", "--id", "triage-summary", "--by", "x", "--sha", "deadbeef", *er), 1)
+        self.assertEqual(self.cli("mark-evaluated", "--id", "triage-summary", "--by", "  ", *er), 2)
         sha = self.reg().get("triage-summary").sha256
-        self.assertEqual(self.cli("mark-evaluated", "--id", "triage-summary", "--by", "x", "--sha", sha[:12]), 0)
+        self.assertEqual(self.cli("mark-evaluated", "--id", "triage-summary", "--by", "x", "--sha", sha[:12], *er), 0)
+
+    def test_mark_evaluated_without_eval_run_is_refused(self):
+        self.cli("lock")
+        with self.assertRaises(SystemExit):
+            self.cli("mark-evaluated", "--id", "triage-summary", "--by", "x")
+        self.assertIsNone(self.reg().lock["prompts"]["triage-summary"]["evaluated_at"])
+
+    def test_mark_evaluated_with_tampered_results_is_refused(self):
+        self.cli("lock")
+        d, _ = self.run_dir([{"id": "a", "pass": False, "prompt_id": "triage-summary"}])
+        run = json.loads((d / "run.json").read_text())
+        (d / "results.jsonl").write_text(json.dumps({"id": "a", "pass": True, "prompt_id": "triage-summary"}) + "\n")
+        self.assertEqual(self.mark(d), 1)
+        self.assertIsNone(self.reg().lock["prompts"]["triage-summary"]["evaluated_at"])
+        (d / "run.json").unlink()
+        self.assertEqual(self.mark(d), 1)
+        self.assertIn("results_sha256", run)
+
+    def test_mark_evaluated_with_failing_case_is_refused(self):
+        self.cli("lock")
+        d, _ = self.run_dir([{"id": "a", "pass": True, "prompt_id": "triage-summary"},
+                             {"id": "b", "pass": False, "prompt_id": "triage-summary"}])
+        self.assertEqual(self.mark(d), 1)
+        d, _ = self.run_dir([{"id": "c", "pass": True, "prompt_id": "cited-answer"}], name="other")
+        self.assertEqual(self.mark(d), 1)           # no case for this prompt at all
+        self.assertIsNone(self.reg().lock["prompts"]["triage-summary"]["evaluated_at"])
+
+    def test_mark_evaluated_with_passing_run_records_ref(self):
+        self.cli("lock")
+        d, sha = self.run_dir([{"id": "a", "pass": True, "prompt_id": "triage-summary"},
+                               {"id": "b", "pass": True, "prompt_id": "cited-answer"}])
+        self.assertEqual(self.mark(d), 0)
+        entry = self.reg().lock["prompts"]["triage-summary"]
+        self.assertEqual(entry["evaluation_ref"], f"llm-eval:{sha}")
+        self.assertEqual(self.cli("verify"), 1)     # cited-answer is still unevaluated
+        entry["evaluation_ref"] = "EVAL-1"
+        self.lock.write_text(json.dumps({"prompts": {"triage-summary": entry}}))
+        self.assertTrue(any("evaluation_ref" in p for p in self.reg().verify()))
+
+    def test_mark_evaluated_refuses_run_of_an_older_prompt(self):
+        self.cli("lock")
+        d, _ = self.run_dir([{"id": "a", "pass": True, "prompt_id": "triage-summary"}])
+        old = self.reg().get("triage-summary").sha256
+        p = self.d / "prompts" / "triage-summary.md"
+        p.write_text(p.read_text(encoding="utf-8") + "\nAlso say thank you.\n", encoding="utf-8")
+        new = self.reg().get("triage-summary").sha256
+        with self.assertRaisesRegex(RuntimeError, old[:12] + ".*" + new[:12] + "|" + new[:12] + ".*" + old[:12]):
+            self.reg().mark_evaluated("triage-summary", "eval-bot", d)
+        self.assertEqual(self.mark(d), 1)
+        self.assertIsNone(self.reg().lock["prompts"]["triage-summary"]["evaluated_at"])
+
+    def test_mark_evaluated_refuses_case_without_prompt_sha(self):
+        self.cli("lock")
+        d, _ = self.run_dir([{"id": "a", "pass": True, "prompt_id": "triage-summary", "prompt_sha256": None}])
+        self.assertEqual(self.mark(d), 1)
 
     def test_removed_prompt_flagged(self):
         self.cli("lock")
-        self.cli("mark-evaluated", "--id", "triage-summary", "--id", "cited-answer", "--by", "x")
+        d, _ = self.run_dir([{"id": "a", "pass": True, "prompt_id": "triage-summary"},
+                             {"id": "b", "pass": True, "prompt_id": "cited-answer"}])
+        self.cli("mark-evaluated", "--id", "triage-summary", "--id", "cited-answer", "--by", "x", "--eval-run", str(d))
         (self.d / "prompts" / "cited-answer.md").unlink()
         self.assertTrue(any("file is gone" in p for p in self.reg().verify()))
 

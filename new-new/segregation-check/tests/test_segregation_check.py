@@ -1,5 +1,6 @@
 import contextlib
 import copy
+import hashlib
 import io
 import json
 import shutil
@@ -287,6 +288,71 @@ class Checks(Base):
         r = sc.run_checks(mp, [ip], ledger_path=ledger)
         self.assertTrue(any("chain breaks" in v["message"] for v in r["violations"]))
 
+    def test_late_checked_at_without_approved_at_is_flagged(self):
+        ledger = self.tmp / "ledger.jsonl"
+        sys.path.insert(0, str(ROOT.parent / "deploy-evidence"))
+        try:
+            import deploy_evidence as de
+        except ImportError:
+            self.skipTest("../deploy-evidence not present")
+        base = {"who": "ci-t1", "commit": "c" * 40, "env": "prod", "tenant": "t1",
+                "deployed_at": "2026-01-15T10:00:00Z"}
+        de.append_record(ledger, dict(base, approvers=[{"name": "lead", "checked_at": "2026-01-15T11:00:00Z"}]))
+        de.append_record(ledger, dict(base, approvers=[{"name": "lead", "checked_at": "2026-01-15T09:00:00Z"}]))
+        mp, ip = self.tmp / "model.json", self.tmp / "inv.json"
+        mp.write_text(json.dumps(MODEL))
+        ip.write_text(json.dumps(CLEAN))
+        r = sc.run_checks(mp, [ip], ledger_path=ledger)
+        late = [v["message"] for v in r["violations"] if "approved after the deploy" in v["message"]]
+        self.assertEqual(len(late), 1, late)
+        self.assertIn("seq 1", late[0])
+
+
+    def _ledger_late(self, approvers_list, deployed_at="2026-01-15T10:00:00Z"):
+        """Write a hash-chained ledger by hand (deploy-evidence would refuse the bad times)."""
+        ledger, prev, lines = self.tmp / "ledger.jsonl", "0" * 64, []
+        for seq, approvers in enumerate(approvers_list, 1):
+            e = {"seq": seq, "prev_sha256": prev, "who": "ci-t1", "commit": "c" * 40, "env": "prod",
+                 "tenant": "t1", "deployed_at": deployed_at, "approvers": approvers}
+            e["sha256"] = hashlib.sha256(json.dumps(e, sort_keys=True, separators=(",", ":"),
+                                                    ensure_ascii=False).encode("utf-8")).hexdigest()
+            prev = e["sha256"]
+            lines.append(json.dumps(e))
+        ledger.write_text("\n".join(lines) + "\n")
+        mp, ip = self.tmp / "model.json", self.tmp / "inv.json"
+        mp.write_text(json.dumps(MODEL))
+        ip.write_text(json.dumps(CLEAN))
+        r = sc.run_checks(mp, [ip], ledger_path=ledger)
+        self.assertFalse(any("chain breaks" in v["message"] for v in r["violations"]))
+        return [v["message"] for v in r["violations"] if "approved after the deploy" in v["message"]]
+
+    def test_late_approval_with_offset_is_flagged(self):
+        late = self._ledger_late([
+            [{"name": "lead", "approved_at": "2026-01-15T08:00:00-05:00"}],   # 13:00Z, after 10:00Z
+            [{"name": "lead", "approved_at": "2026-01-15T14:00:00+05:00"}],   # 09:00Z, before
+            [{"name": "lead", "approved_at": "2026-01-15T09:30:00+00:00"}]])
+        self.assertEqual(len(late), 1, late)
+        self.assertIn("seq 1", late[0])
+
+    def test_late_approval_against_offset_deployed_at_is_flagged(self):
+        # deployed 10:00+05:00 = 05:00Z; approved 06:00Z is late although it sorts earlier as text
+        late = self._ledger_late([[{"name": "lead", "approved_at": "2026-01-15T06:00:00Z"}]],
+                                 deployed_at="2026-01-15T10:00:00+05:00")
+        self.assertEqual(len(late), 1, late)
+
+    def test_null_times_are_skipped_not_compared_as_text(self):
+        self.assertEqual(self._ledger_late([[{"name": "lead", "approved_at": None,
+                                              "checked_at": "2026-01-15T09:00:00Z"}]]), [])
+        self.assertEqual(self._ledger_late([[{"name": "lead", "checked_at": "2026-01-15T11:00:00Z"}]],
+                                           deployed_at=None), [])
+
+    def test_unparseable_approval_time_is_bad_input(self):
+        with self.assertRaises(sc.BadInput):
+            self._ledger_late([[{"name": "lead", "approved_at": "yesterday"}]])
+        with self.assertRaises(sc.BadInput):
+            self._ledger_late([[{"name": "lead", "approved_at": "2026-01-15T09:00:00"}]])   # no zone
+        with self.assertRaises(sc.BadInput):
+            self._ledger_late([[{"name": "lead", "checked_at": "2026-01-15T09:00:00Z"}]], deployed_at="soon")
 
 class CliAndOutput(Base):
     def test_cli_outputs_and_exit_codes(self):

@@ -45,13 +45,22 @@ class Coverage(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("PROJECTED", out)
 
-    def test_no_comment_column_is_zero(self):
+    def test_harvest_columns_without_comment_column_is_error(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "c.csv"
             p.write_text("table_schema,table_name,column_name\ns,t,a\ns,t,b\n", encoding="utf-8")
+            code, out, err = run("coverage", "--columns", p, "--format", "json")
+            self.assertEqual(code, 2)
+            self.assertEqual(out, "")
+            self.assertIn(f"no comment column found in {p} (looked for: comment, column_comment, description, remarks, business_definition)", err)
+
+    def test_empty_comment_column_is_zero_percent(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "c.csv"
+            p.write_text("table_schema,table_name,column_name,comment\ns,t,a,\ns,t,b,\n", encoding="utf-8")
             code, out, _ = run("coverage", "--columns", p, "--format", "json")
+            self.assertEqual(code, 0)
             self.assertEqual(json.loads(out)["total"]["pct"], 0.0)
-            self.assertIsNone(json.loads(out)["total"]["tables_with_comment"])
 
     def test_missing_file_exit_2(self):
         self.assertEqual(run("coverage", "--columns", "nope.csv")[0], 2)
@@ -103,6 +112,23 @@ class Generate(unittest.TestCase):
         self.assertIn("COMMENT ON TABLE sales.customers IS 'One row per customer, the \"account holder\".';", out)
         self.assertIn("It''s the event time.", out)
         self.assertNotIn("sales.orders.order_id", out)  # already the catalog comment
+
+    def test_generate_columns_without_comment_column_is_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            c = Path(d) / "c.csv"
+            c.write_text("table_schema,table_name,column_name\nsales,orders,order_id\n", encoding="utf-8")
+            code, out, err = run("generate", "--dictionary", EX / "dictionary.csv", "--dialect", "postgres", "--columns", c)
+            self.assertEqual(code, 2)
+            self.assertEqual(out, "")
+            self.assertIn(f"no comment column found in {c} (looked for: ", err)
+
+    def test_generate_empty_comment_column_is_valid(self):
+        with tempfile.TemporaryDirectory() as d:
+            c = Path(d) / "c.csv"
+            c.write_text("table_schema,table_name,column_name,comment\nsales,orders,order_id,\n", encoding="utf-8")
+            code, out, _ = run("generate", "--dictionary", EX / "dictionary.csv", "--dialect", "postgres", "--columns", c)
+            self.assertEqual(code, 0)
+            self.assertIn("sales.orders.order_id", out)
 
     def test_strict_unknown_target(self):
         with tempfile.TemporaryDirectory() as d:

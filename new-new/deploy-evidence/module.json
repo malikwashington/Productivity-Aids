@@ -12,6 +12,7 @@
   },
   "contributes": [
     {"from": "deploy_evidence.py", "to": "tools/deploy-evidence/deploy_evidence.py", "stacks": ["any"]},
+    {"from": "_holderlock.py", "to": "tools/deploy-evidence/_holderlock.py", "stacks": ["any"]},
     {"from": "ci", "to": "tools/deploy-evidence/ci", "stacks": ["any"]},
     {"from": "change.example.json", "to": "change.json", "stacks": ["any"]}
   ],

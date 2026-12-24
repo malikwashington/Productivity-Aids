@@ -1,5 +1,6 @@
 import io
 import json
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -104,6 +105,20 @@ class TestValidate(Base):
         wf = self.wf([{"id": "b", "type": "branch", "expr": "__import__('os').system('x')"}])
         self.assertTrue(any("disallowed" in e or "may only read" in e for e in wr.validate(wf)))
 
+    def test_validate_warns_on_keyless_write_step(self):
+        wf = self.wf([{"id": "w", "type": "cmd", "argv": ["x"]},
+                      {"id": "k", "type": "cmd", "argv": ["x"], "idempotency_key": "k"},
+                      {"id": "r", "type": "cmd", "argv": ["x"], "effect": "read"}])
+        self.assertEqual(wr.validate(wf), [])
+        warns = wr.warnings(wf)
+        self.assertEqual(len(warns), 1)
+        self.assertIn("w:", warns[0])
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(wr.main(["validate", "--workflow", wf["_path"]]), 0)
+        self.assertIn("WARN", out.getvalue())
+        self.assertIn("ok", out.getvalue())
+
     def test_cli_validate_exit_codes(self):
         bad = self.wf([{"id": "a", "type": "cmd", "argv": ["x"], "effect": "irreversible"}])
         with redirect_stdout(io.StringIO()):
@@ -148,17 +163,137 @@ class TestRun(Base):
         self.assertEqual(self.runner(wf).start(run_id="r1"), "failed")
         self.assertEqual(self.state.steps("r1")["f"]["attempts"], 2)
 
-    def test_idempotency_across_runs(self):
+    def bump_wf(self, counter, **extra):
+        step = {"id": "w", "type": "python", "target": f"{self.mod}:bump", "args": {"path": counter},
+                "effect": "write"}
+        step.update(extra)
+        return self.wf([step])
+
+    def test_keyless_write_step_runs_every_run(self):
         counter = str(self.dir / "count.txt")
-        steps = [{"id": "w", "type": "python", "target": f"{self.mod}:bump",
-                  "args": {"path": counter, "tag": "{{params.tag}}"}, "effect": "write"}]
-        wf = self.wf(steps, params={"tag": "A"})
-        self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
-        self.assertEqual(self.runner(wf).start(run_id="r2"), "succeeded")
-        self.assertEqual(Path(counter).read_text(), "1")  # second run reused the recorded effect
+        wf = self.bump_wf(counter)
+        for rid in ("r1", "r2", "r3"):
+            self.assertEqual(self.runner(wf).start(run_id=rid), "succeeded")
+        self.assertEqual(Path(counter).read_text(), "3")
+
+    def test_explicit_key_still_dedupes_across_runs(self):
+        counter = str(self.dir / "count.txt")
+        wf = self.bump_wf(counter, idempotency_key="daily")
+        self.runner(wf).start(run_id="r1")
+        self.runner(wf).start(run_id="r2")
+        self.assertEqual(Path(counter).read_text(), "1")
         self.assertEqual(self.state.outputs("r2")["w"]["count"], 1)
-        self.runner(wf).start({"tag": "B"}, run_id="r3")  # different resolved inputs -> new key
+
+    def crash_before_done(self, wf, run_id="r1"):
+        """Run `wf` with the effects 'done' update failing, as if the process died after dispatch."""
+        real = self.state.x
+
+        def x(sql, args=()):
+            if sql.startswith("UPDATE effects"):
+                raise sqlite3.OperationalError("disk gone")
+            return real(sql, args)
+        self.state.x = x
+        try:
+            with self.assertRaises(sqlite3.OperationalError):
+                self.runner(wf).start(run_id=run_id)
+        finally:
+            self.state.x = real
+
+    def cli(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = wr.main(list(args) + ["--state-dir", str(self.dir / "state")])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_crash_between_dispatch_and_record_needs_review(self):
+        counter = str(self.dir / "count.txt")
+        wf = self.bump_wf(counter)
+        self.crash_before_done(wf)
+        self.assertEqual(Path(counter).read_text(), "1")
+        code, _, err = self.cli("resume", "--workflow", wf["_path"], "--run", "r1")
+        self.assertEqual(code, 1)
+        self.assertEqual(Path(counter).read_text(), "1")  # not silently re-run
+        self.assertEqual(self.status("r1")["w"], "needs_review")
+        self.assertIn("step w: side effect may have run; review then re-run with --force w", err)
+        code, _, _ = self.cli("resume", "--workflow", wf["_path"], "--run", "r1")  # and not skipped either
+        self.assertEqual(code, 1)
+        self.assertEqual(Path(counter).read_text(), "1")
+
+    def test_needs_review_survives_resume_when_step_not_reached(self):
+        counter, flag = str(self.dir / "count.txt"), self.dir / "flag"
+        (self.dir / f"{self.mod}.py").write_text(
+            (self.dir / f"{self.mod}.py").read_text() +
+            "def flip(flag):\n"
+            "    p = pathlib.Path(flag)\n"
+            "    if not p.exists():\n"
+            "        p.write_text('1'); raise RuntimeError('first time')\n"
+            "    return {'ok': True}\n", encoding="utf-8")
+        wf = self.wf([{"id": "a", "type": "python", "target": f"{self.mod}:flip", "args": {"flag": str(flag)},
+                       "effect": "read", "on_fail": "goto:h"},
+                      {"id": "h", "type": "python", "target": f"{self.mod}:bump", "args": {"path": counter},
+                       "handler": True}])
+        self.crash_before_done(wf)
+        self.assertEqual(Path(counter).read_text(), "1")
+        code, _, err = self.cli("resume", "--workflow", wf["_path"], "--run", "r1")
+        self.assertEqual(code, 1)  # a succeeds now, h is not reached, yet the run must not be clean
+        self.assertEqual(self.status("r1")["h"], "needs_review")
+        self.assertEqual(self.state.q("SELECT status FROM runs")[0]["status"], "needs_review")
+        self.assertEqual(self.state.q("SELECT status FROM effects")[0]["status"], "started")
+        self.assertIn("--force h", err)
+        self.assertEqual(Path(counter).read_text(), "1")
+
+    def test_python_timeout_needs_review_not_rerun(self):
+        counter = str(self.dir / "count.txt")
+        (self.dir / f"{self.mod}.py").write_text(
+            (self.dir / f"{self.mod}.py").read_text() +
+            "def slow(path):\n"
+            "    import time; time.sleep(0.4); return bump(path)\n", encoding="utf-8")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:slow", "args": {"path": counter},
+                       "timeout": 0.05, "retry": {"max": 2, "backoff": 0}}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "needs_review")
+        self.assertEqual(self.status("r1")["w"], "needs_review")
+        self.assertEqual(self.state.q("SELECT status FROM effects")[0]["status"], "started")
+        import time
+        time.sleep(0.6)  # the abandoned thread finishes its effect
+        code, _, err = self.cli("resume", "--workflow", wf["_path"], "--run", "r1")
+        self.assertEqual(code, 1)
+        self.assertIn("--force w", err)
+        self.assertEqual(Path(counter).read_text(), "1")  # one execution, not retried or re-run
+
+    def test_cmd_timeout_needs_review(self):
+        wf = self.wf([{"id": "c", "type": "cmd", "argv": [PY, "-c", "import time; time.sleep(5)"],
+                       "timeout": 0.2}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "needs_review")
+        self.assertEqual(self.state.q("SELECT status FROM effects")[0]["status"], "started")
+
+    def test_force_reruns_one_step(self):
+        counter, other = str(self.dir / "count.txt"), str(self.dir / "other.txt")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:bump", "args": {"path": counter}},
+                      {"id": "o", "type": "python", "target": f"{self.mod}:bump", "args": {"path": other},
+                       "needs": ["w"]}])
+        self.crash_before_done(wf)
+        code, _, _ = self.cli("resume", "--workflow", wf["_path"], "--run", "r1", "--force", "w")
+        self.assertEqual(code, 0)
         self.assertEqual(Path(counter).read_text(), "2")
+        self.assertEqual(Path(other).read_text(), "1")
+        self.assertEqual(self.status("r1"), {"w": "succeeded", "o": "succeeded"})
+        self.assertEqual(self.state.q("SELECT status FROM effects")[0]["status"], "done")
+
+    def test_force_refuses_a_step_not_in_review(self):
+        wf = self.bump_wf(str(self.dir / "count.txt"))
+        self.runner(wf).start(run_id="r1")
+        code, _, err = self.cli("resume", "--workflow", wf["_path"], "--run", "r1", "--force", "w")
+        self.assertEqual(code, 2)
+        self.assertIn("no step is needs_review", err)
+
+    def test_force_on_run_is_refused(self):
+        counter = str(self.dir / "count.txt")
+        wf = self.bump_wf(counter)
+        code, _, err = self.cli("run", "--workflow", wf["_path"], "--run-id", "r1", "--force", "w")
+        self.assertEqual(code, 2)
+        self.assertIn("--force", err)
+        self.assertIn("resume", err)
+        self.assertFalse(Path(counter).exists())
 
     def test_explicit_idempotency_key(self):
         counter = str(self.dir / "c.txt")
@@ -357,7 +492,12 @@ class TestPlanGraphExport(Base):
         self.assertIn("publish -. on_fail .-> rollback", g)
 
     def test_example_runs_until_approval(self):
-        wf = dict(self.ex)
+        # The shipped example says `python`; run a copy that uses this interpreter.
+        wf = json.loads(json.dumps(self.ex))
+        for step in wf["steps"]:
+            argv = step.get("argv")
+            if argv and argv[0] == "python":
+                argv[0] = sys.executable
         r = self.runner(wf, clock=Clock(), client=FakeClient())
         self.assertEqual(r.start(run_id="e1", by="requester"), "paused")
         st = self.status("e1")

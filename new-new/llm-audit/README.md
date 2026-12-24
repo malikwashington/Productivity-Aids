@@ -61,5 +61,5 @@ Exit codes: 0 ok, 1 verify found a problem, 2 bad input.
 
 - **Content modes.** `hash` keeps the log safe to share with auditors. `redacted` stores what the redaction hook left. Pair it with `../redact` and record the profile name. `full` writes content to a separate `<log>.content.jsonl`, created owner-only (0600) where POSIX modes apply. On Windows, put the log folder under a restrictive ACL instead.
 - The hash chain proves *integrity*, not *authenticity*: someone with write access could rewrite the whole chain. For that threat, ship the lines to a SIEM or write-once store as they are written (`siem/cef.py`), or periodically anchor the latest `sha256` somewhere the writer cannot change, such as a ticket, a signed commit or WORM storage.
-- Appends take a lock file (`<log>.lock`), so concurrent writers on one host do not interleave. A lock older than 60 seconds is treated as stale.
+- Appends take a lock file (`<log>.lock`, `_holderlock.py`), so concurrent writers do not interleave. A lock is broken only when it names this host and a process that is no longer running; age alone never breaks it. `../llm-client` keeps a byte-identical copy of `_holderlock.py`, checked by the `holder-lock` drift group.
 - CEF severity is 3 for a normal call, 6 when tools were called, and 8 when an `approval_ref` is present.

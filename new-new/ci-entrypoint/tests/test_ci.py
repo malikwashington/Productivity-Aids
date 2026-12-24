@@ -5,6 +5,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout, redirect_stderr
 from pathlib import Path
@@ -177,6 +178,97 @@ class CiTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertNotIn("  build ", out)
         self.assertIn("  scan ", out)
+
+    def _spawner_script(self, pidfile):
+        return (
+            "import subprocess, sys, time\n"
+            "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+            f"open({str(pidfile)!r}, 'w').write(str(c.pid))\n"
+            "time.sleep(60)\n"
+        )
+
+    def _wait_for_pid(self, pidfile, limit=10):
+        deadline = time.time() + limit
+        while time.time() < deadline:
+            try:
+                text = pidfile.read_text()
+                if text:
+                    return int(text)
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.05)
+        return None
+
+    def _gone(self, pid, limit=6):
+        deadline = time.time() + limit
+        while time.time() < deadline:
+            try:
+                os.kill(pid, 0)
+            except OSError:
+                return True
+            time.sleep(0.1)
+        return False
+
+    def _kill_on_cleanup(self, pidfile):
+        def cleanup():
+            try:
+                os.kill(int(pidfile.read_text()), 9)
+            except (OSError, ValueError):
+                pass
+        self.addCleanup(cleanup)
+
+    @unittest.skipIf(os.name == "nt", "POSIX process groups")
+    def test_timeout_kills_grandchildren(self):
+        pidfile = self.tmp / "child.pid"
+        self._kill_on_cleanup(pidfile)
+        res = ci.run_step([sys.executable, "-c", self._spawner_script(pidfile)], self.tmp,
+                          dict(os.environ), 3, True)
+        self.assertTrue(res["timed_out"])
+        pid = self._wait_for_pid(pidfile, 1)
+        self.assertIsNotNone(pid)
+        self.assertTrue(self._gone(pid), "grandchild still running after timeout")
+
+    @unittest.skipIf(os.name == "nt", "POSIX signals")
+    def test_sigterm_to_ci_kills_step_group(self):
+        import signal
+        import subprocess
+        pidfile = self.tmp / "child.pid"
+        self._kill_on_cleanup(pidfile)
+        script = self.tmp / "spawner.py"
+        script.write_text(self._spawner_script(pidfile), encoding="utf-8")
+        cfg = self.write({"stages": {"test": {"steps": [[sys.executable, str(script)]]}}, "events": {}})
+        proc = subprocess.Popen([sys.executable, "-B", str(MODULE / "ci.py"), "--config", cfg, "--stage", "test"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: (proc.poll() is None and proc.kill(), proc.wait()))
+        pid = self._wait_for_pid(pidfile)
+        self.assertIsNotNone(pid, "step never started")
+        proc.send_signal(signal.SIGTERM)
+        self.assertEqual(proc.wait(timeout=10), 128 + signal.SIGTERM)
+        self.assertTrue(self._gone(pid), "grandchild survived SIGTERM to ci.py")
+
+    @unittest.skipIf(os.name == "nt", "POSIX signals")
+    def test_second_interrupt_during_grace_does_not_spare_group(self):
+        import signal
+        import threading
+        pidfile = self.tmp / "child.pid"
+        self._kill_on_cleanup(pidfile)
+        script = (
+            "import signal, subprocess, sys, time\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "c = subprocess.Popen([sys.executable, '-c', 'import signal, time; "
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)'])\n"
+            f"open({str(pidfile)!r}, 'w').write(str(c.pid))\n"
+            "time.sleep(60)\n"
+        )
+        # timeout 1 s -> SIGTERM (ignored) -> 5 s grace; the second Ctrl-C lands at 2.5 s
+        timer = threading.Timer(2.5, lambda: os.kill(os.getpid(), signal.SIGINT))
+        timer.start()
+        self.addCleanup(timer.cancel)
+        res = ci.run_step([sys.executable, "-c", script], self.tmp, dict(os.environ), 1, True)
+        self.assertTrue(res["timed_out"])
+        pid = self._wait_for_pid(pidfile, 1)
+        self.assertIsNotNone(pid)
+        self.assertTrue(self._gone(pid, 2), "grandchild survived a second interrupt")
 
 
 class WrapperTests(unittest.TestCase):

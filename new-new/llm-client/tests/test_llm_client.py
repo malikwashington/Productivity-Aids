@@ -1,9 +1,15 @@
+import contextlib
+import io
 import json
 import os
 import random
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
+from decimal import Decimal
 from pathlib import Path
 from unittest import mock
 
@@ -68,13 +74,267 @@ class HashAndCost(unittest.TestCase):
 
     def test_cost(self):
         u = {"input_tokens": 1_000_000, "output_tokens": 100_000, "cache_read": 1_000_000, "cache_write": 0}
-        self.assertAlmostEqual(lc.compute_cost(PRICING, "anthropic", "claude-sonnet-5-5", u), 3.2)
+        self.assertEqual(lc.compute_cost(PRICING, "anthropic", "claude-sonnet-5-5", u), Decimal("3.2"))
         self.assertIsNone(lc.compute_cost(PRICING, "anthropic", "claude-haiku-5-5", u))   # placeholder
         self.assertIsNone(lc.compute_cost(PRICING, "anthropic", "nope", u))
 
     def test_example_pricing_is_all_placeholders_for_hosted(self):
         p = lc.load_pricing(HERE.parent / "pricing.example.json")
         self.assertIsNone(lc.compute_cost(p, "anthropic", "claude-opus-5-5", lc.norm_usage({})))
+
+
+def no_cache_write(model="claude-sonnet-5-5"):
+    """PRICING with the cache_write price removed for one model."""
+    row = {k: v for k, v in PRICING["anthropic/" + model].items() if k != "cache_write"}
+    return {"anthropic/" + model: row}
+
+
+class CostAndBudget(unittest.TestCase):
+    """Cost is exact and never guessed; a budget cannot be overshot by calls in flight."""
+
+    def setUp(self):
+        self.env = mock.patch.dict(os.environ, {"K": "secret-value"})
+        self.env.start()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def client(self, transport, pricing=PRICING, **cfg):
+        base = {"mode": "live", "api_key_env": "K", "pricing": pricing, "ledger": "ledger.jsonl"}
+        base.update(cfg)
+        return lc.Client(base, base_dir=self.d, transport=transport, sleep=lambda s: None)
+
+    def test_missing_cache_write_price_makes_call_unpriced(self):
+        pricing = no_cache_write()
+        u = {"input_tokens": 100, "output_tokens": 10, "cache_read": 0, "cache_write": 1000}
+        self.assertIsNone(lc.compute_cost(pricing, "anthropic", "claude-sonnet-5-5", u))
+        no_cache = dict(u, cache_write=0)
+        self.assertIsNotNone(lc.compute_cost(pricing, "anthropic", "claude-sonnet-5-5", no_cache))
+        # the response reports cache writes the row cannot price: cost unknown, not billed at input
+        t = FakeTransport([OK])
+        r = self.client(t, pricing).call(req())
+        self.assertIsNone(r.cost_usd)
+        # a request that asks for caching under a budget is refused before it is sent
+        t = FakeTransport([OK])
+        cached = req(system=[{"type": "text", "text": "long", "cache_control": {"type": "ephemeral"}}])
+        with self.assertRaises(lc.BudgetExceeded):
+            self.client(t, pricing, budget_usd=100).call(cached)
+        self.assertEqual(t.calls, [])
+
+    def test_cost_is_exact_decimal(self):
+        pricing = {"anthropic/claude-sonnet-5-5": {"input": "0.1", "output": "0.003",
+                                                   "cache_read": "0.01", "cache_write": "0.125"}}
+        u = {"input_tokens": 3, "output_tokens": 1, "cache_read": 0, "cache_write": 0}
+        c = lc.compute_cost(pricing, "anthropic", "claude-sonnet-5-5", u)
+        self.assertIsInstance(c, Decimal)
+        self.assertEqual(c, Decimal("0.000000303"))     # 0.3 + 0.003 per million: no float, no rounding
+        u = {"input_tokens": 120, "output_tokens": 30, "cache_read": 2000, "cache_write": 1000}
+        exact = (Decimal("120") * Decimal("0.1") + Decimal("30") * Decimal("0.003")
+                 + Decimal("2000") * Decimal("0.01") + Decimal("1000") * Decimal("0.125")) / Decimal(1_000_000)
+        self.assertEqual(lc.compute_cost(pricing, "anthropic", "claude-sonnet-5-5", u), exact)
+        cl = self.client(FakeTransport([OK, OK, OK]), pricing)
+        for _ in range(3):
+            cl.call(req())
+        rows = [json.loads(x) for x in (self.d / "ledger.jsonl").read_text().splitlines()]
+        costs = [r["cost_usd"] for r in rows if "cost_usd" in r]
+        self.assertEqual(costs, [str(exact)] * 3)       # stored as a decimal string
+        self.assertEqual(lc.ledger_total(self.d / "ledger.jsonl"), exact * 3)
+
+    def test_parallel_calls_cannot_overshoot_budget(self):
+        sent, lock = [], threading.Lock()
+
+        def slow(method, url, headers, body, connect_s, read_s):
+            with lock:
+                sent.append(url)
+            time.sleep(0.3)                             # hold the call in flight
+            return 200, {}, json.dumps(OK[2]).encode()
+        budget = lc.estimate_max_cost(PRICING, "anthropic", req())
+        self.assertIsNotNone(budget)
+        results = []
+
+        def run():
+            try:
+                self.client(slow, budget_usd=str(budget)).call(req())
+                results.append("sent")
+            except lc.BudgetExceeded:
+                results.append("refused")
+        threads = [threading.Thread(target=run) for _ in range(2)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join(10)
+        self.assertEqual(sorted(results), ["refused", "sent"])
+        self.assertEqual(len(sent), 1)
+
+    def test_parallel_processes_cannot_overshoot_budget(self):
+        budget = lc.estimate_max_cost(PRICING, "anthropic", req())
+        go = self.d / "go"
+        script = (
+            "import json, os, sys, time\n"
+            "from pathlib import Path\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import llm_client as lc\n"
+            "d, go, ok, budget = Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], sys.argv[5]\n"
+            "def slow(*a):\n"
+            "    time.sleep(0.4)\n"
+            "    return 200, {}, ok.encode()\n"
+            "pricing = json.loads(sys.argv[6])\n"
+            "os.environ['K'] = 'x'\n"
+            "cl = lc.Client({'mode': 'live', 'api_key_env': 'K', 'pricing': pricing, 'ledger': 'ledger.jsonl',\n"
+            "                'budget_usd': budget}, base_dir=d, transport=slow)\n"
+            "while not go.exists():\n"
+            "    time.sleep(0.005)\n"
+            "try:\n"
+            "    cl.call(lc.Request(model='claude-sonnet-5-5', messages=[{'role': 'user', 'content': 'hi'}]))\n"
+            "    print('sent')\n"
+            "except lc.BudgetExceeded:\n"
+            "    print('refused')\n")
+        args = [sys.executable, "-B", "-c", script, str(HERE.parent), str(self.d), str(go),
+                json.dumps(OK[2]), str(budget), json.dumps(PRICING)]
+        procs = [subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                 for _ in range(2)]
+        time.sleep(0.3)                                 # both imported and waiting
+        go.write_text("go")
+        outs = [p.communicate(timeout=30) for p in procs]
+        self.assertEqual(sorted(o.strip() for o, _ in outs), ["refused", "sent"], outs)
+
+    def test_reserve_released_on_error(self):
+        budget = lc.estimate_max_cost(PRICING, "anthropic", req())
+        seen = []
+
+        def failing(method, url, headers, body, connect_s, read_s):
+            # while this call is in flight its reserve holds the whole budget
+            other = self.client(FakeTransport([OK]), budget_usd=str(budget))
+            try:
+                other.call(req())
+                seen.append("sent")
+            except lc.BudgetExceeded:
+                seen.append("refused")
+            return 400, {}, b'{"error": "bad request"}'
+        with self.assertRaises(lc.LLMError):
+            self.client(failing, budget_usd=str(budget)).call(req())
+        self.assertEqual(seen, ["refused"])
+        t = FakeTransport([OK])
+        self.client(t, budget_usd=str(budget)).call(req())   # the failed call's reserve was released
+        self.assertEqual(len(t.calls), 1)
+
+
+class ReserveRecovery(unittest.TestCase):
+    """A reserve a crash left open can be seen and released; a failed settle never loses a paid call."""
+
+    def setUp(self):
+        self.env = mock.patch.dict(os.environ, {"K": "secret-value"})
+        self.env.start()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+        self.ledger = self.d / "ledger.jsonl"
+        self.budget = str(lc.estimate_max_cost(PRICING, "anthropic", req()))
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def client(self, transport, **cfg):
+        base = {"mode": "live", "api_key_env": "K", "pricing": PRICING, "ledger": "ledger.jsonl",
+                "budget_usd": self.budget}
+        base.update(cfg)
+        return lc.Client(base, base_dir=self.d, transport=transport, sleep=lambda s: None)
+
+    def cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = lc.main(list(argv))
+        return rc, out.getvalue(), err.getvalue()
+
+    def crash_mid_call(self):
+        """A process that dies while its call is in flight, leaving its reserve open."""
+        script = (
+            "import os, sys, json\n"
+            "from pathlib import Path\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import llm_client as lc\n"
+            "os.environ['K'] = 'x'\n"
+            "cl = lc.Client({'mode': 'live', 'api_key_env': 'K', 'pricing': json.loads(sys.argv[3]),\n"
+            "                'ledger': 'ledger.jsonl', 'budget_usd': sys.argv[4]}, base_dir=Path(sys.argv[2]),\n"
+            "               transport=lambda *a: os._exit(9))\n"
+            "cl.call(lc.Request(model='claude-sonnet-5-5', messages=[{'role': 'user', 'content': 'hi'}]))\n")
+        rc = subprocess.run([sys.executable, "-B", "-c", script, str(HERE.parent), str(self.d),
+                             json.dumps(PRICING), self.budget], capture_output=True, timeout=30).returncode
+        self.assertEqual(rc, 9)
+
+    def test_crashed_reserve_is_listed_and_released(self):
+        self.crash_mid_call()
+        t = FakeTransport([OK])
+        with self.assertRaises(lc.BudgetExceeded):          # the dead call still holds the budget
+            self.client(t).call(req())
+        self.assertEqual(t.calls, [])
+        held = lc.open_reserves(self.ledger)
+        self.assertEqual(len(held), 1)
+        rid = held[0]["id"]
+        rc, out, _ = self.cli("cost", "--ledger", str(self.ledger))
+        self.assertEqual(rc, 0)
+        self.assertIn("open reserves:", out)
+        self.assertIn(rid, out)
+        self.assertIn("age ", out)
+        before = self.ledger.read_text()
+        rc, out, _ = self.cli("release", rid, "--ledger", str(self.ledger))   # preview
+        self.assertEqual((rc, self.ledger.read_text()), (0, before))
+        self.assertIn("preview", out)
+        self.assertEqual(self.cli("release", rid, "--ledger", str(self.ledger), "--apply")[0], 0)
+        self.assertEqual(lc.open_reserves(self.ledger), [])
+        self.client(t).call(req())                          # the budget is usable again
+        self.assertEqual(len(t.calls), 1)
+        self.assertEqual(self.cli("release", rid, "--ledger", str(self.ledger), "--apply")[0], 2)
+        self.assertEqual(self.cli("release", "no-such-id", "--ledger", str(self.ledger), "--apply")[0], 2)
+        settled = [json.loads(x)["reserve_id"] for x in self.ledger.read_text().splitlines()
+                   if "reserve_id" in json.loads(x)]
+        self.assertEqual(self.cli("release", settled[0], "--ledger", str(self.ledger), "--apply")[0], 2)
+
+    def test_settle_failure_keeps_paid_response(self):
+        real = lc.ledger_lock
+        calls = []
+
+        class Stuck:
+            def __enter__(self):
+                raise TimeoutError("could not lock ledger.jsonl.lock: held by pid 1")
+
+            def __exit__(self, *exc):
+                return False
+
+        def lock(p):
+            calls.append(p)
+            return real(p) if len(calls) == 1 else Stuck()   # reserve works, settle times out
+        events, t = [], FakeTransport([OK])
+        cl = self.client(t, cache_dir="cache")
+        cl.audit = events.append
+        err = io.StringIO()
+        with mock.patch.object(lc, "ledger_lock", lock), contextlib.redirect_stderr(err):
+            r = cl.call(req())
+        self.assertEqual(r.tool_calls[0]["name"], "lookup")  # the paid response reaches the caller
+        self.assertEqual(len(events), 1)                     # and the audit trail
+        held = lc.open_reserves(self.ledger)
+        self.assertEqual(len(held), 1)                       # the reserve stays open: fail closed
+        self.assertIn(held[0]["id"], err.getvalue())
+        self.assertIn("release", err.getvalue())
+        with self.assertRaises(lc.BudgetExceeded):
+            self.client(FakeTransport([OK])).call(req())
+
+    def test_cli_maps_lock_timeout_and_corrupt_ledger_to_exit_2(self):
+        self.ledger.write_text("{not json\n")
+        rc, _, err = self.cli("cost", "--ledger", str(self.ledger))
+        self.assertEqual(rc, 2)
+        self.assertIn("corrupt ledger", err)
+        self.ledger.write_text(json.dumps({"kind": "reserve", "id": "r1", "reserve_usd": "1", "ts": "x"}) + "\n")
+
+        def stuck(p):
+            raise TimeoutError("could not lock: held by pid 1")
+        with mock.patch.object(lc, "ledger_lock", stuck):
+            rc, _, err = self.cli("release", "r1", "--ledger", str(self.ledger), "--apply")
+        self.assertEqual(rc, 2)
+        self.assertIn("ledger lock", err)
 
 
 class Adapters(unittest.TestCase):
@@ -289,13 +549,15 @@ class ModesBudgetHooks(unittest.TestCase):
         return lc.Client(base, base_dir=self.d, transport=t, sleep=lambda s: None), t
 
     def test_cost_ledger_and_budget(self):
-        cl, _ = self.mk([OK, OK, OK], budget_usd=0.0007)
+        one_call = lc.estimate_max_cost(PRICING, "anthropic", req())
+        cl, t = self.mk([OK, OK, OK], budget_usd=float(one_call))
         r = cl.call(req())
         # 120*2 + 30*10 + 2000*0.2 + 1000*2.5 = 3440 / 1e6
         self.assertAlmostEqual(r.cost_usd, 0.00344)
-        with self.assertRaises(lc.BudgetExceeded):
-            cl.call(req(max_tokens=9))
-        self.assertAlmostEqual(lc.ledger_total(self.d / "ledger.jsonl"), 0.00344)
+        with self.assertRaises(lc.BudgetExceeded):     # spent + this call's maximum > budget
+            cl.call(req())
+        self.assertEqual(len(t.calls), 1)
+        self.assertEqual(lc.ledger_total(self.d / "ledger.jsonl"), Decimal("0.00344"))
         self.assertEqual(lc.main(["cost", "--ledger", str(self.d / "ledger.jsonl")]), 0)
 
     def test_budget_refuses_unpriced(self):

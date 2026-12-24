@@ -272,8 +272,9 @@ def render(template: str, values: dict | None = None, *, mode: str = "named",
         else:
             predicate = group.predicate
             if mode == "literal":
-                predicate = predicate.replace(
-                    f":{group.param}", literal(value, types.get(group.param, "STRING")))
+                text = literal(value, types.get(group.param, "STRING"))
+                # Whole name only: `:p_region` must not match inside `:p_region_code`.
+                predicate = re.sub(rf":{re.escape(group.param)}\b", lambda _m: text, predicate)
             else:
                 bound[group.param] = value
             edits.append((group.start, group.end, predicate))

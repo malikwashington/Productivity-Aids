@@ -44,9 +44,11 @@ import json
 import os
 import re
 import sys
-import time
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _holderlock import HolderLock as _Lock  # noqa: E402
 
 GENESIS = "0" * 64
 FIELDS = ["seq", "ts", "actor", "purpose", "provider", "model", "params", "prompt_sha256",
@@ -133,35 +135,6 @@ def read_records(path) -> List[tuple]:
             except ValueError:
                 out.append((f, i, None, raw))
     return out
-
-
-class _Lock:
-    def __init__(self, path: Path, timeout: float = 10.0):
-        self.path, self.timeout = path, timeout
-
-    def __enter__(self):
-        deadline = time.monotonic() + self.timeout
-        while True:
-            try:
-                self.fd = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                return self
-            except FileExistsError:
-                try:
-                    if time.time() - self.path.stat().st_mtime > 60:
-                        self.path.unlink()      # stale lock from a crashed writer
-                        continue
-                except OSError:
-                    pass
-                if time.monotonic() > deadline:
-                    raise TimeoutError(f"could not lock {self.path}")
-                time.sleep(0.02)
-
-    def __exit__(self, *exc):
-        os.close(self.fd)
-        try:
-            self.path.unlink()
-        except OSError:
-            pass
 
 
 # --------------------------------------------------------------------------------------- writer

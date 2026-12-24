@@ -600,6 +600,20 @@ def check_tags(m: Model, inv: dict, rep: Report):
             rep.add("tags", f"resource {rid} holds {dc} data, not allowed in {te}", match)
 
 
+def _ledger_ts(value, what):
+    """A ledger time as an aware UTC datetime; None when absent. Z and +hh:mm offsets are accepted,
+    so the comparison is by instant, not by text. Present but unreadable is bad input."""
+    if value is None or value == "":
+        return None
+    try:
+        ts = dt.datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except ValueError:
+        raise BadInput(f"{what} is not an ISO-8601 timestamp: {value!r}")
+    if ts.tzinfo is None:
+        raise BadInput(f"{what} has no timezone: {value!r}")
+    return ts.astimezone(dt.timezone.utc)
+
+
 def check_sod(m: Model, rep: Report, csv_path, ledger_path):
     if csv_path:
         rows = collections.defaultdict(list)
@@ -653,8 +667,12 @@ def check_sod(m: Model, rep: Report, csv_path, ledger_path):
             for role in ("committer", "trigger", "who"):
                 if e.get(role) and str(e[role]).lower() in names:
                     rep.add("sod", f"ledger seq {e.get('seq')}: {role} {e[role]} approved their own deploy", cells)
+            deployed = _ledger_ts(e.get("deployed_at"), f"ledger seq {e.get('seq')} deployed_at")
             for a in e.get("approvers") or []:
-                if str(a.get("approved_at", "")) > str(e.get("deployed_at", "")):
+                # approved_at is present only when a time was supplied; checked_at is the gate time.
+                times = [_ledger_ts(a.get(k), f"ledger seq {e.get('seq')} {k} for {a.get('name')}")
+                         for k in ("approved_at", "checked_at")]
+                if deployed and any(t and t > deployed for t in times):
                     rep.add("sod", f"ledger seq {e.get('seq')}: {a.get('name')} approved after the deploy", cells)
         for who, cells in by_who.items():
             if m.is_bg(str(who)):

@@ -389,23 +389,52 @@ def read_bucket_csv(path: Path) -> list:
         return [{(k or "").strip().lower(): (v or "").strip() for k, v in r.items()} for r in csv.DictReader(fh)]
 
 
+TAG_KEY = ("kind", "key", "column", "actual", "reference")
+
+
+def read_classified(path: Path) -> dict:
+    """Same rules as reference-compare's read_classified: a tag applies only to a
+    difference with the same kind, key, column, actual and reference values."""
+    tags, bad = {}, []
+    try:
+        with path.open(encoding="utf-8-sig", newline="") as fh:
+            reader = csv.DictReader(fh)
+            if not {"kind", "classification"} <= set(reader.fieldnames or []):
+                raise SystemExit(f"{path} has no kind / classification columns; pass a diffs CSV written by this script")
+            for line, r in enumerate(reader, start=2):
+                label = (r.get("classification") or "").strip().lower()
+                if not label:
+                    continue
+                if label not in CLASSES:
+                    bad.append(f"line {line}: '{r['classification']}'")
+                    continue
+                tags[tuple(r.get(f) or "" for f in TAG_KEY)] = (label, r.get("note") or "")
+    except FileNotFoundError:
+        raise SystemExit(f"classified file {path} not found")
+    except (UnicodeDecodeError, csv.Error) as e:
+        raise SystemExit(f"cannot read {path} as UTF-8 CSV: {e}")
+    if bad:
+        raise SystemExit(f"unknown classification in {path} ({'; '.join(bad[:10])}"
+                         + (f"; {len(bad) - 10} more" if len(bad) > 10 else "")
+                         + f"); use {' | '.join(CLASSES)}")
+    return tags
+
+
 def finish(diffs: list, out: Path, classified, n_src: int, n_tgt: int, n_buckets: int) -> int:
-    tags = {}
-    if classified:
-        with Path(classified).open(encoding="utf-8-sig", newline="") as fh:
-            for r in csv.DictReader(fh):
-                if r.get("classification"):
-                    tags[(r["kind"], r.get("key", ""), r.get("column", ""))] = (r["classification"], r.get("note", ""))
+    tags = read_classified(Path(classified)) if classified else {}
+    used = set()
     for d in diffs:
-        tag = tags.get((d["kind"], str(d.get("key", "")), str(d.get("column", ""))))
+        k = tuple(str(d.get(f, "")) for f in TAG_KEY)
+        tag = tags.get(k)
         if tag:
+            used.add(k)
             d["classification"], d["note"] = tag
         else:
             d.setdefault("classification", "")
             d.setdefault("note", "")
-    bad = sorted({d["classification"] for d in diffs if d["classification"] and d["classification"] not in CLASSES})
-    if bad:
-        print(f"[WARN] unknown classification(s) {', '.join(bad)}; use {' | '.join(CLASSES)}", file=sys.stderr)
+    if len(used) < len(tags):
+        print(f"[INFO] {len(tags) - len(used):,} earlier classification(s) not carried over: the difference is gone "
+              "or one of its values changed", file=sys.stderr)
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("w", encoding="utf-8-sig", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=FIELDS, extrasaction="ignore")

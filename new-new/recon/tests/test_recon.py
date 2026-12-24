@@ -136,6 +136,37 @@ class ReconTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue(all(r["classification"] == "timing" for r in rows2))
 
+    def _write_prev(self, rows, name="prev.csv"):
+        prev = self.tmp / name
+        with prev.open("w", encoding="utf-8-sig", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=recon.FIELDS); w.writeheader(); w.writerows(rows)
+        return prev
+
+    def test_tag_does_not_survive_value_change(self):
+        _, rows, _ = self.run_recon()
+        for r in rows:
+            r["classification"], r["note"] = "timing", "late load"
+        prev = self._write_prev(rows)
+        # the amount on key 3 changes again: the old tag must not cover the new value
+        changed = [(3, "Cy", 1.3, "2026-01-02 09:00:00") if r[0] == 3 else r for r in TGT_ROWS]
+        (self.tmp / "tgt.db").unlink()
+        db(self.tmp / "tgt.db", changed, "order_amount")
+        code, rows2, text = self.run_recon("--classified", str(prev))
+        self.assertEqual(code, 1, text)
+        value = next(r for r in rows2 if r["kind"] == "value")
+        self.assertEqual(value["actual"], "1.30")
+        self.assertEqual(value["classification"], "")
+        self.assertIn("[INFO] 4 earlier classification(s) not carried over", text)
+
+    def test_unknown_classification_is_error(self):
+        _, rows, _ = self.run_recon()
+        for r in rows:
+            r["classification"] = "bogus"
+        prev = self._write_prev(rows)
+        code, _, text = self.run_recon("--classified", str(prev))
+        self.assertEqual(code, 2)
+        self.assertIn("unknown classification", text)
+
     def test_drill_cap(self):
         code, rows, _ = self.run_recon(drill_cap=1)
         self.assertIn("drill_capped", {r["kind"] for r in rows})

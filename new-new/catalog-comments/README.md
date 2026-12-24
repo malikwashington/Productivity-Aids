@@ -77,7 +77,7 @@ PROJECTED with dictionary: columns 8/8 (100.0%)
 | databricks | `ALTER TABLE .. ALTER COLUMN .. COMMENT` or `COMMENT ON COLUMN` | `COMMENT ON TABLE` | `'` becomes `\'`, `\` becomes `\\` |
 | dbt | `schema.yml` `models:` or `sources:` with `description` and `meta.kb_id` | `description` | YAML double-quoted scalar |
 
-Exit codes: 0 ok; 1 coverage below the gate, or an unknown target with `--strict`; 2 bad input
+Exit codes: 0 ok; 1 coverage below the gate, or an unknown target with `--strict`; 2 bad input (including a `coverage` input with no comment column; a comment column that is all empty is a real 0%)
 (missing file or column, two different descriptions for the same column, a malformed object name).
 
 ## Notes

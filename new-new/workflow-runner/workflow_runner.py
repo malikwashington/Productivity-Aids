@@ -4,15 +4,18 @@
 Answers "can I run this multi-step job, stop half way, get a human sign-off, and pick up again
 without any side effect running twice?". A workflow is a JSON list of steps with dependencies.
 State lives in one SQLite file (runs, steps, outputs, approvals, effects), so `resume` skips what
-already succeeded and a side-effect step whose idempotency key has succeeded before - in ANY run -
-returns its recorded output instead of running again.
+already succeeded and a side-effect step whose explicit idempotency key has succeeded before - in ANY
+run - returns its recorded output instead of running again. The effect is recorded as `started` before
+dispatch and `done` after; a step left `started` by a crash becomes `needs_review` on resume and runs
+only when re-run with `--force <step>`.
 
 Step fields:
     id, type          cmd (argv list, no shell) | python ("module:function") | approval | llm | branch
     needs             ids this step waits for
     retry             {"max": 2, "backoff": 5}   retries after the first attempt; exponential backoff s
     timeout           seconds (cmd/python/llm: per attempt; approval: deadline, then REJECTED)
-    idempotency_key   template; key = sha256(step id + rendered template, else + resolved inputs)
+    idempotency_key   template; key = sha256(step id + rendered template). With no key the default is
+                      sha256(step id + run id + resolved inputs): once per run, never across runs
     on_fail           stop (default) | continue | goto:<step-id>  (run that step, its descendants, stop)
     handler           true = only ever runs as a goto target (rollback / cleanup / alert)
     effect            read | write | irreversible.  write/irreversible steps are idempotency-cached.
@@ -24,7 +27,7 @@ Usage:
     python workflow_runner.py validate --workflow wf.json
     python workflow_runner.py plan     --workflow wf.json [--param k=v ...]
     python workflow_runner.py run      --workflow wf.json [--param k=v ...] [--run-id ID] [--by ROLE]
-    python workflow_runner.py resume   --workflow wf.json --run ID
+    python workflow_runner.py resume   --workflow wf.json --run ID [--force STEP ...]
     python workflow_runner.py status   [--run ID]
     python workflow_runner.py approve  --run ID --step STEP --by ROLE [--note TEXT]
     python workflow_runner.py reject   --run ID --step STEP --by ROLE [--note TEXT]
@@ -74,6 +77,10 @@ class WorkflowError(Exception):
 
 class StepFailed(Exception):
     pass
+
+
+class StepTimeout(StepFailed):
+    """The attempt was abandoned or killed at its deadline; it may have acted before that."""
 
 
 def utcnow() -> str:
@@ -257,6 +264,16 @@ def validate(wf) -> list:
     return errs
 
 
+def warnings(wf) -> list:
+    """Advice that does not make a workflow invalid."""
+    out = []
+    for s in wf["steps"]:
+        if s.get("type") in ("cmd", "python", "llm") and effect_of(s) != "read" and "idempotency_key" not in s:
+            out.append(f"{s['id']}: write step has no idempotency_key, so it runs once per run and is not "
+                       "deduplicated across runs; add idempotency_key if a repeat must not run it again")
+    return out
+
+
 # ---------------------------------------------------------------- templating and expressions
 def lookup(path: str, ctx: dict):
     parts, cur = path.split("."), ctx
@@ -361,7 +378,7 @@ CREATE TABLE IF NOT EXISTS approvals(run_id TEXT, step_id TEXT, status TEXT, req
   deadline REAL, decided_by TEXT, note TEXT, decided_at TEXT, approvers TEXT, forbid_self INTEGER,
   PRIMARY KEY(run_id, step_id));
 CREATE TABLE IF NOT EXISTS effects(idem_key TEXT PRIMARY KEY, step_id TEXT, run_id TEXT, output TEXT,
-  at TEXT);
+  at TEXT, status TEXT DEFAULT 'done');
 """
 
 
@@ -372,6 +389,9 @@ class State:
         self.db = sqlite3.connect(str(self.dir / "state.db"))
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        if "status" not in {r["name"] for r in self.q("PRAGMA table_info(effects)")}:
+            # state written before effects were recorded ahead of dispatch: every row there was a finished effect
+            self.x("ALTER TABLE effects ADD COLUMN status TEXT DEFAULT 'done'")
 
     def q(self, sql, args=()):
         return self.db.execute(sql, args).fetchall()
@@ -445,6 +465,7 @@ class Runner:
         self.sleep, self.clock = sleep, clock
         self.steps = step_map(wf)
         self.order = topo_order(wf)
+        self.force = set()
         self.log = log or (lambda msg: print(msg, file=sys.stderr))
 
     # -- public
@@ -463,7 +484,7 @@ class Runner:
             self.state.set_step(run_id, sid, status="pending")
         return self.execute(run_id)
 
-    def resume(self, run_id, allow_changed=False):
+    def resume(self, run_id, allow_changed=False, force=()):
         run = self.state.run(run_id)
         if not run:
             raise WorkflowError(f"no run '{run_id}'")
@@ -471,9 +492,29 @@ class Runner:
             raise WorkflowError("workflow definition changed since this run started; "
                                 "start a new run or pass --allow-changed")
         if run["status"] in ("succeeded", "rejected"):
+            if force:
+                raise WorkflowError(f"--force {sorted(force)[0]}: run is {run['status']}, no step is needs_review")
             self.log(f"run {run_id} already {run['status']}")
             return run["status"]
+        self.force = set(force or ())
         for sid, row in self.state.steps(run_id).items():
+            if row["status"] == "running" and self.effect_started(row["idem_key"]):
+                # the process died after the effect was recorded as started and before it was marked done
+                self.state.set_step(run_id, sid, status="needs_review", error=self.review_message(sid))
+                self.log(f"{sid}: was running with its effect started; now needs_review")
+        steps_now = self.state.steps(run_id)
+        for sid in sorted(self.force):
+            if sid not in steps_now:
+                raise WorkflowError(f"--force: run '{run_id}' has no step '{sid}'")
+            if steps_now[sid]["status"] != "needs_review":
+                raise WorkflowError(f"--force {sid}: step is {steps_now[sid]['status']}, not needs_review")
+        for sid, row in self.state.steps(run_id).items():
+            if row["status"] == "needs_review":
+                if sid not in self.force and self.effect_started(row["idem_key"]):
+                    self.log(self.review_message(sid))  # still unresolved: stays needs_review
+                else:  # forced, or another run finished the shared key since: run_step decides
+                    self.state.set_step(run_id, sid, status="pending", error=None)
+                continue
             upstream_skip = row["status"] == "skipped" and (row["error"] or "").startswith(
                 ("an upstream", "handler not triggered"))
             if row["status"] in ("failed", "not_run", "running") or upstream_skip:
@@ -483,6 +524,14 @@ class Runner:
                 self.state.set_step(run_id, sid, status="pending")
         self.state.set_run(run_id, "running")
         return self.execute(run_id)
+
+    def effect_started(self, key):
+        return bool(key) and bool(self.state.q(
+            "SELECT 1 FROM effects WHERE idem_key=? AND status='started'", (key,)))
+
+    @staticmethod
+    def review_message(sid):
+        return f"step {sid}: side effect may have run; review then re-run with --force {sid}"
 
     # -- core loop
     def context(self, run_id):
@@ -513,7 +562,7 @@ class Runner:
                 step = self.steps[sid]
                 need_st = [rows[n]["status"] for n in step.get("needs", [])]
                 if sid != goto:
-                    if any(s in ("skipped", "failed", "rejected", "not_run") for s in need_st):
+                    if any(s in ("skipped", "failed", "rejected", "not_run", "needs_review") for s in need_st):
                         self.state.set_step(run_id, sid, status="skipped", error="an upstream step did not succeed")
                         progress = True
                         rows = self.state.steps(run_id)
@@ -527,6 +576,9 @@ class Runner:
                     continue
                 if outcome == "waiting_approval":
                     continue
+                if outcome == "needs_review":  # never carried past, whatever on_fail says
+                    failed = stopped = True
+                    break
                 failed = True
                 progress = True
                 of = step.get("on_fail", "stop")
@@ -548,7 +600,7 @@ class Runner:
                 rows = self.state.steps(run_id)
                 if rows[sid]["status"] != "pending":
                     continue
-                bad = any(rows[n]["status"] in ("skipped", "failed", "rejected", "not_run")
+                bad = any(rows[n]["status"] in ("skipped", "failed", "rejected", "not_run", "needs_review")
                           for n in self.steps[sid].get("needs", []))
                 if bad:
                     self.state.set_step(run_id, sid, status="skipped", error="an upstream step did not succeed")
@@ -557,6 +609,8 @@ class Runner:
             rows = self.state.steps(run_id)
         if "rejected" in statuses:
             final = "rejected"
+        elif "needs_review" in statuses:
+            final = "needs_review"
         elif failed or "failed" in statuses:
             final = "failed"
         elif "waiting_approval" in statuses:
@@ -594,6 +648,13 @@ class Runner:
         cached = effect_of(step) != "read" or "idempotency_key" in step
         if cached:
             hit = self.state.q("SELECT * FROM effects WHERE idem_key=?", (key,))
+            if hit and hit[0]["status"] == "started" and sid not in self.force:
+                msg = self.review_message(sid)
+                self.state.set_step(run_id, sid, status="needs_review", error=msg)
+                self.log(msg)
+                return "needs_review"
+            if hit and hit[0]["status"] == "started":
+                hit = []  # forced: the operator has reviewed it
             if hit:
                 self.state.set_output(run_id, sid, json.loads(hit[0]["output"]), cached=True)
                 self.state.set_step(run_id, sid, status="succeeded", ended_at=utcnow(),
@@ -604,23 +665,41 @@ class Runner:
         max_retries, backoff = int(retry.get("max", 0)), float(retry.get("backoff", 0))
         attempts = self.state.steps(run_id)[sid]["attempts"] or 0
         last = None
+        if cached:  # written before dispatch: a crash from here on leaves 'started' behind as the evidence
+            self.state.x("INSERT OR REPLACE INTO effects(idem_key, step_id, run_id, output, at, status) "
+                         "VALUES(?,?,?,?,?,'started')", (key, sid, run_id, None, utcnow()))
         for i in range(max_retries + 1):
             attempts += 1
             self.state.set_step(run_id, sid, status="running", attempts=attempts, started_at=utcnow())
             try:
                 output = self.dispatch(step, inputs)
-                self.state.set_output(run_id, sid, output)
-                if cached:
-                    self.state.x("INSERT OR REPLACE INTO effects VALUES(?,?,?,?,?)",
-                                 (key, sid, run_id, canon(output), utcnow()))
-                self.state.set_step(run_id, sid, status="succeeded", ended_at=utcnow(), error=None)
-                self.log(f"{sid}: succeeded (attempt {attempts})")
-                return "succeeded"
+            except StepTimeout as exc:
+                if cached:  # the attempt may still be running or have acted: keep 'started', no retry
+                    msg = f"{self.review_message(sid)} ({exc})"
+                    self.state.set_step(run_id, sid, status="needs_review", ended_at=utcnow(), error=msg)
+                    self.log(msg)
+                    return "needs_review"
+                last = f"StepTimeout: {exc}"
+                self.log(f"{sid}: attempt {attempts} failed: {last}")
+                if i < max_retries and backoff:
+                    self.sleep(backoff * (2 ** i))
+                continue
             except Exception as exc:  # a failing step is data, not a crash
                 last = f"{type(exc).__name__}: {exc}"
                 self.log(f"{sid}: attempt {attempts} failed: {last}")
                 if i < max_retries and backoff:
                     self.sleep(backoff * (2 ** i))
+                continue
+            # recording is outside the try: if it fails the effect stays 'started' and the error propagates
+            self.state.set_output(run_id, sid, output)
+            if cached:
+                self.state.x("UPDATE effects SET output=?, at=?, status='done' WHERE idem_key=?",
+                             (canon(output), utcnow(), key))
+            self.state.set_step(run_id, sid, status="succeeded", ended_at=utcnow(), error=None)
+            self.log(f"{sid}: succeeded (attempt {attempts})")
+            return "succeeded"
+        if cached:  # dispatch reported failure on every attempt, so nothing is awaiting review
+            self.state.x("DELETE FROM effects WHERE idem_key=? AND status='started'", (key,))
         return self.fail(run_id, sid, last)
 
     def fail(self, run_id, sid, error):
@@ -640,7 +719,10 @@ class Runner:
         return {}
 
     def idem_key(self, step, ctx, inputs):
-        basis = render(step["idempotency_key"], ctx) if "idempotency_key" in step else inputs
+        if "idempotency_key" in step:
+            basis = render(step["idempotency_key"], ctx)
+        else:
+            basis = {"run": ctx["run"]["id"], "inputs": inputs}  # no key: once per run, not once ever
         return sha256(step["id"] + "\n" + canon(basis))
 
     def dispatch(self, step, inp):
@@ -648,7 +730,10 @@ class Runner:
         if t == "cmd":
             env = dict(os.environ, **{k: str(v) for k, v in inp["env"].items()})
             cwd = inp["cwd"] or str(Path(self.wf["_path"]).parent)
-            p = subprocess.run(inp["argv"], capture_output=True, text=True, timeout=timeout, env=env, cwd=cwd)
+            try:
+                p = subprocess.run(inp["argv"], capture_output=True, text=True, timeout=timeout, env=env, cwd=cwd)
+            except subprocess.TimeoutExpired:
+                raise StepTimeout(f"timed out after {timeout}s (process killed)")
             out = {"returncode": p.returncode, "stdout": p.stdout[-20000:], "stderr": p.stderr[-4000:]}
             try:
                 out["json"] = json.loads(p.stdout)
@@ -693,7 +778,7 @@ class Runner:
         th.start()
         th.join(timeout)
         if th.is_alive():
-            raise StepFailed(f"timed out after {timeout}s (thread abandoned)")
+            raise StepTimeout(f"timed out after {timeout}s (thread abandoned)")
         if "e" in box:
             raise box["e"]
         return box["v"]
@@ -874,10 +959,15 @@ def main(argv=None) -> int:
     ap.add_argument("--note", default="")
     ap.add_argument("--client-config")
     ap.add_argument("--allow-changed", action="store_true")
+    ap.add_argument("--force", action="append", default=[], metavar="STEP",
+                    help="resume only: re-run a step in needs_review (repeatable)")
     ap.add_argument("--target", choices=sorted(EXPORTERS))
     ap.add_argument("--out")
     a = ap.parse_args(argv)
     try:
+        if a.force and a.command != "resume":
+            raise WorkflowError(f"--force is for resume only (re-run a needs_review step of an existing run); "
+                                f"it does nothing with {a.command}")
         if a.command in ("validate", "plan", "run", "resume", "graph", "export") and not a.workflow:
             raise WorkflowError("--workflow is required")
         wf = load_workflow(a.workflow) if a.workflow else None
@@ -885,6 +975,8 @@ def main(argv=None) -> int:
             errs = validate(wf)
             for e in errs:
                 print(f"INVALID  {e}")
+            for w in warnings(wf):
+                print(f"WARN     {w}")
             print("ok" if not errs else f"{len(errs)} problem(s)")
             return 1 if errs else 0
         if wf is not None and a.command != "status":
@@ -935,7 +1027,7 @@ def _stateful(a, wf, state) -> int:
     else:
         if not a.run:
             raise WorkflowError("--run is required")
-        final = runner.resume(a.run, a.allow_changed)
+        final = runner.resume(a.run, a.allow_changed, a.force)
     run_id = a.run or state.q("SELECT run_id FROM runs ORDER BY rowid DESC LIMIT 1")[0]["run_id"]
     print_status(state, run_id)
     if final == "paused":

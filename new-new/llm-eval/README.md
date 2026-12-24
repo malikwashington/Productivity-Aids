@@ -64,7 +64,7 @@ CI templates (replay on PR, live on schedule):
 - `out/results.jsonl` has one line per case with `pass`, per-scorer `{scorer, pass, score, detail}`, `output_sha256`, `request_sha256`, latency, cost and the prompt id/sha.
 - `out/EVAL.md` shows the pass rate by tag and every failure with its reasons.
 - `out/run.json` is the run manifest.
-- `baseline.json` holds `created_by`, `created_at`, `results_sha256`, `cases_sha256`, and the pass/fail and output hash of each case.
+- `baseline.json` holds `created_by`, `created_at`, `results_sha256`, `cases_sha256`, and the pass/fail and output hash of each case. `baseline` also saves `baseline.results.jsonl` and `baseline.cases.jsonl` beside it; `gate` recomputes both hashes from them and exits 2 (`baseline does not match its recorded hashes (...)`) on a mismatch. A baseline written before this has no snapshots and is not checked.
 
 Exit codes: 0 ok or gate passed; 1 the gate failed, or calibration fell below `--min-agreement`; 2 bad config, including a judge that is the model under test.
 
@@ -72,6 +72,6 @@ Exit codes: 0 ok or gate passed; 1 the gate failed, or calibration fell below `-
 
 - A failed model call is a failed case with the error recorded. The run does not abort, so a flaky endpoint shows up as failures and never as a silently shorter run. A baseline case missing from the run also fails the gate.
 - Judge samples differ only by a `(sample i of k)` line. That is what makes each one a distinct request for replay cassettes. In replay, all k samples are replayed exactly.
-- `--mark-evaluated` passes the prompt sha recorded **at run time** as `--sha` to the registry. If someone edits the prompt between the run and the gate, marking is refused (exit 1).
+- `--mark-evaluated` passes the prompt sha recorded **at run time** as `--sha` to the registry. If someone edits the prompt between the run and the gate, marking is refused (exit 1). The registry also checks the run itself: it is given the folder holding the gated `results.jsonl` (so `run.json` must sit beside it; with `--mark-evaluated`, a `--results` file not named `results.jsonl` or without `run.json` beside it is refused, exit 2, before the gate runs), and refuses unless the results hash matches `run.json` and every case for that prompt passed.
 - `--mock-responses` is a scripted client for demos and tests that needs no `llm-client`. Judge answers are keyed `judge:<case id>`. The example includes one sample with a fabricated quote, to show it being rejected.
 - The GitHub Actions SHAs are written from known release tags. Verify each one against its tag before adopting, as for any pin.

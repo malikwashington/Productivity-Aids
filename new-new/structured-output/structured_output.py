@@ -12,7 +12,7 @@ itself?". Three parts, all stdlib:
                                   errors until it passes or the repair budget runs out
 
 Supported keywords: type, required, properties, additionalProperties, enum, const, minimum, maximum,
-exclusiveMinimum, exclusiveMaximum, minLength, maxLength, pattern, items, minItems, maxItems, oneOf,
+exclusiveMinimum, exclusiveMaximum, minLength, maxLength, pattern, items, minItems, maxItems, uniqueItems, oneOf,
 anyOf, allOf, local $ref ("#/..."), $defs/definitions. Anything else is NOT enforced -
 unsupported_keywords(schema) lists them so you never assume a check that is not there.
 
@@ -41,7 +41,7 @@ from typing import Any, Dict, List, Optional
 HERE = Path(__file__).resolve().parent
 SUPPORTED = {"type", "required", "properties", "additionalProperties", "enum", "const", "minimum",
              "maximum", "exclusiveMinimum", "exclusiveMaximum", "minLength", "maxLength", "pattern",
-             "items", "minItems", "maxItems", "oneOf", "anyOf", "allOf", "$ref", "$defs",
+             "items", "minItems", "maxItems", "uniqueItems", "oneOf", "anyOf", "allOf", "$ref", "$defs",
              "definitions", "$schema", "$id", "title", "description", "default", "examples",
              "$comment"}
 TYPES = {"object", "array", "string", "number", "integer", "boolean", "null"}
@@ -109,6 +109,19 @@ def _tname(v) -> str:
     return {float: "number", str: "string", list: "array", dict: "object"}.get(type(v), type(v).__name__)
 
 
+def _json_equal(a, b) -> bool:
+    """JSON Schema equality: a bool never equals a number, 1 equals 1.0, recursive in lists and dicts."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a == b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return a == b
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_json_equal(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_json_equal(a[k], b[k]) for k in a)
+    return type(a) is type(b) and a == b
+
+
 def validate(instance, schema, root=None, path: str = "", _depth: int = 0) -> List[Dict[str, str]]:
     """Return [] when valid, else [{"path": "/json/pointer", "message": "..."}]."""
     root = schema if root is None else root
@@ -137,9 +150,9 @@ def validate(instance, schema, root=None, path: str = "", _depth: int = 0) -> Li
         if not any(_is_type(instance, x) for x in ts):
             err(f"expected {' or '.join(ts)}, got {_tname(instance)}")
             return errs
-    if "enum" in schema and instance not in schema["enum"]:
+    if "enum" in schema and not any(_json_equal(instance, v) for v in schema["enum"]):
         err(f"value {json.dumps(instance)[:60]} is not one of {json.dumps(schema['enum'])[:120]}")
-    if "const" in schema and instance != schema["const"]:
+    if "const" in schema and not _json_equal(instance, schema["const"]):
         err(f"must equal {json.dumps(schema['const'])[:80]}")
     if isinstance(instance, (int, float)) and not isinstance(instance, bool):
         if "minimum" in schema and instance < schema["minimum"]:
@@ -162,6 +175,10 @@ def validate(instance, schema, root=None, path: str = "", _depth: int = 0) -> Li
             err(f"array has fewer than minItems {schema['minItems']}")
         if "maxItems" in schema and len(instance) > schema["maxItems"]:
             err(f"array has more than maxItems {schema['maxItems']}")
+        if schema.get("uniqueItems") is True and any(
+                _json_equal(instance[i], instance[j])
+                for i in range(len(instance)) for j in range(i + 1, len(instance))):
+            err("array items are not unique")
         if isinstance(schema.get("items"), (dict, bool)):
             for i, item in enumerate(instance):
                 errs += validate(item, schema["items"], root, f"{path}/{i}", _depth + 1)

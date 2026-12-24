@@ -55,7 +55,7 @@ python deploy_evidence.py packet --verify evidence/chg-1001 \
 | Input | Meaning |
 |---|---|
 | `deploy.json` | record fields; copy `deploy-evidence.example.json`. Required: `who`, `env`, `deployed_at`, and a `commit` or at least one artifact. Optional `result` (e.g. `healthy`, `smoke_failed`). Unknown fields are refused. |
-| `approvers` | `[{name, approved_at}]`, UTC ISO-8601 with `Z`. A timestamp without a timezone is refused. |
+| `approvers` | `[{name, approved_at?, checked_at?}]`, UTC ISO-8601 with `Z`. `approved_at` is when the approval was given and is present only when someone supplied it; `checked_at` is when a gate counted it (deploy-promote writes this one). A timestamp without a timezone is refused, and `sod` flags either one that falls after the deploy. |
 | `artifacts` | `[{name, sha256}]`, or `--artifact name=sha256` / `--artifact-file path` |
 | `plan_sha256` / `policy_sha256` / `tests_sha256` | the hash of the plan, the policy-check result and the test result, so the record pins *which* plan and results were approved. Use `--plan-file` etc. to hash them. |
 | `change.json` | `id`, `title`, `ticket_id`, `risk` (low/medium/high), `implementation`, `rollback`, `test_plan`. All are required; copy `change.example.json`. |
@@ -78,7 +78,7 @@ python deploy_evidence.py packet --verify evidence/chg-1001 \
 - `packet --verify` reports seal mismatches, changed, missing and *added* files, and checks the
   signature when you pass `--allowed-signers` and `--signer-identity`.
 
-Exit codes: 0 clean, 1 finding, 2 bad input.
+Exit codes: 0 clean, 1 finding, 2 bad input or the ledger lock (`<ledger>.lock`) is held by another recorder past the timeout (nothing is written).
 
 ## Notes
 

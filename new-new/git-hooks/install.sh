@@ -13,9 +13,9 @@ while [ $# -gt 0 ]; do
     *) echo "install.sh: unknown argument $1" >&2; exit 2 ;;
   esac
 done
-hooks=$(CDPATH= cd -- "$(dirname -- "$0")/hooks" && pwd)
+hooks=$(CDPATH= cd -- "$(dirname -- "$0")/hooks" && pwd -P)
 git_top=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null) || { echo "install.sh: $repo is not a git repo" >&2; exit 2; }
-top=$(CDPATH= cd -- "$git_top" && pwd)   # same form as $hooks, for the prefix test
+top=$(CDPATH= cd -- "$git_top" && pwd -P)   # same form as $hooks, for the prefix test
 case "$hooks" in
   "$top"/*) value=${hooks#"$top"/} ;;   # inside the repo: relative, so every clone works
   *) value=$hooks ;;

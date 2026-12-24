@@ -28,6 +28,7 @@ sales.customer,first_name,given name
 sales.customer,birth_date,date of birth
 sales.customer,status,account status
 """
+DDL = "CREATE VIEW sales.customer AS SELECT customer_id, email, phone_number, first_name, birth_date, status FROM raw.customer"
 DATA = """customer_id,email,phone_number,first_name,birth_date,status
 1,a.person@example.com,555-0100,Testy,1990-01-02,open
 2,b.person@example.com,555-0101,Sample,1985-05-06,closed
@@ -56,8 +57,11 @@ class ColumnClassifySeam(unittest.TestCase):
         cls.d = Path(cls.tmp.name)
         (cls.d / "catalog.csv").write_text(CATALOG, encoding="utf-8")
         (cls.d / "customer.csv").write_text(DATA, encoding="utf-8", newline="\n")
-        rc, out = run(CLASSIFY, "--columns", "catalog.csv", "--out", "column_classes.csv", "--fail-on", "never",
-                      cwd=cls.d)
+        # column-classify refuses to run without DDL, so the fixture carries one (ungated) view.
+        (cls.d / "ddl").mkdir()
+        (cls.d / "ddl" / "sales.customer.sql").write_text(DDL, encoding="utf-8")
+        rc, out = run(CLASSIFY, "--columns", "catalog.csv", "--ddl-dir", "ddl", "--out", "column_classes.csv",
+                      "--fail-on", "never", cwd=cls.d)
         if rc != 0:
             raise AssertionError(f"column-classify failed: {out}")
         with open(cls.d / "column_classes.csv", encoding="utf-8", newline="") as fh:
@@ -119,7 +123,7 @@ class ColumnClassifySeam(unittest.TestCase):
         (src / "customer.csv").write_text(DATA, encoding="utf-8", newline="\n")
         env = {"MASK_CLONE_KEY": KEY}
         rc, out = run(MASK, "run", "--classes", "column_classes.csv", "--config", "mask-clone.json",
-                      "--source-dir", src, "--target-dir", tgt, "--apply", "--manifest", "mask-manifest.json",
+                      "--source-dir", src, "--target-dir", tgt, "--apply", "--source-env", "prod", "--target-env", "dev", "--manifest", "mask-manifest.json",
                       cwd=self.d, env=env)
         self.assertEqual(rc, 0, out)
         text = (tgt / "customer.csv").read_text(encoding="utf-8")

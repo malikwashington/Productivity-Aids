@@ -39,7 +39,7 @@ python recon.py run --config recon.json --source-sqlite src.db --target-sqlite t
 python recon.py compile --config recon.json --out recon_sql/
 python recon.py compare --config recon.json --source-buckets source_buckets.csv --target-buckets target_buckets.csv
 
-# carry forward classification tags exactly as reference-compare does
+# carry forward classification tags exactly as reference-compare does (a tag applies only to the same kind, key, column, actual and reference; an unknown classification is exit 2)
 python recon.py run ... --classified diffs.csv
 ```
 

@@ -600,7 +600,38 @@ def make_baseline(results_path: Path, by: str, cases_path: Optional[Path] = None
             "output_sha256": {r["id"]: r.get("output_sha256") for r in res}}
 
 
-def gate(results: List[dict], baseline: Optional[dict], gate_cfg: dict) -> List[str]:
+def verify_baseline(baseline: dict, baseline_dir: Path) -> None:
+    """Recompute the recorded hashes from the snapshots saved beside the baseline, then
+    cross-check the per-case fields the gate reads against the verified results snapshot."""
+    bad = []
+    unverified = False
+    for key, snap_key in (("results_sha256", "results_snapshot"), ("cases_sha256", "cases_snapshot")):
+        snap, want = baseline.get(snap_key), baseline.get(key)
+        if not want:
+            continue
+        if not snap:
+            unverified = True               # written before snapshots existed
+            continue
+        p = Path(baseline_dir) / snap
+        if not p.is_file() or sha256_file(p) != want:
+            bad.append(key)
+    if not bad and baseline.get("results_snapshot"):
+        res = read_results(Path(baseline_dir) / baseline["results_snapshot"])
+        if baseline.get("cases") != {r["id"]: bool(r["pass"]) for r in res}:
+            bad.append("cases")
+        if baseline.get("output_sha256") != {r["id"]: r.get("output_sha256") for r in res}:
+            bad.append("output_sha256")
+    if bad:
+        raise ConfigError(f"baseline does not match its recorded hashes ({', '.join(bad)})")
+    if unverified:
+        print("WARNING baseline hashes not verified (no snapshots); re-run "
+              "'python llm_eval.py baseline --config CONFIG --by NAME' to enable verification", file=sys.stderr)
+
+
+def gate(results: List[dict], baseline: Optional[dict], gate_cfg: dict,
+         baseline_dir: Optional[Path] = None) -> List[str]:
+    if baseline and baseline_dir is not None:
+        verify_baseline(baseline, baseline_dir)
     problems = []
     agg = by_tag(results)
     for tag, floor in (gate_cfg.get("min_pass_rate") or {}).items():
@@ -736,14 +767,25 @@ def main(argv=None) -> int:
             return 0
         if a.cmd == "baseline":
             bl = make_baseline(results_path, a.by, rel(cfg, cfg.get("cases")))
+            snaps = {"results_snapshot": (results_path, ".results.jsonl")}
+            if bl["cases_sha256"]:
+                snaps["cases_snapshot"] = (rel(cfg, cfg.get("cases")), ".cases.jsonl")
+            for key, (src, suffix) in snaps.items():
+                bl[key] = baseline_path.stem + suffix
+                (baseline_path.parent / bl[key]).write_bytes(Path(src).read_bytes())
             baseline_path.write_text(json.dumps(bl, indent=2, sort_keys=True) + "\n", encoding="utf-8")
             print(f"baseline {baseline_path.name}: {sum(bl['cases'].values())}/{len(bl['cases'])} passing, "
                   f"by {bl['created_by']}, results {bl['results_sha256'][:12]}")
             return 0
         if a.cmd == "gate":
+            if a.mark_evaluated and (results_path.name != "results.jsonl"
+                                     or not (results_path.parent / "run.json").is_file()):
+                # the registry re-reads <folder>/results.jsonl and run.json; gate the same file
+                raise ConfigError(f"--mark-evaluated needs the gated file to be a run's results.jsonl with "
+                                  f"run.json beside it; got {results_path}")
             results = read_results(results_path)
             baseline = json.loads(baseline_path.read_text(encoding="utf-8")) if baseline_path.is_file() else None
-            problems = gate(results, baseline, cfg.get("gate") or {})
+            problems = gate(results, baseline, cfg.get("gate") or {}, baseline_path.parent)
             for p in problems:
                 print(f"GATE FAIL  {p}")
             if problems:
@@ -755,7 +797,7 @@ def main(argv=None) -> int:
                 pr = sibling("prompt_registry", required_for="--mark-evaluated")
                 reg = pr.Registry(rel(cfg, cfg.get("prompts_dir", "prompts")), rel(cfg, cfg.get("prompt_lock")))
                 for pid, psha in sorted({(r["prompt_id"], r["prompt_sha256"]) for r in results if r.get("prompt_id")}):
-                    reg.mark_evaluated(pid, a.by, ref=f"llm-eval:{sha256_file(results_path)[:12]}", expected_sha=psha)
+                    reg.mark_evaluated(pid, a.by, results_path.parent, expected_sha=psha)
                     print(f"EVALUATED  {pid} {psha[:12]}")
             return 0
     except RuntimeError as e:          # prompt changed between run and mark

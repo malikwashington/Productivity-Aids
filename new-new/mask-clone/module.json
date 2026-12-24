@@ -6,7 +6,7 @@
   "stacks": ["any"],
   "entrypoints": {
     "plan": "python mask_clone.py plan --classes column_classes.csv --config mask-clone.json --out plan.json",
-    "run": "python mask_clone.py run --classes column_classes.csv --config mask-clone.json --source-db <src> --target-db <tgt> --tenant-filter <tenants> --apply",
+    "run": "python mask_clone.py run --classes column_classes.csv --config mask-clone.json --source-db <src> --target-db <tgt> --tenant-filter <tenants> --apply --source-env <env> --target-env <env>",
     "verify": "python mask_clone.py verify --classes column_classes.csv --config mask-clone.json --source-db <src> --target-db <tgt> --tenant-filter <tenants>",
     "sql-postgres": "python postgres/postgres_mask_clone.py --plan plan.json --source-schema <src> --target-schema <tgt>",
     "sql-snowflake": "python snowflake/snowflake_mask_clone.py --plan plan.json --source-db <src> --target-db <tgt>",

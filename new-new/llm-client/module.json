@@ -11,6 +11,7 @@
   },
   "contributes": [
     {"from": "llm_client.py", "to": "tools/llm-client/llm_client.py", "stacks": ["any"]},
+    {"from": "_holderlock.py", "to": "tools/llm-client/_holderlock.py", "stacks": ["any"]},
     {"from": "anthropic/adapter.py", "to": "tools/llm-client/anthropic/adapter.py", "stacks": ["any"]},
     {"from": "bedrock/adapter.py", "to": "tools/llm-client/bedrock/adapter.py", "stacks": ["any"]},
     {"from": "vertex/adapter.py", "to": "tools/llm-client/vertex/adapter.py", "stacks": ["any"]},
