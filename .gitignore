@@ -24,3 +24,7 @@ Thumbs.db
 # new-new/ ships .env.example templates, but never a real env file
 new-new/**/.env
 new-new/**/.env.local
+
+# Working notes for the capability extraction. They cite source paths, so only
+# the abstracted result in new-v3/capabilities/ is published.
+new-v3/mining/
