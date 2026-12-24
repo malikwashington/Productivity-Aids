@@ -368,6 +368,106 @@ Packaged as a review pack (review gate, orchestrator, lens rubric, tiers), it ca
 - **Hook nudges once per change, not once per turn:** skill-generator `review_gate_hook.py`. The toolkit's `claude-hooks/gate.py` repeats its nudge every turn while records stay pending.
 - **The worklist-contract rules** in skill-generator `PATTERN.md` (incident classes a-g) exist only as prose. They become a validator in `libs/` plus a `standards/` doc.
 
+### Mined from earlier repos
+
+A full pass on 2026-12-19 over job search, skill-generator, the Claude skills in `velvetmotion/Desktop/skills` (rca, docket-llm, blind-review, review-harness, lna, tailor-artifacts), career-graph, velvet-motion, DTX-M12, ForScore, Loop_Master, SPD-SX-PRO, stemset and stem-models. Every cited file was confirmed to exist; the line numbers come from the reading agents. Domain code (audio, MIDI, job boards, firmware reverse-engineering) was left out. Grouped by where each item lands:
+
+**guardrails/**
+- **In-process egress guard:** skills `rca/rca/_net/egress_guard.py` and `spawn_guard.py`.
+  - It denies by default: it patches socket connect and send and the resolvers, and adds a `sys.addaudithook` that fails closed.
+  - Allowed destinations are host and port pairs, with each name's resolved IPs pinned to its port.
+  - `spawn_guard.py` covers `os.system`, `exec`, `spawn`, `popen` and `posix_spawn`.
+  - Its docstring states what it does not cover.
+
+  It complements `new-new/egress-allowlist`, which probes network position and renders firewall rules.
+- **Import-allowlist lint and architecture lint:** `rca/tools/lint_egress.py` and `lint_arch.py`.
+  - The egress lint fails the build on any import that is not on its allowlist.
+  - The architecture lint enforces six rules: no import cycles, no reflection, capabilities injected, I/O never touches the network, every gate declares its fail direction, and a 300-line cap per file.
+- **Source-hash self-check:** `rca/rca/selfcheck.py`. A lint pass is tied to the hash of every source file and of the lint itself. The tool refuses to run when the hash differs, which covers a client box with no CI.
+- **Mass-change cap:** job-search `delist.py`. A bulk close or delete is applied only under `max(cap_min-1, cap_pct * examined)`. A source that failed to load changes nothing, and records a person decided are never touched.
+- **Declarative patch table:** DTX-M12 `firmware/build_patch.py`. Each entry is offset, expected bytes, new bytes. The tool aborts if any expected value differs and never edits the original.
+
+**libs/**
+- **Gate framework with a fail direction:** `rca/rca/gates/base.py`, `runner.py` and `config.py`.
+  - Every gate must declare whether it fails closed or open, and one runner applies that.
+  - The config loader resolves any ambiguity to the strict mode.
+  - The lax mode needs a written affirmation.
+- **Judge worklist (emit, judge, ingest, decide):** skills `docket-llm/docket.py` (with the same kernel in `blind-review/review.py` and `lna/lna.py`).
+  - Each request file describes itself.
+  - Several isolated runs are averaged, and disagreement between them is flagged.
+  - Each item keeps an audit record: input hash, rubric hash, history, and a loud diff on re-judge.
+  - A skeptic pass covers items near the cut.
+  - `decide` is the only writer of the human decision.
+
+  A `--blind` mode carries `blind-review`'s rule: the judge sees only the artifact, the rubric and a pack.
+- **Judge-run hygiene:**
+  - **Cumulative merge:** a "no answer" never erases a real grade (job-search `rank/merge/cumulative.py`). A bare `{id: score}` reply raises instead of reading as "no answers" (`rank/io/responses.py`).
+  - **Cycle stamps:** checked between request and response, with leftover responses parked rather than deleted (`score_api.py`, `run.sh`, `docs/harness/CONTRACTS.md`).
+  - **Resumable per-call fan-out:** each reply is appended to a JSONL file as it lands, the first call warms the cache, and a reply whose citations fail is retried with the failures listed (`score_api.py`).
+  - **Re-score only near the cut,** failing toward re-scoring (`rank/rescore/__init__.py`).
+  - **Loop until dry:** passes repeat until one finds nothing new, and an empty answer counts as progress (`jdx/ingest.py`).
+- **Append-only investigation record:** `rca/rca/record/model.py`. Events are sequenced, verdict and sign-off are set once, and the record is a projection rebuilt from the log. `reports/root-cause` would render it.
+- **Requirement coverage:** career-graph `src/graph.py`.
+  - Requirements and evidence are linked by judged edges, strong or partial.
+  - Coverage state is derived, never stored, and "uncovered" is simply the absence of an edge.
+  - An edge goes stale when its evidence's hash changes.
+  - A query finds evidence that is the only support for a requirement.
+
+  It serves control matrices, SOW checklists and acceptance audits.
+- **Binary round-trip:** ForScore `forscore_4sb.py` and Loop_Master `loopmaster/ysfc_rw.py`.
+  - An undocumented container is parsed without being interpreted.
+  - An untouched load must write back byte for byte, and `verify` exits 1 if it does not.
+  - Edits are made on a copy, so a rejected edit changes nothing.
+- **Safe write with read-back:** ForScore `cmd_inject_stop`, DTX-M12 `setlist_sync.py` and Loop_Master `kit.py`.
+  - The tool refuses when the output path is the input path.
+  - Before writing it checks the target holds the expected value.
+  - After writing it reads every field back and returns the mismatches.
+- **Single-resource lock:** Loop_Master `loopmaster/hw.py`. One `flock` guards one physical resource.
+
+**tools/**
+- **Protocol spy:** DTX-M12 `midi-tools/m12_midi_spy.py` and `m12_dump_decode.py`.
+  - It has three modes: monitor, bridge, and an emulator that fakes the device.
+  - Both directions are logged with a timestamp.
+  - The decoder has a self-test, and raw captures are kept as fixtures that can be replayed.
+
+  The general form is a forwarder with a pluggable decoder.
+- **Time triggers:** job-search `timebound.py`.
+  - It reports items that are overdue or have gone cold after N days, and items entering a new stage (a seen-state file prevents repeats).
+  - The date can be injected.
+  - A dry run writes nothing, and before the configured window opens a run only reports.
+- **Scratch sweep:** job-search `cleanup.py`. It deletes anything not on an allowlist, as a dry run by default. It should also check that every filename the code references is on the list; the comments record two misses that check would have caught.
+- **Markdown to PDF through headless Chrome:** velvet-motion `tools/md2pdf.mjs`. A paragraph marked as an internal note is stripped before the file can reach a signer. It belongs beside `reports/md2docx`.
+- **Fuzzy-matcher benchmark:** Loop_Master `loopmaster/tests/test_match.py`. Known items are degraded on purpose and top-1 and top-5 retrieval is measured. The same method applies to entity matching.
+
+**delivery/ and llm-client**
+- **Generic REST MCP server:** velvet-motion `zoho-mcp/server.mjs` and `lib.mjs`. It retries once after a 401. The token cache is keyed on the identity, so switching credentials takes effect at once. Credentials live outside the repo in a directory named by an environment variable, and setup refuses to overwrite them without `--force`.
+- **Local-model support:** stemset `src/backend.py` and `src/preflight.py`.
+  - Backends are tried in order, and every output records which one produced it.
+  - `model: auto` resolves by keyword, and the result is pinned after an A/B, with the reason recorded beside the pin.
+  - The preflight checks that heavy dependencies are importable (without importing them) and that the model cache has enough free disk space.
+  - stem-models shows models identified by content hash, and by a hash prefix in the filename.
+
+  These go to `model-registry-drift` (resolve and `verify-cache`), `env-doctor` (a local-models check set) and llm-client's ollama path.
+
+**scaffolding/ and standards/**
+- **Review workflow front end:** skills `rca/reviews/full-review.js`.
+  - Work is split into file clusters times review axes.
+  - Each finding goes to three skeptics, and two of the three must confirm it.
+  - Severity is judged as raised, and refuted serious findings go to a human.
+  - A single agent writes the result, and attest refuses it if the content hash has moved.
+
+  It feeds the review gate above.
+- **Skill format:** the six skills share one layout: `SKILL.md` with "When to use" and "NOT for" sections, a contract block, and emit, ingest and decide commands. The kit's one skill, `devtools/skills/test-writer`, already matches. Kit capabilities that are run as skills get a `skills/` folder in this shape.
+- **Working-method templates:**
+  - stemset's handoff order and build tracker (`HANDOFF.md`, `BUILD_PLAN.md`), with `[GATE — you]` markers;
+  - stemset's lane-split brief (`COWORK.md`), whose first task is "read everything, report what differs from the documented state, change nothing";
+  - velvet-motion's convention of marking each claim verified, unverified or wrong, with the date and method of checking (`CLAUDE.md`).
+- **A vetted probe with a narrow allow rule:** skills `review-harness/egress_probe.py`. Each destination is hard-coded, and no argument may widen what the probe can reach.
+- **Shell stage wrapper:** job-search `run.sh`. A stage is recorded only with a final status, and a test extracts the helper functions verbatim and runs them.
+- **Single-file publishable tool:** ForScore `pyproject.toml`.
+
+Pattern and anti-pattern candidates from the same pass are listed in the scratch notes and go to the librarian, which reads each source itself.
+
 ### Library
 
 - **A pattern entry for "the module that writes a format owns its reader".** A librarian adds it once this doc and the folding plan are committed. It counters `every-consumer-parses-the-shared-file-itself`.
