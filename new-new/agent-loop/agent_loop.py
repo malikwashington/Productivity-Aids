@@ -16,7 +16,7 @@ action, who allowed it, what it cost, and why it stopped?". You own every line o
 Tools are declared in JSON (tools.example.json) or Python (Tool(...)) with name, description,
 input_schema, effect (read|write|irreversible) and a handler(args, ctx). A per-agent allowlist
 decides what the model can even see. Every model step and tool step is appended to llm-audit
-(../llm-audit) when present, else to a built-in hash-chained JSONL writer of the same format.
+when present, else to a built-in hash-chained JSONL writer of the same format.
 
 Usage:
     python agent_loop.py run "task text" --config agent-loop.json [--mock script.json]
@@ -53,6 +53,10 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from _kitpath import resolve  # noqa: E402
+
 EFFECTS = ("read", "write", "irreversible")
 DEFAULTS = {"budgets": {"max_steps": 12, "max_tokens": 200_000, "max_cost_usd": None, "max_wall_s": 600},
             "loop_detection": {"max_repeats": 3}, "tool_result_max_chars": 8000,
@@ -271,7 +275,7 @@ def make_approver(spec, base: Path):
 # --------------------------------------------------------------------------------------- audit
 class FallbackAudit:
     """Minimal copy of the llm-audit record chain (seq, ts, prev_sha256, sha256) for when
-    ../llm-audit is not present. `python ../llm-audit/llm_audit.py verify` reads it."""
+    llm-audit is not present. `python <llm-audit folder>/llm_audit.py verify` reads it."""
 
     def __init__(self, path):
         self.path = Path(path)
@@ -299,10 +303,11 @@ def make_audit(spec, base: Path):
         return spec
     p = Path(spec["path"])
     p = p if p.is_absolute() else base / p
-    sib = HERE.parent / "llm-audit" / "llm_audit.py"
-    if sib.is_file():
-        return load_path_module(sib, "agent_llm_audit").AuditLog(str(p), content=spec.get("content", "hash"))
-    print("note: ../llm-audit not found; using the built-in fallback audit writer", file=sys.stderr)
+    folder = resolve("llm-audit", start=HERE, optional=True,
+                     fallback="using the built-in fallback audit writer")
+    if folder is not None:
+        return load_path_module(folder / "llm_audit.py", "agent_llm_audit").AuditLog(
+            str(p), content=spec.get("content", "hash"))
     return FallbackAudit(p)
 
 
@@ -320,9 +325,9 @@ class _Req:                     # same fields as llm_client.Request
 
 
 def request_class():
-    p = HERE.parent / "llm-client" / "llm_client.py"
-    if p.is_file():
-        return load_path_module(p, "agent_llm_client").Request
+    folder = resolve("llm-client", start=HERE, optional=True, fallback="using a local Request class")
+    if folder is not None:
+        return load_path_module(folder / "llm_client.py", "agent_llm_client").Request
     return _Req
 
 
@@ -536,9 +541,10 @@ def build_from_config(cfg_path: Path, mock: Optional[Path] = None, approver_over
     if mock:
         client = MockClient(json.loads(Path(mock).read_text(encoding="utf-8")).get("turns", []))
     else:
-        lc_path = HERE.parent / "llm-client" / "llm_client.py"
-        if not lc_path.is_file():
-            raise ConfigError("live run needs ../llm-client (or use --mock)")
+        try:
+            lc_path = resolve("llm-client", start=HERE) / "llm_client.py"
+        except LookupError as e:
+            raise ConfigError(f"live run needs llm-client (or use --mock): {e}")
         cc = cfg.get("client_config")
         if not cc:
             raise ConfigError("config needs client_config for a live run")

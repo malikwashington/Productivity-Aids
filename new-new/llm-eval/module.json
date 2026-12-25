@@ -13,6 +13,7 @@
   },
   "contributes": [
     {"from": "llm_eval.py", "to": "tools/llm-eval/llm_eval.py", "stacks": ["any"]},
+    {"from": "_kitpath.py", "to": "tools/llm-eval/_kitpath.py", "stacks": ["any"]},
     {"from": "llm-eval.example.json", "to": "evals/llm-eval.json", "stacks": ["any"]},
     {"from": "cases.example.jsonl", "to": "evals/cases.jsonl", "stacks": ["any"]},
     {"from": "ci/github-actions/llm-eval.yml", "to": ".github/workflows/llm-eval.yml", "stacks": ["github"]},

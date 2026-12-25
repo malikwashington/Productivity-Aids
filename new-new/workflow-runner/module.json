@@ -16,6 +16,7 @@
   },
   "contributes": [
     {"from": "workflow_runner.py", "to": "tools/workflow-runner/workflow_runner.py", "stacks": ["any"], "render": false},
+    {"from": "_kitpath.py", "to": "tools/workflow-runner/_kitpath.py", "stacks": ["any"], "render": false},
     {"from": "workflow-runner.example.json", "to": "workflows/example.workflow.json", "stacks": ["any"], "render": false},
     {"from": "examples/release_steps.py", "to": "tools/workflow-runner/examples/release_steps.py", "stacks": ["any"]},
     {"from": "github-actions/exporter.py", "to": "tools/workflow-runner/github-actions/exporter.py", "stacks": ["github"]},

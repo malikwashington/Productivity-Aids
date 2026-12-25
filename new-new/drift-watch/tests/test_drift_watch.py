@@ -12,6 +12,7 @@ ROOT = HERE.parent
 sys.path.insert(0, str(ROOT))
 
 import drift_watch as dw  # noqa: E402
+from _kitpath import resolve  # noqa: E402
 
 FX = HERE / "fixtures"
 
@@ -103,10 +104,10 @@ class TestIssueDraft(unittest.TestCase):
 
 class TestShared(unittest.TestCase):
     def test_tfjson_identical_to_sibling(self):
-        sib = ROOT.parent / "policy-check" / "_tfjson.py"
-        if not sib.is_file():
-            self.skipTest("policy-check sibling not present")
-        self.assertEqual((ROOT / "_tfjson.py").read_bytes(), sib.read_bytes())
+        folder = resolve("policy-check", start=ROOT, optional=True, fallback="skipping the copy comparison")
+        if folder is None:
+            self.skipTest("policy-check not found through the registry")
+        self.assertEqual((ROOT / "_tfjson.py").read_bytes(), (folder / "_tfjson.py").read_bytes())
 
 
 if __name__ == "__main__":

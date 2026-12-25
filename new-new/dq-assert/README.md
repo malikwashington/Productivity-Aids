@@ -11,7 +11,7 @@ Answers *"does this data meet the rules we agreed, and which rows break them?"*.
 The modes cover different levels of trust:
 
 - `compile` writes the `.sql` files and executes nothing. When no tool may touch the database, hand the folder to a DBA.
-- `run` executes the checks itself. Every statement first passes a read-only check. That check is `Gates and Hooks/sql-and-write-gates/sql_guardrail.py` when sqlglot is available. Without sqlglot, a built-in check runs: one statement, starting with SELECT or WITH, with no DML or DDL keywords outside literals. The built-in check always runs as well.
+- `run` executes the checks itself. Every statement first passes a read-only check. That check is the sql-and-write-gates module's `sql_guardrail.py` when sqlglot is available. Without sqlglot, a built-in check runs: one statement, starting with SELECT or WITH, with no DML or DDL keywords outside literals. The built-in check always runs as well.
 - `bootstrap` builds a starter suite from a catalog in a few seconds, so the first suite takes minutes rather than a day.
 
 ## Usage

@@ -61,6 +61,9 @@ from pathlib import Path
 VERSION = "0.1.0"
 ID_LEN = 16
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from _kitpath import resolve  # noqa: E402
 
 MD_EXT = {".md", ".markdown", ".mdx"}
 CSV_EXT = {".csv"}
@@ -724,8 +727,8 @@ class _FallbackRequest:
 
 
 def _llm_module():
-    sib = HERE.parent / "llm-client"
-    if (sib / "llm_client.py").exists():
+    sib = resolve("llm-client", start=HERE, optional=True, fallback="using the built-in request shape")
+    if sib is not None and (sib / "llm_client.py").exists():
         if str(sib) not in sys.path:
             sys.path.insert(0, str(sib))
         try:

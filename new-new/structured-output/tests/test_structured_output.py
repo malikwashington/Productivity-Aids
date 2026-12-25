@@ -9,6 +9,7 @@ from typing import Any, List, Optional
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import structured_output as so  # noqa: E402
+from _kitpath import resolve  # noqa: E402
 
 SCHEMA = json.loads((HERE.parent / "schema.example.json").read_text(encoding="utf-8"))
 GOOD = {"summary": "s", "severity": "low", "items": [{"id": "AB-1", "note": "n"}]}
@@ -200,9 +201,10 @@ class CallStructured(unittest.TestCase):
         self.assertEqual(rf["json_schema"]["schema"], SCHEMA)
 
     def test_with_real_llm_client_mock_if_present(self):
-        p = HERE.parent.parent / "llm-client" / "llm_client.py"
-        if not p.is_file():
-            self.skipTest("../llm-client missing")
+        folder = resolve("llm-client", start=HERE, optional=True, fallback="skipping the real-client test")
+        if folder is None:
+            self.skipTest("llm-client not found through the registry")
+        p = folder / "llm_client.py"
         import importlib.util
         spec = importlib.util.spec_from_file_location("llm_client_for_so", str(p))
         lc = importlib.util.module_from_spec(spec)

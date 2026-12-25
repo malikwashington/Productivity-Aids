@@ -143,6 +143,56 @@ class DriftTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("missing", out)
 
+    def make_registry(self):
+        """tmp/registry.json naming two modules that hold copies of helper.py, config in tmp/cfg/."""
+        for name, body in (("alpha", b"def f():\n    return 1\n"), ("beta", b"def f():\n    return 2\n")):
+            (self.tmp / "mods" / name).mkdir(parents=True)
+            (self.tmp / "mods" / name / "helper.py").write_bytes(body)
+        modules = {n: {"path": "mods/" + n, "exports": {}, "depends_on": [], "optional_depends_on": []}
+                   for n in ("alpha", "beta")}
+        (self.tmp / "registry.json").write_text(json.dumps({"version": 1, "modules": modules}), encoding="utf-8")
+        (self.tmp / "cfg").mkdir()
+        return self.tmp / "cfg" / "golden.json"
+
+    def test_group_paths_can_be_module_names(self):
+        cfg = self.make_registry()
+        cfg.write_text(json.dumps({"drift": {"groups": [
+            {"name": "helper", "files": ["alpha:helper.py", "beta:helper.py"]}]}}), encoding="utf-8")
+        code, out, _ = run(["drift", "--config", str(cfg)])
+        self.assertEqual(code, 1, out)
+        self.assertIn("beta:helper.py", out)
+        code, out, _ = run(["drift", "--config", str(cfg), "--apply"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.tmp / "mods" / "beta" / "helper.py").read_bytes(), b"def f():\n    return 1\n")
+        code, out, _ = run(["drift", "--config", str(cfg)])
+        self.assertEqual(code, 0, out)
+
+    def test_unknown_module_in_a_group_is_config_error(self):
+        cfg = self.make_registry()
+        cfg.write_text(json.dumps({"drift": {"groups": [
+            {"name": "helper", "files": ["alpha:helper.py", "nowhere:helper.py"]}]}}), encoding="utf-8")
+        code, _, err = run(["drift", "--config", str(cfg)])
+        self.assertEqual(code, 2)
+        self.assertIn("nowhere", err)
+
+    def test_function_group_compares_only_that_function(self):
+        cfg = self.make_registry()
+        one = "X = 1\n\ndef shared(a):\n    return a + 1\n\ndef other():\n    return 'one'\n"
+        two = "X = 2\n\ndef shared(a):\n    return a + 1\n\ndef other():\n    return 'two'\n"
+        (self.tmp / "mods" / "alpha" / "helper.py").write_text(one, encoding="utf-8")
+        (self.tmp / "mods" / "beta" / "helper.py").write_text(two, encoding="utf-8")
+        group = {"name": "shared-fn", "function": "shared", "files": ["alpha:helper.py", "beta:helper.py"]}
+        cfg.write_text(json.dumps({"drift": {"groups": [group]}}), encoding="utf-8")
+        code, out, _ = run(["drift", "--config", str(cfg)])
+        self.assertEqual(code, 0, out)
+        (self.tmp / "mods" / "beta" / "helper.py").write_text(two.replace("a + 1", "a + 2"), encoding="utf-8")
+        code, out, _ = run(["drift", "--config", str(cfg)])
+        self.assertEqual(code, 1, out)
+        self.assertIn("+    return a + 2", out)
+        code, out, _ = run(["drift", "--config", str(cfg), "--apply"])
+        self.assertEqual(code, 1, out)          # a function cannot be copied over automatically
+        self.assertIn("not repaired", out)
+
     def test_no_groups_is_config_error(self):
         self.cfg.write_text("{}", encoding="utf-8")
         code, _, _ = run(["drift", "--config", str(self.cfg)])

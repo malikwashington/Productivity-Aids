@@ -64,6 +64,9 @@ LEDGER_VERSION = "0.1.0"
 ISO_DATE_RE = re.compile(r"^\s*\d{4}-\d{2}-\d{2}T")
 DIGEST_RE = re.compile(r"^(?:sha256:)?([0-9a-fA-F]{64})$")
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from _kitpath import resolve as resolve_module  # noqa: E402
 DEFAULT_TIMEOUT = 900
 
 
@@ -262,8 +265,12 @@ def release_lock(path: Path) -> None:
 
 # --------------------------------------------------------------------------- hooks
 
-def sibling(name: str, script: str) -> Path:
-    return HERE.parent / name / script
+def sibling(name: str, script: str):
+    """The script inside the named module (found through registry.json), or None when it cannot be found."""
+    try:
+        return resolve_module(name, start=HERE) / script
+    except LookupError:
+        return None
 
 
 CW_PATH_FLAGS = ("--config", "--overrides-log")   # change-window flags whose value is a file
@@ -313,8 +320,8 @@ def hook_change_window(cfg: dict, env: str) -> bool:
         return False
 
     script = sibling("change-window", "change_window.py")
-    if not script.is_file():
-        return undecided("../change-window not present")
+    if script is None or not script.is_file():
+        return undecided("change-window module not found")
     argv = [sys.executable, str(script), "check", "--env", env] + cw_args
     rc, out = run_argv(argv, 120, script.parent)
     if rc == 0:
@@ -328,8 +335,8 @@ def hook_change_window(cfg: dict, env: str) -> bool:
 
 def hook_evidence(cfg: dict, record: dict) -> None:
     script = sibling("deploy-evidence", "deploy_evidence.py")
-    if not script.is_file():
-        print("note: ../deploy-evidence not present; evidence record skipped")
+    if script is None or not script.is_file():
+        print("note: deploy-evidence module not found; evidence record skipped")
         return
     fd, tmp = tempfile.mkstemp(suffix=".json", prefix="promote-evidence-")
     try:

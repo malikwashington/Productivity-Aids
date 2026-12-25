@@ -13,6 +13,7 @@ HERE = Path(__file__).resolve().parent
 MOD = HERE.parent
 sys.path.insert(0, str(MOD))
 import agent_loop as al  # noqa: E402
+from _kitpath import resolve  # noqa: E402
 
 
 def load(rel, name):
@@ -203,9 +204,9 @@ class LoopTests(unittest.TestCase):
             p = Path(d) / "a.jsonl"
             fa = al.FallbackAudit(p)
             self.agent([turn(("echo", {"x": "1"})), turn(text="ok")], audit=fa).run("t")
-            sib = MOD.parent / "llm-audit" / "llm_audit.py"
-            if sib.is_file():
-                la = load("../llm-audit/llm_audit.py", "t_llm_audit")
+            sib = resolve("llm-audit", start=MOD, optional=True, fallback="skipping the verify step")
+            if sib is not None:
+                la = load(str(sib / "llm_audit.py"), "t_llm_audit")
                 self.assertEqual(la.verify(p), [])
             self.assertEqual(len(p.read_text().splitlines()), 3)
 
@@ -252,14 +253,14 @@ class SqlTool(unittest.TestCase):
     def test_guardrail_used_only_when_configured(self):
         stmt, guard = sqlt.guarded("SELECT 1", {"max_rows": 5})
         self.assertEqual(guard, "builtin")
-        self.assertTrue(sqlt.GUARD.name == "sql_guardrail.py")
+        self.assertEqual(sqlt.guard_path().name, "sql_guardrail.py")
 
     def test_repo_guardrail_when_importable(self):
         try:
             import sqlglot  # noqa: F401
         except ImportError:
             self.skipTest("sqlglot not installed")
-        if not sqlt.GUARD.is_file():
+        if sqlt.guard_path() is None:
             self.skipTest("repo sql_guardrail.py not present")
         cfg = {"allowed_schemas": [["cat", "sch"]], "max_rows": 5}
         stmt, guard = sqlt.guarded("SELECT id FROM cat.sch.ticket", cfg)

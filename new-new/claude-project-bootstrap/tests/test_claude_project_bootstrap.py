@@ -1,5 +1,5 @@
 """Offline tests for claude_project_bootstrap.py. Every test works in a temp dir; the source kit is
-a small fake built per test, so the real `Gates and Hooks/` folder is never touched."""
+a small fake built per test, so the real claude-hooks kit is never touched."""
 import contextlib
 import io
 import json

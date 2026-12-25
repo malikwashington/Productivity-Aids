@@ -30,7 +30,7 @@ python env_doctor.py --config env-doctor.json --stack python --json > readiness.
 # allow the network checks: TLS verify, package index, clock skew
 python env_doctor.py --config env-doctor.json --stack python --online
 
-# interop with Gates and Hooks/phase-gates
+# interop with the claude-hooks module's phase-gates
 python env_doctor.py --config env-doctor.json --stack node --emit-preflight gates.preflight.json
 python env_doctor.py --config env-doctor.json --stack node --preflight ../some-project/gates.json --root ../some-project
 

@@ -26,7 +26,7 @@ Inputs:
 Outputs:
     Markdown (default) or JSON on stdout / --out.
     --issue-draft <dir>: drift-issue.md, plus drift-issues.csv (id,title,labels,body) that
-    Utilities/github-issues/create_github_issues.py can consume.
+    the github-issues module's create_github_issues.py can consume.
 
 Exit codes: 0 no security drift, 1 security drift, 2 bad input.
 """

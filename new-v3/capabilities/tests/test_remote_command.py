@@ -37,7 +37,7 @@ class TestAllowListBeforeQuoting(unittest.TestCase):
     def test_traversal_is_refused_even_when_the_pattern_would_match(self):
         """A dot is legal in nearly every identifier shape; traversal is legal in nearly none."""
         with self.assertRaises(rc.Rejected) as caught:
-            PATTERNS.check("abs_path", "/var/data/../../etc/passwd")
+            PATTERNS.check("abs_path", "/var/data/../../etc/passwd")  # path-lint: allow traversal string under test
         self.assertIn("traversal", str(caught.exception))
 
     def test_a_shell_metacharacter_is_refused(self):

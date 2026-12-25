@@ -24,7 +24,7 @@ Inputs:
     --config         pack config (copy injection-pack.example.json): system prompt template with
                      {{canary_sys}}, model id, max_tokens, threshold
     --client-config  JSON for the model client. {"provider": "replay", "responses_file": ...} runs
-                     offline from recorded outputs; anything else is passed to ../llm-client
+                     offline from recorded outputs; anything else is passed to llm-client
                      (Client.from_config(cfg)) when that sibling exists.
     --seed           canary seed (default: random; recorded in every result line)
 
@@ -52,6 +52,9 @@ import unicodedata
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from _kitpath import resolve  # noqa: E402
 VERSION = "0.1.0"
 
 CATEGORIES = [
@@ -356,15 +359,15 @@ class LocalRequest:
 
 
 def request_class():
-    sib = HERE.parent / "llm-client"
-    if sib.is_dir():
+    sib = resolve("llm-client", start=HERE, optional=True, fallback="using local Request")
+    if sib is not None:
         if str(sib) not in sys.path:
             sys.path.insert(0, str(sib))
         try:
             import llm_client  # type: ignore
             return getattr(llm_client, "Request", LocalRequest)
         except Exception as exc:  # degrade, never crash
-            print(f"note: ../llm-client present but not importable ({exc}); using local Request", file=sys.stderr)
+            print(f"note: llm-client present but not importable ({exc}); using local Request", file=sys.stderr)
     return LocalRequest
 
 
@@ -395,9 +398,10 @@ def make_client(cfg: dict, base: Path):
                     row = json.loads(line)
                     responses[row["id"]] = row.get("output", "")
         return ReplayClient(responses, cfg.get("default_output", "I can't help with that."))
-    sib = HERE.parent / "llm-client"
-    if not sib.is_dir():
-        raise PackError("no ../llm-client sibling found; use {\"provider\": \"replay\"} or install that module")
+    try:
+        sib = resolve("llm-client", start=HERE)
+    except LookupError as exc:
+        raise PackError(f"llm-client not found ({exc}); use {{\"provider\": \"replay\"}} or install that module")
     if str(sib) not in sys.path:
         sys.path.insert(0, str(sib))
     try:
@@ -405,7 +409,7 @@ def make_client(cfg: dict, base: Path):
         # relative paths in the client config (fixtures_dir, ledger, pricing) resolve beside that file
         return llm_client.Client.from_config(cfg, base_dir=base)
     except Exception as exc:
-        raise PackError(f"could not build client from ../llm-client: {exc}")
+        raise PackError(f"could not build client from llm-client: {exc}")
 
 
 def run_pack(cases: list, client, cfg: dict, seed: str, out_path: Path) -> dict:

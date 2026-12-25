@@ -148,6 +148,10 @@
         {
           "from": "dq_assert.py",
           "to": "tools/dq_assert.py"
+        },
+        {
+          "from": "_kitpath.py",
+          "to": "tools/_kitpath.py"
         }
       ]
     },

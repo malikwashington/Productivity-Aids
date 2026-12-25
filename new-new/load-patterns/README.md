@@ -70,7 +70,7 @@ The spec (copy `load-patterns.example.json`):
 | `snowflake` | `MERGE` | `ALTER TABLE ... SWAP WITH` | `snowflake/` |
 | `databricks` | Delta `MERGE`; SCD2 as one MERGE | `INSERT OVERWRITE` | `databricks/` |
 
-`aws/glue_load_job.py` is a Glue job (pattern of `Utilities/glue-job-scaffold/job_template.py`) that
+`aws/glue_load_job.py` is a Glue job (pattern of the glue-job-scaffold module's `job_template.py`) that
 lands the source in a Redshift landing table and applies the rendered redshift script as postactions.
 
 ## Output

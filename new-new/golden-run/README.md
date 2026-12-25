@@ -69,7 +69,7 @@ Copy `golden-run.example.json` to `golden.json`. All paths in it are relative to
 | `hex` / `hex_min_len` | on / 12 | lowercase hex runs that contain at least one letter, so long numbers are left alone |
 | `replace` | `[]` | your own `[regex, replacement]` pairs, applied last |
 
-`drift.groups[]`: `{name, files: [...], canonical}`. The canonical copy defaults to the first file.
+`drift.groups[]`: `{name, files: [...], canonical, function}`. The canonical copy defaults to the first file. A path is relative to the config folder, or `<module>:<relative file>`, where the module is found through `registry.json`. With `function` set, only the source text of that top-level function is compared; `--apply` cannot repair it, so reconcile it by hand.
 
 ## Output
 

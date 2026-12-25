@@ -57,6 +57,10 @@ class PathLintTests(unittest.TestCase):
         for name in ("Gates and Hooks", "Lineage/", "Reports/", "Utilities/", "Investigation Tools"):  # path-lint: allow fixture text under test
             self.assertTrue(self.reasons("group/alpha/g.sh", "echo %s\n" % name), name)
 
+    def test_templates_folder_is_skipped(self):
+        self.assertEqual(self.reasons("group/alpha/templates/x/t.py", 'p = ROOT / "redact"\n'), [])  # path-lint: allow fixture text under test
+        self.assertTrue(self.reasons("group/alpha/tmpl/t.py", 'p = ROOT / "redact"\n'))  # path-lint: allow fixture text under test
+
     def test_nested_module_belongs_to_deepest_owner(self):
         self.assertTrue(self.reasons("outer/o.py", 'q = "../outer/kit/inner/y"\n'))
         self.assertEqual(self.reasons("outer/kit/inner/i.py", 'p = "../inner/x.py"\n'), [])

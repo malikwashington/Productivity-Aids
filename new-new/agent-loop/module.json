@@ -13,6 +13,7 @@
   },
   "contributes": [
     {"from": "agent_loop.py", "to": "tools/agent-loop/agent_loop.py", "stacks": ["any"]},
+    {"from": "_kitpath.py", "to": "tools/agent-loop/_kitpath.py", "stacks": ["any"]},
     {"from": "tools/sql_read.py", "to": "tools/agent-loop/tools/sql_read.py", "stacks": ["any"]},
     {"from": "tools/notes.py", "to": "tools/agent-loop/tools/notes.py", "stacks": ["any"]},
     {"from": "tools.example.json", "to": "tools/agent-loop/tools.json", "stacks": ["any"]},

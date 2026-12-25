@@ -12,6 +12,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import llm_audit as la  # noqa: E402
+from _kitpath import resolve  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("cef", str(HERE.parent / "siem" / "cef.py"))
 cef = importlib.util.module_from_spec(spec)
@@ -176,9 +177,10 @@ class AuditTests(unittest.TestCase):
 
 class ClientIntegration(unittest.TestCase):
     def test_llm_client_audit_hook_if_sibling_present(self):
-        client_py = HERE.parent.parent / "llm-client" / "llm_client.py"
-        if not client_py.is_file():
-            self.skipTest("../llm-client not present")
+        client = resolve("llm-client", start=HERE, optional=True, fallback="skipping the client integration test")
+        if client is None:
+            self.skipTest("llm-client not found through the registry")
+        client_py = client / "llm_client.py"
         s = importlib.util.spec_from_file_location("llm_client_sib", str(client_py))
         lc = importlib.util.module_from_spec(s)
         sys.modules["llm_client_sib"] = lc          # dataclasses need the module registered

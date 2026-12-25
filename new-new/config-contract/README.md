@@ -82,7 +82,7 @@ In layer files, keys are nested objects (`{"db": {"host": ...}}`). Durations are
 - `env-diff`: `MISSING`, `EMPTY`, `DUPLICATE` and `EXTRA` lines. Missing, empty and duplicate keys fail. Extra keys fail only with `--strict`.
 - `doc`: `CONFIG.md` with a Markdown table of key, env var, type, required, secret, default, constraint, per-env overrides and description.
 - `preflight`: `{"preflight": {"checks": [{"name", "type": "envVarSet", "var"}]}}`, the shape that
-  `Gates and Hooks/phase-gates/preflight-checks.ps1` reads. It covers every key that is required in that env and has no default.
+  the claude-hooks module's `phase-gates/preflight-checks.ps1` reads. It covers every key that is required in that env and has no default.
 - `loader`: the template from `templates/<lang>/`, rendered with the key table. Each loader reads environment variables, applies defaults,
   converts types and fails once with every problem, naming variables and never values. Secrets come back wrapped:
   `Secret` with a redacted repr and `.reveal()` in Python, Node, .NET and Java, and `SecureString` in PowerShell. The sh loader only validates and exports defaults.

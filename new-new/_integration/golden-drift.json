@@ -1,16 +1,47 @@
 {
   "drift": {
     "groups": [
-      {"name": "hmac-tokenizer", "canonical": "../redact/_tokenizer.py",
-       "files": ["../redact/_tokenizer.py", "../sanitize/_tokenizer.py", "../mask-clone/_tokenizer.py", "../safe-extract/_tokenizer.py"]},
-      {"name": "terraform-plan-json", "canonical": "../policy-check/_tfjson.py",
-       "files": ["../policy-check/_tfjson.py", "../drift-watch/_tfjson.py"]},
-      {"name": "service-dockerignore", "canonical": "../service-skeleton/python/.dockerignore",
-       "files": ["../service-skeleton/python/.dockerignore", "../service-skeleton/node/.dockerignore", "../service-skeleton/dotnet/.dockerignore",
-                 "../service-skeleton/java/.dockerignore", "../service-skeleton/powershell/.dockerignore"]},
+      {"name": "hmac-tokenizer", "canonical": "redact:_tokenizer.py",
+       "files": [
+                 "redact:_tokenizer.py",
+                 "sanitize:_tokenizer.py",
+                 "mask-clone:_tokenizer.py",
+                 "safe-extract:_tokenizer.py"]},
+      {"name": "terraform-plan-json", "canonical": "policy-check:_tfjson.py",
+       "files": ["policy-check:_tfjson.py", "drift-watch:_tfjson.py"]},
+      {"name": "service-dockerignore", "canonical": "service-skeleton:python/.dockerignore",
+       "files": [
+                 "service-skeleton:python/.dockerignore",
+                 "service-skeleton:node/.dockerignore",
+                 "service-skeleton:dotnet/.dockerignore",
+                 "service-skeleton:java/.dockerignore",
+                 "service-skeleton:powershell/.dockerignore"]},
       {"name": "holder-lock", "canonical": "../llm-audit/_holderlock.py",
-       "files": ["../llm-audit/_holderlock.py", "../llm-client/_holderlock.py",
-                 "../deploy-evidence/_holderlock.py"]}
+       "files": ["../llm-audit/_holderlock.py", "../llm-client/_holderlock.py", "../deploy-evidence/_holderlock.py"]},
+      {"name": "kitpath", "canonical": "registry:_kitpath.py",
+       "files": [
+                 "registry:_kitpath.py",
+                 "agent-loop:_kitpath.py",
+                 "change-detect:_kitpath.py",
+                 "claude-project-bootstrap:_kitpath.py",
+                 "dag-spec:_kitpath.py",
+                 "deploy-promote:_kitpath.py",
+                 "dq-assert:_kitpath.py",
+                 "drift-watch:_kitpath.py",
+                 "git-hooks:_kitpath.py",
+                 "golden-run:_kitpath.py",
+                 "injection-pack:_kitpath.py",
+                 "llm-audit:_kitpath.py",
+                 "llm-client:_kitpath.py",
+                 "llm-eval:_kitpath.py",
+                 "load-patterns:_kitpath.py",
+                 "pipeline-lint:_kitpath.py",
+                 "rag-lite:_kitpath.py",
+                 "recon:_kitpath.py",
+                 "segregation-check:_kitpath.py",
+                 "structured-output:_kitpath.py",
+                 "webhook-intake:_kitpath.py",
+                 "workflow-runner:_kitpath.py"]}
     ]
   }
 }

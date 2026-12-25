@@ -11,6 +11,7 @@
   },
   "contributes": [
     {"from": "golden_run.py", "to": "tools/golden-run/golden_run.py", "stacks": ["any"]},
+    {"from": "_kitpath.py", "to": "tools/golden-run/_kitpath.py", "stacks": ["any"]},
     {"from": "golden-run.example.json", "to": "tools/golden-run/golden.json", "stacks": ["any"]}
   ],
   "vars": {},

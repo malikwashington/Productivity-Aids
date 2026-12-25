@@ -6,7 +6,7 @@ NOT EXECUTED here: the tests check the JSON is well-formed and structurally comp
 or CLI is used. Deploy with:
     aws stepfunctions create-state-machine --name <name> --role-arn <role-arn> --definition file://dag.asl.json
     aws glue create-workflow --name <name>; aws glue create-trigger --cli-input-json file://<one trigger>.json
-(Utilities/glue-job-scaffold/deploy_glue_jobs.py creates the Glue jobs themselves.)
+(the glue-job-scaffold module's deploy_glue_jobs.py creates the Glue jobs themselves.)
 
 Step Functions mapping:
     Each topological level becomes one Parallel state (one branch per task), or a plain Task state when

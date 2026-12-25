@@ -219,11 +219,18 @@ class HookTest(unittest.TestCase):
         mod = self.root / "deploy-promote"
         mod.mkdir()
         shutil.copy(MODULE / "deploy_promote.py", mod / "deploy_promote.py")
+        shutil.copy(MODULE / "_kitpath.py", mod / "_kitpath.py")
+        self.modules = {"deploy-promote": {"path": "deploy-promote", "exports": {}}}
+        self.write_registry()
         self.script = mod / "deploy_promote.py"
         cfg = self.base = {"envs": [{"name": "dev"}], "deploy": [sys.executable, "-c", "pass"],
                "smoke": [sys.executable, "-c", "pass"], "tenant": "tenant-a"}
         self.cfg = mod / "promote.json"
         self.write_hooks({"change_window": "optional"})
+
+    def write_registry(self):
+        (self.root / "registry.json").write_text(json.dumps({"version": 1, "modules": self.modules}),
+                                                 encoding="utf-8")
 
     def write_hooks(self, hooks):
         cfg = dict(self.base, hooks=hooks)
@@ -243,12 +250,14 @@ class HookTest(unittest.TestCase):
         d = self.root / name
         d.mkdir()
         (d / script).write_text(body, encoding="utf-8")
+        self.modules[name] = {"path": name, "exports": {}}
+        self.write_registry()
 
     def test_missing_siblings_skip_with_note(self):
         rc, out = self.run_script()
         self.assertEqual(rc, 0, out)
-        self.assertIn("change-window not present", out)
-        self.assertIn("deploy-evidence not present", out)
+        self.assertIn("change-window module not found", out)
+        self.assertIn("deploy-evidence module not found", out)
 
     def test_closed_change_window_refuses(self):
         self.sibling("change-window", "change_window.py", "import sys; print('closed'); sys.exit(1)")

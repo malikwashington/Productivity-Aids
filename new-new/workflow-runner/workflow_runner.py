@@ -69,6 +69,9 @@ EFFECTS = ("read", "write", "irreversible")
 DONE = ("succeeded", "skipped")
 PLACEHOLDER = re.compile(r"\{\{\s*([A-Za-z0-9_.\-]+)\s*\}\}")
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from _kitpath import resolve as resolve_module  # noqa: E402
 
 
 class WorkflowError(Exception):
@@ -430,12 +433,13 @@ class State:
 
 # ---------------------------------------------------------------- execution
 def load_client(client_config):
-    """Build a client from ../llm-client if present. Returns None with a message if unavailable."""
-    sib = HERE.parent / "llm-client"
+    """Build a client from the llm-client module if present. Returns None with a message if unavailable."""
     if not client_config:
         return None
-    if not sib.exists():
-        raise WorkflowError("llm steps need ../llm-client (not found); pass a client in code instead")
+    try:
+        sib = resolve_module("llm-client", start=HERE)
+    except LookupError as exc:
+        raise WorkflowError(f"llm steps need the llm-client module ({exc}); pass a client in code instead")
     sys.path.insert(0, str(sib))
     try:
         mod = importlib.import_module("llm_client")
@@ -447,8 +451,8 @@ def load_client(client_config):
 
 
 def make_request(model, messages, system, max_tokens):
-    sib = HERE.parent / "llm-client"
-    if sib.exists():
+    sib = resolve_module("llm-client", start=HERE, optional=True, fallback="building requests as plain dicts")
+    if sib is not None:
         if str(sib) not in sys.path:
             sys.path.insert(0, str(sib))
         try:

@@ -9,6 +9,7 @@ contains it):
   b) KIT / ROOT / HERE.parent / .parent / parents[N] joined with the name of
      another module or a top-level folder;
   c) literal old-layout folder names.
+Files under a `templates/` folder are skipped.
 A line ending in a comment `path-lint: allow <reason>` is exempt; the reason
 is required.
 """
@@ -100,6 +101,8 @@ def lint(root: Path, registry: dict) -> List[Finding]:
                 continue
             full = Path(dirpath) / filename
             rel = full.relative_to(root).as_posix()
+            if "templates" in rel.split("/")[:-1]:  # forge templates resolve inside generated projects
+                continue
             own = _owner(rel, paths)
             if own is None:
                 continue

@@ -7,7 +7,7 @@ markers, large / binary files, CRLF / BOM policy, trailing whitespace (added lin
 forbidden paths (.env, *.pem, id_rsa ...), conventional-commit messages and branch names.
 The same checks run in CI with --all-files, so a bypassed hook (--no-verify) is still caught.
 
-Secrets: when the sibling toolkit scanner exists (../../Gates and Hooks/secrets-scan/secrets_scan.py,
+Secrets: when the sibling toolkit scanner exists (the secrets-scan module, found by registry name,
 or "secrets_scan_path" in config) its scan_text() is used; otherwise a small built-in pattern set.
 
 Usage:
@@ -40,7 +40,9 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-DEFAULT_SECRETS_SCAN = HERE.parent.parent / "Gates and Hooks" / "secrets-scan" / "secrets_scan.py"
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from _kitpath import resolve  # noqa: E402
 
 DEFAULTS = {
     "checks": {
@@ -198,11 +200,15 @@ def secrets_scanner(cfg: dict):
     """Return (label, fn(text, path) -> [(line, kind)])."""
     if "fn" in _SCANNER:
         return _SCANNER["fn"]
-    path = Path(cfg.get("secrets_scan_path") or DEFAULT_SECRETS_SCAN)
-    if not path.is_absolute():
-        path = (HERE / path).resolve()
+    if cfg.get("secrets_scan_path"):
+        path = Path(cfg["secrets_scan_path"])
+        if not path.is_absolute():
+            path = (HERE / path).resolve()
+    else:
+        path = resolve("secrets-scan", "secrets_scan", start=HERE, optional=True,
+                       fallback="using the built-in secret patterns")
     fn = None
-    if path.is_file():
+    if path is not None and path.is_file():
         try:
             spec = importlib.util.spec_from_file_location("toolkit_secrets_scan", str(path))
             mod = importlib.util.module_from_spec(spec)
@@ -221,7 +227,7 @@ def secrets_scanner(cfg: dict):
             fn = None
     if fn is None:
         label = "built-in patterns"
-        if cfg.get("secrets_scan_path") and not path.is_file():
+        if cfg.get("secrets_scan_path") and (path is None or not path.is_file()):
             print(f"git-hooks: secrets_scan_path {path} not found; using the built-in secret patterns",
                   file=sys.stderr)
 

@@ -30,7 +30,7 @@ Inputs:
                  and only EMIT SQL - nothing is executed. Review it, then apply it with your own
                  migration tool (e.g. ../sql-migrate/).
     --columns    catalog columns CSV with `table` (or `object`) and `column` headers - the same shape
-                 Lineage/catalog-harvest and column-classify use.
+                 the catalog-harvest module and column-classify use.
     --policies   policies CSV with `table` and `policy` headers; optional `rls_enabled`,
                  `rls_forced` (true/false) columns are checked when present.
     --strict     every table must either carry the tenant column or be listed in the spec's

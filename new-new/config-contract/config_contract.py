@@ -61,7 +61,7 @@ DURATION = re.compile(r"^(\d+)(ms|s|m|h|d)?$")
 DURATION_UNITS = {None: 1, "ms": 0.001, "s": 1, "m": 60, "h": 3600, "d": 86400}
 URL = re.compile(r"^[a-z][a-z0-9+.-]*://[^\s/]+(/\S*)?$", re.I)
 SECRET_REF = re.compile(r"^secret://[a-z0-9_.-]+/[a-z0-9_.-]+/[A-Za-z0-9_./-]+$")
-SECRET_SHAPES = [  # a subset of Gates and Hooks/secrets-scan; copied so this module stands alone
+SECRET_SHAPES = [  # a subset of the secrets-scan module; copied so this module stands alone
     ("private-key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY")),
     ("aws-access-key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
     ("github-token", re.compile(r"\b(?:gh[pousr]|github_pat)_[A-Za-z0-9_]{20,}\b")),

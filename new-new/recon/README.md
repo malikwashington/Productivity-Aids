@@ -74,7 +74,7 @@ Exit codes are the same as reference-compare: 0 match or every difference classi
 
 ## Notes
 
-- Every statement passes a read-only check before it runs. That check is `Gates and Hooks/sql-and-write-gates/sql_guardrail.py` when sqlglot is installed. Otherwise a built-in check runs: one statement, starting with SELECT or WITH, with no DML or DDL keywords outside literals. Identifiers must be plain `[A-Za-z_][A-Za-z0-9_$]*` parts. `where` is raw SQL, and it is covered by the read-only check.
+- Every statement passes a read-only check before it runs. That check is the sql-and-write-gates module's `sql_guardrail.py` when sqlglot is installed. Otherwise a built-in check runs: one statement, starting with SELECT or WITH, with no DML or DDL keywords outside literals. Identifiers must be plain `[A-Za-z_][A-Za-z0-9_$]*` parts. `where` is raw SQL, and it is covered by the read-only check.
 - Native hashes (`HASH`, `XXHASH64`, `FNV_HASH`) are faster but platform-specific. md5 is the default because the point is cross-platform comparison.
 - Dialect caveats are in each `dialect.json` `notes`, chiefly time zones on zone-less timestamps, Oracle `''` = NULL, and SQL Server hashing bytes rather than UTF-8 text.
 - Tests run two sqlite databases end to end. The vendor dialects are compiled and passed through the read-only check in the tests, but they have not been run against live engines.

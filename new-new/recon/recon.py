@@ -56,7 +56,16 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-GUARDRAIL = HERE.parent.parent / "Gates and Hooks" / "sql-and-write-gates" / "sql_guardrail.py"
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from _kitpath import resolve  # noqa: E402
+
+
+def guardrail_path():
+    """sql_guardrail.py of the sql-and-write-gates module, or None (the built-in check then runs)."""
+    return resolve("sql-and-write-gates", "sql_guardrail", start=HERE, optional=True,
+                   fallback="using the built-in read-only check")
+
 FIELDS = ["kind", "key", "column", "actual", "reference", "classification", "note"]
 CLASSES = ("logic", "timing", "data")
 IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*$")
@@ -135,7 +144,10 @@ def _guardrail():
     if not _GUARD["loaded"]:
         _GUARD["loaded"] = True
         try:
-            spec = importlib.util.spec_from_file_location("sql_guardrail", GUARDRAIL)
+            path = guardrail_path()
+            if path is None:
+                return None
+            spec = importlib.util.spec_from_file_location("sql_guardrail", path)
             mod = importlib.util.module_from_spec(spec)
             sys.modules.setdefault("sql_guardrail", mod)
             spec.loader.exec_module(mod)

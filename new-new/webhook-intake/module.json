@@ -13,6 +13,7 @@
   },
   "contributes": [
     {"from": "webhook_intake.py", "to": "intake/webhook_intake.py", "stacks": ["any"]},
+    {"from": "_kitpath.py", "to": "intake/_kitpath.py", "stacks": ["any"]},
     {"from": "webhook-intake.example.json", "to": "intake/intake.example.json", "stacks": ["any"]}
   ],
   "vars": {},

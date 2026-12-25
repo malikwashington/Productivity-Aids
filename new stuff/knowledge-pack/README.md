@@ -15,7 +15,7 @@ unreadable as CSV and unmaintainable as hand-written markdown. This generates on
 with its child rows as tables, an `INDEX.md` that groups them, and a `VERSION.json` whose counts are
 an **assertion you can diff build over build**.
 
-It's the relational-CSV counterpart to `Reports/report-profile/profile_reports.py`, which does the
+It's the relational-CSV counterpart to the report-profile module's `profile_reports.py`, which does the
 same job from SQL files, and it keeps that tool's convention: generation is deterministic, and a
 hand-written block survives every re-run.
 

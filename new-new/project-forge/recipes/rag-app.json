@@ -148,6 +148,10 @@
         {
           "from": "rag_lite.py",
           "to": "tools/rag-lite/rag_lite.py"
+        },
+        {
+          "from": "_kitpath.py",
+          "to": "tools/rag-lite/_kitpath.py"
         }
       ]
     },
@@ -170,6 +174,10 @@
         {
           "from": "llm_eval.py",
           "to": "tools/llm-eval/llm_eval.py"
+        },
+        {
+          "from": "_kitpath.py",
+          "to": "tools/llm-eval/_kitpath.py"
         }
       ]
     },

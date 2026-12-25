@@ -10,6 +10,7 @@ MODULE = Path(__file__).resolve().parent.parent
 FIX = Path(__file__).resolve().parent / "fixtures"
 sys.path.insert(0, str(MODULE))
 import pipeline_lint as pl  # noqa: E402
+from _kitpath import resolve  # noqa: E402
 
 RULES = pl.load_rules()
 
@@ -98,9 +99,9 @@ class CliTests(unittest.TestCase):
 
     def test_sibling_ci_entrypoint_wrappers(self):
         """Lint the toolkit's own CI wrappers: only the deliberate <digest> placeholder should fire."""
-        sib = MODULE.parent / "ci-entrypoint"
-        if not sib.is_dir():
-            self.skipTest("ci-entrypoint not present")
+        sib = resolve("ci-entrypoint", start=MODULE, optional=True, fallback="skipping the wrapper lint test")
+        if sib is None:
+            self.skipTest("ci-entrypoint not found through the registry")
         targets = [str(sib / d) for d in ("github-actions", "azure-devops", "gitlab", "jenkins")]
         got = {(Path(f["path"]).name, f["rule"]) for f in pl.lint(targets, pl.load_config(None), RULES)}
         self.assertEqual(got, {("ci-template.yml", "GL002")})

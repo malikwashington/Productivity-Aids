@@ -26,7 +26,7 @@ Inputs:
 Outputs:
     validate   one line per problem: ERROR|WARN <task> <message>
     render     Mermaid "graph TD" text; or nodes.csv + edges.csv in the input format of
-               Lineage/lineage graph/build_lineage.py (workflow -> job contains, job -> job triggers,
+               the lineage module's build_lineage.py (workflow -> job contains, job -> job triggers,
                table -> job reads, job -> table writes)
     export     airflow  : a Python DAG file using BashOperator only
                aws-sfn  : Step Functions ASL JSON (Glue startJobRun.sync tasks)

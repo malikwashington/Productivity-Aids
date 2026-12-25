@@ -4,7 +4,7 @@ One command for a governed Claude Code project: CLAUDE.md, deny-by-default setti
 guard-hook kit, four agents, three skills. Later, the same command tells you when the folder has
 drifted from that setup.
 
-**Technology:** Python 3.9+ (standard library only); the copied hook kit needs PowerShell 5+, bash and node, as `Gates and Hooks/` documents
+**Technology:** Python 3.9+ (standard library only); the copied hook kit needs PowerShell 5+, bash and node, as the claude-hooks module documents
 
 ## Why
 
@@ -45,8 +45,8 @@ python claude_project_bootstrap.py profiles
 | `--target` | the project folder; it must exist |
 | `--profile` | `locked` (default), `standard` or `analysis`; defined in `profiles.json` |
 | `--config` | the CLAUDE.md slots; copy `claude-project-bootstrap.example.json`. Slots: `project_name` (defaults to the folder name), `purpose`, `data_rules`, `definition_of_done`, `test_commands`. A list becomes bullets. A missing slot renders as `<TODO: slot>` and prints a note. |
-| `--kit` | `copy` (default) copies `Gates and Hooks/` into `.claude/hooks/kit/`. `print` prints the `install-kit.ps1` command. `none` copies nothing and leaves hooks out of settings. |
-| `--kit-source` | the kit folder (default `../../Gates and Hooks`, relative to this module) |
+| `--kit` | `copy` (default) copies the claude-hooks module's `kit/` folder into `.claude/hooks/kit/`. `print` prints the `install-kit.ps1` command. `none` copies nothing and leaves hooks out of settings. |
+| `--kit-source` | the kit folder (default: `kit/` of the claude-hooks module, found by registry name) |
 | `--mcp` | merge `templates/mcp.fragment.json` into `.mcp.json`. It points at an `mcp-stdio` server, and its placeholders need filling in. |
 | `--provider` | merge `bedrock/`, `vertex/` or `gateway/` `settings.fragment.json` (provider env; placeholders only) |
 | `--apply` | `init` only: write the changes |
@@ -65,9 +65,9 @@ Every profile starts from `_base`, which:
 |---|---|
 | `locked` | Edit, Write and NotebookEdit **ask**. Everything else not listed also asks. |
 | `standard` | allows Edit, Write, python, pytest, `npm test`/`npm run` and `git add`; `git commit` asks |
-| `analysis` | allows python and Write/Edit under `./analysis/` and `./out/`; denies Edit/Write under `./src/`; `git commit` asks |
+| `analysis` | allows python and Write/Edit under the project's `analysis/` and `out/` folders; denies Edit/Write under its `src/` folder; `git commit` asks |
 
-Hook wiring is read from `Gates and Hooks/settings.example.json`. Entries whose matcher still holds a
+Hook wiring is read from the claude-hooks kit's `settings.example.json`. Entries whose matcher still holds a
 `<placeholder>` are left out and listed in a note. The `mcp__<server>` SQL matchers and the
 `SubagentStop` author/reviewer entries are among them: add those by hand once you know the names.
 

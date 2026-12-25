@@ -208,7 +208,7 @@ def render_page(page_set: dict, row: dict, data: Data, cfg: dict, depth: int) ->
         lines += render_table(section, rows) + [""]
 
     lines += ["## Notes", "", NOTES_START, "", NOTES_PLACEHOLDER, "", NOTES_END, ""]
-    back = "../" * depth
+    back = "../" * depth  # path-lint: allow relative link written into the generated markdown, not a load
     lines += [f"[{cfg.get('pack') or 'index'} index]({back}INDEX.md)", ""]
     return "\n".join(lines)
 

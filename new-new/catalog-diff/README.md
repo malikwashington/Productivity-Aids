@@ -31,7 +31,7 @@ python ../sql-migrate/sql_migrate.py verify --migrations migrations/
 
 | Flag | Meaning |
 |---|---|
-| `--a` / `--b` | catalog folders from `Lineage/catalog-harvest/harvest_*_catalog.py`. A is the source or desired side, B the target. |
+| `--a` / `--b` | catalog folders from the catalog-harvest module's `harvest_*_catalog.py`. A is the source or desired side, B the target. |
 | `--rewrite FROM=TO` | name rewrite on both sides, case-insensitive. Repeatable. |
 | `--config` | `{"rewrite": {...}, "ignore": [...]}`. Copy `catalog-diff.example.json`. |
 | `--ignore KIND` | leave a difference kind out, e.g. `column_order`. Repeatable. |

@@ -38,8 +38,8 @@ Outputs:
 Exit codes: 0 ok / gate passed, 1 gate failed (regression) or calibration below the bar,
 2 bad input or config (including judge model == model under test).
 
-Optional siblings (found by path; a missing one gives a clear error, never a crash):
-    ../llm-client  ../structured-output (json_schema scorer, judge parsing)  ../prompt-registry
+Optional siblings (found by registry name; a missing one gives a clear error, never a crash):
+    llm-client  structured-output (json_schema scorer, judge parsing)  prompt-registry
 """
 from __future__ import annotations
 
@@ -57,9 +57,13 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 HERE = Path(__file__).resolve().parent
-SIBLINGS = {"llm_client": "llm-client/llm_client.py",
-            "structured_output": "structured-output/structured_output.py",
-            "prompt_registry": "prompt-registry/prompt_registry.py"}
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from _kitpath import resolve  # noqa: E402
+
+SIBLINGS = {"llm_client": ("llm-client", "llm_client.py"),
+            "structured_output": ("structured-output", "structured_output.py"),
+            "prompt_registry": ("prompt-registry", "prompt_registry.py")}
 _SIB: Dict[str, Any] = {}
 
 
@@ -68,18 +72,20 @@ class ConfigError(ValueError):
 
 
 def sibling(name: str, required_for: Optional[str] = None):
-    """Import ../<sibling> by path. Returns None (or raises ConfigError if required_for is set)."""
+    """Import a sibling module by registry name. Returns None (or raises ConfigError if required_for is set)."""
     if name not in _SIB:
-        p = HERE.parent / SIBLINGS[name]
+        module, filename = SIBLINGS[name]
+        folder = resolve(module, start=HERE, optional=True, fallback="features that need it are skipped")
+        p = folder / filename if folder is not None else None
         mod = None
-        if p.is_file():
+        if p is not None and p.is_file():
             spec = importlib.util.spec_from_file_location(f"llm_eval_sib_{name}", str(p))
             mod = importlib.util.module_from_spec(spec)
             sys.modules[spec.name] = mod
             spec.loader.exec_module(mod)
         _SIB[name] = mod
     if _SIB[name] is None and required_for:
-        raise ConfigError(f"{required_for} needs ../{SIBLINGS[name]}, which is missing")
+        raise ConfigError(f"{required_for} needs the {SIBLINGS[name][0]} module, which was not found")
     return _SIB[name]
 
 

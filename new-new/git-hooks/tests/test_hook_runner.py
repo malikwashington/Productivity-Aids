@@ -11,6 +11,7 @@ MODULE = Path(__file__).resolve().parent.parent
 RUNNER = MODULE / "hook_runner.py"
 sys.path.insert(0, str(MODULE))
 import hook_runner  # noqa: E402
+from _kitpath import resolve  # noqa: E402
 
 GIT_ID = ["-c", "user.name=tester", "-c", "user.email=tester@example.com", "-c", "commit.gpgsign=false"]
 FAKE_KEY = "AK" + "IA" + "QWERTYUIOPASDFGH"          # built at runtime so this file holds no literal
@@ -111,8 +112,9 @@ class SiblingScannerTests(RepoCase):
     builtin = False
 
     def test_uses_toolkit_scanner_when_present(self):
-        if not hook_runner.DEFAULT_SECRETS_SCAN.is_file():
-            self.skipTest("sibling secrets_scan.py not present in this checkout")
+        if resolve("secrets-scan", "secrets_scan", start=hook_runner.HERE, optional=True,
+                   fallback="skipping this test") is None:
+            self.skipTest("secrets-scan module not found through the registry")
         self.put("a.py", f"k = '{FAKE_KEY}'\n")
         code, out, _ = self.run_hook("pre-commit")
         self.assertEqual(code, 1)

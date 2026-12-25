@@ -11,10 +11,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 import dag_spec as ds  # noqa: E402
+from _kitpath import resolve  # noqa: E402
 
 EXAMPLE = HERE / "dag-spec.example.json"
 RUN_DAG = HERE / "cron" / "run_dag.py"
-BUILD_LINEAGE = HERE.parent.parent / "Lineage" / "lineage graph" / "build_lineage.py"
+_LINEAGE = resolve("lineage", start=HERE, optional=True, fallback="skipping the lineage builder test")
+BUILD_LINEAGE = _LINEAGE / "build_lineage.py" if _LINEAGE is not None else HERE / "no-build-lineage"
 
 
 def call(*argv):

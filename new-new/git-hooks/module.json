@@ -12,6 +12,7 @@
   },
   "contributes": [
     {"from": "hook_runner.py", "to": ".githooks/hook_runner.py", "stacks": ["any"]},
+    {"from": "_kitpath.py", "to": ".githooks/_kitpath.py", "stacks": ["any"]},
     {"from": "hooks/pre-commit", "to": ".githooks/hooks/pre-commit", "stacks": ["any"]},
     {"from": "hooks/commit-msg", "to": ".githooks/hooks/commit-msg", "stacks": ["any"]},
     {"from": "hooks/pre-push", "to": ".githooks/hooks/pre-push", "stacks": ["any"]},

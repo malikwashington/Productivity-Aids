@@ -14,6 +14,7 @@
   "contributes": [
     {"from": "promote.example.json", "to": "deploy/promote.json", "stacks": ["any"]},
     {"from": "deploy_promote.py", "to": "deploy/deploy_promote.py", "stacks": ["any"]},
+    {"from": "_kitpath.py", "to": "deploy/_kitpath.py", "stacks": ["any"]},
     {"from": "github-actions/promote.yml", "to": ".github/workflows/promote.yml", "stacks": ["github"]},
     {"from": "azure-devops/azure-pipelines.promote.yml", "to": "azure-pipelines.promote.yml", "stacks": ["azure-devops"]},
     {"from": "gitlab/.gitlab-ci.promote.yml", "to": ".gitlab-ci.promote.yml", "stacks": ["gitlab"]},

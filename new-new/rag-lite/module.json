@@ -14,6 +14,7 @@
   },
   "contributes": [
     {"from": "rag_lite.py", "to": "tools/rag-lite/rag_lite.py", "stacks": ["any"]},
+    {"from": "_kitpath.py", "to": "tools/rag-lite/_kitpath.py", "stacks": ["any"]},
     {"from": "rag-lite.example.json", "to": "tools/rag-lite/rag-lite.json", "stacks": ["any"]},
     {"from": "client.example.json", "to": "tools/rag-lite/client.json", "stacks": ["any"]}
   ],
