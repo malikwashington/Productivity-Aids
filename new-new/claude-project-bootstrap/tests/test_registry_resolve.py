@@ -62,11 +62,13 @@ class RegistryResolveTests(unittest.TestCase):
         target = self.tmp / "proj"
         target.mkdir()
         cpb = load(lone, "claude_project_bootstrap.py", "cpb_lone")
+        sys.modules["_kitpath"]._NOTED_MISSING.clear()  # the note prints once per process
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = cpb.main(["init", "--target", str(target)])
         self.assertEqual(code, 0, out.getvalue() + err.getvalue())
-        self.assertIn("note: optional module 'claude-hooks' not found; no kit copied; hooks not wired", err.getvalue())
+        self.assertIn("note: optional module 'claude-hooks' not found (no registry.json", err.getvalue())
+        self.assertIn("); no kit copied; hooks not wired", err.getvalue())
         self.assertIn("nothing copied", out.getvalue())
 
     def test_print_kit_without_a_registry_degrades(self):
