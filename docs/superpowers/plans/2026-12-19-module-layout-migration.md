@@ -15,7 +15,7 @@ Each part leaves the repo green and is mergeable on its own.
 **Order of the whole effort (decided 2026-12-19):**
 1. Fix the known defects on `fix/known-defects` and merge.
 2. Run Parts A and B of this plan.
-3. Do the folds. Their modules depend on each other by name, so they need `resolve()`. New modules such as `column-actions`, `data-classes`, `pricing` and `spend` are created directly in their final folders. The folds have a separate plan, written against Part A's interfaces; see "Fold into existing modules" in `NEW-MODULES-ANALYSIS.md`.
+3. Do the folds. Their modules depend on each other by name, so they need `resolve()`. New modules such as `column-actions`, `data-classes`, `pricing` and `spend` are created directly in their final folders. The folds plan is `2026-12-25-folds.md`, written against Part A's interfaces; its tasks 21 and 25–32 need consolidation libs.
    The capability consolidation (`2026-12-25-capability-consolidation.md`, decided 2026-12-25) runs in this step too: it turns `new-v3/capabilities/` into `libs/ground-rules` plus 25 mechanism libs, created directly in `libs/`, and leaves six fold tasks (F1–F6) for the folds plan.
 4. Run Part C.
 5. Run Part D, with Task 13 generalised from one scaffolding flatpack to any pack defined in `packs/<name>.json`: privacy, AI and scaffolding.
@@ -284,6 +284,8 @@ Tasks 0 and 1 only added files, so a baseline taken now still describes the code
 - [ ] **Step 4:** Commit with the message `move_module: move or rename a module without drift; written procedure`.
 
 ## Part C: The moves
+
+Before running Part C, apply the Part C and Part D items in "Changes to other plans" of `2026-12-25-folds.md` (Tasks 8, 10, 11, 12, 13 and 14 shrink because the folds already did that work).
 
 Every task in Part C follows the same steps:
 1. Run `move_module.py <name> --to <dest> --apply` for each module in the task.

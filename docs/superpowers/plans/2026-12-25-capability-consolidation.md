@@ -397,4 +397,4 @@ The order puts security and state-destroying defects first. After Task 1 the lib
 ## Changes to other plans
 
 - `2026-12-19-module-layout-migration.md`, the order block, step 3: add "and the capability consolidation (`2026-12-25-capability-consolidation.md`), after the folds' shared prerequisites". In Part C Task 12, add `libs/ground-rules` and the 25 mechanism libs to what already sits in `libs/`, with nothing to move.
-- The folds plan, still to be written, takes the six fold tasks F1–F6 from spec §5.3 and the two later homes (engine_attestation and merge_lint) from spec §6.
+- The folds plan is `2026-12-25-folds.md`: F1–F6 are its Tasks 25–30, merge_lint is Task 31 and engine_attestation is Task 32. Task 26 Step 5 here edits `packs/privacy.json` if folds Task 19 already created it; `packs/ai.json` belongs to the folds plan. Ruling 5 is implemented by folds Task 21.
