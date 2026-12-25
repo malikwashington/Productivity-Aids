@@ -2,7 +2,7 @@
   "name": "webhook-intake",
   "version": "0.1.0",
   "category": "workflow",
-  "depends_on": ["workflow-runner"],
+  "optional_depends_on": ["workflow-runner"],
   "purpose": "Verified webhook receiver (HMAC, timestamp window, dedup, size cap) feeding a SQLite lease/ack queue with dead letters and idempotent dispatch",
   "stacks": ["any"],
   "entrypoints": {

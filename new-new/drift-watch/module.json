@@ -2,6 +2,7 @@
   "name": "drift-watch",
   "version": "0.1.0",
   "category": "iac",
+  "optional_depends_on": ["policy-check"],
   "purpose": "Classify refresh-only drift into security / config / noise; exit 1 on security drift; never remediates.",
   "stacks": ["terraform"],
   "entrypoints": {"check": "python drift_watch.py --input drift-plan.json --issue-draft issues"},

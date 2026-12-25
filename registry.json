@@ -19,11 +19,10 @@
       "path": "new-new/adr-log"
     },
     "agent-loop": {
-      "depends_on": [
-        "llm-audit"
-      ],
+      "depends_on": [],
       "exports": {},
       "optional_depends_on": [
+        "llm-audit",
         "llm-client",
         "sql-and-write-gates"
       ],
@@ -70,7 +69,9 @@
     "change-detect": {
       "depends_on": [],
       "exports": {},
-      "optional_depends_on": [],
+      "optional_depends_on": [
+        "pipeline-lint"
+      ],
       "path": "new-new/change-detect"
     },
     "change-window": {
@@ -159,12 +160,12 @@
       "path": "new-new/deploy-evidence"
     },
     "deploy-promote": {
-      "depends_on": [
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
         "change-window",
         "deploy-evidence"
       ],
-      "exports": {},
-      "optional_depends_on": [],
       "path": "new-new/deploy-promote"
     },
     "devtools": {
@@ -184,7 +185,9 @@
     "drift-watch": {
       "depends_on": [],
       "exports": {},
-      "optional_depends_on": [],
+      "optional_depends_on": [
+        "policy-check"
+      ],
       "path": "new-new/drift-watch"
     },
     "egress-allowlist": {
@@ -256,11 +259,11 @@
       "path": "new-new/handover-pack"
     },
     "injection-pack": {
-      "depends_on": [
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
         "llm-client"
       ],
-      "exports": {},
-      "optional_depends_on": [],
       "path": "new-new/injection-pack"
     },
     "kb-id": {
@@ -286,25 +289,27 @@
     "llm-audit": {
       "depends_on": [],
       "exports": {},
-      "optional_depends_on": [],
+      "optional_depends_on": [
+        "llm-client"
+      ],
       "path": "new-new/llm-audit"
     },
     "llm-client": {
-      "depends_on": [
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
         "llm-audit"
       ],
-      "exports": {},
-      "optional_depends_on": [],
       "path": "new-new/llm-client"
     },
     "llm-eval": {
-      "depends_on": [
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
         "llm-client",
         "prompt-registry",
         "structured-output"
       ],
-      "exports": {},
-      "optional_depends_on": [],
       "path": "new-new/llm-eval"
     },
     "llmkit": {
@@ -378,7 +383,9 @@
     "pipeline-lint": {
       "depends_on": [],
       "exports": {},
-      "optional_depends_on": [],
+      "optional_depends_on": [
+        "ci-entrypoint"
+      ],
       "path": "new-new/pipeline-lint"
     },
     "policy-check": {
@@ -406,11 +413,11 @@
       "path": "new-new/query-profile"
     },
     "rag-lite": {
-      "depends_on": [
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
         "llm-client"
       ],
-      "exports": {},
-      "optional_depends_on": [],
       "path": "new-new/rag-lite"
     },
     "read-tabular": {
@@ -530,7 +537,9 @@
     "segregation-check": {
       "depends_on": [],
       "exports": {},
-      "optional_depends_on": [],
+      "optional_depends_on": [
+        "deploy-evidence"
+      ],
       "path": "new-new/segregation-check"
     },
     "service-skeleton": {
@@ -574,7 +583,9 @@
     "structured-output": {
       "depends_on": [],
       "exports": {},
-      "optional_depends_on": [],
+      "optional_depends_on": [
+        "llm-client"
+      ],
       "path": "new-new/structured-output"
     },
     "supply-chain-check": {
@@ -614,19 +625,19 @@
       "path": "new-v3/capabilities"
     },
     "webhook-intake": {
-      "depends_on": [
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
         "workflow-runner"
       ],
-      "exports": {},
-      "optional_depends_on": [],
       "path": "new-new/webhook-intake"
     },
     "workflow-runner": {
-      "depends_on": [
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
         "llm-client"
       ],
-      "exports": {},
-      "optional_depends_on": [],
       "path": "new-new/workflow-runner"
     },
     "xlkit": {

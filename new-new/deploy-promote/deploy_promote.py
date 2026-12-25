@@ -265,12 +265,10 @@ def release_lock(path: Path) -> None:
 
 # --------------------------------------------------------------------------- hooks
 
-def sibling(name: str, script: str):
-    """The script inside the named module (found through registry.json), or None when it cannot be found."""
-    try:
-        return resolve_module(name, start=HERE) / script
-    except LookupError:
-        return None
+def sibling(name: str, script: str, fallback: str = ""):
+    """The script inside the named module (found through registry.json), or None, with one note, when absent."""
+    folder = resolve_module(name, start=HERE, optional=True, fallback=fallback)
+    return folder / script if folder is not None else None
 
 
 CW_PATH_FLAGS = ("--config", "--overrides-log")   # change-window flags whose value is a file
@@ -319,7 +317,7 @@ def hook_change_window(cfg: dict, env: str) -> bool:
         print("REFUSED: change-window check could not decide (%s)" % reason)
         return False
 
-    script = sibling("change-window", "change_window.py")
+    script = sibling("change-window", "change_window.py", "the change-window check cannot decide")
     if script is None or not script.is_file():
         return undecided("change-window module not found")
     argv = [sys.executable, str(script), "check", "--env", env] + cw_args
@@ -334,7 +332,7 @@ def hook_change_window(cfg: dict, env: str) -> bool:
 
 
 def hook_evidence(cfg: dict, record: dict) -> None:
-    script = sibling("deploy-evidence", "deploy_evidence.py")
+    script = sibling("deploy-evidence", "deploy_evidence.py", "the evidence record is skipped")
     if script is None or not script.is_file():
         print("note: deploy-evidence module not found; evidence record skipped")
         return

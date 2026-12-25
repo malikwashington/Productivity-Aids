@@ -2,6 +2,7 @@
   "name": "llm-audit",
   "version": "0.1.0",
   "category": "ai",
+  "optional_depends_on": ["llm-client"],
   "purpose": "Append-only hash-chained JSONL log of every model call: verify detects gaps, edits and reordering; report, CSV export, CEF/syslog.",
   "stacks": ["any", "python"],
   "entrypoints": {

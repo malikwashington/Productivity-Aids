@@ -2,6 +2,7 @@
   "name": "structured-output",
   "version": "0.1.0",
   "category": "ai",
+  "optional_depends_on": ["llm-client"],
   "purpose": "Stdlib JSON Schema subset validator with JSON-pointer errors, robust JSON extraction from model text, and a call-validate-repair loop.",
   "stacks": ["any", "python"],
   "entrypoints": {

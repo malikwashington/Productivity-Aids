@@ -2,7 +2,7 @@
   "name": "injection-pack",
   "version": "0.1.0",
   "category": "ai",
-  "depends_on": ["llm-client"],
+  "optional_depends_on": ["llm-client"],
   "purpose": "Prompt-injection test pack with seeded canary tokens, an untrusted-input screen, and llm-eval compatible export",
   "stacks": ["any"],
   "entrypoints": {

@@ -2,7 +2,7 @@
   "name": "deploy-promote",
   "version": "0.1.0",
   "category": "deploy",
-  "depends_on": ["change-window", "deploy-evidence"],
+  "optional_depends_on": ["change-window", "deploy-evidence"],
   "purpose": "Build once, promote the same artifact digest through ordered environments with gates, a lock, smoke-triggered rollback and an append-only ledger",
   "stacks": ["any"],
   "entrypoints": {

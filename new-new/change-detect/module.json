@@ -2,6 +2,7 @@
   "name": "change-detect",
   "version": "0.1.0",
   "category": "foundation",
+  "optional_depends_on": ["pipeline-lint"],
   "purpose": "Map changed files to affected modules (globs + transitive depends_on + global triggers) and emit a list or CI matrix",
   "stacks": ["any"],
   "entrypoints": {

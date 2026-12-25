@@ -2,6 +2,7 @@
   "name": "segregation-check",
   "version": "0.1.0",
   "category": "data-segregation",
+  "optional_depends_on": ["deploy-evidence"],
   "purpose": "Prove tenant and environment isolation against a declared model; negative probes against canaries",
   "stacks": ["any"],
   "entrypoints": {
