@@ -52,6 +52,19 @@ class ResolveTests(unittest.TestCase):
             with self.assertRaises(LookupError):
                 resolve("redact", start=Path(other))
 
+    def test_alias_resolves_with_deprecation_note(self):
+        registry = json.loads((self.root / "registry.json").read_text(encoding="utf-8"))
+        registry["aliases"] = {"old-redact": "redact"}
+        (self.root / "registry.json").write_text(json.dumps(registry), encoding="utf-8")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            first = resolve("old-redact", start=self.start)
+            second = resolve("old-redact", "main", start=self.start)
+        self.assertEqual(first, self.root / "group" / "redact")
+        self.assertEqual(second, self.root / "group" / "redact" / "redact.py")
+        self.assertEqual(err.getvalue().splitlines(),
+                         ["note: 'old-redact' is a deprecated name for 'redact'"])
+
 
 if __name__ == "__main__":
     unittest.main()

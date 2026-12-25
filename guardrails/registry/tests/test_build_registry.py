@@ -99,5 +99,35 @@ class BuildRegistryTests(unittest.TestCase):
         self.assertEqual(sorted(build(self.root)["modules"]), ["keep"])
 
 
+class AliasTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+
+    def test_alias_is_listed_at_top_level(self):
+        manifest(self.root, "a", name="new-a", aliases=["old-a"])
+        manifest(self.root, "b", name="b")
+        reg = build(self.root)
+        self.assertEqual(reg["aliases"], {"old-a": "new-a"})
+        self.assertNotIn("aliases", build_registry.build(self.root)["modules"]["new-a"])
+
+    def test_no_aliases_key_when_none(self):
+        manifest(self.root, "b", name="b")
+        self.assertNotIn("aliases", build(self.root))
+
+    def test_alias_colliding_with_a_name_is_rejected(self):
+        manifest(self.root, "a", name="a", aliases=["b"])
+        manifest(self.root, "b", name="b")
+        with self.assertRaises(RegistryError):
+            build(self.root)
+        manifest(self.root, "c", name="c", aliases=["x"])
+        manifest(self.root, "d", name="d", aliases=["x"])
+        (self.root / "a" / "module.json").write_text('{"name": "a"}', encoding="utf-8")
+        code, _, err = run_cli("--root", str(self.root), "--check")
+        self.assertEqual(code, 2)
+        self.assertIn("alias", err)
+
+
 if __name__ == "__main__":
     unittest.main()

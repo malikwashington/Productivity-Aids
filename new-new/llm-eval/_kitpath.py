@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+_NOTED = set()
+
 
 def _find_registry(start: Path) -> Optional[Path]:
     here = Path(start).resolve()
@@ -25,9 +27,16 @@ def _lookup(name: str, export: Optional[str], start: Path) -> Path:
     if registry is None:
         raise LookupError("no registry.json at or above %s" % start)
     try:
-        modules = json.loads(registry.read_text(encoding="utf-8"))["modules"]
-    except (ValueError, KeyError, OSError) as exc:
+        data = json.loads(registry.read_text(encoding="utf-8"))
+        modules = data["modules"]
+        aliases = data.get("aliases", {})
+    except (ValueError, KeyError, OSError, AttributeError) as exc:
         raise LookupError("unreadable registry %s: %s" % (registry, exc))
+    if name not in modules and name in aliases:
+        if name not in _NOTED:
+            _NOTED.add(name)
+            print("note: '%s' is a deprecated name for '%s'" % (name, aliases[name]), file=sys.stderr)
+        name = aliases[name]
     if name not in modules:
         raise LookupError("unknown module '%s'" % name)
     folder = registry.parent / modules[name]["path"]

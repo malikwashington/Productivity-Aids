@@ -14,9 +14,12 @@
       "depends_on": ["<name>"],
       "optional_depends_on": ["<name>"]
     }
-  }
+  },
+  "aliases": {"<old name>": "<current name>"}
 }
 ```
+
+- `aliases` appears only when at least one module declares an alias; otherwise the key is absent. Its keys are sorted.
 
 - Keys are sorted at every level, including `modules`.
 - Indent is 2 spaces and the file ends with a newline.
@@ -31,6 +34,7 @@ Read from each folder's `module.json`:
 - `exports` (optional): maps a key to a path relative to the module folder.
 - `depends_on` (optional): names of modules this one needs.
 - `optional_depends_on` (optional): names of modules it uses when present and works without.
+- `aliases` (optional): former names of this module, for one release after a rename. `resolve` of an alias returns the module and prints `note: '<old>' is a deprecated name for '<new>'` to stderr once per process. An alias must not equal any module name or another module's alias; the builder exits 2 on a collision. `depends_on` must still use the current name. `move_module.py --rename` adds the alias; remove it by hand once nothing resolves through it.
 - `forge` (optional): `true` marks a module project-forge composes into generated projects. It is not copied into `registry.json`; forge and the manifest contract test read it from the manifest. A manifest with `contributes` or `stacks` but no `forge: true` is reported as malformed.
 
 Other manifest fields are ignored by the registry. A dependency must name a registered module.

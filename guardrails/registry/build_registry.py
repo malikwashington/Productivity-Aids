@@ -3,7 +3,7 @@
 Usage: python build_registry.py [--root DIR] [--check | --write]
 
 Exit codes: 0 clean, 1 registry.json is stale (--check), 2 bad input
-(duplicate name, export to a missing file, dependency on an unknown name).
+(duplicate name or alias, alias that is also a module name, export to a missing file, dependency on an unknown name).
 The format is described in FORMAT.md next to this file.
 """
 import argparse
@@ -44,6 +44,7 @@ def _name_list(manifest_path, data, field):
 def build(root):
     root = Path(root)
     modules = {}
+    aliases = {}
     for folder in _find_manifests(root):
         manifest_path = folder / MANIFEST
         try:
@@ -64,19 +65,31 @@ def build(root):
             if not isinstance(target, str) or not (folder / target).is_file():
                 raise RegistryError("%s: export %r points at missing file %r"
                                     % (manifest_path, key, target))
+        for alias in _name_list(manifest_path, data, "aliases"):
+            if alias in aliases:
+                raise RegistryError("alias %r is claimed by both %r and %r"
+                                    % (alias, aliases[alias], name))
+            aliases[alias] = name
         modules[name] = {
             "path": rel,
             "exports": dict(exports),
             "depends_on": _name_list(manifest_path, data, "depends_on"),
             "optional_depends_on": _name_list(manifest_path, data, "optional_depends_on"),
         }
+    for alias, target in sorted(aliases.items()):
+        if alias in modules:
+            raise RegistryError("alias %r (for %r) collides with the module of that name at %s"
+                                % (alias, target, modules[alias]["path"]))
     for name, entry in modules.items():
         for field in ("depends_on", "optional_depends_on"):
             for dep in entry[field]:
                 if dep not in modules:
                     raise RegistryError("module %r (%s) %s unknown module %r"
                                         % (name, entry["path"], field, dep))
-    return {"version": 1, "modules": modules}
+    registry = {"version": 1, "modules": modules}
+    if aliases:
+        registry["aliases"] = aliases
+    return registry
 
 
 def render(registry):
