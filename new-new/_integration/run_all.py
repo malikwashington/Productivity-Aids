@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""run_all.py - run every new-new module's tests, the cross-module integration tests and the
+"""run_all.py - run every kit module's tests, the cross-module integration tests and the
 helper-copy drift check, and write one results table.
 
-Answers "does the whole kit still work, together, right now?": each registered module directly under
-new-new/ (read from registry.json) is found, its manifest `tests` command is run with `python -B` (no
-__pycache__, which would embed the local path), any Node `*.test.js` files are run with `node --test` when node is on PATH, then
-`_integration/tests/` and `golden-run drift` run against `_integration/golden-drift.json`.
+Answers "does the whole kit still work, together, right now?": each registered module whose
+module.json is marked `"forge": true` (read from registry.json, wherever the module lives) is found,
+its manifest `tests` command is run with `python -B` (no __pycache__, which would embed the local
+path), any Node `*.test.js` files are run with `node --test` when node is on PATH, then this
+module's tests/ and `golden-run drift` run against golden-drift.json next to this file.
 
 Usage:
     python run_all.py                    # everything; writes out/RESULTS.md next to this file
