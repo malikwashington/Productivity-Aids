@@ -108,6 +108,24 @@ class CheckAllTests(unittest.TestCase):
         code, _ = run_cli("--root", str(self.root), "--only", "tests", "--fail-on-skip")
         self.assertEqual(code, 1)
 
+    def test_tools_are_found_by_registry_name(self):
+        modules = json.loads((REPO_ROOT / "registry.json").read_text(encoding="utf-8"))["modules"]
+        for name, rel in (("integration", "run_all.py"), ("devtools", "run_tests.py"),
+                          ("markdown-checks", "check-body-links.py"), ("registry", "path_lint.py")):
+            self.assertEqual(check_all.tool(name, rel), REPO_ROOT / modules[name]["path"] / rel)
+            self.assertTrue(check_all.tool(name, rel).is_file())
+        with self.assertRaises(SystemExit):
+            check_all.tool("no-such-module", "x.py")
+
+    def test_integration_suite_is_not_run_twice(self):
+        self.module("integration", "integration", self.CLEAN)
+        self.module("alpha", "alpha", self.CLEAN)
+        self.write_registry({"integration": self.entry("integration"), "alpha": self.entry("alpha")})
+        code, out = run_cli("--root", str(self.root), "--only", "tests")
+        self.assertEqual(code, 0, out)
+        self.assertIn("tests: alpha", out)
+        self.assertNotIn("tests: integration", out)
+
 
 if __name__ == "__main__":
     unittest.main()

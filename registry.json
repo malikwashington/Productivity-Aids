@@ -266,6 +266,12 @@
       ],
       "path": "new-new/injection-pack"
     },
+    "integration": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/_integration"
+    },
     "kb-id": {
       "depends_on": [],
       "exports": {},

@@ -6,14 +6,16 @@ Usage: python3 check_all.py [--root DIR] [--fail-on-skip] [--only STEP ...]
 Steps, in order (names for --only):
   registry     build_registry.py --check
   path-lint    path_lint.py
-  links        utilities/markdown-checks/check-body-links.py over the repo
-  tests        every registered module with a tests/ folder, through
-               devtools/run_tests.py --fail-on-resource-warning
-  integration  new-new/_integration/run_all.py --no-write
+  links        markdown-checks' check-body-links.py over the repo
+  tests        every registered module with a tests/ folder (except integration,
+               which is the next step), through devtools' run_tests.py
+               --fail-on-resource-warning
+  integration  integration's run_all.py --no-write
 
 Exit 0 when every step passed, 1 when any step failed or, with --fail-on-skip,
 when any test was skipped. --root is the repo to check (default: this file's
-folder); the tools always come from this file's folder.
+folder); the tools always come from this file's checkout, found by module name
+in its registry.json.
 """
 import argparse
 import json
@@ -30,6 +32,8 @@ STEPS = ("registry", "path-lint", "links", "tests", "integration")
 # Suites whose tests import their sources from the module folder, which the baseline
 # command gets by running `unittest discover -s tests` with that folder as the working directory.
 MODULE_ON_PATH = {"v3-capabilities"}
+# Run by the integration step, so the tests step leaves it out.
+INTEGRATION = "integration"
 
 RAN = re.compile(r"^Ran (\d+) tests? in", re.M)
 SKIPPED = re.compile(r"\bskipped=(\d+)")
@@ -43,6 +47,15 @@ class Result(NamedTuple):
     skipped: int = 0
     detail: str = ""
     warning: str = ""
+
+
+def tool(name: str, rel: str) -> Path:
+    """A file of module `name` in this checkout, found through this checkout's registry.json."""
+    try:
+        modules = json.loads((HERE / "registry.json").read_text(encoding="utf-8"))["modules"]
+        return HERE / modules[name]["path"] / rel
+    except (OSError, ValueError, KeyError) as exc:
+        sys.exit("check_all: cannot find module %r in %s: %s" % (name, HERE / "registry.json", exc))
 
 
 def run(cmd: Sequence[str], cwd: Path, extra_path: Optional[Path] = None):
@@ -66,7 +79,7 @@ def simple_step(step: str, cmd: Sequence[str], root: Path) -> Result:
 def links_step(root: Path) -> Result:
     """The markdown link check, minus links inside a templates/ folder: those resolve
     inside the projects generated from them, not here."""
-    script = HERE / "utilities" / "markdown-checks" / "check-body-links.py"
+    script = tool("markdown-checks", "check-body-links.py")
     done = run([sys.executable, "-B", str(script), str(root)], root)
     out = done.stdout + done.stderr
     broken = [line for line in out.splitlines() if line.startswith("BROKEN")
@@ -79,9 +92,10 @@ def links_step(root: Path) -> Result:
 
 
 def read_known_leaks(root: Path, registry: dict) -> Optional[dict]:
-    """Module names in guardrails/registry/known-resource-leaks.txt, each with its reason.
+    """Module names in the registry module's known-resource-leaks.txt, each with its reason.
     None when the file names a module that is not registered."""
-    f = root / "guardrails" / "registry" / "known-resource-leaks.txt"
+    folder = registry["registry"]["path"] if "registry" in registry else "guardrails/registry"
+    f = root / folder / "known-resource-leaks.txt"
     names = {}
     if f.is_file():
         for line in f.read_text(encoding="utf-8").splitlines():
@@ -102,7 +116,7 @@ def test_command(root: Path, name: str, module_dir: Path, audit: Path, watch_lea
     A tests/ folder that is a package is imported relative to the repo root; any
     other is imported relative to itself (the `-t tests` the reports/* suites use)."""
     tests = module_dir / "tests"
-    cmd = [sys.executable, "-B", str(HERE / "devtools" / "run_tests.py"), str(tests),
+    cmd = [sys.executable, "-B", str(tool("devtools", "run_tests.py")), str(tests),
            "-q", "--audit-dir", str(audit)]
     if watch_leaks:
         cmd.append("--fail-on-resource-warning")
@@ -126,7 +140,7 @@ def tests_step(root: Path) -> Optional[List[Result]]:
     with tempfile.TemporaryDirectory() as audit:
         for name in sorted(registry):
             module_dir = root / registry[name]["path"]
-            if not (module_dir / "tests").is_dir():
+            if name == INTEGRATION or not (module_dir / "tests").is_dir():
                 continue
             extra = module_dir if name in MODULE_ON_PATH else None
 
@@ -153,8 +167,7 @@ def tests_step(root: Path) -> Optional[List[Result]]:
 
 
 def integration_step(root: Path) -> Result:
-    done = run([sys.executable, "-B", str(HERE / "new-new" / "_integration" / "run_all.py"),
-                "--no-write"], root)
+    done = run([sys.executable, "-B", str(tool(INTEGRATION, "run_all.py")), "--no-write"], root)
     out = done.stdout + done.stderr
     total = RUN_ALL_TOTAL.search(out)
     if not total:
@@ -174,7 +187,7 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     root = args.root.resolve()
     wanted = args.only or STEPS
-    registry_dir = HERE / "guardrails" / "registry"
+    registry_dir = tool("registry", "")
 
     results: List[Result] = []
     if "registry" in wanted:

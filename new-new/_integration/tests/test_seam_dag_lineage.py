@@ -1,5 +1,5 @@
 """Seam g: `dag_spec.py render lineage` writes nodes.csv / edges.csv that the repo's existing
-`Lineage/lineage graph/build_lineage.py` builds into a graph with no loss: every node and edge
+`build_lineage.py` (registry module `lineage`) builds into a graph with no loss: every node and edge
 survives, and nothing is invented. The existing tool is used read-only; all output goes to a temp dir."""
 import csv
 import json
