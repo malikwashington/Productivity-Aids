@@ -73,7 +73,11 @@ def plan(root, name, to, rename):
     if rename is not None:
         if rename in modules or rename in registry.get("aliases", {}):
             raise MoveError("%r is already a module name or alias" % rename)
-        return {"kind": "rename", "old_path": old_path, "new_path": old_path,
+        data = json.loads((Path(root) / old_path / "module.json").read_text(encoding="utf-8"))
+        data["name"] = rename
+        data["aliases"] = sorted(set(data.get("aliases", [])) | {name})
+        build_registry.build(root, overrides={old_path: data}, quiet=True)  # raises before any write
+        return {"kind": "rename", "data": data, "old_path": old_path, "new_path": old_path,
                 "term": name, "skip": [old_path + "/module.json"]}
     dest = (Path(root) / to).resolve()
     if not dest.is_dir():
@@ -95,10 +99,7 @@ def apply_change(root, name, rename, p):
         subprocess.run(["git", "mv", p["old_path"], p["new_path"]], cwd=str(root), check=True)
         return
     manifest = root / p["old_path"] / "module.json"
-    data = json.loads(manifest.read_text(encoding="utf-8"))
-    data["name"] = rename
-    data["aliases"] = sorted(set(data.get("aliases", [])) | {name})
-    manifest.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    manifest.write_text(json.dumps(p["data"], indent=2) + "\n", encoding="utf-8")
 
 
 def main(argv=None):
@@ -128,11 +129,19 @@ def main(argv=None):
         for rel, number, line in search_text(root, p["term"], p["skip"]):
             print("  would still mention: %s:%d: %s" % (rel, number, line))
         return 0
+    done = "nothing was changed"
     try:
         apply_change(root, args.name, args.rename, p)
+        if p["kind"] == "move":
+            done = "git mv %s %s was done; undo: git mv %s %s" % (
+                p["old_path"], p["new_path"], p["new_path"], p["old_path"])
+        else:
+            done = "%s/module.json was rewritten; undo: git checkout -- %s/module.json" % (
+                p["old_path"], p["old_path"])
         changed = build_registry.write(root)
     except (subprocess.CalledProcessError, OSError, build_registry.RegistryError) as exc:
         print("error: %s" % exc, file=sys.stderr)
+        print("state: %s; registry.json was not regenerated" % done, file=sys.stderr)
         return 2
     print("registry.json %s" % ("updated" if changed else "unchanged"))
     status = 0

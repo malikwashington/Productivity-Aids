@@ -41,14 +41,20 @@ def _name_list(manifest_path, data, field):
     return sorted(set(value))
 
 
-def build(root):
+def build(root, overrides=None, quiet=False):
+    """Registry dict for root. `overrides` maps a module folder (relative,
+    POSIX) to the manifest data to use instead of its file, so a change can be
+    validated before anything is written. Deprecation notes go to stderr
+    unless quiet."""
     root = Path(root)
+    overrides = overrides or {}
     modules = {}
     aliases = {}
     for folder in _find_manifests(root):
         manifest_path = folder / MANIFEST
         try:
-            data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            override = overrides.get(folder.relative_to(root).as_posix())
+            data = override if override is not None else json.loads(manifest_path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise RegistryError("%s: unreadable manifest (%s)" % (manifest_path, exc))
         name = data.get("name") if isinstance(data, dict) else None
@@ -82,10 +88,18 @@ def build(root):
                                 % (alias, target, modules[alias]["path"]))
     for name, entry in modules.items():
         for field in ("depends_on", "optional_depends_on"):
+            resolved = set()
             for dep in entry[field]:
+                if dep in aliases:
+                    if not quiet:
+                        print("note: module '%s' depends on deprecated name '%s'; use '%s'"
+                              % (name, dep, aliases[dep]), file=sys.stderr)
+                    dep = aliases[dep]
                 if dep not in modules:
                     raise RegistryError("module %r (%s) %s unknown module %r"
                                         % (name, entry["path"], field, dep))
+                resolved.add(dep)
+            entry[field] = sorted(resolved)
     registry = {"version": 1, "modules": modules}
     if aliases:
         registry["aliases"] = aliases

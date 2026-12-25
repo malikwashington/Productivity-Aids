@@ -112,6 +112,15 @@ class AliasTests(unittest.TestCase):
         self.assertEqual(reg["aliases"], {"old-a": "new-a"})
         self.assertNotIn("aliases", build_registry.build(self.root)["modules"]["new-a"])
 
+    def test_dependency_on_alias_resolves_to_target_with_note(self):
+        manifest(self.root, "a", name="new-a", aliases=["old-a"])
+        manifest(self.root, "b", name="b", depends_on=["old-a"], optional_depends_on=["new-a"])
+        code, _, err = run_cli("--root", str(self.root), "--write")
+        self.assertEqual(code, 0)
+        self.assertIn("note: module 'b' depends on deprecated name 'old-a'; use 'new-a'", err)
+        mod = build(self.root)["modules"]["b"]
+        self.assertEqual(mod["depends_on"], ["new-a"])
+
     def test_no_aliases_key_when_none(self):
         manifest(self.root, "b", name="b")
         self.assertNotIn("aliases", build(self.root))

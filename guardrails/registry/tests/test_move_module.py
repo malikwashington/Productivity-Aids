@@ -90,6 +90,29 @@ class MoveModuleTests(unittest.TestCase):
                        for p in self.root.rglob("*") if p.is_file() and ".git" not in p.parts)
         self.assertEqual(snapshot, after)
 
+    def snapshot(self):
+        return sorted((p.relative_to(self.root).as_posix(), p.read_bytes())
+                      for p in self.root.rglob("*") if p.is_file() and ".git" not in p.parts)
+
+    def test_rename_with_dependents_keeps_them_resolving(self):
+        (self.root / "beta" / "module.json").write_text(
+            json.dumps({"name": "beta", "depends_on": ["alpha"]}), encoding="utf-8")
+        build_registry.write(self.root)
+        code, out, err = run_cli("--root", str(self.root), "alpha", "--rename", "gamma", "--apply")
+        self.assertIn("note: module 'beta' depends on deprecated name 'alpha'; use 'gamma'", err)
+        self.assertEqual(self.registry()["modules"]["beta"]["depends_on"], ["gamma"])
+        self.assertEqual(code, 1)  # the text search lists beta/module.json for step 4
+        self.assertIn("beta/module.json", out)
+
+    def test_plan_refuses_before_writing_when_build_would_fail(self):
+        (self.root / "beta" / "module.json").write_text(
+            json.dumps({"name": "beta", "aliases": ["gamma"]}), encoding="utf-8")
+        build_registry.write(self.root)
+        before = self.snapshot()
+        code, out, err = run_cli("--root", str(self.root), "alpha", "--rename", "gamma", "--apply")
+        self.assertEqual(code, 2)
+        self.assertEqual(before, self.snapshot())
+
     def test_bad_input_exits_2(self):
         self.assertEqual(run_cli("--root", str(self.root), "nope", "--to", "group")[0], 2)
         self.assertEqual(run_cli("--root", str(self.root), "alpha", "--rename", "beta")[0], 2)
