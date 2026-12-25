@@ -51,6 +51,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import Optional
 
 HERE = Path(__file__).resolve().parent
 TEMPLATES = HERE / "templates"
@@ -68,8 +69,9 @@ FRONTMATTER = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n", re.S)
 
 
 def default_kit() -> Path:
-    """The hook kit folder of the claude-hooks module, found through registry.json."""
-    return resolve("claude-hooks", start=HERE) / "kit"
+    """The hook kit folder of the claude-hooks module, found through registry.json, or None."""
+    folder = resolve("claude-hooks", start=HERE, optional=True, fallback="no kit copied; hooks not wired")
+    return folder / "kit" if folder is not None else None
 
 
 class BadInput(Exception):
@@ -153,8 +155,10 @@ def load_profile(name: str) -> dict:
     return merged
 
 
-def kit_hooks(kit_source: Path) -> tuple:
+def kit_hooks(kit_source: Optional[Path]) -> tuple:
     """Hook wiring from the kit's settings.example.json, minus entries still holding <placeholders>."""
+    if kit_source is None:
+        return None, "claude-hooks kit not found; hooks not wired (use --kit-source)"
     example = kit_source / "settings.example.json"
     if not example.exists():
         return None, f"kit settings.example.json not found at {example}; hooks not wired"
@@ -258,9 +262,9 @@ def plan_seed(target: Path, rel: str, text: str, frontmatter_keys=()) -> Action:
     return Action(rel, "kept", note="exists and differs from the template; kept as is")
 
 
-def plan_kit(target: Path, kit_source: Path, notes: list) -> list:
+def plan_kit(target: Path, kit_source: Optional[Path], notes: list) -> list:
     actions = []
-    if not kit_source.is_dir():
+    if kit_source is None or not kit_source.is_dir():
         notes.append(f"kit source not found at {kit_source}; nothing copied (use --kit-source)")
         return [Action(str(KIT_DEST).replace("\\", "/"), "kept", note="kit source missing", drift=False)]
     for d in KIT_DIRS:
@@ -325,6 +329,9 @@ def build_plan(args) -> tuple:
     if args.kit == "copy":
         actions.extend(plan_kit(target, args.kit_source, notes))
     elif args.kit == "print":
+        if args.kit_source is None:
+            notes.append("claude-hooks kit not found; no install command to print (use --kit-source)")
+            return target, actions, notes
         installer = args.kit_source / "install-kit.ps1"
         notes.append("install the hook kit with:\n  powershell -NoProfile -ExecutionPolicy Bypass -File "
                      f"\"{installer}\" -ProjectDir \"{target}\"")
@@ -441,10 +448,7 @@ def main(argv=None) -> int:
         return 2 if exc.code else 0
     try:
         if getattr(args, "kit", "none") != "none" and args.kit_source is None:
-            try:
-                args.kit_source = default_kit()
-            except LookupError as exc:
-                raise BadInput(f"the claude-hooks module was not found ({exc}); pass --kit-source or --kit none")
+            args.kit_source = default_kit()
         return {"init": cmd_init, "check": cmd_check, "profiles": cmd_profiles}[args.command](args)
     except BadInput as exc:
         print(f"error: {exc}", file=sys.stderr)

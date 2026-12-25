@@ -1,6 +1,6 @@
 # Recon
 
-Reconcile a source table against a target table inside the database. Each side is reduced to bucket totals, and only the buckets that differ are drilled into. The diffs CSV is the same one `Reports/reference-compare/` writes.
+Reconcile a source table against a target table inside the database. Each side is reduced to bucket totals, and only the buckets that differ are drilled into. The diffs CSV is the same one the reference-compare module writes.
 
 **Technology:** Python 3.9+ (standard library; optional DB-API driver per side; sqlglot optional for the parse-tree read-only check)
 

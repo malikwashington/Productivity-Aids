@@ -2,7 +2,7 @@
   "name": "claude-project-bootstrap",
   "version": "0.1.0",
   "category": "ai",
-  "depends_on": ["claude-hooks"],
+  "optional_depends_on": ["claude-hooks"],
   "purpose": "One command for a governed Claude Code project: CLAUDE.md, deny-by-default settings wired to the hook kit, agents, skills; drift check.",
   "stacks": ["any"],
   "entrypoints": {

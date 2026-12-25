@@ -102,11 +102,11 @@
       "path": "claude-hooks"
     },
     "claude-project-bootstrap": {
-      "depends_on": [
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
         "claude-hooks"
       ],
-      "exports": {},
-      "optional_depends_on": [],
       "path": "new-new/claude-project-bootstrap"
     },
     "column-classify": {

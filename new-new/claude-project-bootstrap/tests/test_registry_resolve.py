@@ -54,6 +54,33 @@ class RegistryResolveTests(unittest.TestCase):
         self.assertTrue((kit / "settings.example.json").is_file(), kit)
         self.assertEqual(kit.parent.parent.name, "far")
 
+    def test_without_a_registry_it_degrades_with_a_note(self):
+        import contextlib
+        import io
+        lone = self.tmp / "lone"
+        shutil.copytree(MOD, lone, ignore=shutil.ignore_patterns("__pycache__", "tests"))
+        target = self.tmp / "proj"
+        target.mkdir()
+        cpb = load(lone, "claude_project_bootstrap.py", "cpb_lone")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cpb.main(["init", "--target", str(target)])
+        self.assertEqual(code, 0, out.getvalue() + err.getvalue())
+        self.assertIn("note: optional module 'claude-hooks' not found; no kit copied; hooks not wired", err.getvalue())
+        self.assertIn("nothing copied", out.getvalue())
+
+    def test_print_kit_without_a_registry_degrades(self):
+        import contextlib
+        import io
+        lone = self.tmp / "lone"
+        shutil.copytree(MOD, lone, ignore=shutil.ignore_patterns("__pycache__", "tests"))
+        target = self.tmp / "proj"
+        target.mkdir()
+        cpb = load(lone, "claude_project_bootstrap.py", "cpb_lone2")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = cpb.main(["check", "--target", str(target), "--kit", "print"])
+        self.assertIn(code, (0, 1))
+
 
 if __name__ == "__main__":
     unittest.main()
