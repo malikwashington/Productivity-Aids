@@ -16,6 +16,7 @@ Each part leaves the repo green and is mergeable on its own.
 1. Fix the known defects on `fix/known-defects` and merge.
 2. Run Parts A and B of this plan.
 3. Do the folds. Their modules depend on each other by name, so they need `resolve()`. New modules such as `column-actions`, `data-classes`, `pricing` and `spend` are created directly in their final folders. The folds have a separate plan, written against Part A's interfaces; see "Fold into existing modules" in `NEW-MODULES-ANALYSIS.md`.
+   The capability consolidation (`2026-12-25-capability-consolidation.md`, decided 2026-12-25) runs in this step too: it turns `new-v3/capabilities/` into `libs/ground-rules` plus 25 mechanism libs, created directly in `libs/`, and leaves six fold tasks (F1–F6) for the folds plan.
 4. Run Part C.
 5. Run Part D, with Task 13 generalised from one scaffolding flatpack to any pack defined in `packs/<name>.json`: privacy, AI and scaffolding.
 
@@ -345,6 +346,7 @@ Commit one commit per subfolder, with the message `move <group> into tools/<grou
 
 **Files:**
 - Move `llmkit/`, `finkit/`, `xlkit/` and `devtools/` (what remains of it) to `libs/<name>/`.
+- `libs/ground-rules` and the 25 mechanism libs from the capability consolidation are already in `libs/`; nothing of `new-v3/` is left to move.
 - Modify:
   - the `requirements.txt` comments;
   - every README test command: `-t .` becomes `-t libs`, and `PYTHONPATH=libs`;
