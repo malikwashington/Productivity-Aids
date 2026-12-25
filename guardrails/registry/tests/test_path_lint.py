@@ -36,10 +36,10 @@ class PathLintTests(unittest.TestCase):
         return [f for f in lint(self.root, self.registry) if f.path == rel]
 
     def test_string_path_into_another_module_is_flagged(self):
-        found = self.reasons("group/alpha/a.py", 'p = "../../Gates and Hooks/x.py"\n')
+        found = self.reasons("group/alpha/a.py", 'p = "../../Gates and Hooks/x.py"\n')  # path-lint: allow fixture text under test
         self.assertTrue(found)
         self.assertEqual(found[0].line, 1)
-        found = self.reasons("group/alpha/b.py", 'p = KIT / "redact"\n')
+        found = self.reasons("group/alpha/b.py", 'p = KIT / "redact"\n')  # path-lint: allow fixture text under test
         self.assertEqual(len(found), 1)
 
     def test_climb_out_via_dotdot_is_flagged_but_inside_is_not(self):
@@ -51,10 +51,10 @@ class PathLintTests(unittest.TestCase):
         self.assertEqual(self.reasons("group/alpha/e.py", text), [])
 
     def test_top_level_folder_name_is_flagged(self):
-        self.assertTrue(self.reasons("group/alpha/f.py", 'p = ROOT / "docs" / "x.md"\n'))
+        self.assertTrue(self.reasons("group/alpha/f.py", 'p = ROOT / "docs" / "x.md"\n'))  # path-lint: allow fixture text under test
 
     def test_old_layout_name_is_flagged(self):
-        for name in ("Gates and Hooks", "Lineage/", "Reports/", "Utilities/", "Investigation Tools"):
+        for name in ("Gates and Hooks", "Lineage/", "Reports/", "Utilities/", "Investigation Tools"):  # path-lint: allow fixture text under test
             self.assertTrue(self.reasons("group/alpha/g.sh", "echo %s\n" % name), name)
 
     def test_nested_module_belongs_to_deepest_owner(self):
@@ -62,16 +62,26 @@ class PathLintTests(unittest.TestCase):
         self.assertEqual(self.reasons("outer/kit/inner/i.py", 'p = "../inner/x.py"\n'), [])
 
     def test_skips_other_extensions_kitpath_and_unowned_files(self):
-        self.assertEqual(self.reasons("group/alpha/h.md", "Gates and Hooks\n"), [])
-        self.assertEqual(self.reasons("group/alpha/_kitpath.py", "x = 'Gates and Hooks'\n"), [])
-        self.assertEqual(self.reasons("docs/z.py", "x = 'Gates and Hooks'\n"), [])
+        self.assertEqual(self.reasons("group/alpha/h.md", "Gates and Hooks\n"), [])  # path-lint: allow fixture text under test
+        self.assertEqual(self.reasons("group/alpha/_kitpath.py", "x = 'Gates and Hooks'\n"), [])  # path-lint: allow fixture text under test
+        self.assertEqual(self.reasons("docs/z.py", "x = 'Gates and Hooks'\n"), [])  # path-lint: allow fixture text under test
+
+    def test_allow_marker_with_reason_suppresses(self):
+        text = "x = 'Utilities/'  # path-lint: allow quoted on purpose\n"
+        self.assertEqual(self.reasons("group/alpha/m.py", text), [])
+        text = "x = 'Utilities/'  // path-lint: allow quoted on purpose\n"
+        self.assertEqual(self.reasons("group/alpha/m.js", text), [])
+
+    def test_allow_marker_without_reason_is_flagged(self):
+        found = self.reasons("group/alpha/n.py", "x = 1  # path-lint: allow\n")
+        self.assertEqual([f.reason for f in found], ["allow marker needs a reason"])
 
     def test_cli_exit_codes(self):
         (self.root / "registry.json").write_text(json.dumps(self.registry), encoding="utf-8")
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             self.assertEqual(main(["--root", str(self.root)]), 0)
-            self.write("group/alpha/a.py", "x = 'Utilities/'\n")
+            self.write("group/alpha/a.py", "x = 'Utilities/'\n")  # path-lint: allow fixture text under test
             self.assertEqual(main(["--root", str(self.root)]), 1)
             self.assertEqual(main(["--root", str(self.root / "missing")]), 2)
         self.assertIn("group/alpha/a.py:1", out.getvalue())

@@ -5,10 +5,12 @@ Usage: python path_lint.py [--root DIR]
 Exit codes: 0 clean, 1 findings, 2 bad input. Checks .py, .sh, .ps1 and .js
 files inside registered modules (a file belongs to the deepest module that
 contains it):
-  a) a "../" string literal that lands outside the file's own module;
+  a) a string literal climbing with parent-folder steps that lands outside the file's own module;
   b) KIT / ROOT / HERE.parent / .parent / parents[N] joined with the name of
      another module or a top-level folder;
   c) literal old-layout folder names.
+A line ending in a comment `path-lint: allow <reason>` is exempt; the reason
+is required.
 """
 import argparse
 import json
@@ -22,12 +24,12 @@ from typing import Dict, List, NamedTuple, Optional
 EXTENSIONS = (".py", ".sh", ".ps1", ".js")
 SKIP_DIRS = {".git", "out", "node_modules", "__pycache__"}
 IGNORE_MARKER = ".registry-ignore"
-# The linter and its own tests quote the patterns on purpose.
-SKIP_FILES = {"_kitpath.py", "registry.json", "path_lint.py", "test_path_lint.py"}
-OLD_NAMES = ("Gates and Hooks", "Lineage/", "Reports/", "Utilities/", "Investigation Tools")
+SKIP_FILES = {"_kitpath.py", "registry.json"}
+OLD_NAMES = ("Gates and Hooks", "Lineage/", "Reports/", "Utilities/", "Investigation Tools")  # path-lint: allow the patterns themselves
 
 _STRING = re.compile(r"\"([^\"\n]*)\"|'([^'\n]*)'")
 _ANCHOR = re.compile(r"\bKIT\s*/|\bROOT\s*/|\bHERE\.parent\s*/|\.parent\b|\bparents\[\s*\d+\s*\]")
+_ALLOW = re.compile(r"(?:#|//)\s*path-lint:\s*allow\b(.*)$")
 _JOINED = re.compile(r"/\s*(?:\"([^\"\n]*)\"|'([^'\n]*)')")
 
 
@@ -52,10 +54,15 @@ def _inside(path: str, folder: str) -> bool:
 
 def _check_line(text, file_dir, own, paths, other_names):
     reasons = []
+    allow = _ALLOW.search(text)
+    if allow:
+        if allow.group(1).strip():
+            return reasons
+        return ["allow marker needs a reason"]
     own_path = paths[own]
     for match in _STRING.finditer(text):
         literal = match.group(1) if match.group(1) is not None else match.group(2)
-        if "../" not in literal:
+        if "../" not in literal:  # path-lint: allow the pattern itself
             continue
         joined = posixpath.normpath(posixpath.join(file_dir, literal))
         if not _inside(joined, own_path):
