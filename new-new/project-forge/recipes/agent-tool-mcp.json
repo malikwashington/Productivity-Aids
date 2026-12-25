@@ -153,10 +153,6 @@
         {
           "from": "templates",
           "to": "tools/claude-project-bootstrap/templates"
-        },
-        {
-          "from": "_kitpath.py",
-          "to": "tools/claude-project-bootstrap/_kitpath.py"
         }
       ],
       "render": false,

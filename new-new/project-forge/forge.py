@@ -4,7 +4,8 @@
 Answers "how fast can I stand up a governed, CI-green, smoke-tested repo from nothing, offline, with
 nothing installed?". A recipe names the toolkit modules a project needs; forge discovers every
 module.json, renders the contributed files strictly ({{var}}; an unknown variable writes nothing),
-refuses two modules writing one path, writes project.json (the shared handover-pack manifest) and
+refuses two modules writing one path, writes project.json (the shared handover-pack manifest), the
+project's own registry.json (where each module landed, so tools find siblings by name) and
 .forge/manifest.json (sha256 of every generated file), and can then prove the result: git init, the
 secrets scan, and the recipe's own verify commands (its CI test stage and a live smoke probe).
 Later, `verify` shows what was hand-edited or what the toolkit now generates differently, and
@@ -47,6 +48,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -69,6 +71,9 @@ NAME_OK = re.compile(r"^[a-z][a-z0-9-]{1,62}$")
 RECIPE_KEYS = {"$comment", "name", "version", "description", "stack", "targets", "vars", "modules",
                "files", "project", "post_steps", "verify", "summary"}
 MANIFEST_DIR = ".forge"
+KITPATH = "_kitpath.py"
+IMPORTS_KITPATH = re.compile(rb"^\s*(from\s+_kitpath\s+import|import\s+_kitpath)\b", re.M)
+GENERATED = ("project.json", "registry.json")
 
 
 class ForgeError(Exception):
@@ -103,6 +108,7 @@ class Module:
         self.manifest = manifest
         self.name = manifest.get("name", path.name)
         self.version = manifest.get("version", "0.0.0")
+        self.entry: Dict[str, Any] = {}   # the kit registry's entry: exports, depends_on, ...
 
 
 def validate_manifest(folder: Path, d: Any) -> List[str]:
@@ -186,7 +192,9 @@ def discover(registry_path: Path) -> Tuple[Dict[str, Module], List[Tuple[str, Li
         if errs:
             bad.append((folder.name, errs))
             continue
-        modules[d["name"]] = Module(folder, d)
+        mod = Module(folder, d)
+        mod.entry = entries[reg_name]
+        modules[d["name"]] = mod
     return modules, bad
 
 
@@ -384,6 +392,69 @@ def project_manifest(recipe: Dict[str, Any], v: Dict[str, Any], names: List[str]
     return proj
 
 
+def add_kitpath(files: Dict[str, Dict[str, Any]], names: List[str], modules: Dict[str, Module]) -> List[str]:
+    """Copy _kitpath.py next to every generated .py file that imports it, unless one is there already.
+    The copy is attributed to the earliest module (recipe order) with an importer in that folder."""
+    order = {n: i for i, n in enumerate(names)}
+    importers = []
+    for dest, f in files.items():
+        if dest.endswith(".py") and posixpath.basename(dest) != KITPATH and IMPORTS_KITPATH.search(f["data"]):
+            mod = f["sources"][0].split(":", 1)[0]
+            importers.append((order.get(mod, len(order)), dest, mod))
+    problems = []
+    for _, dest, mod in sorted(importers):
+        target = posixpath.join(posixpath.dirname(dest), KITPATH)
+        if target in files:
+            continue
+        candidates = ([modules[mod].path / KITPATH] if mod in modules else []) + \
+                     [modules[n].path / KITPATH for n in sorted(modules)]
+        src = next((c for c in candidates if c.is_file()), None)
+        if src is None:
+            problems.append(f"{dest} imports _kitpath but no module in the toolkit has a {KITPATH}")
+            continue
+        files[target] = {"data": src.read_bytes(), "sources": [f"{mod}:{KITPATH}"],
+                         "mode": src.stat().st_mode & 0o777}
+    return problems
+
+
+def project_registry(files: Dict[str, Dict[str, Any]], names: List[str], modules: Dict[str, Module]) -> bytes:
+    """registry.json for the generated project, in build_registry.py's format: each module's path is the
+    folder its code landed in (exported .py files first, then its top-level .py files, then any exported
+    file, then any file; the most common folder wins), exports are kept when the exported file landed inside that folder, and
+    dependencies are kept only on modules the project has."""
+    landed: Dict[str, List[Tuple[str, str]]] = {}
+    for dest, f in files.items():
+        for label in f["sources"]:
+            mod, _, src = label.partition(":")
+            landed.setdefault(mod, []).append((src, dest))
+    present = [n for n in names if n in modules and landed.get(n)]
+    out: Dict[str, Any] = {}
+    for name in present:
+        pairs = landed[name]
+        exports = modules[name].entry.get("exports") or {}
+        folder = None
+        for pick in (lambda src: src in exports.values() and src.endswith(".py"),
+                     lambda src: "/" not in src and src.endswith(".py"),
+                     lambda src: src in exports.values(),
+                     lambda src: True):
+            dirs = [posixpath.dirname(dest) or "." for src, dest in pairs if pick(src)]
+            if dirs:
+                folder = sorted(set(dirs), key=lambda d: (-dirs.count(d), d))[0]
+                break
+        kept = {}
+        for key, target in exports.items():
+            for src, dest in pairs:
+                rel = posixpath.relpath(dest, folder)
+                if src == target and rel.split("/")[0] != "..":
+                    kept[key] = rel
+                    break
+        entry = modules[name].entry
+        out[name] = {"path": folder, "exports": kept,
+                     "depends_on": sorted(d for d in entry.get("depends_on") or [] if d in present),
+                     "optional_depends_on": sorted(d for d in entry.get("optional_depends_on") or [] if d in present)}
+    return (json.dumps({"version": 1, "modules": out}, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+
 def render_all(recipe: Dict[str, Any], v: Dict[str, Any], modules: Dict[str, Module],
                extra: Optional[List[str]] = None, bad=None) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
     """dest -> {data, sources, mode}. Raises ForgeError listing every render problem and conflict."""
@@ -422,11 +493,16 @@ def render_all(recipe: Dict[str, Any], v: Dict[str, Any], modules: Dict[str, Mod
                 conflicts.setdefault(dest, list(files[dest]["sources"])).append(label)
             continue
         files[dest] = {"data": data, "sources": [label], "mode": mode}
-    pj = dump_json(project_manifest(recipe, v, names, modules))
-    if "project.json" in files:
-        conflicts.setdefault("project.json", list(files["project.json"]["sources"])).append(f"{FORGE_NAME}:project.json")
-    else:
-        files["project.json"] = {"data": pj, "sources": [f"{FORGE_NAME}:project.json"], "mode": 0o644}
+    problems += add_kitpath(files, names, modules)
+    for gen in GENERATED:
+        if gen in files:
+            conflicts.setdefault(gen, list(files[gen]["sources"])).append(f"{FORGE_NAME}:{gen}")
+    if "registry.json" not in files:
+        files["registry.json"] = {"data": project_registry(files, names, modules),
+                                  "sources": [f"{FORGE_NAME}:registry.json"], "mode": 0o644}
+    if "project.json" not in files:
+        files["project.json"] = {"data": dump_json(project_manifest(recipe, v, names, modules)),
+                                 "sources": [f"{FORGE_NAME}:project.json"], "mode": 0o644}
     for dest, srcs in sorted(conflicts.items()):
         problems.append(f"conflict: {dest} is written by {' and '.join(srcs)} "
                         f"(use a recipe 'files'/'exclude' override, or \"merge\": \"append\")")
@@ -738,12 +814,15 @@ def cmd_add(args, modules, bad) -> int:
     if existing and not args.force:
         raise ForgeError([f"{d} already exists in the project (pass --force to overwrite)" for d in existing])
     tracked = dict(m["files"])
-    pj = "project.json"
-    pj_edited = file_sha(project / pj) != tracked.get(pj, {}).get("sha256")
-    writes = new_files + ([] if pj_edited else [pj])
+    writes = list(new_files)
     for d in new_files:
         print(f"  add     {d}  <- {files[d]['sources'][0]}")
-    print(f"  {'skip' if pj_edited else 'update'}  {pj}" + ("  (hand-edited: add the module to 'modules' yourself)" if pj_edited else ""))
+    for gen in GENERATED:
+        edited = gen in tracked and file_sha(project / gen) != tracked[gen]["sha256"]
+        if not edited:
+            writes.append(gen)
+        print(f"  {'skip' if edited else 'update'}  {gen}"
+              + (f"  (hand-edited: add the module to it yourself)" if edited else ""))
     if not args.apply:
         print(f"preview only: re-run with --apply to add {len(new_files)} files from {args.module}")
         return 0
