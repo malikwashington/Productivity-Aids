@@ -61,6 +61,17 @@ class BuildRegistryTests(unittest.TestCase):
         with self.assertRaises(RegistryError):
             build(self.root)
 
+    def test_export_escaping_its_module_folder_is_rejected(self):
+        (self.root / "outside.py").write_text("")
+        for target in ("../outside.py", str(self.root / "outside.py")):
+            manifest(self.root, "m", name="m", exports={"cli": target})
+            with self.assertRaises(RegistryError) as ctx:
+                build(self.root)
+            self.assertIn("outside", str(ctx.exception))
+            code, _, err = run_cli("--root", str(self.root), "--check")
+            self.assertEqual(code, 2)
+            self.assertIn("escapes", err)
+
     def test_unknown_dependency_is_rejected(self):
         manifest(self.root, "m", name="m", depends_on=["ghost"])
         with self.assertRaises(RegistryError):

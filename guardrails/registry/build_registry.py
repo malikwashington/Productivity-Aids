@@ -3,7 +3,8 @@
 Usage: python build_registry.py [--root DIR] [--check | --write]
 
 Exit codes: 0 clean, 1 registry.json is stale (--check), 2 bad input
-(duplicate name or alias, alias that is also a module name, export to a missing file, dependency on an unknown name).
+(duplicate name or alias, alias that is also a module name, export to a missing file
+or outside its module folder, dependency on an unknown name).
 The format is described in FORMAT.md next to this file.
 """
 import argparse
@@ -41,6 +42,18 @@ def _name_list(manifest_path, data, field):
     return sorted(set(value))
 
 
+def _inside(folder, target):
+    """True when the relative path `target` stays inside `folder`."""
+    if os.path.isabs(target) or Path(target).anchor:
+        return False
+    base = folder.resolve()
+    try:
+        (base / target).resolve().relative_to(base)
+    except ValueError:
+        return False
+    return True
+
+
 def build(root, overrides=None, quiet=False):
     """Registry dict for root. `overrides` maps a module folder (relative,
     POSIX) to the manifest data to use instead of its file, so a change can be
@@ -68,6 +81,9 @@ def build(root, overrides=None, quiet=False):
         if not isinstance(exports, dict):
             raise RegistryError("%s: exports must be an object" % manifest_path)
         for key, target in exports.items():
+            if isinstance(target, str) and not _inside(folder, target):
+                raise RegistryError("%s: export %r escapes the module folder: %r"
+                                    % (manifest_path, key, target))
             if not isinstance(target, str) or not (folder / target).is_file():
                 raise RegistryError("%s: export %r points at missing file %r"
                                     % (manifest_path, key, target))
