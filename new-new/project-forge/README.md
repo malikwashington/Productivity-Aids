@@ -47,7 +47,7 @@ python forge.py plan --recipe my-recipe.json --name my-job             # your ow
 | `--var k=v` | a recipe variable; undeclared names are refused, required ones without a value are listed |
 | `--out` | target folder; must be empty unless `--force` |
 | `--apply` / `--run-post` | write (preview otherwise) / then run git init, post_steps, the secrets scan and verify |
-| `--toolkit` | the folder holding the modules (default: the folder above this one) |
+| `--registry` | the `registry.json` listing the modules (default: the nearest one above this script) |
 
 Recipe keys:
 

@@ -2,9 +2,9 @@
 """run_all.py - run every new-new module's tests, the cross-module integration tests and the
 helper-copy drift check, and write one results table.
 
-Answers "does the whole kit still work, together, right now?": each folder with a module.json is
-discovered, its manifest `tests` command is run with `python -B` (no __pycache__, which would embed
-the local path), any Node `*.test.js` files are run with `node --test` when node is on PATH, then
+Answers "does the whole kit still work, together, right now?": each registered module directly under
+new-new/ (read from registry.json) is found, its manifest `tests` command is run with `python -B` (no
+__pycache__, which would embed the local path), any Node `*.test.js` files are run with `node --test` when node is on PATH, then
 `_integration/tests/` and `golden-run drift` run against `_integration/golden-drift.json`.
 
 Usage:
@@ -41,6 +41,9 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from _kitpath import _find_registry, resolve  # noqa: E402
+
 KIT = HERE.parent
 RAN_RE = re.compile(r"^Ran (\d+) tests? in", re.M)
 SUMMARY_RE = re.compile(r"^(OK|FAILED)(?: \((.*)\))?\s*$", re.M)
@@ -50,17 +53,20 @@ NODE_SKIP_RE = re.compile(r"^(?:#|ℹ) skipped (\d+)", re.M)
 
 
 def discover(only):
+    """The registered modules that live directly under new-new/ and carry a manifest."""
+    registry = _find_registry(HERE)
+    if registry is None:
+        raise LookupError("no registry.json at or above %s" % HERE)
+    entries = json.loads(registry.read_text(encoding="utf-8"))["modules"]
     mods = []
-    for d in sorted(KIT.iterdir()):
-        if not d.is_dir() or d.name.startswith((".", "_")):
-            continue
-        man = d / "module.json"
-        if not man.is_file():
+    for name in sorted(entries, key=lambda n: entries[n]["path"]):
+        d = registry.parent / entries[name]["path"]
+        if d.parent.resolve() != KIT.resolve():
             continue
         if only and d.name not in only:
             continue
         try:
-            m = json.loads(man.read_text(encoding="utf-8"))
+            m = json.loads((d / "module.json").read_text(encoding="utf-8"))
         except (OSError, ValueError) as e:
             m = {"_error": f"module.json unreadable: {e}"}
         mods.append((d, m))
@@ -193,7 +199,7 @@ def main(argv=None):
 
     drift_line = "not run"
     if not a.no_drift:
-        gr = KIT / "golden-run" / "golden_run.py"
+        gr = resolve("golden-run", start=HERE) / "golden_run.py"
         cfg = HERE / "golden-drift.json"
         if gr.is_file() and cfg.is_file():
             rc, out, secs = run([sys.executable, "-B", str(gr), "drift", "--config", str(cfg)], HERE, a.timeout)

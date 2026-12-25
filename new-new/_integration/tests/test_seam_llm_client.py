@@ -17,8 +17,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-KIT = Path(__file__).resolve().parents[2]
-LC = KIT / "llm-client" / "llm_client.py"
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from _kitpath import resolve  # noqa: E402
+
+LC = resolve("llm-client", start=HERE) / "llm_client.py"
 MISS = re.compile(r"request_sha256=([0-9a-f]{64})")
 
 
@@ -28,10 +31,6 @@ def load(path: Path, name: str):
     sys.modules[name] = mod
     spec.loader.exec_module(mod)
     return mod
-
-
-def have(*rel):
-    return LC.is_file() and all((KIT / r).exists() for r in rel)
 
 
 def anthropic_msg(text="", tool_calls=(), stop=None, usage=(10, 5)):
@@ -69,11 +68,10 @@ class Base(unittest.TestCase):
         return self.lc.Client.from_config(str(self.client_cfg))
 
 
-@unittest.skipUnless(have("structured-output/structured_output.py"), "llm-client or structured-output missing")
 class StructuredOutputSeam(Base):
     def setUp(self):
         super().setUp()
-        self.so = load(KIT / "structured-output" / "structured_output.py", "seam_structured_output")
+        self.so = load(resolve("structured-output", start=HERE) / "structured_output.py", "seam_structured_output")
         self.schema = {"type": "object", "required": ["severity"], "additionalProperties": False,
                        "properties": {"severity": {"type": "string", "enum": ["low", "high"]}}}
 
@@ -103,10 +101,9 @@ class StructuredOutputSeam(Base):
         self.assertEqual(res.attempts, 1)
 
 
-@unittest.skipUnless(have("agent-loop/agent_loop.py"), "llm-client or agent-loop missing")
 class AgentLoopSeam(Base):
     def test_tool_loop_on_real_client(self):
-        al = load(KIT / "agent-loop" / "agent_loop.py", "seam_agent_loop")
+        al = load(resolve("agent-loop", start=HERE) / "agent_loop.py", "seam_agent_loop")
         seen = []
         tool = al.Tool(name="lookup", description="look up a ticket", effect="read",
                        input_schema={"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}},
@@ -128,10 +125,9 @@ class AgentLoopSeam(Base):
         self.assertIn("T-1", seen)
 
 
-@unittest.skipUnless(have("rag-lite/rag_lite.py"), "llm-client or rag-lite missing")
 class RagLiteSeam(Base):
     def test_answer_cli_with_real_client(self):
-        rag = KIT / "rag-lite" / "rag_lite.py"
+        rag = resolve("rag-lite", start=HERE) / "rag_lite.py"
         docs = self.tmp / "docs"
         docs.mkdir()
         (docs / "retention.md").write_text("# Retention\n\nRecords are retained for 30 days, then deleted.\n",
@@ -151,7 +147,7 @@ class RagLiteSeam(Base):
         self.assertTrue(set(out["citations"]) <= set(out["retrieved"]))
 
     def test_client_fixtures_resolve_beside_client_config(self):
-        rl = load(KIT / "rag-lite" / "rag_lite.py", "seam_rag_lite")
+        rl = load(resolve("rag-lite", start=HERE) / "rag_lite.py", "seam_rag_lite")
         client, _ = rl.load_client(self.client_cfg)
         req = self.lc.Request(model="m", messages=[{"role": "user", "content": "x"}])
         with self.assertRaises(Exception) as cm:
@@ -160,7 +156,6 @@ class RagLiteSeam(Base):
         self.assertIn(str(self.tmp / "fixtures"), str(cm.exception))
 
 
-@unittest.skipUnless(have("llm-eval/llm_eval.py"), "llm-client or llm-eval missing")
 class LlmEvalSeam(Base):
     def test_run_mode_mock_through_real_client(self):
         case_req = self.lc.Request(model="claude-haiku-5-5", messages=[{"role": "user", "content": "Add 1200 and 34."}],
@@ -172,16 +167,15 @@ class LlmEvalSeam(Base):
         (self.tmp / "eval.json").write_text(json.dumps(
             {"cases": "cases.jsonl", "model_under_test": "claude-haiku-5-5", "client_config": "client.json",
              "out_dir": "out", "gate": {"min_pass_rate": {"*": 1.0}, "require_baseline": False}}), encoding="utf-8")
-        p = run([KIT / "llm-eval" / "llm_eval.py", "run", "--config", "eval.json", "--mode", "mock"], self.tmp)
+        p = run([resolve("llm-eval", start=HERE) / "llm_eval.py", "run", "--config", "eval.json", "--mode", "mock"], self.tmp)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         row = json.loads((self.tmp / "out" / "results.jsonl").read_text(encoding="utf-8").splitlines()[0])
         self.assertTrue(row["pass"], row)
         self.assertEqual(row["request_sha256"], self.lc.request_sha256(case_req, "anthropic"))
-        p = run([KIT / "llm-eval" / "llm_eval.py", "gate", "--config", "eval.json"], self.tmp)
+        p = run([resolve("llm-eval", start=HERE) / "llm_eval.py", "gate", "--config", "eval.json"], self.tmp)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
 
-@unittest.skipUnless(have("workflow-runner/workflow_runner.py"), "llm-client or workflow-runner missing")
 class WorkflowRunnerSeam(Base):
     def test_llm_step_output_feeds_next_step(self):
         prompt = "Summarise: disk on node-3 is full"
@@ -193,7 +187,7 @@ class WorkflowRunnerSeam(Base):
              "argv": [sys.executable, "-c", "import sys; open('answer.txt','w').write(sys.argv[1])",
                       "{{steps.ask.output.text}}"]}]}
         (self.tmp / "wf.json").write_text(json.dumps(wf), encoding="utf-8")
-        p = run([KIT / "workflow-runner" / "workflow_runner.py", "run", "--workflow", "wf.json", "--by", "tester",
+        p = run([resolve("workflow-runner", start=HERE) / "workflow_runner.py", "run", "--workflow", "wf.json", "--by", "tester",
                  "--state-dir", self.tmp / ".wfstate", "--client-config", self.client_cfg], self.tmp)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual((self.tmp / "answer.txt").read_text(encoding="utf-8"), "Node-3 disk is full.")

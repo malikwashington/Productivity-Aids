@@ -20,7 +20,7 @@ Usage:
     python forge.py upgrade --project DIR [--recipe R] [--apply]
     (add / verify / upgrade use the current built-in recipe, or the copy stored in .forge/recipe.json
      for a custom one; --recipe points at an edited custom recipe instead)
-    (global) --toolkit DIR   folder holding the modules (default: the folder above this one)
+    (global) --registry FILE   registry.json listing the modules (default: the nearest one above this script)
 
 Inputs:
     recipes/<name>.json  or a path to your own recipe (see project-forge.example.json):
@@ -28,7 +28,7 @@ Inputs:
         vars {name: {default | required, description}}, modules [name | {module, files, stacks,
         exclude, render}], files (forge-owned templates), project (handover manifest block),
         post_steps [[argv]], verify [{name, argv}]. argv tokens: {python}, {{var}}.
-    <toolkit>/*/module.json   the CONVENTIONS.md manifest. Bad ones are reported, never fatal.
+    each registered module's module.json   the CONVENTIONS.md manifest. Bad ones are reported, never fatal.
 
 Outputs:
     plan / new (preview)  the file tree, the module each file comes from, conflicts and problems
@@ -147,19 +147,36 @@ def validate_contrib(folder: Path, c: Any) -> List[str]:
     return errs
 
 
-def discover(toolkit: Path) -> Tuple[Dict[str, Module], List[Tuple[str, List[str]]]]:
+def find_registry(start: Path) -> Optional[Path]:
+    """The nearest registry.json at or above `start`."""
+    for folder in [start] + list(start.parents):
+        if (folder / "registry.json").is_file():
+            return folder / "registry.json"
+    return None
+
+
+def discover(registry_path: Path) -> Tuple[Dict[str, Module], List[Tuple[str, List[str]]]]:
+    """Load the module.json of every registered module that is a forge module (declares `contributes`
+    or `stacks`); registered modules with another kind of manifest are not forge's business."""
     modules: Dict[str, Module] = {}
     bad: List[Tuple[str, List[str]]] = []
-    if not toolkit.is_dir():
-        raise ForgeError(f"toolkit folder not found: {toolkit}")
-    for mj in sorted(toolkit.glob("*/module.json")):
-        folder = mj.parent
-        if folder.resolve() == HERE:
+    if not registry_path.is_file():
+        raise ForgeError(f"registry not found: {registry_path}")
+    try:
+        entries = json.loads(registry_path.read_text(encoding="utf-8"))["modules"]
+    except (ValueError, KeyError, OSError) as e:
+        raise ForgeError(f"unreadable registry {registry_path}: {e}")
+    for reg_name in sorted(entries):
+        folder = registry_path.parent / entries[reg_name]["path"]
+        mj = folder / "module.json"
+        if folder.resolve() == HERE or not mj.is_file():
             continue
         try:
             d = json.loads(mj.read_text(encoding="utf-8"))
         except ValueError as e:
             bad.append((folder.name, [f"invalid JSON: {e}"]))
+            continue
+        if isinstance(d, dict) and "contributes" not in d and "stacks" not in d:
             continue
         errs = validate_manifest(folder, d)
         if errs:
@@ -565,7 +582,7 @@ def print_plan(files: Dict[str, Dict[str, Any]], v: Dict[str, Any], recipe: Dict
 
 
 def cmd_list(args, modules, bad) -> int:
-    print(f"modules ({len(modules)}) in {args.toolkit}")
+    print(f"modules ({len(modules)}) in {args.registry}")
     for n, m in sorted(modules.items()):
         d = m.manifest
         print(f"  {n:<26} {m.version:<7} {d['category']:<16} {len(d['contributes']):>3} files  {d['purpose'][:70]}")
@@ -736,7 +753,8 @@ def cmd_add(args, modules, bad) -> int:
 
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="forge.py", description=__doc__.splitlines()[0])
-    ap.add_argument("--toolkit", default=str(HERE.parent), help="folder holding the modules")
+    ap.add_argument("--registry", default=None, help="registry.json listing the modules "
+                    "(default: the nearest one above this script)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list")
     for name in ("plan", "new"):
@@ -767,7 +785,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("forge: --run-post needs --apply", file=sys.stderr)
         return 2
     try:
-        modules, bad = discover(Path(args.toolkit))
+        registry = Path(args.registry) if args.registry else find_registry(HERE)
+        if registry is None:
+            raise ForgeError(f"no registry.json at or above {HERE}; pass --registry")
+        args.registry = str(registry)
+        modules, bad = discover(registry)
         return {"list": cmd_list, "plan": cmd_plan, "new": cmd_new, "add": cmd_add,
                 "verify": cmd_verify, "upgrade": cmd_upgrade}[args.cmd](args, modules, bad)
     except ForgeError as e:

@@ -12,11 +12,14 @@ import time
 import unittest
 from pathlib import Path
 
-KIT = Path(__file__).resolve().parents[2]
-SERVICE = KIT / "service-skeleton" / "python" / "service.py"
-SPEC = KIT / "service-skeleton" / "contract.openapi.json"
-SMOKE = KIT / "smoke-probe" / "smoke_probe.py"
-CONTRACT = KIT / "contract-check" / "contract_check.py"
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from _kitpath import resolve  # noqa: E402
+
+SERVICE = resolve("service-skeleton", start=HERE) / "python" / "service.py"
+SPEC = resolve("service-skeleton", start=HERE) / "contract.openapi.json"
+SMOKE = resolve("smoke-probe", start=HERE) / "smoke_probe.py"
+CONTRACT = resolve("contract-check", start=HERE) / "contract_check.py"
 COMMIT = "0123abc"
 
 
@@ -25,8 +28,6 @@ def run(*argv, env=None):
                           encoding="utf-8", errors="replace", timeout=120, env=env)
 
 
-@unittest.skipUnless(SERVICE.is_file() and SPEC.is_file() and SMOKE.is_file() and CONTRACT.is_file(),
-                     "service-skeleton, smoke-probe or contract-check missing")
 class ServiceSmokeContract(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -21,6 +21,7 @@
       {"name": "kitpath", "canonical": "registry:_kitpath.py",
        "files": [
                  "registry:_kitpath.py",
+                 "_kitpath.py",
                  "agent-loop:_kitpath.py",
                  "change-detect:_kitpath.py",
                  "claude-project-bootstrap:_kitpath.py",

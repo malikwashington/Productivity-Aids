@@ -13,12 +13,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-KIT = Path(__file__).resolve().parents[2]
-CLASSIFY = KIT.parent / "new stuff" / "column-classify" / "column_classify.py"
-REDACT = KIT / "redact" / "redact.py"
-MASK = KIT / "mask-clone" / "mask_clone.py"
-SANITIZE = KIT / "sanitize" / "sanitize.py"
-PROFILE = KIT / "data-profile" / "data_profile.py"
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from _kitpath import resolve  # noqa: E402
+
+CLASSIFY = resolve("column-classify", start=HERE) / "column_classify.py"
+REDACT = resolve("redact", start=HERE) / "redact.py"
+MASK = resolve("mask-clone", start=HERE) / "mask_clone.py"
+SANITIZE = resolve("sanitize", start=HERE) / "sanitize.py"
+PROFILE = resolve("data-profile", start=HERE) / "data_profile.py"
 
 CATALOG = """table,column,definition
 sales.customer,customer_id,surrogate key
@@ -49,7 +52,6 @@ def raw_values():
     return {r[c] for r in rows for c in SENSITIVE}
 
 
-@unittest.skipUnless(CLASSIFY.is_file(), "new stuff/column-classify not present")
 class ColumnClassifySeam(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -75,7 +77,6 @@ class ColumnClassifySeam(unittest.TestCase):
         got = {c for c, r in self.classes.items() if r["data_classes"]}
         self.assertEqual(got, SENSITIVE)
 
-    @unittest.skipUnless(REDACT.is_file(), "redact missing")
     def test_redact_columns(self):
         cfg = {"default_profile": "pipeline", "profiles": {"pipeline": {
             "detectors": "all", "mode": "token", "key_env": "REDACT_TOKEN_KEY",
@@ -93,7 +94,6 @@ class ColumnClassifySeam(unittest.TestCase):
             self.assertNotIn(v, text)
         self.assertIn("open", text)  # unclassified columns are kept
 
-    @unittest.skipUnless(REDACT.is_file(), "redact missing")
     def test_redact_reports_a_gap_for_an_unmapped_class(self):
         cfg = {"profiles": {"p": {"detectors": "all", "mode": "token", "key_env": "REDACT_TOKEN_KEY",
                                   "class_actions": {}, "default_action": "keep"}}, "default_profile": "p"}
@@ -103,7 +103,6 @@ class ColumnClassifySeam(unittest.TestCase):
                       cwd=self.d, env={"REDACT_TOKEN_KEY": KEY})
         self.assertEqual(rc, 1, out)
 
-    @unittest.skipUnless(MASK.is_file(), "mask-clone missing")
     def test_mask_clone_plan_run_verify(self):
         cfg = {"key_env": "MASK_CLONE_KEY", "tenant_column": "tenant_id", "require_tenant_filter": False,
                "reference_tables": [], "tables": ["customer"], "primary_keys": {"customer": "customer_id"},
@@ -133,14 +132,12 @@ class ColumnClassifySeam(unittest.TestCase):
                       "--source-dir", src, "--target-dir", tgt, cwd=self.d, env=env)
         self.assertEqual(rc, 0, out)
 
-    @unittest.skipUnless(MASK.is_file(), "mask-clone missing")
     def test_mask_clone_plan_gap_for_unmapped_class(self):
         cfg = {"key_env": "MASK_CLONE_KEY", "tables": ["customer"], "strategies_by_class": {}}
         (self.d / "mask-gap.json").write_text(json.dumps(cfg), encoding="utf-8")
         rc, out = run(MASK, "plan", "--classes", "column_classes.csv", "--config", "mask-gap.json", cwd=self.d)
         self.assertEqual(rc, 1, out)
 
-    @unittest.skipUnless(SANITIZE.is_file(), "sanitize missing")
     def test_sanitize_never_quarantines_a_classified_raw_value(self):
         rules = {"global": [{"rule": "trim"}],
                  "columns": {"email": [{"rule": "regex", "pattern": "[^@\\s]+@[^@\\s]+\\.[A-Za-z]{2,}",
@@ -159,7 +156,6 @@ class ColumnClassifySeam(unittest.TestCase):
         audit = json.loads((self.d / "audit.json").read_text(encoding="utf-8"))
         self.assertEqual(set(audit["classified_columns"]), SENSITIVE)
 
-    @unittest.skipUnless(PROFILE.is_file(), "data-profile missing")
     def test_data_profile_suppresses_classified_columns(self):
         rc, out = run(PROFILE, "profile", "--csv", "customer.csv", "--sensitive", "column_classes.csv",
                       "--out-json", "profile.json", "--out-md", "profile.md", cwd=self.d)

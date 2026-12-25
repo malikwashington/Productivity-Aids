@@ -11,7 +11,11 @@ import unittest
 import warnings
 from pathlib import Path
 
-KIT = Path(__file__).resolve().parents[2]
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from _kitpath import resolve  # noqa: E402
+
+KIT = HERE.parents[1]  # scan root: the new-new/ tree this suite checks
 SKIP_PARTS = {"project-forge", "__pycache__", "node_modules"}
 PINS = {  # verified against the upstream tags
     "actions/checkout": ("11bd71901bbe5b1630ceea73d27597364c9af683", "v4.2.2"),
@@ -60,9 +64,7 @@ class KitScans(unittest.TestCase):
         self.assertEqual(bad, [])
 
     def test_pipeline_lint(self):
-        lint = KIT / "pipeline-lint" / "pipeline_lint.py"
-        if not lint.is_file():
-            self.skipTest("pipeline-lint missing")
+        lint = resolve("pipeline-lint", start=HERE) / "pipeline_lint.py"
         pipes = [p for p in files() if not is_test_path(p)
                  and (re.search(r"\.ya?ml$", p.name) or p.name.startswith("Jenkinsfile"))
                  and not {"k8s", "compose", "ISSUE_TEMPLATE"} & set(p.parts)]
@@ -82,9 +84,7 @@ class KitScans(unittest.TestCase):
         self.assertEqual(left, [], "\n".join(f"{f['path']}:{f['line']} {f['rule']} {f['message']}" for f in left))
 
     def test_container_lint(self):
-        lint = KIT / "container-kit" / "container_lint.py"
-        if not lint.is_file():
-            self.skipTest("container-kit missing")
+        lint = resolve("container-kit", start=HERE) / "container_lint.py"
         dockerfiles = [str(p) for p in files("Dockerfile*") if not is_test_path(p) and p.suffix != ".dockerignore"]
         self.assertTrue(dockerfiles)
         out = subprocess.run([sys.executable, "-B", str(lint), "--allow-placeholder-digest"] + dockerfiles,
@@ -131,9 +131,7 @@ class KitScans(unittest.TestCase):
         self.assertEqual(sorted(set(problems)), [])
 
     def test_secrets_scan_only_fake_fixtures(self):
-        scanner = KIT.parent / "Gates and Hooks" / "secrets-scan" / "secrets_scan.py"
-        if not scanner.is_file():
-            self.skipTest("repo secrets-scan not present")
+        scanner = resolve("secrets-scan", start=HERE) / "secrets_scan.py"
         out = subprocess.run([sys.executable, "-B", str(scanner), "--scan", str(KIT)],
                              capture_output=True, text=True)
         allowed = re.compile(r"(^|/)(tests|fixtures|example)/|\.example\.json$|(^|/)(README|SCHEMA)\.md$"

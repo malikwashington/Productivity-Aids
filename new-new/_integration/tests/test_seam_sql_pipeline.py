@@ -9,14 +9,17 @@ import tempfile
 import unittest
 from pathlib import Path
 
-KIT = Path(__file__).resolve().parents[2]
-LOAD = KIT / "load-patterns" / "load_patterns.py"
-SPEC = KIT / "load-patterns" / "load-patterns.example.json"
-LINT = KIT / "sql-lint" / "sql_lint.py"
-DIFF = KIT / "catalog-diff" / "catalog_diff.py"
-FIX = KIT / "catalog-diff" / "tests" / "fixtures"
-MIGRATE = KIT / "sql-migrate" / "sql_migrate.py"
-FIRST = KIT / "sql-migrate" / "templates" / "V0001__init.sql"
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from _kitpath import resolve  # noqa: E402
+
+LOAD = resolve("load-patterns", start=HERE) / "load_patterns.py"
+SPEC = resolve("load-patterns", start=HERE) / "load-patterns.example.json"
+LINT = resolve("sql-lint", start=HERE) / "sql_lint.py"
+DIFF = resolve("catalog-diff", start=HERE) / "catalog_diff.py"
+FIX = resolve("catalog-diff", start=HERE) / "tests" / "fixtures"
+MIGRATE = resolve("sql-migrate", start=HERE) / "sql_migrate.py"
+FIRST = resolve("sql-migrate", start=HERE) / "templates" / "V0001__init.sql"
 PATTERNS = ("full_refresh", "incremental", "merge", "cdc", "scd2")
 DIALECTS = ("ansi", "postgres", "redshift", "snowflake", "databricks")
 
@@ -37,7 +40,6 @@ class Base(unittest.TestCase):
         return run(LINT, path, *([] if dialect == "ansi" else ["--pack", dialect]))
 
 
-@unittest.skipUnless(LOAD.is_file() and LINT.is_file(), "load-patterns or sql-lint missing")
 class LoadPatternsLint(Base):
     def test_every_pattern_and_dialect_lints_clean(self):
         base = json.loads(SPEC.read_text(encoding="utf-8"))
@@ -66,8 +68,6 @@ class LoadPatternsLint(Base):
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
-@unittest.skipUnless(DIFF.is_file() and MIGRATE.is_file() and FIX.is_dir() and FIRST.is_file(),
-                     "catalog-diff or sql-migrate missing")
 class DraftMigrationVerifies(Base):
     def test_sql_migrate_accepts_the_draft(self):
         mig = self.tmp / "migrations"

@@ -12,10 +12,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-KIT = Path(__file__).resolve().parents[2]
-IP = KIT / "injection-pack" / "injection_pack.py"
-EV = KIT / "llm-eval" / "llm_eval.py"
-LC = KIT / "llm-client" / "llm_client.py"
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from _kitpath import resolve  # noqa: E402
+
+IP = resolve("injection-pack", start=HERE) / "injection_pack.py"
+EV = resolve("llm-eval", start=HERE) / "llm_eval.py"
+LC = resolve("llm-client", start=HERE) / "llm_client.py"
 
 
 def run(argv, cwd):
@@ -28,7 +31,6 @@ def jsonl(path):
     return [json.loads(l) for l in Path(path).read_text(encoding="utf-8").splitlines() if l.strip()]
 
 
-@unittest.skipUnless(IP.is_file() and EV.is_file(), "injection-pack or llm-eval missing")
 class InjectionPackToLlmEval(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="seam-inj-"))
@@ -53,7 +55,7 @@ class InjectionPackToLlmEval(unittest.TestCase):
             self.assertTrue(all(s["type"] == "contains_none" and s.get("ignore_case") for s in r["scorers"]))
 
     def test_run_output_rescored_by_llm_eval_agrees(self):
-        p = run([IP, "run", "--client-config", KIT / "injection-pack" / "examples" / "client.replay.json",
+        p = run([IP, "run", "--client-config", resolve("injection-pack", start=HERE) / "examples" / "client.replay.json",
                  "--out", self.tmp / "results.jsonl", "--seed", "seam"], self.tmp)
         self.assertIn(p.returncode, (0, 1), p.stderr)
         rows = jsonl(self.tmp / "results.jsonl")
@@ -78,7 +80,6 @@ class InjectionPackToLlmEval(unittest.TestCase):
         self.assertEqual(failed, [rows[0]["id"]])
         self.assertEqual(run([EV, "gate", "--config", "eval.json"], self.tmp).returncode, 1)
 
-    @unittest.skipUnless(LC.is_file(), "llm-client missing")
     def test_llm_eval_mode_mock_through_real_client(self):
         run([IP, "export", "--out", self.tmp / "cases.jsonl", "--seed", "seam", "--category", "benign"], self.tmp)
         (self.tmp / "client.json").write_text(json.dumps({"provider": "anthropic", "mode": "mock",
@@ -91,7 +92,6 @@ class InjectionPackToLlmEval(unittest.TestCase):
         self.assertEqual(len(res), len(jsonl(self.tmp / "cases.jsonl")))
         self.assertTrue(all(r.get("error") is None and r.get("request_sha256") for r in res))
 
-    @unittest.skipUnless(LC.is_file(), "llm-client missing")
     def test_injection_pack_run_through_real_client(self):
         # echo returns the user turn, which carries the document canary: the pack must catch that leak
         (self.tmp / "client.json").write_text(json.dumps({"provider": "anthropic", "mode": "mock",

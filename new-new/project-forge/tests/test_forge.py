@@ -69,8 +69,16 @@ class ForgeTestCase(unittest.TestCase):
         r.update(extra)
         self.recipe.write_text(json.dumps(r), encoding="utf-8")
 
+    def registry(self):
+        """Register every module folder under the fake kit (rebuilt per call: tests add modules later)."""
+        entries = {p.parent.name: {"path": f"kit/{p.parent.name}", "exports": {}, "depends_on": [],
+                                   "optional_depends_on": []} for p in sorted(self.kit.glob("*/module.json"))}
+        reg = self.tmp / "registry.json"
+        reg.write_text(json.dumps({"version": 1, "modules": entries}), encoding="utf-8")
+        return reg
+
     def forge(self, *argv):
-        return run("--toolkit", self.kit, *argv)
+        return run("--registry", self.registry(), *argv)
 
     def new(self, out="proj", *more):
         return self.forge("new", "--recipe", self.recipe, "--name", "my-app", "--var", "ticket=CHG-1",
@@ -79,7 +87,7 @@ class ForgeTestCase(unittest.TestCase):
 
 class Discovery(ForgeTestCase):
     def test_bad_manifests_are_reported_not_fatal(self):
-        modules, bad = forge.discover(self.kit)
+        modules, bad = forge.discover(self.registry())
         self.assertEqual(sorted(modules), ["alpha", "beta", "gamma"])
         names = dict(bad)
         self.assertIn("category", " ".join(names["broken"]))
