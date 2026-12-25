@@ -53,23 +53,26 @@ NODE_SKIP_RE = re.compile(r"^(?:#|ℹ) skipped (\d+)", re.M)
 
 
 def discover(only):
-    """The registered modules that live directly under new-new/ and carry a manifest."""
+    """The registered modules whose manifest is marked `"forge": true` (the kit modules with tests)."""
     registry = _find_registry(HERE)
     if registry is None:
         raise LookupError("no registry.json at or above %s" % HERE)
     entries = json.loads(registry.read_text(encoding="utf-8"))["modules"]
-    mods = []
+    mods, marked = [], []
     for name in sorted(entries, key=lambda n: entries[n]["path"]):
         d = registry.parent / entries[name]["path"]
-        if d.parent.resolve() != KIT.resolve():
-            continue
-        if only and d.name not in only:
-            continue
         try:
             m = json.loads((d / "module.json").read_text(encoding="utf-8"))
         except (OSError, ValueError) as e:
             m = {"_error": f"module.json unreadable: {e}"}
+        if m.get("forge") is not True:
+            continue
+        marked.append(d.name)
+        if only and d.name not in only:
+            continue
         mods.append((d, m))
+    if not marked:
+        raise LookupError('no registered module is marked "forge": true in %s' % registry)
     return mods
 
 
@@ -149,7 +152,11 @@ def main(argv=None):
     ap.add_argument("--timeout", type=int, default=600)
     a = ap.parse_args(argv)
 
-    mods = discover(set(a.only))
+    try:
+        mods = discover(set(a.only))
+    except LookupError as e:
+        print(f"run_all: {e}", file=sys.stderr)
+        return 2
     if a.only and len(mods) != len(set(a.only)):
         found = {d.name for d, _ in mods}
         print(f"unknown module(s): {', '.join(sorted(set(a.only) - found))}", file=sys.stderr)

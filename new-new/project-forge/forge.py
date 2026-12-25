@@ -156,8 +156,9 @@ def find_registry(start: Path) -> Optional[Path]:
 
 
 def discover(registry_path: Path) -> Tuple[Dict[str, Module], List[Tuple[str, List[str]]]]:
-    """Load the module.json of every registered module that is a forge module (declares `contributes`
-    or `stacks`); registered modules with another kind of manifest are not forge's business."""
+    """Load the module.json of every registered module marked `"forge": true` and validate it. A
+    manifest with forge keys (`contributes`, `stacks`) but no marker is reported, so the marker cannot
+    be dropped silently; registered modules with another kind of manifest are not forge's business."""
     modules: Dict[str, Module] = {}
     bad: List[Tuple[str, List[str]]] = []
     if not registry_path.is_file():
@@ -176,7 +177,10 @@ def discover(registry_path: Path) -> Tuple[Dict[str, Module], List[Tuple[str, Li
         except ValueError as e:
             bad.append((folder.name, [f"invalid JSON: {e}"]))
             continue
-        if isinstance(d, dict) and "contributes" not in d and "stacks" not in d:
+        marked = isinstance(d, dict) and d.get("forge") is True
+        if isinstance(d, dict) and not marked:
+            if "contributes" in d or "stacks" in d:
+                bad.append((folder.name, ['has forge keys but no forge marker (add "forge": true)']))
             continue
         errs = validate_manifest(folder, d)
         if errs:

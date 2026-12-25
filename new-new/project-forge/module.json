@@ -1,4 +1,5 @@
 {
+  "forge": true,
   "name": "project-forge",
   "version": "0.1.0",
   "category": "workflow",

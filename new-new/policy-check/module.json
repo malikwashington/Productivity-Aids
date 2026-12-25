@@ -1,4 +1,5 @@
 {
+  "forge": true,
   "name": "policy-check",
   "version": "0.1.0",
   "category": "security",

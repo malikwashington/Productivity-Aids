@@ -31,6 +31,7 @@ Read from each folder's `module.json`:
 - `exports` (optional): maps a key to a path relative to the module folder.
 - `depends_on` (optional): names of modules this one needs.
 - `optional_depends_on` (optional): names of modules it uses when present and works without.
+- `forge` (optional): `true` marks a module project-forge composes into generated projects. It is not copied into `registry.json`; forge and the manifest contract test read it from the manifest. A manifest with `contributes` or `stacks` but no `forge: true` is reported as malformed.
 
 Other manifest fields are ignored by the registry. A dependency must name a registered module.
 

@@ -25,14 +25,14 @@ EXTERNAL_REFS = {"tools/github-issues/create_github_issues.py"}
 
 
 def modules():
-    """Every registered module that carries a forge manifest (a `contributes` list)."""
+    """Every registered module marked `"forge": true`."""
     registry = _find_registry(HERE)
     entries = json.loads(registry.read_text(encoding="utf-8"))["modules"]
     out = []
     for name in sorted(entries):
         d = registry.parent / entries[name]["path"]
         manifest = json.loads((d / "module.json").read_text(encoding="utf-8"))
-        if isinstance(manifest.get("contributes"), list):
+        if manifest.get("forge") is True:
             out.append(d)
     return out
 

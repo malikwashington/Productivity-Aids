@@ -31,7 +31,7 @@ def module(root: Path, name: str, contributes, files, version="0.1.0", category=
         write(root / name / rel, text)
     write(root / name / "module.json", json.dumps({
         "name": name, "version": version, "category": category, "purpose": f"{name} for tests",
-        "stacks": ["any"], "contributes": contributes}))
+        "stacks": ["any"], "contributes": contributes, "forge": True}))
 
 
 class ForgeTestCase(unittest.TestCase):
