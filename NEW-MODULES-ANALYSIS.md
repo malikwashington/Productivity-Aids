@@ -1,6 +1,6 @@
 # How new-new/ and new stuff/ fit the rest of the repo
 
-Analysis only, written 2026-12-19 against commit 0b0d1b7. Nothing has been moved or changed yet. This is the basis for deciding the reorganisation.
+Written 2026-12-19 against commit 0b0d1b7 as the basis for the reorganisation. Since then the known defects have been fixed on `fix/known-defects` and merged (964f435), and `new-v3/` was added (97305e7); nothing has been moved yet.
 
 How it was checked: five read-only reviews, one per area. Each read the new module's README and main file against the existing code it overlaps and ran the module's own tests. Claims marked *(checked)* I confirmed myself against the code. The rest come from the reviews and should be confirmed when the change is made. All `new-new/` suites ran offline. The seven `new stuff/` modules have no tests and no `module.json`.
 
@@ -68,7 +68,7 @@ The design that follows:
 - `ai/`: agent-loop\*, llm-client\*, llm-eval\*, llm-audit\*, structured-output\*, prompt-registry\*, rag-lite\*, mcp-stdio\*, injection-pack, model-registry-drift.
 - `reports/`: root-cause, finance, md2docx, reference-compare, report-profile, and report-registry (with report-contract and param-template folded in), plus report-pin and handover-pack.
 - `lineage/`: everything now in `lineage graph/` (build_lineage, catalog-harvest, glue-inventory, sttm-extract). The rename removes the space.
-- `ops/`: notify\*, webhook-intake\*, workflow-runner\*, `logq` (from log-kit), env-doctor, github-issues, markdown-checks, mdtable, swatch.
+- `ops/`: msg-team (today's notify)\*, webhook-intake\*, workflow-runner\*, `logq` (from log-kit), env-doctor, github-issues, markdown-checks, mdtable, swatch.
 
 **guardrails/**
 - `claude/`: everything now in `claude-hooks/` (guard, gate, and the kit: guards, phase-gates, secrets-scan, sql-and-write-gates). The tenant scope guard joins sql-and-write-gates.
@@ -314,7 +314,7 @@ None of it should move here.
 
 Marked for refactoring, not yet done.
 
-- **Rename `new-new/notify`.** It is a Python script (`notify.py`, 557 lines) that sends reviewed team messages: email, webhook, Slack, Teams, SES; drafts unless `--send`. `../cli-tools/go/notify` is a Go binary that posts a macOS notification when a command finishes. The jobs are different, but the shared name will collide as soon as either is installed as a `notify` command, and it confuses anyone reading both. Candidate names are `team-notify` and `notify-reviewed`; this is Malik's call. The rename touches:
+- **Rename `new-new/notify` to `msg-team`** (decided, Malik, 2026-12-25). It is a Python script (`notify.py`, 557 lines) that sends reviewed team messages: email, webhook, Slack, Teams, SES; drafts unless `--send`. `../cli-tools/go/notify` is a Go binary that posts a macOS notification when a command finishes. The jobs are different, but the shared name would collide as soon as either is installed as a `notify` command. The rename touches:
   - the module folder and its `module.json` name;
   - the `webhook-intake` and `workflow-runner` references, if any;
   - forge recipes, and the kit README table.
@@ -353,7 +353,7 @@ Parts to build from:
 
 ### A message gate for outgoing messages
 
-For notify, once it is renamed. Before a draft is written, check the rendered text with redact's detectors under the policy's `message` rules. Add a known-values list built from the classified columns of the data the message was rendered from. Patterns cannot catch names; this can. Refuse the draft if anything is left.
+For `msg-team` (today's `new-new/notify`). Before a draft is written, check the rendered text with redact's detectors under the policy's `message` rules. Add a known-values list built from the classified columns of the data the message was rendered from. Patterns cannot catch names; this can. Refuse the draft if anything is left.
 
 Parts to build from:
 - **Send guards that hold without a Claude Code session:** job-search `guards.py` (`assert_no_send` at line 229, `assert_not_secret_path` at line 303, `assert_not_human_authored` at line 331). It is the same deny floor as the PreToolUse hook, called from code, so it also holds under cron. It becomes `guardrails/send-floor`, minus the job-board vocabulary.
@@ -623,7 +623,13 @@ Fix and consolidate the capabilities before migration Part A moves anything into
 
 **Decided (Malik, 2026-12-25): consolidate.** The design is `docs/superpowers/specs/2026-12-25-capability-consolidation-design.md`: `ground-rules` plus 25 mechanism libs, every capability assigned once, all 2,735 tests carried by a ledger. The plan is `docs/superpowers/plans/2026-12-25-capability-consolidation.md`. It runs after migration Parts A+B, alongside the folds.
 
+## Decided 2026-12-25
+
+- `new-new/notify` becomes `msg-team` (see Refactoring queue).
+- Shared helpers are imported by name through the registry, not copied. A copy stays only where there is a stated reason for it, such as the bootstrap that finds the registry; each such copy has a drift group.
+- One `actions/checkout` version across the kit and the devtools templates, pinned by commit hash, with `astral-sh` on the owner allowlist. The version is chosen when the change is made, from the newest released tag.
+- The consolidation plan's seven provisional rulings are confirmed as written.
+
 ## Open decisions
 
-- The new name for `new-new/notify` (see Refactoring queue).
-- Whether to keep the copy-the-helper convention for small helpers, now that modules can find each other by name. Either way, every copied helper needs a drift group.
+- How library entries arrive from machines that are not Malik's: inbox repo or intake API (see "Library intake from machines that are not Malik's").

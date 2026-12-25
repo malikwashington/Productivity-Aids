@@ -327,7 +327,7 @@ Moves:
   - handover-pack
   - `new stuff/report-contract` and `new stuff/param-template`, as siblings of report-registry; the fold is a later plan.
 - `tools/lineage/`: the contents of `lineage graph/`. Its name becomes `lineage`.
-- `tools/ops/`: notify, webhook-intake, workflow-runner, env-doctor, `utilities/github-issues`, `utilities/markdown-checks`, `utilities/mdtable`, `utilities/swatch`.
+- `tools/ops/`: notify (renamed to msg-team in Task 15), webhook-intake, workflow-runner, env-doctor, `utilities/github-issues`, `utilities/markdown-checks`, `utilities/mdtable`, `utilities/swatch`.
 
 Commit one commit per subfolder, with the message `move <group> into tools/<group>/`.
 
@@ -417,4 +417,4 @@ Commit one commit per subfolder, with the message `move <group> into tools/<grou
   - `committed-results-file-stands-in-for-a-run`: seen → countered, at the known-defects Task 14 commit (`git-hooks: macOS-safe install; integration results are an output, not a committed file`), not this plan's Task 2.
 
   The librarian commits and pushes.
-- [ ] **Step 2:** Rename `notify` with `move_module.py notify --rename <name Malik chooses>`. If he has not chosen a name, leave this item in the "Refactoring queue".
+- [ ] **Step 2:** Rename `notify` with `move_module.py notify --rename msg-team` (name decided by Malik, 2026-12-25).

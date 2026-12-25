@@ -41,9 +41,9 @@
 - Pattern-library updates go through a librarian agent, never by hand.
 - `registry.json` is regenerated with `build_registry.py --write` in every commit that adds a lib.
 
-## Provisional rulings on the spec's open questions (§7)
+## Rulings on the spec's open questions (§7)
 
-The plan follows the spec's recommendation on each. If Malik decides otherwise before execution, edit the task named.
+The plan follows the spec's recommendation on each. Malik confirmed all seven on 2026-12-25.
 
 | # | Question | Ruling taken | Task affected |
 |---|---|---|---|
