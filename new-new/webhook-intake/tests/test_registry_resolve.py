@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 MOD = Path(__file__).resolve().parent.parent
-REAL_ROOT = MOD.parents[1]
+REAL_ROOT = next(p for p in MOD.parents if (p / "registry.json").is_file())  # the kit, wherever MOD sits
 REAL = json.loads((REAL_ROOT / "registry.json").read_text(encoding="utf-8"))["modules"]
 NAME = 'webhook-intake'
 

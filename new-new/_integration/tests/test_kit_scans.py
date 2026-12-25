@@ -13,10 +13,12 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from _kitpath import resolve  # noqa: E402
+from _kitpath import _find_registry, resolve  # noqa: E402
 
-KIT = HERE.parents[1]  # scan root: the new-new/ tree this suite checks
-SKIP_PARTS = {"project-forge", "__pycache__", "node_modules"}
+REGISTRY = _find_registry(HERE)
+ROOT = REGISTRY.parent
+SKIP_MODULES = {"project-forge"}
+SKIP_PARTS = {"__pycache__", "node_modules"}
 PINS = {  # verified against the upstream tags
     "actions/checkout": ("11bd71901bbe5b1630ceea73d27597364c9af683", "v4.2.2"),
     "actions/cache": ("1bd1e32a3bdc45362d1e726936510720a7c30a57", "v4.2.0"),
@@ -33,18 +35,52 @@ NOT_EMAIL = re.compile(r"\.(png|jpg|svg|gif)$|@\d", re.I)
 ARN_ACCT = re.compile(r"arn:aws[a-z0-9-]*:[a-z0-9-]*:[a-z0-9*-]*:(\d{12}):")
 
 
+def scanned_modules():
+    """Module name -> folder for everything this suite scans, read from registry.json so the scan
+    follows modules wherever they live: the kit modules (manifest marked "forge": true) except
+    project-forge, plus this integration module. A manifest that cannot be read still counts as a kit
+    module, so a broken one cannot drop out of the scan."""
+    out = {}
+    for name, entry in sorted(json.loads(REGISTRY.read_text(encoding="utf-8"))["modules"].items()):
+        folder = ROOT / entry["path"]
+        try:
+            kit = json.loads((folder / "module.json").read_text(encoding="utf-8")).get("forge") is True
+        except (OSError, ValueError, AttributeError):
+            kit = True
+        if (kit and name not in SKIP_MODULES) or name == "integration":
+            out[name] = folder
+    return out
+
+
+MODULES = scanned_modules()
+
+
+def owner(p):
+    """(module name, path inside that module) for a scanned file."""
+    for name, folder in MODULES.items():
+        try:
+            return name, p.relative_to(folder)
+        except ValueError:
+            continue
+    raise ValueError("%s is not in a scanned module" % p)
+
+
 def files(pattern="*"):
-    for p in sorted(KIT.rglob(pattern)):
-        if p.is_file() and not (SKIP_PARTS & set(p.relative_to(KIT).parts)):
-            yield p
+    for name, folder in MODULES.items():
+        for p in sorted(folder.rglob(pattern)):
+            if p.is_file() and not (SKIP_PARTS & set(p.relative_to(folder).parts)):
+                yield p
 
 
 def rel(p):
-    return p.relative_to(KIT).as_posix()
+    """module-name/path-inside-module: the module's name, not its folder, so findings read the same
+    wherever the module lives."""
+    name, inside = owner(p)
+    return "%s/%s" % (name, inside.as_posix())
 
 
 def is_test_path(p):
-    return bool({"tests", "fixtures"} & set(p.relative_to(KIT).parts))
+    return bool({"tests", "fixtures"} & set(owner(p)[1].parts))
 
 
 def fake_account(a):
@@ -52,6 +88,12 @@ def fake_account(a):
 
 
 class KitScans(unittest.TestCase):
+    def test_scan_covers_every_registered_kit_module(self):
+        self.assertIn("integration", MODULES)
+        self.assertGreater(len(MODULES), 60)  # 69 kit modules - project-forge + integration today
+        missing = [name for name, folder in MODULES.items() if not folder.is_dir()]
+        self.assertEqual(missing, [], "registered but missing: the scan would shrink silently")
+
     def test_python_39_grammar(self):
         bad = []
         for p in files("*.py"):
@@ -71,12 +113,12 @@ class KitScans(unittest.TestCase):
         steps = [p for p in pipes if p.name == "record-step.yml"]  # step templates, no trigger block
         out = subprocess.run([sys.executable, "-B", str(lint), "--format", "json"]
                              + [str(p) for p in pipes if p not in steps],
-                             capture_output=True, text=True, cwd=str(KIT))
+                             capture_output=True, text=True, cwd=str(ROOT))
         findings = json.loads(out.stdout or "[]")
         for p in steps:
             kind = p.parent.name
             o = subprocess.run([sys.executable, "-B", str(lint), "--format", "json", "--kind", kind, str(p)],
-                               capture_output=True, text=True, cwd=str(KIT))
+                               capture_output=True, text=True, cwd=str(ROOT))
             findings += json.loads(o.stdout or "[]")
         # The only accepted finding: an image pinned to a digest PLACEHOLDER that each estate fills in.
         left = [f for f in findings if not (f["rule"] == "GL002" and ("__PIN_DIGEST__" in f["message"]
@@ -88,7 +130,7 @@ class KitScans(unittest.TestCase):
         dockerfiles = [str(p) for p in files("Dockerfile*") if not is_test_path(p) and p.suffix != ".dockerignore"]
         self.assertTrue(dockerfiles)
         out = subprocess.run([sys.executable, "-B", str(lint), "--allow-placeholder-digest"] + dockerfiles,
-                             capture_output=True, text=True, cwd=str(KIT))
+                             capture_output=True, text=True, cwd=str(ROOT))
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
 
     def test_action_pins(self):
@@ -103,10 +145,10 @@ class KitScans(unittest.TestCase):
                         self.assertEqual((m.group(2), m.group(3)), PINS[m.group(1)])
 
     def test_readme_house_sections(self):
-        for d in sorted(KIT.iterdir()):
-            if not (d / "module.json").is_file() or d.name in SKIP_PARTS:
+        for name, d in MODULES.items():
+            if name == "integration":
                 continue
-            with self.subTest(module=d.name):
+            with self.subTest(module=name):
                 text = (d / "README.md").read_text(encoding="utf-8")
                 heads = [h.strip().lower() for h in re.findall(r"^#{2,3}\s+(.+)$", text, re.M)]
                 for s in ("why", "usage", "inputs", "output", "notes"):
@@ -132,8 +174,9 @@ class KitScans(unittest.TestCase):
 
     def test_secrets_scan_only_fake_fixtures(self):
         scanner = resolve("secrets-scan", start=HERE) / "secrets_scan.py"
-        out = subprocess.run([sys.executable, "-B", str(scanner), "--scan", str(KIT)],
-                             capture_output=True, text=True)
+        out = subprocess.run([sys.executable, "-B", str(scanner), "--scan"]
+                             + [str(folder) for folder in MODULES.values()],
+                             capture_output=True, text=True, cwd=str(ROOT))
         allowed = re.compile(r"(^|/)(tests|fixtures|example)/|\.example\.json$|(^|/)(README|SCHEMA)\.md$"
                              r"|^redact/redact\.py$|^secret-adapter/secret_adapter\.py$")
         bad = []
@@ -145,10 +188,8 @@ class KitScans(unittest.TestCase):
             if not path.is_absolute():
                 path = (Path.cwd() / path).resolve()
             try:
-                r = path.resolve().relative_to(KIT).as_posix()
+                r = rel(path.resolve())
             except ValueError:
-                continue
-            if r.split("/")[0] in SKIP_PARTS:
                 continue
             if m.group(3) == "aws-account-in-arn":
                 textline = path.read_text(encoding="utf-8", errors="replace").splitlines()[int(m.group(2)) - 1]

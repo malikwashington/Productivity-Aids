@@ -43,7 +43,7 @@ python restore_drill.py verify-log --log drills.jsonl                  # chain i
 | `restore_point` | ISO-8601 UTC, or `latest`. It is the reference point for measured data loss |
 | `preset`, `params` | `aws/rds-pitr`, `aws/s3-version-restore`, `aws/backup-restore-job`, `azure/sql-pitr`, `azure/blob-soft-delete`, `gcp/cloudsql-clone`, `gcp/gcs-version-restore`. Each preset lists the `params` it needs; its steps run before the plan's own |
 | `steps[]` | `{name, argv, timeout_s, capture: {var, json_key}, until: {stdout_equals, fail_stdout, interval_s, max_s}}` |
-| `verify[]` | `row_counts`: `source_argv` and `target_argv` print `table count` lines; `tolerance` (rows) or `tolerance_pct` allowed. `command`: `argv` + `expect_exit`, e.g. `Reports/reference-compare/reference_compare.py` for report parity |
+| `verify[]` | `row_counts`: `source_argv` and `target_argv` print `table count` lines; `tolerance` (rows) or `tolerance_pct` allowed. `command`: `argv` + `expect_exit`, e.g. the `reference-compare` module's `reference_compare.py` (`reports/reference-compare/` in this repo) for report parity. A relative path in `argv` is relative to the folder you run the drill from, not to the plan file: the example's `../../reports/...` assumes you run it from this module's folder |
 | `rpo_probe` | `argv` that prints the newest committed timestamp in the restored copy |
 | `cleanup[]` | steps run only with `--cleanup` |
 

@@ -116,7 +116,49 @@ class MoveModuleTests(unittest.TestCase):
     def test_bad_input_exits_2(self):
         self.assertEqual(run_cli("--root", str(self.root), "nope", "--to", "group")[0], 2)
         self.assertEqual(run_cli("--root", str(self.root), "alpha", "--rename", "beta")[0], 2)
-        self.assertEqual(run_cli("--root", str(self.root), "alpha", "--to", "missing")[0], 2)
+        self.assertEqual(run_cli("--root", str(self.root), "alpha", "--to", "..")[0], 2)
+        self.assertEqual(run_cli("--root", str(self.root), "alpha", "--to", "alpha/sub")[0], 2)
+        self.assertEqual(run_cli("--root", str(self.root), "alpha", "--as", "x")[0], 2)
+        self.assertEqual(run_cli("--root", str(self.root), "alpha", "--to", "group", "--as", "a/b")[0], 2)
+        self.assertEqual(run_cli("--root", str(self.root), "alpha", "--to", "group", "--as", "..")[0], 2)
+        self.assertEqual(run_cli("--root", str(self.root), "alpha", "--rename", "g", "--as", "x")[0], 2)
+
+    def test_move_as_gives_the_folder_a_new_name(self):
+        code, out, err = run_cli("--root", str(self.root), "alpha", "--to", "group", "--as", "alpha-tool",
+                                 "--apply")
+        self.assertEqual(code, 0, out + err)
+        self.assertTrue((self.root / "group" / "alpha-tool" / "tool.py").is_file())
+        self.assertEqual(self.registry()["modules"]["alpha"]["path"], "group/alpha-tool")
+
+    def test_move_as_within_the_same_parent(self):
+        code, out, err = run_cli("--root", str(self.root), "alpha", "--to", ".", "--as", "alpha2", "--apply")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.registry()["modules"]["alpha"]["path"], "alpha2")
+
+    def test_missing_destination_is_created_on_apply_only(self):
+        before = self.snapshot()
+        code, out, err = run_cli("--root", str(self.root), "alpha", "--to", "new/deeper")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("new/deeper/alpha", out)
+        self.assertFalse((self.root / "new").exists())
+        self.assertEqual(before, self.snapshot())
+        code, out, err = run_cli("--root", str(self.root), "alpha", "--to", "new/deeper", "--apply")
+        self.assertEqual(code, 0, out + err)
+        self.assertTrue((self.root / "new" / "deeper" / "alpha" / "tool.py").is_file())
+        self.assertEqual(self.registry()["modules"]["alpha"]["path"], "new/deeper/alpha")
+
+    def test_relative_reference_in_config_is_reported(self):
+        (self.root / "beta" / "beta.example.json").write_text(
+            '{"pre_send": "../alpha/tool.py:scrub"}\n', encoding="utf-8")
+        (self.root / "beta" / "ci.yml").write_text("run: python ../../x/../alpha/tool.py\n", encoding="utf-8")
+        (self.root / "beta" / "code.py").write_text("P = '../alpha/tool.py'\n", encoding="utf-8")
+        code, out, err = run_cli("--root", str(self.root), "alpha", "--to", "group")
+        self.assertIn("would still mention: beta/beta.example.json:1", out)
+        self.assertIn("would still mention: beta/ci.yml:1", out)
+        self.assertNotIn("beta/code.py", out)  # .py files are the path lint's job
+        code, out, err = run_cli("--root", str(self.root), "alpha", "--to", "group", "--apply")
+        self.assertEqual(code, 1)
+        self.assertIn("text: beta/beta.example.json:1", out)
 
 
 if __name__ == "__main__":
