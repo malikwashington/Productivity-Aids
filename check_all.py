@@ -42,6 +42,7 @@ class Result(NamedTuple):
     ran: Optional[int] = None
     skipped: int = 0
     detail: str = ""
+    warning: str = ""
 
 
 def run(cmd: Sequence[str], cwd: Path, extra_path: Optional[Path] = None):
@@ -62,35 +63,92 @@ def simple_step(step: str, cmd: Sequence[str], root: Path) -> Result:
     return Result(step, done.returncode == 0, detail=tail(out) if done.returncode else "")
 
 
-def test_command(root: Path, name: str, module_dir: Path, audit: Path) -> List[str]:
+def links_step(root: Path) -> Result:
+    """The markdown link check, minus links inside a templates/ folder: those resolve
+    inside the projects generated from them, not here."""
+    script = HERE / "utilities" / "markdown-checks" / "check-body-links.py"
+    done = run([sys.executable, "-B", str(script), str(root)], root)
+    out = done.stdout + done.stderr
+    broken = [line for line in out.splitlines() if line.startswith("BROKEN")
+              and "templates" not in line.split(" -> ")[0].replace("\\", "/").split("/")]
+    other = [line for line in out.splitlines() if line.startswith(("MANGLED", "ERROR"))]
+    ok = done.returncode in (0, 1) and not broken and not other
+    if done.returncode not in (0, 1):
+        return Result("links", False, detail=tail(out))
+    return Result("links", ok, detail="\n".join(broken + other))
+
+
+def read_known_leaks(root: Path, registry: dict) -> Optional[dict]:
+    """Module names in guardrails/registry/known-resource-leaks.txt, each with its reason.
+    None when the file names a module that is not registered."""
+    f = root / "guardrails" / "registry" / "known-resource-leaks.txt"
+    names = {}
+    if f.is_file():
+        for line in f.read_text(encoding="utf-8").splitlines():
+            name, _, reason = line.partition("#")
+            if name.strip():
+                names[name.strip()] = reason.strip()
+    unknown = sorted(n for n in names if n not in registry)
+    if unknown:
+        print("known-resource-leaks.txt names unregistered module(s): " + ", ".join(unknown),
+              file=sys.stderr)
+        return None
+    return names
+
+
+def test_command(root: Path, name: str, module_dir: Path, audit: Path, watch_leaks: bool = True) -> List[str]:
     """The run_tests.py command for one module.
 
     A tests/ folder that is a package is imported relative to the repo root; any
     other is imported relative to itself (the `-t tests` the reports/* suites use)."""
     tests = module_dir / "tests"
     cmd = [sys.executable, "-B", str(HERE / "devtools" / "run_tests.py"), str(tests),
-           "--fail-on-resource-warning", "-q", "--audit-dir", str(audit)]
+           "-q", "--audit-dir", str(audit)]
+    if watch_leaks:
+        cmd.append("--fail-on-resource-warning")
     top = root if (tests / "__init__.py").is_file() else tests
     return cmd + ["-t", str(top)]
 
 
-def tests_step(root: Path) -> List[Result]:
+def all_skipped(out: str, ran: int, skipped: int) -> bool:
+    """run_tests fails a suite where nothing ran, skipped tests included; that suite
+    counts as skips here, not as a failure."""
+    return ("FAILED: no test ran" in out and ran > 0 and skipped == ran
+            and not any(m in out for m in ("LEAKED", "NOT LOADED", "FAILED (", "INTERRUPTED")))
+
+
+def tests_step(root: Path) -> Optional[List[Result]]:
     registry = json.loads((root / "registry.json").read_text(encoding="utf-8"))["modules"]
+    known = read_known_leaks(root, registry)
+    if known is None:
+        return None
     results = []
     with tempfile.TemporaryDirectory() as audit:
         for name in sorted(registry):
             module_dir = root / registry[name]["path"]
             if not (module_dir / "tests").is_dir():
                 continue
-            done = run(test_command(root, name, module_dir, Path(audit)), root,
-                       module_dir if name in MODULE_ON_PATH else None)
-            out = done.stdout + done.stderr
-            ran = RAN.search(out)
-            skipped = SKIPPED.search(out)
-            results.append(Result("tests: " + name, done.returncode == 0,
-                                  int(ran.group(1)) if ran else 0,
-                                  int(skipped.group(1)) if skipped else 0,
-                                  tail(out) if done.returncode else ""))
+            extra = module_dir if name in MODULE_ON_PATH else None
+
+            def go(watch):
+                done = run(test_command(root, name, module_dir, Path(audit), watch), root, extra)
+                out = done.stdout + done.stderr
+                ran = RAN.search(out)
+                skipped = SKIPPED.search(out)
+                ran, skipped = (int(ran.group(1)) if ran else 0), (int(skipped.group(1)) if skipped else 0)
+                ok = done.returncode == 0 or all_skipped(out, ran, skipped)
+                return ok, ran, skipped, out
+
+            ok, ran, skipped, out = go(True)
+            warning = ""
+            if name in known:
+                if ok:
+                    ok, out = False, "remove %s from known-resource-leaks.txt: it no longer leaks" % name
+                else:
+                    ok, ran, skipped, out = go(False)
+                    if ok:
+                        warning = "known leak: %s (%s)" % (name, known[name])
+            results.append(Result("tests: " + name, ok, ran, skipped, "" if ok else tail(out), warning))
     return results
 
 
@@ -126,10 +184,12 @@ def main(argv=None) -> int:
         results.append(simple_step("path-lint", [sys.executable, "-B", str(registry_dir / "path_lint.py"),
                                                  "--root", str(root)], root))
     if "links" in wanted:
-        results.append(simple_step("links", [sys.executable, "-B", str(HERE / "utilities" / "markdown-checks"
-                                                                      / "check-body-links.py"), str(root)], root))
+        results.append(links_step(root))
     if "tests" in wanted:
-        results.extend(tests_step(root))
+        found = tests_step(root)
+        if found is None:
+            return 2
+        results.extend(found)
     if "integration" in wanted:
         results.append(integration_step(root))
 
@@ -141,9 +201,16 @@ def main(argv=None) -> int:
     for r in results:
         if not r.ok and r.detail:
             print(f"\n--- {r.step} ---\n{r.detail}")
-    skipped = sum(r.skipped for r in results)
+    for r in results:
+        if r.warning:
+            print("warning: " + r.warning)
+    tests = [r for r in results if r.step.startswith("tests: ")]
+    per_step = [("tests", sum(r.skipped for r in tests))] if tests else []
+    per_step += [(r.step, r.skipped) for r in results if r.step == "integration"]
+    skipped = sum(n for _, n in per_step)
     failed = [r.step for r in results if not r.ok]
-    print(f"\n{len(failed)} step(s) failed, {skipped} test(s) skipped")
+    print(f"\n{len(failed)} step(s) failed; skipped: "
+          + (", ".join(f"{k} {n}" for k, n in per_step) or "none run"))
     if args.fail_on_skip and skipped:
         print("--fail-on-skip: tests were skipped")
         return 1

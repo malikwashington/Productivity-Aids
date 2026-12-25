@@ -601,6 +601,12 @@
       "optional_depends_on": [],
       "path": "new-new/tf-bootstrap"
     },
+    "utilities": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "utilities"
+    },
     "v3-capabilities": {
       "depends_on": [],
       "exports": {},

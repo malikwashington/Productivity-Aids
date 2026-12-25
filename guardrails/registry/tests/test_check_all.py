@@ -56,7 +56,57 @@ class CheckAllTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         code, out = run_cli("--root", str(self.root), "--only", "tests", "--fail-on-skip")
         self.assertEqual(code, 1, out)
-        self.assertIn("1 test(s) skipped", out)
+        self.assertIn("tests 1", out)
+
+    LEAKY = ("import unittest\n"
+             "class T(unittest.TestCase):\n"
+             "    def test_leaks(self):\n        f = open(__file__)\n        self.assertTrue(f)\n")
+    CLEAN = "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self):\n        pass\n"
+
+    def entry(self, rel):
+        return {"path": rel, "exports": {}, "depends_on": [], "optional_depends_on": []}
+
+    def listed(self, body, line="alpha  # reason"):
+        self.module("alpha", "alpha", body)
+        self.write_registry({"alpha": self.entry("alpha")})
+        f = self.root / "guardrails" / "registry"
+        f.mkdir(parents=True)
+        (f / "known-resource-leaks.txt").write_text(line + "\n", encoding="utf-8")
+
+    def test_unlisted_leak_fails(self):
+        self.module("alpha", "alpha", self.LEAKY)
+        self.write_registry({"alpha": self.entry("alpha")})
+        code, out = run_cli("--root", str(self.root), "--only", "tests")
+        self.assertEqual(code, 1, out)
+
+    def test_listed_leak_warns_not_fails(self):
+        self.listed(self.LEAKY)
+        code, out = run_cli("--root", str(self.root), "--only", "tests")
+        self.assertEqual(code, 0, out)
+        self.assertIn("known leak: alpha", out)
+
+    def test_listed_module_that_no_longer_leaks_is_a_finding(self):
+        self.listed(self.CLEAN)
+        code, out = run_cli("--root", str(self.root), "--only", "tests")
+        self.assertEqual(code, 1, out)
+        self.assertIn("remove alpha from known-resource-leaks.txt", out)
+
+    def test_unknown_name_in_leak_list_is_exit_2(self):
+        self.listed(self.CLEAN, "nosuch  # reason")
+        with contextlib.redirect_stderr(io.StringIO()):
+            code, _ = run_cli("--root", str(self.root), "--only", "tests")
+        self.assertEqual(code, 2)
+
+    def test_all_skipped_suite_counts_as_skips(self):
+        self.module("alpha", "alpha", (
+            "import unittest\nclass T(unittest.TestCase):\n"
+            "    def test_skips(self):\n        self.skipTest('x')\n"))
+        self.write_registry({"alpha": self.entry("alpha")})
+        code, out = run_cli("--root", str(self.root), "--only", "tests")
+        self.assertEqual(code, 0, out)
+        self.assertIn("tests 1", out)
+        code, _ = run_cli("--root", str(self.root), "--only", "tests", "--fail-on-skip")
+        self.assertEqual(code, 1)
 
 
 if __name__ == "__main__":
