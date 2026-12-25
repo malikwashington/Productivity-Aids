@@ -2,6 +2,7 @@
   "name": "git-hooks",
   "version": "0.1.0",
   "category": "security",
+  "optional_depends_on": ["secrets-scan"],
   "purpose": "Native git hooks via core.hooksPath (no framework): secrets, conflict markers, large/binary files, CRLF/BOM, whitespace, JSON, forbidden paths, conventional commits, branch names - on staged content",
   "stacks": ["any"],
   "entrypoints": {

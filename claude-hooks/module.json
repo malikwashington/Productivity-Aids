@@ -1,0 +1,7 @@
+{
+  "name": "claude-hooks",
+  "exports": {
+    "gate": "gate.py",
+    "guard": "guard.py"
+  }
+}

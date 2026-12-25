@@ -2,6 +2,7 @@
   "name": "llm-client",
   "version": "0.1.0",
   "category": "ai",
+  "depends_on": ["llm-audit"],
   "purpose": "One provider-neutral LLM call: stdlib HTTP, jittered retries, local cost and budget, mock/record/replay modes, redact and audit hooks.",
   "stacks": ["any", "python"],
   "entrypoints": {

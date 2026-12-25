@@ -2,6 +2,7 @@
   "name": "workflow-runner",
   "version": "0.1.0",
   "category": "workflow",
+  "depends_on": ["llm-client"],
   "purpose": "JSON-defined resumable state machine: cmd/python/llm/branch/approval steps, SQLite state, idempotent side effects, attributed approvals, exporters to orchestrators",
   "stacks": ["any"],
   "entrypoints": {

@@ -2,6 +2,7 @@
   "name": "recon",
   "version": "0.1.0",
   "category": "data-quality",
+  "optional_depends_on": ["sql-and-write-gates"],
   "purpose": "Source vs target reconciliation inside the database: bucketed counts, sums and row hashes, drilled only where they differ; reference-compare diffs CSV",
   "stacks": ["any"],
   "entrypoints": {

@@ -2,6 +2,7 @@
   "name": "rag-lite",
   "version": "0.1.0",
   "category": "ai",
+  "depends_on": ["llm-client"],
   "purpose": "One-file SQLite retrieval index (BM25/FTS5 + optional vectors, RRF hybrid) with stable chunk-hash citations, a citation-checked answer command and retrieval evals",
   "stacks": ["any", "python"],
   "entrypoints": {

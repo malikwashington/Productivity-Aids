@@ -2,6 +2,7 @@
   "name": "llm-eval",
   "version": "0.1.0",
   "category": "ai",
+  "depends_on": ["llm-client", "prompt-registry", "structured-output"],
   "purpose": "Regression-gated LLM evaluation: deterministic scorers plus a verified-evidence judge, attributed baselines, a CI gate in replay mode on PRs and live on a schedule.",
   "stacks": ["any", "python"],
   "entrypoints": {
