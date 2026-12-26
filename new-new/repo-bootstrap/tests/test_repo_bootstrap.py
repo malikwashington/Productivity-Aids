@@ -91,6 +91,20 @@ class BootstrapTests(unittest.TestCase):
         for heading in ("## Tests", "## What each CI check guards"):
             self.assertIn(heading, text)
 
+    def test_rendered_contributing_has_no_placeholder_and_check_passes(self):
+        import re
+        cfg = self.cfg(FILLED)
+        self.assertEqual(run(rb.main, ["render", "--config", cfg, "--target", str(self.target), "--apply"])[0], 0)
+        readme = self.target / "README.md"  # its prompts are meant to be filled by hand
+        body = readme.read_text(encoding="utf-8")
+        for _, token in rb.find_leftovers(body):
+            body = body.replace(token, "filled")
+        readme.write_text(body, encoding="utf-8")
+        code, out, _ = run(rb.main, ["check", "--config", cfg, "--target", str(self.target)])
+        self.assertEqual(code, 0, out)
+        text = (self.target / "CONTRIBUTING.md").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"<[^<>\s][^<>]*>", text), [])
+
     def test_never_overwrites_without_force(self):
         (self.target / "README.md").write_text("mine\n", encoding="utf-8")
         cfg = self.cfg(FILLED)
