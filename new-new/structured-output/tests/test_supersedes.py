@@ -42,6 +42,26 @@ class SupersedesTest(unittest.TestCase):
                   "$defs": {"s": {"type": "string", "minLength": 0}}}
         self.assertEqual(so.validate({"a": ""}, schema), [])
 
+    def _accepted(self, value, sub):
+        schema = {"type": "object", "required": ["a"], "properties": {"a": sub}}
+        return so.validate({"a": value}, schema) == []
+
+    def test_acceptance_is_followed_through_anyof(self):
+        self.assertTrue(self._accepted(None, {"anyOf": [{"type": "string"}, {"type": "null"}]}))
+        self.assertTrue(self._accepted("", {"anyOf": [{"type": "string", "minLength": 0}, {"type": "integer"}]}))
+
+    def test_acceptance_is_followed_through_oneof(self):
+        self.assertTrue(self._accepted(None, {"oneOf": [{"type": "string"}, {"type": "null"}]}))
+
+    def test_acceptance_is_followed_through_allof(self):
+        self.assertTrue(self._accepted("", {"allOf": [{"type": "string", "minLength": 0}]}))
+
+    def test_combinators_without_acceptance_still_reject(self):
+        for sub in ({"anyOf": [{"type": "string"}, {"type": "integer"}]},
+                    {"allOf": [{"type": "string", "minLength": 0}, {"type": "string"}]}):
+            schema = {"type": "object", "required": ["a"], "properties": {"a": sub}}
+            self.assertTrue(so.validate({"a": ""}, schema), repr(sub))
+
     def test_strict_copy_does_not_erase_acceptance(self):
         # Validation runs against the caller's schema, not the provider copy.
         schema = so.object_schema(a={"type": "array", "minItems": 0})
