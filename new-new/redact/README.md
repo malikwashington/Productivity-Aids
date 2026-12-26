@@ -65,7 +65,8 @@ safe, counts = redact_for(prompt, policy=load_policy("client-policy.json"), dest
 
 `redact_for` looks up each span's class (table below) in the policy. `keep` leaves the span, `hmac`
 writes its token and any other action writes `[<LABEL>]`. A class with no rule for the destination
-fails closed: `[<LABEL>]`, also counted as `fail_closed:<class>`. A class the policy does not define
+fails closed: `[<LABEL>]`, also counted as `fail_closed:<class>`. Every class the profile's
+detectors use is checked against the policy before the text is read; one the policy does not define
 raises `PolicyError`.
 
 ### Inputs
@@ -76,6 +77,7 @@ raises `PolicyError`.
 | `scan <paths>` | files or folders. `.csv`/`.tsv` are scanned per cell, `.json` per JSON path, `.jsonl` per line plus path, and everything else per line. Binary files are skipped. |
 | `--policy` / `--destination` | `columns` only, both required. The client policy (`data-classes`) and one of its destinations: `dev_copy`, `release`, `message`, `llm`. |
 | `--classes` | `column_classes.csv` written by `column-classify` under the same policy, read through column-classify's own reader. A file written under another policy exits 2 and names both hashes. |
+| `--object` | `columns` only: the object the input extract is, to use only its rows of `--classes`. |
 | `--vault` | the placeholder vault path. Your next `redact` call reuses it (while it is still valid), so `<EMAIL_1>` keeps its meaning across turns of a conversation. |
 
 ### Detectors
@@ -91,7 +93,7 @@ raises `PolicyError`.
 | `DOB` | a date within 30 characters after `dob`, `d.o.b.`, `date of birth`, `birth date`, `born (on)` or `birthday` | `person_identifier` |
 | `URL_CREDENTIALS` | `scheme://user:password@...`. The whole URL is replaced. | `credential` |
 | `PERSON` | full names from the `roster` file, one per line. Matching is whole-word and case-insensitive. | `person_identifier` |
-| *custom* | `{"label": "EMPLOYEE_ID", "pattern": "...", "class": "person_identifier"}`. A custom detector without `class` exits 2. | its `class` |
+| *custom* | `{"label": "EMPLOYEE_ID", "pattern": "...", "class": "person_identifier"}`. A custom detector without `class`, or reusing a built-in label, exits 2. | its `class` |
 
 Where matches overlap, the earliest one wins, then the longest. `allow` takes regexes that are
 full-matched against a candidate. Use it for known-fake data such as `@example.com`, `555-01xx`,
@@ -115,11 +117,13 @@ How an action is chosen for each column, for `--destination`:
 
 1. A column's recorded override for the destination (column-classify's
    `columns.<object>.<column>.overrides`) wins.
-2. Otherwise the strictest rule among its classes in the policy wins. A column name that appears
-   under several objects gets the strictest of their resolutions.
-3. A class with no rule for the destination is a **gap**: it counts as `drop`, and the run exits 1
+2. Otherwise the strictest rule among its classes in the policy wins.
+3. `--object <name>` keeps only that object's rows of `--classes` (object equal to it, or ending
+   `.<name>`). Without it, a column name that appears under several objects must resolve to the same
+   action (and params) under each; if not, the run exits 2 naming the objects.
+4. A class with no rule for the destination is a **gap**: it counts as `drop`, and the run exits 1
    and writes nothing. A class the policy does not define exits 2.
-4. A column no pattern classified is kept.
+5. A column no pattern classified is kept.
 
 The old profile keys `class_actions`, `columns` and `default_action` exit 2, naming where each moved.
 
@@ -141,7 +145,8 @@ The old profile keys `class_actions`, `columns` and `default_action` exit 2, nam
   - counts per label or per `column:action`
   - `flow.source_env` and `flow.target_env`
   - for `columns`: each column's action and where it came from (`sources`: `class:<name>`,
-    `override:<by>` or `unclassified`)
+    `override:<by>` or `unclassified`), and `classified`, the classes of each classified row keyed
+    `<object>.<column>`
 - **selftest** prints a table per detector (tp, fp, fn, precision and recall). It exits 1 if any
   detector falls below `--min-precision` or `--min-recall` (default 0.95).
 

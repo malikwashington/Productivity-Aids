@@ -42,7 +42,8 @@ Usage:
                             [--vault vault.json] [--manifest m.json] [--config] [--profile]
     python redact.py rehydrate --in FILE --vault vault.json [--out FILE]
     python redact.py columns --input in.csv --out out.csv --policy policy.json --destination dev_copy
-                             [--classes column_classes.csv] [--config] [--profile] [--manifest m.json]
+                             [--classes column_classes.csv [--object schema.table]] [--config] [--profile]
+                             [--manifest m.json]
                              [--source-env prod --target-env dev]
     python redact.py selftest [--min-precision 0.95] [--min-recall 0.95]
 
@@ -233,6 +234,9 @@ class Profile:
         for (label, _), c in zip(self.custom, cfg.get("custom", [])):
             if not re.fullmatch(r"[A-Z][A-Z0-9_]*", label):
                 raise RedactError(f"profile {name}: custom label {label!r} must be UPPER_SNAKE")
+            if label in ALL:
+                raise RedactError(f"profile {name}: custom label {label} is a built-in detector; a custom "
+                                  f"detector needs its own label, or it would reclassify every {label} match")
             if not isinstance(c.get("class"), str) or not c["class"].strip():
                 raise RedactError(f"profile {name}: custom detector {label} needs a \"class\" "
                                   f"(the data class the policy rules it by)")
@@ -387,15 +391,18 @@ def redact_for(text: str, *, policy, destination: str, profile=None) -> Tuple[st
 
     `keep` leaves the span, `hmac` writes its token, any other action writes `[<LABEL>]`. A class
     with no rule for the destination fails closed: `[<LABEL>]`, also counted as `fail_closed:<class>`.
-    A class the policy does not define raises PolicyError. Returns the text and the counts of
+    Every class the profile's detectors use is looked up before the text is read, so a class the
+    policy does not define raises PolicyError even when nothing matches. Returns the text and the counts of
     replaced spans per label.
     """
     profile = _as_profile(profile)
+    labels = list(profile.detectors) + [label for label, _ in profile.custom]
+    rules = rules_for(policy, sorted({profile.classes[label] for label in labels}), destination)  # all, up front
     counts: Counter = Counter()
     out, pos = [], 0
     for s, e, label in find_spans(text, profile):
         cls = profile.classes[label]
-        rule = rules_for(policy, [cls], destination)[cls]
+        rule = rules[cls]
         if rule is not None and rule["action"] == "keep":
             continue
         value = text[s:e]
@@ -534,8 +541,9 @@ def plan_columns(header, classes, policy, destination: str):
     """Return ({column: Resolution}, gaps) for one destination.
 
     A column with no row in `classes` resolves with no classes (kept, `unclassified`). A column name
-    under several objects gets the strictest of their resolutions. Gaps are `explain` lines for the
-    columns where a class had no rule; such a column resolves to drop.
+    under several objects must resolve to the same action under each, or RedactError names them
+    (narrow the file with --object). Gaps are `explain` lines for the columns where a class had no
+    rule; such a column resolves to drop.
     """
     rows = {}
     for row in (classes.rows if classes else ()):
@@ -546,8 +554,12 @@ def plan_columns(header, classes, policy, destination: str):
         if not found:
             res = Resolution({"action": "keep"}, "unclassified", ())
         else:
-            res = min(found, key=lambda r: actions.rank(r.action))        # strictest; the first on a tie
-            res = res._replace(gaps=tuple(sorted({g for r in found for g in r.gaps})))
+            if any(r.action != found[0].action for r in found[1:]):
+                objects = ", ".join(f"{row.object} ({json.dumps(r.action, sort_keys=True)} from {r.source})"
+                                    for row, r in zip(rows[col], found))
+                raise RedactError(f"column {col} resolves differently under {objects}; "
+                                  f"pass --object to say which object the input is")
+            res = found[0]._replace(gaps=tuple(sorted({g for r in found for g in r.gaps})))
         actions.require_supported(res.action, REDACT_SUPPORTS, tool="redact",
                                   where=f"column {col} ({res.source}, destination {destination})")
         plan[col] = res
@@ -704,7 +716,9 @@ def cmd_columns(args):
     policy = load_policy(args.policy)
     classes = None
     if args.classes:
-        classes = column_classify.load_classes(args.classes)
+        classes = column_classify.load_classes(args.classes, object=args.object)
+        if args.object and not classes.rows:
+            raise RedactError(f"{args.classes} has no row for object {args.object}")
         column_classify.require_policy(classes, policy)
     try:
         raw = Path(args.input).read_bytes()
@@ -760,8 +774,8 @@ def cmd_columns(args):
                    [{"path": str(args.out), "sha256": sha256_bytes(data)}], counts, args,
                    destination=args.destination, policy=policy,
                    extra={"rows": rows, "columns": acts, "sources": {c: plan[c].source for c in header},
-                          "classified": {r.column: list(r.classes) for r in (classes.rows if classes else ())
-                                         if r.classes}})
+                          "classified": {f"{r.object}.{r.column}": list(r.classes)
+                                         for r in (classes.rows if classes else ()) if r.classes}})
     print(f"columns: {rows} rows; {sum(1 for a in acts.values() if a['action'] != 'keep')} columns "
           f"transformed for {args.destination}; manifest {path}")
     return 0
@@ -808,6 +822,7 @@ def main(argv=None) -> int:
     c.add_argument("--policy", required=True, help="the client policy (data-classes)")
     c.add_argument("--destination", required=True, choices=DESTINATIONS)
     c.add_argument("--classes", help="column_classes.csv written by column-classify under --policy")
+    c.add_argument("--object", help="use only the --classes rows of this object (equal, or ending .<object>)")
     c.add_argument("--manifest")
     c.add_argument("--source-env")
     c.add_argument("--target-env")

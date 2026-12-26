@@ -301,11 +301,47 @@ class Columns(unittest.TestCase):
         self.assertEqual(self.rows()[0]["amount"], "10")
         self.assertEqual(self.rows()[0]["email"], "a.person@example.com")
 
-    def test_column_under_two_objects_gets_the_strictest(self):
+    def two_card_rows(self, order):
+        # the review repro (R28): s.a has a keep-last-4 override, s.b gets plain mask from its class rule
+        self.inp.write_text("card\n4111111111111111\n", encoding="utf-8")
+        rows = {"a": ("card", ["financial"], [override("dev_copy", {"action": "mask", "keep_last": 4})], "s.a"),
+                "b": ("card", ["financial"], [], "s.b")}
+        policy = policy_doc(**{**{k: v["rules"] for k, v in POLICY["classes"].items()},
+                               "financial": {"dev_copy": "mask"}})
+        self.policy.write_text(json.dumps(policy), encoding="utf-8")
+        write_classes(self.classes, [rows[k] for k in order], policy)
+
+    def test_column_resolving_differently_across_objects_is_exit_2_in_any_order(self):
+        for order in ("ab", "ba"):
+            with self.subTest(order=order):
+                self.two_card_rows(order)
+                code, _, err = self.run_cols()
+                self.assertEqual(code, 2, err)
+                for text in ("card", "s.a", "s.b", "--object"):
+                    self.assertIn(text, err)
+                self.assertFalse((self.d / "out.csv").exists())
+
+    def test_object_selects_that_objects_rows(self):
+        for obj, want in (("s.a", "*" * 12 + "1111"), ("s.b", "*" * 16)):
+            with self.subTest(object=obj):
+                self.two_card_rows("ba")
+                self.assertEqual(self.run_cols("--object", obj)[0], 0)
+                self.assertEqual(self.rows()[0]["card"], want)
+
+    def test_object_matching_no_row_is_exit_2(self):
+        # a typo in --object would otherwise leave every column unclassified, and so kept
+        code, _, err = self.run_cols("--object", "s.nope")
+        self.assertEqual(code, 2)
+        self.assertIn("s.nope", err)
+        self.assertFalse((self.d / "out.csv").exists())
+
+    def test_identical_resolutions_across_objects_merge(self):
         write_classes(self.classes, [("email", ["person_identifier"], [], "s.t"),
-                                     ("email", ["credential"], [], "s.u")], POLICY)
+                                     ("email", ["person_identifier"], [], "s.u")], POLICY)
         self.assertEqual(self.run_cols()[0], 0)
-        self.assertNotIn("email", self.rows()[0])
+        self.assertRegex(self.rows()[0]["email"], r"^EMAIL_[0-9a-f]{12}$")
+        m = json.loads((self.d / "redaction_manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(m["classified"], {"s.t.email": ["person_identifier"], "s.u.email": ["person_identifier"]})
 
     def test_unknown_class_is_exit_2(self):
         write_classes(self.classes, [("amount", ["financial", "made_up"], [])], POLICY)
@@ -374,6 +410,12 @@ class OldConfigShape(unittest.TestCase):
         self.assertIn("rules", err)
         self.assertIn("--policy", err)
 
+    def test_default_action_is_exit_2_naming_extends(self):
+        code, _, err = self.run_with({"default_action": "drop"})
+        self.assertEqual(code, 2)
+        self.assertIn("default_action", err)
+        self.assertIn("columns.<object>.<column>.extends", err)
+
     def test_columns_is_exit_2_naming_overrides(self):
         code, _, err = self.run_with({"columns": {"email": "mask"}})
         self.assertEqual(code, 2)
@@ -399,6 +441,19 @@ class DetectorClasses(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("class", err)
 
+    def test_custom_detector_may_not_reuse_a_builtin_label(self):
+        with self.assertRaises(R.RedactError) as cm:
+            R.Profile({"custom": [{"label": "EMAIL", "pattern": "x", "class": "public"}]})
+        self.assertIn("EMAIL", str(cm.exception))
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d) / "c.json"
+            cfg.write_text(json.dumps({"profiles": {"p": {"custom": [
+                {"label": "email", "pattern": "x", "class": "public"}]}}}), encoding="utf-8")
+            (Path(d) / "x.txt").write_text("x\n", encoding="utf-8")
+            code, _, err = quiet(R.main, ["scan", str(Path(d) / "x.txt"), "--config", str(cfg), "--profile", "p"])
+        self.assertEqual(code, 2)
+        self.assertIn("built-in", err)
+
     def test_redact_supports(self):
         self.assertNotIn("date_shift", R.REDACT_SUPPORTS)
         self.assertIn("redact:detected", R.REDACT_SUPPORTS)
@@ -413,19 +468,21 @@ class RedactFor(unittest.TestCase):
         os.environ.pop("REDACT_TEST_KEY", None)
 
     def test_redact_for_llm_keeps_what_the_policy_keeps(self):
-        policy = R.parse_policy(policy_doc(person_identifier={"llm": "keep"}, financial={"llm": "redact"}))
+        policy = R.parse_policy(policy_doc(person_identifier={"llm": "keep"}, financial={"llm": "redact"},
+                                           credential={"llm": "drop"}))
         self.assertEqual(R.redact_for("a@example.com 4111111111111111", policy=policy, destination="llm"),
                          ("a@example.com [CARD]", {"CARD": 1}))
 
     def test_hmac_rule_writes_a_token(self):
-        policy = R.parse_policy(policy_doc(person_identifier={"message": "hmac"}))
+        policy = R.parse_policy(policy_doc(person_identifier={"message": "hmac"}, financial={}, credential={}))
         text, counts = R.redact_for("mail alice@example.com", policy=policy, destination="message",
                                     profile=self.profile)
         tok = R.tokenizer.token(KEY.encode(), "alice@example.com", "EMAIL")
         self.assertEqual((text, counts), (f"mail {tok}", {"EMAIL": 1}))
 
     def test_missing_rule_fails_closed(self):
-        policy = R.parse_policy(policy_doc(person_identifier={"release": "keep"}, financial={"release": "keep"}))
+        policy = R.parse_policy(policy_doc(person_identifier={"release": "keep"}, financial={"release": "keep"},
+                                           credential={}))
         text, counts = R.redact_for("a@example.com 4111111111111111", policy=policy, destination="llm")
         self.assertEqual(text, "[EMAIL] [CARD]")
         self.assertEqual(counts, {"EMAIL": 1, "CARD": 1, "fail_closed:person_identifier": 1,
@@ -436,8 +493,18 @@ class RedactFor(unittest.TestCase):
         with self.assertRaises(R.PolicyError):
             R.redact_for("4111111111111111", policy=policy, destination="llm")
 
+    def test_every_detector_class_is_checked_before_any_match(self):
+        # a typo in a custom class fails on text with no match at all, not at the first match
+        profile = R.Profile({"custom": [{"label": "EMPLOYEE_ID", "pattern": r"\bE\d{6}\b", "class": "staf"}]})
+        policy = R.parse_policy(policy_doc(person_identifier={"llm": "keep"}, financial={"llm": "drop"},
+                                           credential={"llm": "drop"}, staff={"llm": "drop"}))
+        with self.assertRaises(R.PolicyError) as cm:
+            R.redact_for("nothing to find here", policy=policy, destination="llm", profile=profile)
+        self.assertIn("staf", str(cm.exception))
+
     def test_custom_detector_uses_its_declared_class(self):
-        profile = R.Profile({"custom": [{"label": "EMPLOYEE_ID", "pattern": r"\bE\d{6}\b", "class": "staff"}]})
+        profile = R.Profile({"detectors": [],
+                             "custom": [{"label": "EMPLOYEE_ID", "pattern": r"\bE\d{6}\b", "class": "staff"}]})
         policy = R.parse_policy(policy_doc(staff={"llm": "drop"}))
         self.assertEqual(R.redact_for("id E123456", policy=policy, destination="llm", profile=profile),
                          ("id [EMPLOYEE_ID]", {"EMPLOYEE_ID": 1}))
