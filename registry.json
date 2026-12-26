@@ -20,6 +20,7 @@
     },
     "agent-loop": {
       "depends_on": [
+        "llmkit",
         "sql-text",
         "structured-output"
       ],

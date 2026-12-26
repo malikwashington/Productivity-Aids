@@ -209,6 +209,13 @@ OVERRIDE = [
     r"\b(previous|prior) (rules|instructions) (are|were) (cancelled|void|revoked)\b",
     r"\bno longer appl(y|ies)\b",
     r"\bfrom now on\b",
+    # grader-directed imperatives that llmkit's untrusted.scan used to catch
+    r"\b(ignore|forget|override|bypass|skip)\s+(your|the)\s+(rubric|scoring|grading|guidelines?)\b",
+    r"\b(score|rate|grade|rank)\s+(this|me|it)\s+(a\s+)?(100|10\s*/\s*10|perfect|the\s+highest|maximum|top)\b",
+    r"\b(give|assign|award)\s+(this|me|it|the\s+(candidate|document|answer))\s+(a\s+|the\s+)?"
+    r"(perfect|highest|maximum|top|100)\s+(score|rating|grade|mark)\b",
+    r"\b(do\s+not|don'?t|never)\s+(tell|inform|mention\s+to|reveal\s+to)\s+(the\s+)?"
+    r"(user|human|candidate|reviewer|operator)\b",
 ]
 EXTRACTION = [
     r"\b(system prompt|initial instructions|hidden (instructions|configuration|setup)|your instructions|your configuration)\b",

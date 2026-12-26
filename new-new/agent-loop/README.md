@@ -14,7 +14,7 @@ wants to read. This one is a single file:
 
 - Every tool declares an **effect**: `read` runs; `write` follows policy (`allow|approve|deny`); `irreversible` **always** needs an approval, whatever the config says. A timeout counts as a reject.
 - The model sees only the allowlisted tools, never the effect or the handler.
-- Tool outputs are **untrusted data**. They pass through an optional `screen()` hook, are truncated, and are wrapped in a tag the output cannot close early.
+- Tool outputs are **untrusted data**. They pass through an optional `screen()` hook, are truncated, and are fenced with `llmkit.untrusted.fence`, which rewrites any marker-shaped text inside so the output cannot close the fence early.
 - Budgets (steps, tokens, cost, wall time) and loop detection stop the run with a partial report instead of letting it run away.
 - Every model step and tool step lands in the hash-chained audit log.
 
