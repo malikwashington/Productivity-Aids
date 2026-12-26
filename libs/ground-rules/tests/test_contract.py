@@ -197,6 +197,18 @@ class TestHarnessCanFail(unittest.TestCase):
                                        params={"items": Param("population")},
                                        permissive=lambda action: action == "allowed")], package)
 
+    def test_property_P10_catches_states_with_no_vocabulary(self):
+        """A lib that exports states but never declares VERDICT_OF or PERMISSIVE escapes the mapping."""
+        package = _package("fake", [sound_check], FRESH="fresh", STALE="stale")
+        failures = self.assertCaught(10, [SOUND], package)
+        self.assertTrue(any("VERDICT_OF" in message and "STATES = ()" in message for _, message in failures), failures)
+
+    def test_p10_opt_out_with_empty_states(self):
+        """A submodule whose upper-case strings are not states says so with STATES = ()."""
+        package = _package("fake", [sound_check], ALGORITHM="sha256")
+        package.m.STATES = ()
+        self.assertEqual(_failures([SOUND], package), [])
+
     def test_property_P11_catches_broken_fake(self):
         self.assertCaught(11, [SOUND], _package("fake", [sound_check, unregistered_helper]))
 

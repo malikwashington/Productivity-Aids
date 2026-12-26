@@ -412,9 +412,16 @@ def _package_methods(package: types.ModuleType, subjects: Sequence[Subject], exe
         problems = []
         submodules = sorted(_submodules(package).items())
         every_state = [state for _, module in submodules for state in _exported_strings(module)]
+        package_declares = hasattr(package, "VERDICT_OF") or hasattr(package, "PERMISSIVE")
         for label, module in [("<package>", package)] + submodules:
             derived = every_state if module is package else _exported_strings(module)
-            states = list(getattr(module, "STATES", None) or derived)
+            # STATES, when declared, replaces the derived list; STATES = () says "no states here".
+            states = list(module.STATES) if hasattr(module, "STATES") else derived
+            declares = hasattr(module, "VERDICT_OF") or hasattr(module, "PERMISSIVE")
+            if module is not package and states and not declares and not package_declares:
+                problems.append("%s exports states %s but declares neither VERDICT_OF nor PERMISSIVE; map "
+                                "them, or declare STATES = () if these constants are not states"
+                                % (label, ", ".join(map(repr, states))))
             if hasattr(module, "VERDICT_OF"):
                 try:
                     check_vocabulary(module.VERDICT_OF, states=states)
@@ -422,7 +429,7 @@ def _package_methods(package: types.ModuleType, subjects: Sequence[Subject], exe
                     problems.append("%s: %s" % (label, exc))
             if hasattr(module, "PERMISSIVE"):
                 try:
-                    check_permissive(module.PERMISSIVE, actions=list(getattr(module, "ACTIONS", None) or states))
+                    check_permissive(module.PERMISSIVE, actions=list(module.ACTIONS) if hasattr(module, "ACTIONS") else states)
                 except InputError as exc:
                     problems.append("%s: %s" % (label, exc))
         if problems:

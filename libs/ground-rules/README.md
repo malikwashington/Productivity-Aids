@@ -25,7 +25,7 @@ SUBJECTS = [Subject("<submodule>.<function>", call=..., valid=dict(...), params=
 load_tests = contract_tests(SUBJECTS, package=<pkg>, exempt={"<submodule>.<function>": "<reason>"})
 ```
 
-The harness generates properties P1 to P11 of the consolidation spec (section 3.3), plus `test_exception_bases`. That test needs `VERDICT_EXCEPTIONS` and `INPUT_EXCEPTIONS` declared in the package `__init__`. A submodule declares `VERDICT_OF` (state to verdict) or `PERMISSIVE` (the permissive actions). Its states are the upper-case str constants in its `__all__`. If that list includes constants that are not states, the submodule names its states in `STATES`, or its actions in `ACTIONS`.
+The harness generates properties P1 to P11 of the consolidation spec (section 3.3), plus `test_exception_bases`. That test needs `VERDICT_EXCEPTIONS` and `INPUT_EXCEPTIONS` declared in the package `__init__`. A submodule's states are the upper-case str constants in its `__all__`. Every submodule that exports any must declare `VERDICT_OF` (state to verdict) or `PERMISSIVE` (the permissive actions), unless the package `__init__` declares one for the whole lib; otherwise P10 fails. `STATES`, when declared, replaces the derived list (and `ACTIONS` the action list for `PERMISSIVE`). A submodule whose upper-case strings are not states (an algorithm name, say) opts out with `STATES = ()`. ground-rules' own `verdict` module declares an identity `VERDICT_OF`, because its constants are the verdicts.
 
 For P4 on a `named` argument, the harness adds an item built by `make_item(<first name>)`. Write `make_item` so that this item's outcome is the opposite of the valid item's, so that a last-wins or first-wins bug changes the result.
 

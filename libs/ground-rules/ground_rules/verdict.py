@@ -24,6 +24,8 @@ INCONCLUSIVE = "inconclusive"
 UNREADABLE = "unreadable"
 FAIL = "fail"
 VERDICTS: Tuple[str, ...] = (PASS, INCONCLUSIVE, UNREADABLE, FAIL)
+# This module's states are the verdicts themselves; declared so property P10 checks them like any lib's.
+VERDICT_OF = {verdict: verdict for verdict in VERDICTS}
 
 
 def _known(value: object, what: str) -> str:
