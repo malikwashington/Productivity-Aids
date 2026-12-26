@@ -6,7 +6,8 @@
                  "redact:_tokenizer.py",
                  "sanitize:_tokenizer.py",
                  "mask-clone:_tokenizer.py",
-                 "safe-extract:_tokenizer.py"]},
+                 "safe-extract:_tokenizer.py",
+                 "column-actions:column_actions/tokenizer.py"]},
       {"name": "service-dockerignore", "canonical": "service-skeleton:python/.dockerignore",
        "files": [
                  "service-skeleton:python/.dockerignore",
@@ -16,7 +17,7 @@
                  "service-skeleton:powershell/.dockerignore"]},
       {"name": "libpath", "canonical": "ground-rules:tests/_libpath.py",
        "files": ["ground-rules:tests/_libpath.py", "sql-text:tests/_libpath.py",
-                 "holder-lock:tests/_libpath.py"]},
+                 "holder-lock:tests/_libpath.py", "column-actions:tests/_libpath.py"]},
       {"name": "kitpath", "canonical": "registry:_kitpath.py",
        "files": [
                  "registry:_kitpath.py",

@@ -115,6 +115,17 @@
       ],
       "path": "new-new/claude-project-bootstrap"
     },
+    "column-actions": {
+      "depends_on": [],
+      "exports": {
+        "actions": "column_actions/actions.py",
+        "manifest": "column_actions/manifest.py",
+        "resolve": "column_actions/resolve.py",
+        "tokenizer": "column_actions/tokenizer.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/column-actions"
+    },
     "column-classify": {
       "depends_on": [],
       "exports": {},

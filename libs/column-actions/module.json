@@ -1,0 +1,11 @@
+{
+  "name": "column-actions",
+  "exports": {
+    "actions": "column_actions/actions.py",
+    "resolve": "column_actions/resolve.py",
+    "manifest": "column_actions/manifest.py",
+    "tokenizer": "column_actions/tokenizer.py"
+  },
+  "depends_on": [],
+  "optional_depends_on": []
+}
