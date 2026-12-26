@@ -1,0 +1,11 @@
+{
+  "name": "privacy",
+  "modules": [
+    "column-actions",
+    "column-classify",
+    "data-classes",
+    "mask-clone",
+    "redact",
+    "safe-extract"
+  ]
+}
