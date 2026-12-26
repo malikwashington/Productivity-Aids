@@ -3,6 +3,7 @@
   "name": "deploy-evidence",
   "version": "0.1.0",
   "category": "deploy",
+  "depends_on": ["holder-lock"],
   "purpose": "Hash-chained deployment ledger with SoD checks, CAB ticket text and sealed change packets",
   "stacks": ["any"],
   "entrypoints": {
@@ -13,7 +14,7 @@
   },
   "contributes": [
     {"from": "deploy_evidence.py", "to": "tools/deploy-evidence/deploy_evidence.py", "stacks": ["any"]},
-    {"from": "_holderlock.py", "to": "tools/deploy-evidence/_holderlock.py", "stacks": ["any"]},
+    {"from": "_kitpath.py", "to": "tools/deploy-evidence/_kitpath.py", "stacks": ["any"]},
     {"from": "ci", "to": "tools/deploy-evidence/ci", "stacks": ["any"]},
     {"from": "change.example.json", "to": "change.json", "stacks": ["any"]}
   ],

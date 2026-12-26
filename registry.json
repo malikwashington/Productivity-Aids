@@ -159,7 +159,9 @@
       "path": "new-new/data-profile"
     },
     "deploy-evidence": {
-      "depends_on": [],
+      "depends_on": [
+        "holder-lock"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/deploy-evidence"
@@ -190,11 +192,11 @@
       "path": "new-new/dq-assert"
     },
     "drift-watch": {
-      "depends_on": [],
-      "exports": {},
-      "optional_depends_on": [
+      "depends_on": [
         "policy-check"
       ],
+      "exports": {},
+      "optional_depends_on": [],
       "path": "new-new/drift-watch"
     },
     "egress-allowlist": {
@@ -277,6 +279,14 @@
       "optional_depends_on": [],
       "path": "new-new/handover-pack"
     },
+    "holder-lock": {
+      "depends_on": [],
+      "exports": {
+        "lock": "holder_lock/lock.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/holder-lock"
+    },
     "injection-pack": {
       "depends_on": [],
       "exports": {},
@@ -312,7 +322,9 @@
       "path": "lineage graph"
     },
     "llm-audit": {
-      "depends_on": [],
+      "depends_on": [
+        "holder-lock"
+      ],
       "exports": {},
       "optional_depends_on": [
         "llm-client"
@@ -320,7 +332,9 @@
       "path": "new-new/llm-audit"
     },
     "llm-client": {
-      "depends_on": [],
+      "depends_on": [
+        "holder-lock"
+      ],
       "exports": {},
       "optional_depends_on": [
         "llm-audit"
@@ -419,7 +433,9 @@
     },
     "policy-check": {
       "depends_on": [],
-      "exports": {},
+      "exports": {
+        "tfjson": "_tfjson.py"
+      },
       "optional_depends_on": [],
       "path": "new-new/policy-check"
     },
@@ -459,6 +475,7 @@
     },
     "recon": {
       "depends_on": [
+        "reference-compare",
         "sql-text"
       ],
       "exports": {},
@@ -475,7 +492,9 @@
     },
     "reference-compare": {
       "depends_on": [],
-      "exports": {},
+      "exports": {
+        "reference_compare": "reference_compare.py"
+      },
       "optional_depends_on": [],
       "path": "reports/reference-compare"
     },

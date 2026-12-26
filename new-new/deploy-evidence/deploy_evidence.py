@@ -59,6 +59,9 @@ from pathlib import Path
 LEDGER_VERSION = "0.1.0"
 GENESIS = "0" * 64
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from _kitpath import resolve  # noqa: E402
 RECORD_FIELDS = ["who", "trigger", "trigger_event", "committer", "approvers", "commit", "artifacts",
                  "plan_sha256", "policy_sha256", "tests_sha256", "env", "tenant", "deployed_at",
                  "change_ref", "run_ref", "result"]
@@ -204,10 +207,10 @@ def normalise_record(raw: dict) -> dict:
 def _ledger_lock(ledger: Path):
     """Hold the ledger lock across the read, the chain check and the append, so concurrent
     recorders cannot both take the same seq and fork the chain."""
-    here = str(Path(__file__).resolve().parent)
-    if here not in sys.path:
-        sys.path.insert(0, here)
-    from _holderlock import HolderLock
+    lib = str(resolve("holder-lock", start=HERE))
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    from holder_lock.lock import HolderLock
     return HolderLock(ledger.with_name(ledger.name + ".lock"))
 
 

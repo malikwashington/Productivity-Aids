@@ -48,7 +48,7 @@ class RegistryResolveTests(unittest.TestCase):
         self.tmp = Path(tmp.name)
 
     def test_request_class_comes_from_llm_client(self):
-        near = relocated(self.tmp, ["llm-client", "llm-audit"])
+        near = relocated(self.tmp, ["llm-client", "llm-audit", "holder-lock"])
         ip = load(near, "injection_pack.py", "ip_reloc")
         self.assertIsNot(ip.request_class(), ip.LocalRequest)
 

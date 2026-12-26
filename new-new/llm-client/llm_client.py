@@ -734,10 +734,10 @@ def ledger_committed(path: Path) -> Decimal:
 def ledger_lock(p: Path):
     """The holder lock that serialises budget reserves and settles on one ledger."""
     # Siblings load this file by path, so its folder may not be on sys.path yet.
-    here = str(Path(__file__).resolve().parent)
-    if here not in sys.path:
-        sys.path.insert(0, here)
-    from _holderlock import HolderLock
+    lib = str(resolve("holder-lock", start=HERE))
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    from holder_lock.lock import HolderLock
     return HolderLock(Path(p).with_name(Path(p).name + ".lock"))
 
 

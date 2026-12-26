@@ -63,6 +63,20 @@ sys.path.insert(0, str(resolve("sql-text", start=HERE)))
 from sql_text import strip  # noqa: E402
 
 
+def _load_reference_compare():
+    """reference-compare owns reading a classified diffs file; recon uses its function."""
+    spec = importlib.util.spec_from_file_location(
+        "reference_compare", str(resolve("reference-compare", "reference_compare", start=HERE)))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_reference_compare = _load_reference_compare()
+InputError = _reference_compare.InputError
+read_classified = _reference_compare.read_classified
+
+
 def guardrail_path():
     """sql_guardrail.py of the sql-and-write-gates module, or None (the built-in check then runs)."""
     return resolve("sql-and-write-gates", "sql_guardrail", start=HERE, optional=True,
@@ -375,34 +389,6 @@ def read_bucket_csv(path: Path) -> list:
 TAG_KEY = ("kind", "key", "column", "actual", "reference")
 
 
-def read_classified(path: Path) -> dict:
-    """Same rules as reference-compare's read_classified: a tag applies only to a
-    difference with the same kind, key, column, actual and reference values."""
-    tags, bad = {}, []
-    try:
-        with path.open(encoding="utf-8-sig", newline="") as fh:
-            reader = csv.DictReader(fh)
-            if not {"kind", "classification"} <= set(reader.fieldnames or []):
-                raise SystemExit(f"{path} has no kind / classification columns; pass a diffs CSV written by this script")
-            for line, r in enumerate(reader, start=2):
-                label = (r.get("classification") or "").strip().lower()
-                if not label:
-                    continue
-                if label not in CLASSES:
-                    bad.append(f"line {line}: '{r['classification']}'")
-                    continue
-                tags[tuple(r.get(f) or "" for f in TAG_KEY)] = (label, r.get("note") or "")
-    except FileNotFoundError:
-        raise SystemExit(f"classified file {path} not found")
-    except (UnicodeDecodeError, csv.Error) as e:
-        raise SystemExit(f"cannot read {path} as UTF-8 CSV: {e}")
-    if bad:
-        raise SystemExit(f"unknown classification in {path} ({'; '.join(bad[:10])}"
-                         + (f"; {len(bad) - 10} more" if len(bad) > 10 else "")
-                         + f"); use {' | '.join(CLASSES)}")
-    return tags
-
-
 def finish(diffs: list, out: Path, classified, n_src: int, n_tgt: int, n_buckets: int) -> int:
     tags = read_classified(Path(classified)) if classified else {}
     used = set()
@@ -515,7 +501,7 @@ def main(argv=None) -> int:
             else:
                 raise SystemExit(f"no connection for {side}: use --sqlite, --{side}-sqlite or --connect")
         return run(cfg, conns, a.out, a.classified)
-    except SystemExit as e:
+    except (SystemExit, InputError) as e:
         print(f"[ERROR] {e}", file=sys.stderr)
         return 2
     except ValueError as e:

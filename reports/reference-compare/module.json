@@ -1,3 +1,4 @@
 {
-  "name": "reference-compare"
+  "name": "reference-compare",
+  "exports": {"reference_compare": "reference_compare.py"}
 }

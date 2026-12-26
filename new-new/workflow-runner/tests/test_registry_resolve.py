@@ -48,7 +48,7 @@ class RegistryResolveTests(unittest.TestCase):
         self.tmp = Path(tmp.name)
 
     def test_request_is_built_by_llm_client(self):
-        near = relocated(self.tmp, ["llm-client", "llm-audit"])
+        near = relocated(self.tmp, ["llm-client", "llm-audit", "holder-lock"])
         wr = load(near, "workflow_runner.py", "wr_reloc")
         req = wr.make_request("m", [{"role": "user", "content": "x"}], None, 10)
         self.assertNotIsInstance(req, dict)

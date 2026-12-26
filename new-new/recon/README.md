@@ -79,4 +79,5 @@ Exit codes are the same as reference-compare: 0 match or every difference classi
 - Dialect caveats are in each `dialect.json` `notes`, chiefly time zones on zone-less timestamps, Oracle `''` = NULL, and SQL Server hashing bytes rather than UTF-8 text.
 - Tests run two sqlite databases end to end. The vendor dialects are compiled and passed through the read-only check in the tests, but they have not been run against live engines.
 
+- Reading a classified diffs file is reference-compare's `read_classified` (`depends_on`, export `reference_compare`); recon keeps no copy.
 - Read-only keyword scanning comes from the `sql-text` lib (`depends_on`); the comment and literal blanking is no longer a local copy.

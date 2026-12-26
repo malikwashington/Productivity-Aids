@@ -28,7 +28,7 @@ python golden-run/golden_run.py drift --config _integration/golden-drift.json
 | `--only NAME` | Run only these modules (repeatable). Integration and drift still run unless you switch them off. A partial run never overwrites `out/RESULTS.md`. |
 | `--no-node`, `--no-integration`, `--no-drift`, `--no-write` | Skip the Node test files, the seam tests or the drift check, or don't write `out/RESULTS.md`. |
 | `--timeout SECS` | Timeout for each command (default 600). |
-| `golden-drift.json` | Groups of files that must stay byte-identical (line endings normalized): the HMAC `_tokenizer.py`, the Terraform-plan `_tfjson.py`, and the service-skeleton `.dockerignore` files. |
+| `golden-drift.json` | Groups of files that must stay byte-identical (line endings normalized): the HMAC `_tokenizer.py` and the service-skeleton `.dockerignore` files. |
 | `tests/` | Seam tests and kit scans. Each skips cleanly when a sibling module it needs is missing. |
 
 The tests in `tests/`:

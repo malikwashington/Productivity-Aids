@@ -98,6 +98,7 @@ Exit codes: 0 clean, 1 finding, 2 bad input or the ledger lock (`<ledger>.lock`)
 - CI platforms do not put approvers in env vars. Each `fields.json` says where to read them.
   Add them to `deploy.json` before `record`.
 - The CI snippets in `ci/*/record-step.yml` were **not executed here**.
+- The ledger lock (`<ledger>.lock`) is the `holder-lock` lib, found through the registry by `_kitpath.py` (drift group `kitpath`).
 - Signing uses `ssh-keygen -Y sign -n deploy-evidence`. If `ssh-keygen` or the key is missing, the
   packet is still sealed and a note says it is unsigned.
 - Used by `../deploy-promote` (an optional hook after apply) and `../segregation-check` (optional

@@ -103,11 +103,11 @@ class TestIssueDraft(unittest.TestCase):
 
 
 class TestShared(unittest.TestCase):
-    def test_tfjson_identical_to_sibling(self):
-        folder = resolve("policy-check", start=ROOT, optional=True, fallback="skipping the copy comparison")
-        if folder is None:
-            self.skipTest("policy-check not found through the registry")
-        self.assertEqual((ROOT / "_tfjson.py").read_bytes(), (folder / "_tfjson.py").read_bytes())
+    def test_reads_plan_through_policy_check(self):
+        owner = resolve("policy-check", "tfjson", start=ROOT)
+        self.assertEqual(owner.name, "_tfjson.py")
+        self.assertEqual(Path(dw._tfjson.__file__).resolve(), owner.resolve())
+        self.assertFalse((ROOT / "_tfjson.py").exists(), "drift-watch keeps no copy of the plan reader")
 
 
 if __name__ == "__main__":

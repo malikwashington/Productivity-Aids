@@ -158,6 +158,31 @@ class ReconTests(unittest.TestCase):
         self.assertEqual(value["classification"], "")
         self.assertIn("[INFO] 4 earlier classification(s) not carried over", text)
 
+    def test_stale_tag_does_not_survive_a_value_change(self):
+        # Regression test: this already held before the one-owner move (recon's copy already keyed on both values).
+        prev = self._write_prev([
+            {"kind": "value", "key": "3", "column": "amount", "actual": "1.2", "reference": "1.1",
+             "classification": "timing", "note": "late load"}])
+        tags = recon.read_classified(prev)
+        self.assertIn(("value", "3", "amount", "1.2", "1.1"), tags)
+        self.assertNotIn(("value", "3", "amount", "1.3", "1.1"), tags)
+        diffs = [{"kind": "value", "key": "3", "column": "amount", "actual": "1.3", "reference": "1.1"}]
+        with redirect_stdout(io.StringIO()):
+            recon.finish(diffs, self.tmp / "o.csv", prev, 1, 1, 1)
+        self.assertEqual(diffs[0]["classification"], "")
+
+    def test_unknown_label_is_exit_2(self):
+        prev = self._write_prev([
+            {"kind": "value", "key": "3", "column": "amount", "actual": "1.2", "reference": "1.1",
+             "classification": "bogus"}])
+        # the reader raises the owner's input error, which exits 2; a bare SystemExit("...") exits 1
+        with self.assertRaises(recon.InputError) as cm:
+            recon.read_classified(prev)
+        self.assertIn("line 2: 'bogus'", str(cm.exception))
+
+    def test_read_classified_has_one_owner(self):
+        self.assertIn("reference_compare.py", recon.read_classified.__code__.co_filename)
+
     def test_unknown_classification_is_error(self):
         _, rows, _ = self.run_recon()
         for r in rows:

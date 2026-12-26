@@ -79,6 +79,6 @@ Exit codes: 0 no security drift, 1 security drift, 2 bad input (including a Terr
   is always `config`, never `noise`. Prefer the plan JSON. The workflow produces both.
 - Refresh-only plans need read access to everything in state. The plan role's read-only policy is the
   right size. Do not reuse the apply role to "make it work".
-- `_tfjson.py` is byte-identical to `policy-check/_tfjson.py`, and a test checks this when the sibling is present.
+- The Terraform plan reader is policy-check's `tfjson` export, found through the registry (`depends_on`). drift-watch keeps no copy.
 - Terraform was not executed here. The tests use hand-written plan JSON and stream fixtures. The workflow
   action SHAs were not checked online from this machine; confirm them against the upstream tags.

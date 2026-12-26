@@ -47,8 +47,11 @@ import sys
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _holderlock import HolderLock as _Lock  # noqa: E402
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from _kitpath import resolve  # noqa: E402
+sys.path.insert(0, str(resolve("holder-lock", start=HERE)))
+from holder_lock.lock import HolderLock as _Lock  # noqa: E402
 
 GENESIS = "0" * 64
 FIELDS = ["seq", "ts", "actor", "purpose", "provider", "model", "params", "prompt_sha256",

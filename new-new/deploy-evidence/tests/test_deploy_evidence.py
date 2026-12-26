@@ -296,7 +296,8 @@ class HeldLockTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         ledger, src = tmp / "ledger.jsonl", tmp / "rec.json"
         src.write_text(json.dumps(rec()))
-        from _holderlock import HolderLock
+        sys.path.insert(0, str(de.resolve("holder-lock", start=HERE)))
+        from holder_lock.lock import HolderLock
         real = de._ledger_lock
         de._ledger_lock = lambda path: HolderLock(path.with_name(path.name + ".lock"), timeout=0.2)
         self.addCleanup(setattr, de, "_ledger_lock", real)
