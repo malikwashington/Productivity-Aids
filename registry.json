@@ -127,8 +127,13 @@
       "path": "libs/column-actions"
     },
     "column-classify": {
-      "depends_on": [],
-      "exports": {},
+      "depends_on": [
+        "column-actions",
+        "data-classes"
+      ],
+      "exports": {
+        "column_classify": "column_classify.py"
+      },
       "optional_depends_on": [],
       "path": "new stuff/column-classify"
     },

@@ -21,7 +21,7 @@ Two findings matter, and they point in opposite directions:
 | `gated_not_classified` | gated in the DDL, **no class** in the catalog — over-masking, or a class nobody wrote down |
 | `gated` | classified and gated — as intended |
 | `no_ddl` | classified, but its object has no DDL to check against — unproven, so it counts toward `--fail-on` like `unmasked` |
-| `allowlisted` | looks sensitive, and someone decided it isn't |
+| `superseded` | the config overrides the class rules for this column (`columns.<name>.overrides`), with a reason and a recorded decision; the DDL gate is not judged |
 
 This is about **columns in a catalog**. For keys and tokens in files being written, use
 the secrets-scan module's `secrets_scan.py` — different job, different tool.
@@ -29,17 +29,18 @@ the secrets-scan module's `secrets_scan.py` — different job, different tool.
 ## Usage
 
 ```bash
-python column_classify.py --columns columns.csv --ddl-dir ./ddl
+python column_classify.py --columns columns.csv --ddl-dir ./ddl --config column-classify.json
 python column_classify.py --columns columns.csv --ddl-dir ./ddl \
                           --config column-classify.json --fail-on medium
-python column_classify.py --columns columns.csv --ddl-dir ./ddl --out /tmp/classes.csv --fail-on never
+python column_classify.py --columns columns.csv --ddl-dir ./ddl --config column-classify.json \
+                          --out /tmp/classes.csv --fail-on never
 ```
 
 | Flag | Meaning |
 |---|---|
 | `--columns` | CSV with headers `table`, `column`, `definition` (renameable in the config) |
 | `--ddl-dir` | folder of `<object>.sql` files; the file stem is the object id. **With no DDL read the run exits 2 (`no DDL read; cannot check gates`); empty `.sql` files do not count as DDL; an object with no file is `no_ddl`** |
-| `--config` | classes, patterns, gates, allowlist — copy `column-classify.example.json`. Omit for the built-in defaults |
+| `--config` | **required**: `policy` (the client policy file, relative to the config), `columns`, and optionally classes, patterns and gates — copy `column-classify.example.json` |
 | `--out` | output CSV (default `column_classes.csv`) |
 | `--fail-on` | `high` (default) \| `medium` \| `any` \| `never` — the severity of an `unmasked` or `no_ddl` column that exits 1 |
 
@@ -51,14 +52,34 @@ Exit codes: 0 nothing at or above `--fail-on`, 1 findings at that level, 2 bad i
 
 ## Output
 
-`column_classes.csv`: `object, column, data_classes, severity, matched_on, gated, gate, finding, definition`
+`column_classes.csv`: `object, column, data_classes, extends, overrides, severity, matched_on, gated, gate, finding, definition, policy_version, policy_sha256`
 
 ```
-object,column,data_classes,severity,matched_on,gated,gate,finding,definition
-c.s.v_employee,email,person_identifier,high,name:email,true,may_see(,gated,Business email address...
-c.s.v_employee,mail_stop,person_identifier,high,name:mail_stop,false,,unmasked,Physical mail stop...
-c.s.v_employee,cost_center,,,,true,is_account_group_member(,gated_not_classified,Cost center code.
+object,column,data_classes,extends,overrides,severity,matched_on,gated,gate,finding,definition,policy_version,policy_sha256
+c.s.v_employee,email,person_identifier,,,high,name:email,true,may_see(,gated,Business email address...,2026-12-25.1,sha256:...
+c.s.v_employee,cost_center,,,,,,true,is_account_group_member(,gated_not_classified,Cost center code.,2026-12-25.1,sha256:...
 ```
+
+`data_classes` and `extends` are `;`-joined; `overrides` is a JSON list. Every row carries the version
+and hash of the policy it was written under.
+
+## Reading it
+
+This module owns the file and is its only reader. Load the module through `_kitpath` and call:
+
+- `load_classes(path, object=None)` returns every row, superseded ones included; `object` keeps rows
+  whose object equals it or ends with `.<object>`. A file without the policy columns raises
+  `ClassifyError` naming them: there is no reader for the older shape.
+- `require_policy(classes, policy)` raises `ClassifyError` naming both hashes when the file was
+  written under a different policy.
+- `resolve_for(row, policy, destination)` returns the `column_actions` resolution. A class the policy
+  does not define raises `PolicyError`; it is never dropped from the call. A row no pattern matched has
+  no classes and resolves to `keep` (`unclassified`), as `column_actions.resolve` defines.
+
+## Copied files
+
+`_kitpath.py` is a copy of `guardrails/registry/_kitpath.py` (drift group `kitpath`), the registry
+bootstrap that finds `data-classes` and `column-actions` by name.
 
 `matched_on` records *why* a column was classified (`name:mail_stop`, `definition:email address`),
 so a false positive is traceable to the pattern that caused it and fixable in one place.

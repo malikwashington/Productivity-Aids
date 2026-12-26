@@ -18,7 +18,7 @@ This is about columns in a catalog, not secrets in text: for keys and tokens in 
 use the secrets-scan module.
 
 Usage:
-    python column_classify.py --columns <columns.csv> --ddl-dir <dir> [--config column-classify.json]
+    python column_classify.py --columns <columns.csv> --ddl-dir <dir> --config column-classify.json
                               [--out <column_classes.csv>] [--fail-on high|medium|any|never]
 
 Inputs:
@@ -28,12 +28,15 @@ Inputs:
     --ddl-dir    one .sql per object, named "<object>.sql" (the file stem is the object id), as
                  harvested by catalog-harvest or the evidence-fetchers module. Without it
                  the run is refused (exit 2, "no DDL read; cannot check gates"): a pass with no gate check proves nothing.
-    --config     classes, their patterns and severity, the gate patterns, and the allowlist
-                 (copy column-classify.example.json). Without one, built-in defaults are used.
+    --config     the policy path (required), classes, their patterns and severity, the gate patterns,
+                 and per-column `columns` extends/overrides (copy column-classify.example.json).
+                 The default classes and gate patterns are built in; `policy` has no default.
 
 Outputs:
-    --out        column_classes.csv: object, column, data_classes, severity, matched_on, gated,
-                 gate, finding, definition
+    --out        column_classes.csv: object, column, data_classes, extends, overrides, severity,
+                 matched_on, gated, gate, finding, definition, policy_version, policy_sha256.
+                 This tool owns the file: `load_classes` is its only reader, and `require_policy`
+                 refuses a file written under a different policy.
     stdout       a per-class and per-finding summary, then the unmasked columns in full
 
 Exit codes: 0 nothing at or above --fail-on (default high), 1 findings at that level, 2 bad input (including no DDL read).
@@ -46,6 +49,25 @@ import json
 import re
 import sys
 from pathlib import Path
+from typing import NamedTuple, Optional, Tuple
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from _kitpath import resolve as _resolve  # noqa: E402
+
+sys.path.insert(0, str(_resolve("column-actions", start=HERE)))
+sys.path.insert(0, str(_resolve("data-classes", start=HERE)))
+from column_actions.actions import ActionError, normalise  # noqa: E402
+from column_actions.resolve import Override, Resolution, resolve  # noqa: E402
+from data_classes.policy import DESTINATIONS, Policy, PolicyError, load_policy, rules_for  # noqa: E402
+
+CSV_FIELDS = ["object", "column", "data_classes", "extends", "overrides", "severity", "matched_on",
+              "gated", "gate", "finding", "definition", "policy_version", "policy_sha256"]
+POLICY_FIELDS = ("extends", "overrides", "policy_version", "policy_sha256")
+
+
+class ClassifyError(ValueError):
+    """A bad config, or a column_classes.csv that cannot be used. A CLI exits 2."""
 
 SEVERITY_RANK = {"low": 1, "medium": 2, "high": 3}
 
@@ -57,7 +79,7 @@ DEFAULT_CONFIG = {
         r"may_see\s*\(", r"\bmask\w*\s*\(", r"redact\w*\s*\(", r"is_account_group_member\s*\(",
         r"is_member\s*\(", r"current_user\s*\(", r"has_role\s*\(", r"session_user\s*\(",
     ],
-    "allowlist": [],
+    "columns": {},
     "classes": [
         {
             "name": "credential",
@@ -112,26 +134,78 @@ def norm(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", str(name or "").strip().lower()).strip("_")
 
 
+def _override(where: str, spec) -> Override:
+    if not isinstance(spec, dict):
+        raise ClassifyError(f"{where}: an override is an object with destination, action, reason and decision")
+    dest = spec.get("destination")
+    if dest not in DESTINATIONS:
+        raise ClassifyError(f"{where}: destination {dest!r} is not one of {', '.join(DESTINATIONS)}")
+    reason = spec.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        raise ClassifyError(f"{where}: an override needs a reason")
+    decision = spec.get("decision")
+    if not isinstance(decision, dict) or not str(decision.get("by") or "").strip():
+        raise ClassifyError(f"{where}: an override needs decision.by")
+    try:
+        action = normalise(spec.get("action"), where=where)
+    except ActionError as exc:
+        raise ClassifyError(str(exc)) from exc
+    return Override(dest, action, reason.strip(), decision)
+
+
+def _columns(cfg_columns) -> dict:
+    """`{"<object>.<column>" (lower case): (extends, overrides)}`, checked."""
+    if not isinstance(cfg_columns, dict):
+        raise ClassifyError('"columns" must be an object keyed "<object>.<column>"')
+    out = {}
+    for key, body in cfg_columns.items():
+        where = f"columns.{key}"
+        if not isinstance(body, dict):
+            raise ClassifyError(f"{where}: must be an object with extends and overrides")
+        extends = body.get("extends", [])
+        if not isinstance(extends, list) or not all(isinstance(e, str) and e.strip() for e in extends):
+            raise ClassifyError(f"{where}.extends must be a list of class names")
+        raw = body.get("overrides", [])
+        if not isinstance(raw, list):
+            raise ClassifyError(f"{where}.overrides must be a list")
+        out[str(key).strip().lower()] = (tuple(extends), tuple(_override(f"{where}.overrides", o) for o in raw))
+    return out
+
+
 def load_config(path) -> dict:
     if path is None:
-        return json.loads(json.dumps(DEFAULT_CONFIG))
+        raise ClassifyError('--config is required: it names the "policy" file')
     path = Path(path)
     try:
         with open(path, encoding="utf-8") as fh:
             cfg = json.load(fh)
     except OSError as e:
-        raise SystemExit(f"config {path} could not be read ({e}).")
+        raise ClassifyError(f"config {path} could not be read ({e}).")
     except ValueError as e:
-        raise SystemExit(f"config {path} is not valid JSON ({e}).")
+        raise ClassifyError(f"config {path} is not valid JSON ({e}).")
+    if not isinstance(cfg, dict):
+        raise ClassifyError(f"config {path} must be a JSON object.")
+    if "allowlist" in cfg:
+        raise ClassifyError("allowlist is now a supersede override with a reason: columns.<name>.overrides")
+    if not isinstance(cfg.get("policy"), str) or not cfg["policy"].strip():
+        raise ClassifyError('the config needs "policy": the path of the client policy file.')
     merged = json.loads(json.dumps(DEFAULT_CONFIG))
     merged.update(cfg)
     if not merged.get("classes"):
-        raise SystemExit("the config has no \"classes\".")
+        raise ClassifyError("the config has no \"classes\".")
     for item in merged["classes"]:
         if not item.get("name"):
-            raise SystemExit("every class needs a \"name\".")
+            raise ClassifyError("every class needs a \"name\".")
         if item.get("severity", "medium") not in SEVERITY_RANK:
-            raise SystemExit(f"class {item['name']}: severity must be low, medium or high.")
+            raise ClassifyError(f"class {item['name']}: severity must be low, medium or high.")
+    policy_path = Path(merged["policy"])
+    if not policy_path.is_absolute():
+        policy_path = path.parent / policy_path
+    try:
+        merged["_policy"] = load_policy(policy_path)
+    except PolicyError as exc:
+        raise ClassifyError(str(exc)) from exc
+    merged["_columns"] = _columns(merged["columns"])
     return merged
 
 
@@ -205,6 +279,89 @@ def read_ddl(ddl_dir: Path) -> dict:
     return out
 
 
+class Classification(NamedTuple):
+    object: str
+    column: str
+    classes: Tuple[str, ...]
+    overrides: Tuple[Override, ...]
+    finding: str
+
+
+class Classifications(NamedTuple):
+    policy_version: str
+    policy_sha256: str
+    rows: Tuple[Classification, ...]
+
+
+def _split_classes(row: dict) -> Tuple[str, ...]:
+    """The classes of one row. Nothing is filtered out: a blank entry inside a list stays a class
+    named "", which the policy does not define, so resolving it fails closed. A wholly blank cell is
+    "no pattern matched"; if the row nevertheless carries a severity or a match, the cell was damaged
+    and it counts as one blank class too."""
+    cell = row["data_classes"]
+    if cell != "":
+        return tuple(cell.split(";"))
+    if row["severity"] or row["matched_on"]:
+        return ("",)
+    return ()
+
+
+def load_classes(path, object: Optional[str] = None) -> Classifications:
+    """Read a column_classes.csv. Every row comes back, superseded ones included.
+
+    With `object`, only rows whose object equals it or ends with `.<object>`. A file without the
+    policy columns (written before they existed) or with no rows raises ClassifyError.
+    """
+    try:
+        with open(path, encoding="utf-8-sig", newline="") as fh:
+            reader = csv.DictReader(fh)
+            header = reader.fieldnames or []
+            rows = [dict(r) for r in reader]
+    except OSError as exc:
+        raise ClassifyError(f"{path} could not be read ({exc}).") from exc
+    missing = [f for f in CSV_FIELDS if f not in header]
+    if missing:
+        raise ClassifyError(f"{path} is in the old shape: no {', '.join(missing)} column; "
+                            f"re-run column-classify with a policy to write it again.")
+    if not rows:
+        raise ClassifyError(f"{path} has no rows, so the policy it was written under is unknown.")
+    versions = {(r["policy_version"], r["policy_sha256"]) for r in rows}
+    if len(versions) != 1:
+        raise ClassifyError(f"{path} mixes policies: {', '.join(sorted(h for _, h in versions))}.")
+    version, sha = versions.pop()
+    if not sha:
+        raise ClassifyError(f"{path} has a blank policy_sha256; re-run column-classify with a policy.")
+    wanted = None if object is None else object.strip().lower()
+    out = []
+    for r in rows:
+        name = r["object"]
+        if wanted is not None and name.lower() != wanted and not name.lower().endswith("." + wanted):
+            continue
+        try:
+            raw = json.loads(r["overrides"] or "[]")
+        except ValueError as exc:
+            raise ClassifyError(f"{path}: overrides of {name}.{r['column']} is not JSON ({exc}).") from exc
+        if not isinstance(raw, list):
+            raise ClassifyError(f"{path}: overrides of {name}.{r['column']} must be a list.")
+        overrides = tuple(_override(f"{path}: {name}.{r['column']}", o) for o in raw)
+        out.append(Classification(name, r["column"], _split_classes(r), overrides, r["finding"]))
+    return Classifications(version, sha, tuple(out))
+
+
+def require_policy(c: Classifications, policy: Policy) -> None:
+    """Refuse classes that were written under another policy than the one about to be applied."""
+    if c.policy_sha256 != policy.sha256:
+        raise ClassifyError(f"classified under policy {c.policy_sha256} (version {c.policy_version}), "
+                            f"but the policy in use is {policy.sha256} (version {policy.version}); "
+                            f"re-run column-classify with this policy.")
+
+
+def resolve_for(row: Classification, policy: Policy, destination: str) -> Resolution:
+    """The action this column gets for `destination`. A class the policy lacks raises PolicyError."""
+    return resolve(rules_for(policy, row.classes, destination), destination=destination,
+                   overrides=row.overrides)
+
+
 def main(argv=None) -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -215,10 +372,13 @@ def main(argv=None) -> int:
     ap.add_argument("--fail-on", choices=("high", "medium", "any", "never"), default="high")
     args = ap.parse_args(argv)
 
-    cfg = load_config(args.config)
+    try:
+        cfg = load_config(args.config)
+    except ClassifyError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    policy = cfg["_policy"]
     matchers = build_matchers(cfg)
-    allow = {norm(a).replace("_", ".") for a in cfg.get("allowlist") or []}
-    allow |= {str(a).strip().lower() for a in cfg.get("allowlist") or []}
 
     path = Path(args.columns)
     try:
@@ -257,8 +417,19 @@ def main(argv=None) -> int:
             continue
         definition = str(row.get(def_col, "") or "") if def_col else ""
         classes, matched = classify(column, definition, matchers)
-        severity = max((m["severity"] for m in matchers if m["name"] in classes),
-                       key=lambda s: SEVERITY_RANK[s], default="")
+        extends, overrides = cfg["_columns"].get(f"{object_id}.{column}".lower(), ((), ()))
+        added = [c for c in extends if c not in classes]
+        severities = [m["severity"] for m in matchers if m["name"] in classes]
+        classes = classes + added
+        matched = matched + [f"extends:{c}" for c in added]
+        unknown = [c for c in classes if c not in policy.classes]
+        if unknown:
+            print(f"{object_id}.{column}: class {unknown[0]!r} is not in the policy "
+                  f"(version {policy.version}); it defines {', '.join(sorted(policy.classes)) or 'none'}.",
+                  file=sys.stderr)
+            return 2
+        severities += [policy.classes[c].severity for c in added]
+        severity = max(severities, key=lambda s: SEVERITY_RANK[s], default="")
 
         key = object_id.lower()
         if key not in windows_cache:
@@ -268,8 +439,8 @@ def main(argv=None) -> int:
         if gate:
             seen_gated.add((object_id, column))
 
-        if f"{object_id}.{column}".lower() in allow or column.lower() in allow:
-            finding = "allowlisted"
+        if overrides:
+            finding = "superseded"
         elif classes and windows is None:
             finding = "no_ddl"
         elif classes and gate:
@@ -287,19 +458,21 @@ def main(argv=None) -> int:
             by_finding[finding] = by_finding.get(finding, 0) + 1
         out_rows.append({
             "object": object_id, "column": column,
-            "data_classes": ";".join(classes), "severity": severity,
+            "data_classes": ";".join(classes), "extends": ";".join(extends),
+            "overrides": json.dumps([o._asdict() for o in overrides], sort_keys=True,
+                                    separators=(",", ":")) if overrides else "",
+            "severity": severity,
             "matched_on": ";".join(matched),
             "gated": "true" if gate else ("" if windows is None else "false"),
             "gate": gate or "", "finding": finding,
             "definition": definition,
+            "policy_version": policy.version, "policy_sha256": policy.sha256,
         })
 
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with open(out_path, "w", encoding="utf-8", newline="") as fh:
-        writer = csv.DictWriter(fh, fieldnames=list(out_rows[0]) if out_rows else
-                                ["object", "column", "data_classes", "severity", "matched_on",
-                                 "gated", "gate", "finding", "definition"])
+        writer = csv.DictWriter(fh, fieldnames=CSV_FIELDS)
         writer.writeheader()
         writer.writerows(out_rows)
 
@@ -313,7 +486,7 @@ def main(argv=None) -> int:
     else:
         print("data classes: none matched")
     print("\nfindings")
-    for name in ("unmasked", "no_ddl", "gated", "gated_not_classified", "allowlisted"):
+    for name in ("unmasked", "no_ddl", "gated", "gated_not_classified", "superseded"):
         if by_finding.get(name):
             print(f"  {name:<22} {by_finding[name]:>6}")
 

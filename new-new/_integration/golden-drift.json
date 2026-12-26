@@ -23,6 +23,7 @@
        "files": [
                  "registry:_kitpath.py",
                  "data-classes:_kitpath.py",
+                 "column-classify:_kitpath.py",
                  "integration:_kitpath.py",
                  "agent-loop:_kitpath.py",
                  "project-forge:_kitpath.py",

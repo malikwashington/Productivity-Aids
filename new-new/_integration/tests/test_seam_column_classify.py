@@ -62,8 +62,16 @@ class ColumnClassifySeam(unittest.TestCase):
         # column-classify refuses to run without DDL, so the fixture carries one (ungated) view.
         (cls.d / "ddl").mkdir()
         (cls.d / "ddl" / "sales.customer.sql").write_text(DDL, encoding="utf-8")
+        # column-classify requires a client policy that defines every class its patterns produce.
+        decision = {"by": "privacy-officer", "justification": "fixture policy for the seam test", "covers": ["seam"]}
+        rules = {"dev_copy": "drop", "release": "drop", "message": "drop", "llm": "drop"}
+        policy = {"version": "seam.1", "classes": {
+            n: {"severity": "high", "decision": decision, "rules": rules}
+            for n in ("credential", "person_identifier", "person_attribute", "financial", "special_category")}}
+        (cls.d / "policy.json").write_text(json.dumps(policy), encoding="utf-8")
+        (cls.d / "classify.json").write_text(json.dumps({"policy": "policy.json"}), encoding="utf-8")
         rc, out = run(CLASSIFY, "--columns", "catalog.csv", "--ddl-dir", "ddl", "--out", "column_classes.csv",
-                      "--fail-on", "never", cwd=cls.d)
+                      "--config", "classify.json", "--fail-on", "never", cwd=cls.d)
         if rc != 0:
             raise AssertionError(f"column-classify failed: {out}")
         with open(cls.d / "column_classes.csv", encoding="utf-8", newline="") as fh:
