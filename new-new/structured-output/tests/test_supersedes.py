@@ -56,9 +56,13 @@ class SupersedesTest(unittest.TestCase):
     def test_acceptance_is_followed_through_allof(self):
         self.assertTrue(self._accepted("", {"allOf": [{"type": "string", "minLength": 0}]}))
 
+    def test_allof_needs_one_acceptance_and_no_branch_forbidding_it(self):
+        self.assertTrue(self._accepted("", {"allOf": [{"type": "string", "minLength": 0}, {"maxLength": 5}]}))
+        self.assertFalse(self._accepted("", {"allOf": [{"type": "string", "minLength": 0}, {"minLength": 1}]}))
+        self.assertFalse(self._accepted("", {"allOf": [{"type": "string"}, {"maxLength": 5}]}))
+
     def test_combinators_without_acceptance_still_reject(self):
-        for sub in ({"anyOf": [{"type": "string"}, {"type": "integer"}]},
-                    {"allOf": [{"type": "string", "minLength": 0}, {"type": "string"}]}):
+        for sub in ({"anyOf": [{"type": "string"}, {"type": "integer"}]},):
             schema = {"type": "object", "required": ["a"], "properties": {"a": sub}}
             self.assertTrue(so.validate({"a": ""}, schema), repr(sub))
 

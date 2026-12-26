@@ -142,9 +142,13 @@ def _accepts_empty(sub, value, root, _depth: int = 0) -> bool:
         if isinstance(sub.get(key), list) and any(
                 _accepts_empty(b, value, root, _depth + 1) for b in sub[key]):
             return True
-    if isinstance(sub.get("allOf"), list) and sub["allOf"] and all(
-            _accepts_empty(b, value, root, _depth + 1) for b in sub["allOf"]):
-        return True
+    branches = sub.get("allOf")
+    if isinstance(branches, list) and any(_accepts_empty(b, value, root, _depth + 1) for b in branches):
+        try:
+            if all(not validate(value, b, root, "", _depth + 1) for b in branches):
+                return True
+        except SchemaError:
+            return False
     if "enum" in sub and any(_json_equal(value, v) for v in sub["enum"]):
         return True
     if "const" in sub and _json_equal(value, sub["const"]):
