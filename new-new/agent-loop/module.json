@@ -1,7 +1,9 @@
 {
+  "forge": true,
   "name": "agent-loop",
   "version": "0.1.0",
   "category": "ai",
+  "optional_depends_on": ["llm-audit", "llm-client", "sql-and-write-gates"],
   "purpose": "Tool-using agent loop you own end to end: schema-checked tool args, effect-based approval (irreversible always approved), hard budgets, loop detection, untrusted-output wrapping, audit of every step.",
   "stacks": ["any", "python"],
   "entrypoints": {
@@ -11,6 +13,7 @@
   },
   "contributes": [
     {"from": "agent_loop.py", "to": "tools/agent-loop/agent_loop.py", "stacks": ["any"]},
+    {"from": "_kitpath.py", "to": "tools/agent-loop/_kitpath.py", "stacks": ["any"]},
     {"from": "tools/sql_read.py", "to": "tools/agent-loop/tools/sql_read.py", "stacks": ["any"]},
     {"from": "tools/notes.py", "to": "tools/agent-loop/tools/notes.py", "stacks": ["any"]},
     {"from": "tools.example.json", "to": "tools/agent-loop/tools.json", "stacks": ["any"]},

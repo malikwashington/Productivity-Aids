@@ -10,7 +10,7 @@ Everything is a preview until --apply. Existing files are never clobbered:
   - .claude/settings.json and .mcp.json are DEEP-MERGED. Lists are unioned; a key that already has a
     different value keeps it and is reported as a conflict (and as drift by `check`).
   - CLAUDE.md, agents and skills are seeded once. An existing file is kept as it is.
-  - The hook kit is copied from `Gates and Hooks/` (never modified) into .claude/hooks/kit/, seeding
+  - The hook kit is copied from the claude-hooks module's kit/ folder (never modified) into .claude/hooks/kit/, seeding
     each <name>.json from <name>.example.json only when it does not exist - the same contract as
     install-kit.ps1. Or `--kit print` prints the install-kit.ps1 command instead.
 Running it twice changes nothing the second time.
@@ -18,7 +18,7 @@ Running it twice changes nothing the second time.
 Usage:
     python claude_project_bootstrap.py init  --target <dir> [--profile locked|standard|analysis]
                                              [--config vars.json] [--kit copy|print|none]
-                                             [--kit-source <Gates and Hooks dir>] [--mcp]
+                                             [--kit-source <kit dir>] [--mcp]
                                              [--provider bedrock|vertex|gateway] [--apply]
     python claude_project_bootstrap.py check --target <dir> [same options as init]
     python claude_project_bootstrap.py profiles
@@ -30,7 +30,7 @@ Inputs:
                   definition_of_done (string or list), test_commands (string or list). Copy
                   claude-project-bootstrap.example.json. A missing slot renders as <TODO: slot>.
     --kit         copy (default) | print | none. `none` also leaves hooks out of settings.json.
-    --kit-source  the guard-hook kit folder (default: ../../Gates and Hooks beside this module)
+    --kit-source  the guard-hook kit folder (default: kit/ of the claude-hooks module, found by registry name)
     --mcp         also merge templates/mcp.fragment.json into <target>/.mcp.json
     --provider    also merge <provider>/settings.fragment.json (env for Bedrock, Vertex or a gateway)
 
@@ -51,10 +51,13 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import Optional
 
 HERE = Path(__file__).resolve().parent
 TEMPLATES = HERE / "templates"
-DEFAULT_KIT = HERE.parent.parent / "Gates and Hooks"
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from _kitpath import resolve  # noqa: E402
 KIT_DIRS = ["common", "guards", "phase-gates", "sql-and-write-gates", "secrets-scan"]
 KIT_DEST = Path(".claude") / "hooks" / "kit"
 AGENTS = ["reviewer", "verifier", "researcher", "test-writer"]
@@ -63,6 +66,12 @@ PROVIDERS = ["bedrock", "vertex", "gateway"]
 SLOTS = ["project_name", "purpose", "data_rules", "definition_of_done", "test_commands"]
 VAR = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
 FRONTMATTER = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n", re.S)
+
+
+def default_kit() -> Path:
+    """The hook kit folder of the claude-hooks module, found through registry.json, or None."""
+    folder = resolve("claude-hooks", start=HERE, optional=True, fallback="no kit copied; hooks not wired")
+    return folder / "kit" if folder is not None else None
 
 
 class BadInput(Exception):
@@ -146,8 +155,10 @@ def load_profile(name: str) -> dict:
     return merged
 
 
-def kit_hooks(kit_source: Path) -> tuple:
+def kit_hooks(kit_source: Optional[Path]) -> tuple:
     """Hook wiring from the kit's settings.example.json, minus entries still holding <placeholders>."""
+    if kit_source is None:
+        return None, "claude-hooks kit not found; hooks not wired (use --kit-source)"
     example = kit_source / "settings.example.json"
     if not example.exists():
         return None, f"kit settings.example.json not found at {example}; hooks not wired"
@@ -251,9 +262,9 @@ def plan_seed(target: Path, rel: str, text: str, frontmatter_keys=()) -> Action:
     return Action(rel, "kept", note="exists and differs from the template; kept as is")
 
 
-def plan_kit(target: Path, kit_source: Path, notes: list) -> list:
+def plan_kit(target: Path, kit_source: Optional[Path], notes: list) -> list:
     actions = []
-    if not kit_source.is_dir():
+    if kit_source is None or not kit_source.is_dir():
         notes.append(f"kit source not found at {kit_source}; nothing copied (use --kit-source)")
         return [Action(str(KIT_DEST).replace("\\", "/"), "kept", note="kit source missing", drift=False)]
     for d in KIT_DIRS:
@@ -318,6 +329,9 @@ def build_plan(args) -> tuple:
     if args.kit == "copy":
         actions.extend(plan_kit(target, args.kit_source, notes))
     elif args.kit == "print":
+        if args.kit_source is None:
+            notes.append("claude-hooks kit not found; no install command to print (use --kit-source)")
+            return target, actions, notes
         installer = args.kit_source / "install-kit.ps1"
         notes.append("install the hook kit with:\n  powershell -NoProfile -ExecutionPolicy Bypass -File "
                      f"\"{installer}\" -ProjectDir \"{target}\"")
@@ -418,7 +432,7 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--profile", default="locked")
         p.add_argument("--config", type=Path)
         p.add_argument("--kit", choices=["copy", "print", "none"], default="copy")
-        p.add_argument("--kit-source", type=Path, default=DEFAULT_KIT)
+        p.add_argument("--kit-source", type=Path, default=None)
         p.add_argument("--mcp", action="store_true")
         p.add_argument("--provider", choices=PROVIDERS)
         if name == "init":
@@ -433,6 +447,8 @@ def main(argv=None) -> int:
     except SystemExit as exc:
         return 2 if exc.code else 0
     try:
+        if getattr(args, "kit", "none") != "none" and args.kit_source is None:
+            args.kit_source = default_kit()
         return {"init": cmd_init, "check": cmd_check, "profiles": cmd_profiles}[args.command](args)
     except BadInput as exc:
         print(f"error: {exc}", file=sys.stderr)

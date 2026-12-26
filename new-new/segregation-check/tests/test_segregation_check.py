@@ -18,10 +18,21 @@ import segregation_probe as probe  # noqa: E402
 import normalize_aws  # noqa: E402
 import normalize_azure  # noqa: E402
 import normalize_gcp  # noqa: E402
+from _kitpath import resolve  # noqa: E402
 
 MODEL = json.loads((ROOT / "segregation.example.json").read_text())
 CLEAN = json.loads((ROOT / "example" / "inventory.clean.json").read_text())
 P = "arn:aws:iam::"
+
+
+def load_deploy_evidence():
+    """deploy_evidence from the registered deploy-evidence module, or None when it cannot be found."""
+    folder = resolve("deploy-evidence", start=ROOT, optional=True, fallback="skipping the ledger tests")
+    if folder is None:
+        return None
+    sys.path.insert(0, str(folder))
+    import deploy_evidence
+    return deploy_evidence
 
 
 def quiet(fn, *a, **k):
@@ -264,11 +275,9 @@ class Checks(Base):
                         "svc-c,service,reader,s,t1,dev,,\n"
                         "svc-c,service,reader,s,t2,dev,,\n")
         ledger = self.tmp / "ledger.jsonl"
-        sys.path.insert(0, str(ROOT.parent / "deploy-evidence"))
-        try:
-            import deploy_evidence as de
-        except ImportError:
-            self.skipTest("../deploy-evidence not present")
+        de = load_deploy_evidence()
+        if de is None:
+            self.skipTest("deploy-evidence not found through the registry")
         base = {"who": "ci-t1", "commit": "c" * 40, "deployed_at": "2026-01-15T10:00:00Z",
                 "approvers": [{"name": "lead", "approved_at": "2026-01-15T09:00:00Z"}]}
         de.append_record(ledger, dict(base, env="prod", tenant="t1", committer="lead"))
@@ -290,11 +299,9 @@ class Checks(Base):
 
     def test_late_checked_at_without_approved_at_is_flagged(self):
         ledger = self.tmp / "ledger.jsonl"
-        sys.path.insert(0, str(ROOT.parent / "deploy-evidence"))
-        try:
-            import deploy_evidence as de
-        except ImportError:
-            self.skipTest("../deploy-evidence not present")
+        de = load_deploy_evidence()
+        if de is None:
+            self.skipTest("deploy-evidence not found through the registry")
         base = {"who": "ci-t1", "commit": "c" * 40, "env": "prod", "tenant": "t1",
                 "deployed_at": "2026-01-15T10:00:00Z"}
         de.append_record(ledger, dict(base, approvers=[{"name": "lead", "checked_at": "2026-01-15T11:00:00Z"}]))

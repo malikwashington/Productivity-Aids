@@ -1,0 +1,6 @@
+{
+  "name": "sql-and-write-gates",
+  "exports": {
+    "sql_guardrail": "sql_guardrail.py"
+  }
+}

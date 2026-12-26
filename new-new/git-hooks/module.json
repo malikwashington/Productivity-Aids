@@ -1,7 +1,9 @@
 {
+  "forge": true,
   "name": "git-hooks",
   "version": "0.1.0",
   "category": "security",
+  "optional_depends_on": ["secrets-scan"],
   "purpose": "Native git hooks via core.hooksPath (no framework): secrets, conflict markers, large/binary files, CRLF/BOM, whitespace, JSON, forbidden paths, conventional commits, branch names - on staged content",
   "stacks": ["any"],
   "entrypoints": {
@@ -11,6 +13,7 @@
   },
   "contributes": [
     {"from": "hook_runner.py", "to": ".githooks/hook_runner.py", "stacks": ["any"]},
+    {"from": "_kitpath.py", "to": ".githooks/_kitpath.py", "stacks": ["any"]},
     {"from": "hooks/pre-commit", "to": ".githooks/hooks/pre-commit", "stacks": ["any"]},
     {"from": "hooks/commit-msg", "to": ".githooks/hooks/commit-msg", "stacks": ["any"]},
     {"from": "hooks/pre-push", "to": ".githooks/hooks/pre-push", "stacks": ["any"]},

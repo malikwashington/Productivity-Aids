@@ -65,7 +65,19 @@ from pathlib import Path
 
 VERSION = "0.1.0"
 HERE = Path(__file__).resolve().parent
-DEFAULT_RUNNER = HERE.parent / "workflow-runner" / "workflow_runner.py"
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from _kitpath import resolve as resolve_module  # noqa: E402
+
+
+def default_runner() -> Path:
+    """workflow_runner.py of the workflow-runner module, found through registry.json."""
+    try:
+        return resolve_module("workflow-runner", start=HERE) / "workflow_runner.py"
+    except LookupError as exc:
+        raise ConfigError(f"workflow-runner module not found ({exc}). Register it, set dispatch.runner, "
+                          "or switch dispatch.type to 'cmd'.")
+
 
 SCHEMES = {
     "generic": {
@@ -554,11 +566,11 @@ def check_dispatch(cfg: dict) -> None:
             if not isinstance(spec.get("argv"), list) or not spec["argv"]:
                 raise ConfigError("dispatch type 'cmd' needs a non-empty argv list")
         elif spec.get("type") == "workflow":
-            runner = Path(resolve(cfg, spec["runner"])) if spec.get("runner") else DEFAULT_RUNNER
+            runner = Path(resolve(cfg, spec["runner"])) if spec.get("runner") else default_runner()
             if not runner.is_file():
                 raise ConfigError(
-                    f"workflow-runner sibling not found at {runner}. Add new-new/workflow-runner/ "
-                    "beside this module, set dispatch.runner, or switch dispatch.type to 'cmd'.")
+                    f"workflow-runner sibling not found at {runner}. Set dispatch.runner to its workflow_runner.py, "
+                    "or switch dispatch.type to 'cmd'.")
             if not spec.get("workflow"):
                 raise ConfigError("dispatch type 'workflow' needs a 'workflow' file")
         else:
@@ -572,7 +584,7 @@ def build_command(cfg: dict, job: dict, payload_file: str) -> tuple:
            "payload_file": payload_file, "job_id": job["job_id"],
            "attempt": job.get("attempts", 0), "python": sys.executable}
     if spec["type"] == "workflow":
-        ctx["runner"] = resolve(cfg, spec["runner"]) if spec.get("runner") else str(DEFAULT_RUNNER)
+        ctx["runner"] = resolve(cfg, spec["runner"]) if spec.get("runner") else str(default_runner())
         ctx["workflow"] = resolve(cfg, spec["workflow"])
         template = spec.get("argv") or DEFAULT_WORKFLOW_ARGV
     else:

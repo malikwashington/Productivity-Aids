@@ -1,5 +1,5 @@
 """Seam g: `dag_spec.py render lineage` writes nodes.csv / edges.csv that the repo's existing
-`Lineage/lineage graph/build_lineage.py` builds into a graph with no loss: every node and edge
+`build_lineage.py` (registry module `lineage`) builds into a graph with no loss: every node and edge
 survives, and nothing is invented. The existing tool is used read-only; all output goes to a temp dir."""
 import csv
 import json
@@ -10,10 +10,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-KIT = Path(__file__).resolve().parents[2]
-DAG = KIT / "dag-spec" / "dag_spec.py"
-SPEC = KIT / "dag-spec" / "dag-spec.example.json"
-BUILDER = KIT.parent / "Lineage" / "lineage graph" / "build_lineage.py"
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from _kitpath import resolve  # noqa: E402
+
+DAG = resolve("dag-spec", start=HERE) / "dag_spec.py"
+SPEC = resolve("dag-spec", start=HERE) / "dag-spec.example.json"
+BUILDER = resolve("lineage", start=HERE) / "build_lineage.py"
 
 
 def run(*argv):
@@ -26,8 +29,6 @@ def rows(p):
         return list(csv.DictReader(f))
 
 
-@unittest.skipUnless(DAG.is_file() and SPEC.is_file(), "dag-spec missing")
-@unittest.skipUnless(BUILDER.is_file(), "Lineage/lineage graph/build_lineage.py not beside new-new/")
 class DagSpecToLineage(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())

@@ -1,7 +1,7 @@
 # SQL Scope Guard
 
 Parse-tree checks that a read query **states its own scope**. Companion to
-`Gates and Hooks/sql-and-write-gates/sql_guardrail.py`: that gate decides *what may be queried*
+the sql-and-write-gates module's `sql_guardrail.py`: that gate decides *what may be queried*
 (statement type, schema allowlist, blocked functions, `MEASURE()`, `LIMIT`); this one decides
 whether the query *says what it wants*.
 

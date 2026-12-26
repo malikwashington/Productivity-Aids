@@ -1,0 +1,9 @@
+#!/bin/sh
+# Refresh registry.json from the module manifests, stage it, then lint paths.
+# Install once per clone: git config core.hooksPath .githooks
+set -e
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+python3 -B guardrails/registry/build_registry.py --write
+git add registry.json
+python3 -B guardrails/registry/path_lint.py

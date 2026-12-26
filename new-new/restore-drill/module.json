@@ -1,7 +1,9 @@
 {
+  "forge": true,
   "name": "restore-drill",
   "version": "0.1.0",
   "category": "data-platform",
+  "optional_depends_on": ["reference-compare"],
   "purpose": "Run backup restore drills into same-tenant scratch targets, time them against RPO/RTO, keep a sha256-chained evidence log.",
   "stacks": ["any"],
   "entrypoints": {

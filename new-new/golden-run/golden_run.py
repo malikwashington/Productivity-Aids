@@ -22,11 +22,14 @@ Inputs:
                         expect_exit (default 0), compare (["stdout","stderr"]), files ([paths the
                         command writes, relative to cwd]), normalize (per-case override)
                normalize: {timestamps, paths, uuids, hex, hex_min_len, replace: [[regex, repl]]}
-               drift.groups[]: {name, files: [path, ...], canonical: path (default: first)}
+               drift.groups[]: {name, files: [path, ...], canonical: path (default: first),
+                        function: name (compare only that top-level function's source)}
+                        A path is relative to the config folder, or <module>:<relative file> with the
+                        module found through registry.json.
     --filter   run only cases whose name contains SUBSTR (repeatable)
     --bless    write the current (normalized) output as the new golden copy
     --junit    write a JUnit XML report
-    --apply    (drift) copy the canonical file over every drifted copy
+    --apply    (drift) copy the canonical file over every drifted copy (not for function groups)
 
 Outputs:
     One line per case: PASS / FAIL / BLESSED / ERROR, with a unified diff under each FAIL.
@@ -37,6 +40,7 @@ Exit codes: 0 all pass (or blessed / no drift), 1 any mismatch or drift, 2 bad c
 from __future__ import annotations
 
 import argparse
+import ast
 import difflib
 import hashlib
 import json
@@ -49,6 +53,11 @@ import tempfile
 import time
 from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from _kitpath import resolve  # noqa: E402
 
 DEFAULT_NORMALIZE = {"timestamps": True, "paths": True, "uuids": True, "hex": True, "hex_min_len": 12}
 TS_PATTERNS = [
@@ -291,51 +300,106 @@ def norm_bytes(data: bytes) -> bytes:
     return data.replace(b"\r\n", b"\n")
 
 
+MODULE_FILE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]+):([^/\\].*)$")
+
+
+def locate(spec: str, root: Path) -> Path:
+    """A group path is `<module>:<relative file>` (the module found through registry.json) or a path
+    relative to the config's folder."""
+    m = MODULE_FILE.match(spec)
+    if not m:
+        return root / spec
+    try:
+        return resolve(m.group(1), start=root) / m.group(2)
+    except LookupError as e:
+        raise ConfigError(f"drift path {spec}: {e}")
+
+
+def function_source(path: Path, name: str):
+    """The source text of top-level function `name` in a Python file, or None."""
+    try:
+        text = path.read_text(encoding="utf-8")
+        tree = ast.parse(text)
+    except (OSError, ValueError, SyntaxError):
+        return None
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
+            return ast.get_source_segment(text, node)
+    return None
+
+
 def check_drift(cfg: dict, root: Path, only: list, apply: bool) -> int:
     groups = (cfg.get("drift") or {}).get("groups", [])
     if not groups:
         raise ConfigError("no drift.groups in config")
     drifted = 0
+    by_hand = False   # a function group cannot be repaired by --apply
     for g in groups:
         if not isinstance(g, dict) or not g.get("name") or not isinstance(g.get("files"), list) or len(g["files"]) < 2:
             raise ConfigError("each drift group needs a name and at least two files")
         if only and g["name"] not in only:
             continue
+        func = g.get("function")
         canonical_rel = g.get("canonical", g["files"][0])
-        canon = root / canonical_rel
+        canon = locate(canonical_rel, root)
         if not canon.is_file():
             print(f"MISSING  {g['name']}  canonical {canonical_rel}")
             drifted += 1
             continue
-        canon_bytes = norm_bytes(canon.read_bytes())
+        if func:
+            canon_bytes = (function_source(canon, func) or "").replace("\r\n", "\n").encode("utf-8")
+            if not canon_bytes:
+                print(f"MISSING  {g['name']}  function {func} not in {canonical_rel}")
+                drifted += 1
+                continue
+        else:
+            canon_bytes = norm_bytes(canon.read_bytes())
         canon_hash = hashlib.sha256(canon_bytes).hexdigest()
         bad = []
         for rel in g["files"]:
             if rel == canonical_rel:
                 continue
-            p = root / rel
+            p = locate(rel, root)
             if not p.is_file():
                 bad.append((rel, "missing"))
                 continue
-            h = hashlib.sha256(norm_bytes(p.read_bytes())).hexdigest()
+            if func:
+                src = function_source(p, func)
+                if src is None:
+                    bad.append((rel, "missing"))
+                    continue
+                data = src.replace("\r\n", "\n").encode("utf-8")
+            else:
+                data = norm_bytes(p.read_bytes())
+            h = hashlib.sha256(data).hexdigest()
             if h != canon_hash:
                 bad.append((rel, h[:12]))
         if not bad:
-            print(f"OK       {g['name']}  {len(g['files'])} copies  {canon_hash[:12]}")
+            what = f"function {func} in " if func else ""
+            print(f"OK       {g['name']}  {what}{len(g['files'])} copies  {canon_hash[:12]}")
             continue
         drifted += 1
         print(f"DRIFT    {g['name']}  canonical {canonical_rel} {canon_hash[:12]}")
         for rel, h in bad:
             print(f"           {rel}  {h}")
-            p = root / rel
+            p = locate(rel, root)
             if p.is_file():
-                other = norm_bytes(p.read_bytes()).decode("utf-8", errors="replace")
+                if func:
+                    other = (function_source(p, func) or "").replace("\r\n", "\n")
+                else:
+                    other = norm_bytes(p.read_bytes()).decode("utf-8", errors="replace")
                 d = diff_text(canon_bytes.decode("utf-8", errors="replace"), other, rel)
                 print("\n".join("           " + ln for ln in d.splitlines()[:40]))
-            if apply:
+            if apply and func:
+                print(f"           -> not repaired: function {func} has to be reconciled by hand")
+                by_hand = True
+            elif apply:
                 p.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(canon, p)
                 print(f"           -> copied canonical over {rel}")
+    if by_hand:
+        print("drift: function copies are not repaired by --apply; reconcile them by hand")
+        return 1
     if drifted and apply:
         print(f"drift: {drifted} group(s) repaired from canonical")
         return 0

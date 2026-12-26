@@ -42,7 +42,7 @@ python tools/claude-project-bootstrap/claude_project_bootstrap.py check --target
 ## Notes
 
 - The guard-hook kit is not copied (`--kit none`). To add it, re-run `claude_project_bootstrap.py init`
-  with `--kit copy --kit-source <toolkit>/Gates and Hooks --apply`.
+  with `--kit copy --kit-source <the kit folder of the claude-hooks module> --apply`.
 - Going live with llm-client means `mode: live`, a priced `pricing.json` entry and the API key in the
   env var named by `api_key_env`; the key itself never goes in a file.
 - `.forge/manifest.json` records the sha256 of every generated file (`forge.py verify --project .`).

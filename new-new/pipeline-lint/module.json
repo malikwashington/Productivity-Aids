@@ -1,7 +1,9 @@
 {
+  "forge": true,
   "name": "pipeline-lint",
   "version": "0.1.0",
   "category": "security",
+  "optional_depends_on": ["ci-entrypoint"],
   "purpose": "Stdlib security/hygiene lint for GitHub Actions, Azure Pipelines, GitLab CI and Jenkinsfiles (pins, permissions, injection, timeouts, environments)",
   "stacks": ["any"],
   "entrypoints": {

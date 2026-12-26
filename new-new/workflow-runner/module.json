@@ -1,7 +1,9 @@
 {
+  "forge": true,
   "name": "workflow-runner",
   "version": "0.1.0",
   "category": "workflow",
+  "optional_depends_on": ["llm-client"],
   "purpose": "JSON-defined resumable state machine: cmd/python/llm/branch/approval steps, SQLite state, idempotent side effects, attributed approvals, exporters to orchestrators",
   "stacks": ["any"],
   "entrypoints": {
@@ -15,6 +17,7 @@
   },
   "contributes": [
     {"from": "workflow_runner.py", "to": "tools/workflow-runner/workflow_runner.py", "stacks": ["any"], "render": false},
+    {"from": "_kitpath.py", "to": "tools/workflow-runner/_kitpath.py", "stacks": ["any"], "render": false},
     {"from": "workflow-runner.example.json", "to": "workflows/example.workflow.json", "stacks": ["any"], "render": false},
     {"from": "examples/release_steps.py", "to": "tools/workflow-runner/examples/release_steps.py", "stacks": ["any"]},
     {"from": "github-actions/exporter.py", "to": "tools/workflow-runner/github-actions/exporter.py", "stacks": ["github"]},

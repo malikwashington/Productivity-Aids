@@ -47,7 +47,7 @@ python forge.py plan --recipe my-recipe.json --name my-job             # your ow
 | `--var k=v` | a recipe variable; undeclared names are refused, required ones without a value are listed |
 | `--out` | target folder; must be empty unless `--force` |
 | `--apply` / `--run-post` | write (preview otherwise) / then run git init, post_steps, the secrets scan and verify |
-| `--toolkit` | the folder holding the modules (default: the folder above this one) |
+| `--registry` | the `registry.json` listing the modules (default: the nearest one above this script) |
 
 Recipe keys:
 
@@ -72,6 +72,12 @@ as JSON, stays literal. Two entries writing one path is an error unless the late
   - `project.json`: handover-pack's manifest fields (`name`, `purpose`, `components`, `envs`, `data_classes`,
     `slos`, `raci`, `risks`, `oncall`) plus `stack`, `modules` with versions, and `forge` (recipe, versions).
     `tools/handover_pack.py check --manifest project.json` runs in every generated CI.
+  - `registry.json`: the project's own module registry (build_registry.py's format), so generated tools
+    find their siblings by name inside the project and never walk up to a kit's registry. Each module's
+    `path` is the folder its code landed in (several modules may share one, such as `tools/`); exports
+    are kept when the exported file landed in that folder; `depends_on` / `optional_depends_on` keep only
+    modules the project has. Any generated `.py` file that imports `_kitpath` gets a `_kitpath.py` next
+    to it, so recipes need not list it.
   - `.forge/manifest.json` (forge and recipe versions, toolkit digest and module versions, vars, sha256 per
     file) and `.forge/recipe.json` (the recipe used).
 - **--run-post:** `PASS|FAIL step ms` per step, then `post: PASSED in Ns`.

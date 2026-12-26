@@ -1,6 +1,7 @@
 """forge.py tests: discovery, plan, conflicts, new, verify, upgrade, add. Offline; a fake toolkit in a
 temp folder, plus a plan-only pass over every shipped recipe against the real toolkit."""
 import contextlib
+import importlib.util
 import io
 import json
 import shutil
@@ -12,6 +13,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 import forge  # noqa: E402
+
+KIT_REGISTRY = forge.find_registry(HERE)
+KITPATH = (KIT_REGISTRY.parent / json.loads(KIT_REGISTRY.read_text(encoding="utf-8"))["modules"]["registry"]["path"]
+           / "_kitpath.py")
 
 
 def run(*argv):
@@ -31,7 +36,7 @@ def module(root: Path, name: str, contributes, files, version="0.1.0", category=
         write(root / name / rel, text)
     write(root / name / "module.json", json.dumps({
         "name": name, "version": version, "category": category, "purpose": f"{name} for tests",
-        "stacks": ["any"], "contributes": contributes}))
+        "stacks": ["any"], "contributes": contributes, "forge": True}))
 
 
 class ForgeTestCase(unittest.TestCase):
@@ -69,8 +74,16 @@ class ForgeTestCase(unittest.TestCase):
         r.update(extra)
         self.recipe.write_text(json.dumps(r), encoding="utf-8")
 
+    def registry(self):
+        """Register every module folder under the fake kit (rebuilt per call: tests add modules later)."""
+        entries = {p.parent.name: {"path": f"kit/{p.parent.name}", "exports": {}, "depends_on": [],
+                                   "optional_depends_on": []} for p in sorted(self.kit.glob("*/module.json"))}
+        reg = self.tmp / "registry.json"
+        reg.write_text(json.dumps({"version": 1, "modules": entries}), encoding="utf-8")
+        return reg
+
     def forge(self, *argv):
-        return run("--toolkit", self.kit, *argv)
+        return run("--registry", self.registry(), *argv)
 
     def new(self, out="proj", *more):
         return self.forge("new", "--recipe", self.recipe, "--name", "my-app", "--var", "ticket=CHG-1",
@@ -79,7 +92,7 @@ class ForgeTestCase(unittest.TestCase):
 
 class Discovery(ForgeTestCase):
     def test_bad_manifests_are_reported_not_fatal(self):
-        modules, bad = forge.discover(self.kit)
+        modules, bad = forge.discover(self.registry())
         self.assertEqual(sorted(modules), ["alpha", "beta", "gamma"])
         names = dict(bad)
         self.assertIn("category", " ".join(names["broken"]))
@@ -251,6 +264,84 @@ class NewVerifyUpgradeAdd(ForgeTestCase):
         (self.tmp / "plain").mkdir()
         rc, _, err = self.forge("verify", "--project", self.tmp / "plain")
         self.assertEqual(rc, 2)
+
+
+class ProjectRegistry(ForgeTestCase):
+    """forge writes registry.json at the project root from where each module's files land."""
+
+    def setUp(self):
+        super().setUp()
+        kitpath = KITPATH.read_text(encoding="utf-8")
+        module(self.kit, "flat", [{"from": "flat.py", "to": "tools/flat.py"},
+                                  {"from": "flat.json", "to": "tools/flat.json"}],
+               {"flat.py": "from _kitpath import resolve\n", "flat.json": "{}\n", "_kitpath.py": kitpath})
+        module(self.kit, "nested", [{"from": "nested.py", "to": "tools/nested/nested.py"},
+                                    {"from": "doc.md", "to": "docs/nested.md"}],
+               {"nested.py": "import _kitpath\n", "doc.md": "# nested\n", "_kitpath.py": kitpath})
+        self.deps = {"flat": {"depends_on": ["nested", "absent"], "optional_depends_on": ["gone"],
+                              "exports": {"cli": "flat.py", "cfg": "flat.json"}},
+                     "nested": {"depends_on": [], "optional_depends_on": ["flat", "missing"],
+                                "exports": {"cli": "nested.py", "docs": "doc.md"}}}
+
+    def registry(self):
+        reg = super().registry()
+        data = json.loads(reg.read_text(encoding="utf-8"))
+        for name, extra in self.deps.items():
+            data["modules"][name].update(extra)
+        reg.write_text(json.dumps(data), encoding="utf-8")
+        return reg
+
+    def test_registry_follows_where_files_land(self):
+        self.write_recipe(["flat", "nested"])
+        rc, _, err = self.new()
+        self.assertEqual(rc, 0, err)
+        p = self.tmp / "proj"
+        text = (p / "registry.json").read_text(encoding="utf-8")
+        reg = json.loads(text)
+        self.assertEqual(text, json.dumps(reg, indent=2, sort_keys=True) + "\n")
+        self.assertEqual(reg["version"], 1)
+        self.assertEqual(reg["modules"]["flat"], {
+            "path": "tools", "exports": {"cli": "flat.py", "cfg": "flat.json"},
+            "depends_on": ["nested"], "optional_depends_on": []})
+        self.assertEqual(reg["modules"]["nested"], {
+            "path": "tools/nested", "exports": {"cli": "nested.py"},
+            "depends_on": [], "optional_depends_on": ["flat"]})
+        m = json.loads((p / ".forge/manifest.json").read_text())
+        self.assertIn("registry.json", m["files"])
+        self.assertEqual(self.forge("verify", "--project", p)[0], 0)
+
+    def test_kitpath_is_copied_next_to_each_importer(self):
+        self.write_recipe(["flat", "nested"])
+        self.assertEqual(self.new()[0], 0)
+        p = self.tmp / "proj"
+        for folder in ("tools", "tools/nested"):
+            self.assertEqual((p / folder / "_kitpath.py").read_bytes(),
+                             KITPATH.read_bytes())
+        self.assertFalse((p / "docs" / "_kitpath.py").exists())
+
+    def test_generated_module_resolves_its_sibling_in_the_project(self):
+        self.write_recipe(["flat", "nested"])
+        self.assertEqual(self.new()[0], 0)
+        p = self.tmp / "proj"
+        sys.path.insert(0, str(p / "tools"))
+        self.addCleanup(sys.path.remove, str(p / "tools"))
+        spec = importlib.util.spec_from_file_location("proj_kitpath", str(p / "tools" / "_kitpath.py"))
+        kp = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(kp)
+        self.assertEqual(kp.resolve("nested", "cli", start=p / "tools"), (p / "tools/nested/nested.py").resolve())
+        self.assertEqual(kp.resolve("flat", start=p / "tools/nested"), (p / "tools").resolve())
+
+    def test_add_updates_the_registry(self):
+        self.write_recipe(["flat"])
+        self.assertEqual(self.new()[0], 0)
+        p = self.tmp / "proj"
+        self.assertNotIn("nested", json.loads((p / "registry.json").read_text())["modules"])
+        rc, _, err = self.forge("add", "nested", "--project", p, "--apply")
+        self.assertEqual(rc, 0, err)
+        reg = json.loads((p / "registry.json").read_text())
+        self.assertEqual(reg["modules"]["flat"]["depends_on"], ["nested"])
+        self.assertEqual(reg["modules"]["nested"]["path"], "tools/nested")
+        self.assertEqual(self.forge("verify", "--project", p)[0], 0)
 
 
 class ShippedRecipes(unittest.TestCase):

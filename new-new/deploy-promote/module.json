@@ -1,7 +1,9 @@
 {
+  "forge": true,
   "name": "deploy-promote",
   "version": "0.1.0",
   "category": "deploy",
+  "optional_depends_on": ["change-window", "deploy-evidence"],
   "purpose": "Build once, promote the same artifact digest through ordered environments with gates, a lock, smoke-triggered rollback and an append-only ledger",
   "stacks": ["any"],
   "entrypoints": {
@@ -13,6 +15,7 @@
   "contributes": [
     {"from": "promote.example.json", "to": "deploy/promote.json", "stacks": ["any"]},
     {"from": "deploy_promote.py", "to": "deploy/deploy_promote.py", "stacks": ["any"]},
+    {"from": "_kitpath.py", "to": "deploy/_kitpath.py", "stacks": ["any"]},
     {"from": "github-actions/promote.yml", "to": ".github/workflows/promote.yml", "stacks": ["github"]},
     {"from": "azure-devops/azure-pipelines.promote.yml", "to": "azure-pipelines.promote.yml", "stacks": ["azure-devops"]},
     {"from": "gitlab/.gitlab-ci.promote.yml", "to": ".gitlab-ci.promote.yml", "stacks": ["gitlab"]},

@@ -1,0 +1,6 @@
+{
+  "name": "lineage",
+  "exports": {
+    "build_lineage": "build_lineage.py"
+  }
+}

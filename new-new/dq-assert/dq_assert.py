@@ -34,7 +34,7 @@ Outputs (run):     <out>/results.json, <out>/junit.xml, <out>/results.md
 Outputs (bootstrap): a starter suite JSON
 
 Exit codes: 0 clean, 1 an error-severity check failed (or could not run), 2 bad suite / input.
-Every statement passes a read-only check before it runs: Gates and Hooks/sql-and-write-gates when
+Every statement passes a read-only check before it runs: the sql-and-write-gates module when
 sqlglot is available, otherwise the built-in one (single SELECT/WITH, no DML/DDL keywords).
 """
 from __future__ import annotations
@@ -53,7 +53,16 @@ from pathlib import Path
 from xml.sax.saxutils import escape as xml_escape
 
 HERE = Path(__file__).resolve().parent
-GUARDRAIL = HERE.parent.parent / "Gates and Hooks" / "sql-and-write-gates" / "sql_guardrail.py"
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from _kitpath import resolve  # noqa: E402
+
+
+def guardrail_path():
+    """sql_guardrail.py of the sql-and-write-gates module, or None (the built-in check then runs)."""
+    return resolve("sql-and-write-gates", "sql_guardrail", start=HERE, optional=True,
+                   fallback="using the built-in read-only check")
+
 IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*$")
 TYPES = ("row_count", "not_null", "unique", "accepted_values", "referential", "range", "regex",
          "freshness", "custom_sql")
@@ -125,7 +134,10 @@ def _guardrail():
     if not _GUARD["loaded"]:
         _GUARD["loaded"] = True
         try:
-            spec = importlib.util.spec_from_file_location("sql_guardrail", GUARDRAIL)
+            path = guardrail_path()
+            if path is None:
+                return None
+            spec = importlib.util.spec_from_file_location("sql_guardrail", path)
             mod = importlib.util.module_from_spec(spec)
             sys.modules.setdefault("sql_guardrail", mod)   # its dataclasses look themselves up here
             spec.loader.exec_module(mod)

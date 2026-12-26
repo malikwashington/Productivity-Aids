@@ -11,7 +11,7 @@
      "source_argv": ["psql", "service=<source-service>", "-At", "-F", ",", "-f", "sql/row_counts.sql"],
      "target_argv": ["psql", "service=<drill-service>", "-At", "-F", ",", "-f", "sql/row_counts.sql"]},
     {"name": "report parity", "type": "command", "expect_exit": 0,
-     "argv": ["python", "../../Reports/reference-compare/reference_compare.py", "--actual", "drill_extract.csv",
+     "argv": ["python", "../../reports/reference-compare/reference_compare.py", "--actual", "drill_extract.csv",
               "--reference", "prod_extract.csv", "--keys", "order_id"]}
   ],
   "rpo_probe": {"name": "newest committed row",

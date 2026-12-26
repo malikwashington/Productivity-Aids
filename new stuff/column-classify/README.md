@@ -24,7 +24,7 @@ Two findings matter, and they point in opposite directions:
 | `allowlisted` | looks sensitive, and someone decided it isn't |
 
 This is about **columns in a catalog**. For keys and tokens in files being written, use
-`Gates and Hooks/secrets-scan/secrets_scan.py` — different job, different tool.
+the secrets-scan module's `secrets_scan.py` — different job, different tool.
 
 ## Usage
 
@@ -43,9 +43,9 @@ python column_classify.py --columns columns.csv --ddl-dir ./ddl --out /tmp/class
 | `--out` | output CSV (default `column_classes.csv`) |
 | `--fail-on` | `high` (default) \| `medium` \| `any` \| `never` — the severity of an `unmasked` or `no_ddl` column that exits 1 |
 
-Feed it from `Lineage/catalog-harvest/harvest_pg_catalog.py` /
+Feed it from the catalog-harvest module's `harvest_pg_catalog.py` /
 `harvest_redshift_catalog.py` (columns *and* DDL, same object naming), or from
-`Lineage/sttm-extract/extract_sttm.py`'s `sttm_table_fields.csv`.
+the sttm-extract module's `extract_sttm.py`'s `sttm_table_fields.csv`.
 
 Exit codes: 0 nothing at or above `--fail-on`, 1 findings at that level, 2 bad input.
 

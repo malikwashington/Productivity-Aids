@@ -57,6 +57,9 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from _kitpath import resolve  # noqa: E402
 VERSION = "0.1.0"
 PROVIDERS = {
     "anthropic": "anthropic/adapter.py",
@@ -411,15 +414,16 @@ class Client:
         return q if q.is_absolute() else self.base / q
 
     def _load_audit(self, spec):
-        """Audit is a callable(event), an object with .append(event), or {"path": ...} for ../llm-audit."""
+        """Audit is a callable(event), an object with .append(event), or {"path": ...} for the llm-audit module."""
         if spec is None:
             return None
         if callable(spec) or hasattr(spec, "append"):
             return spec
         if isinstance(spec, dict) and spec.get("path"):
-            mod_path = HERE.parent / "llm-audit" / "llm_audit.py"
-            if not mod_path.is_file():
-                raise ConfigError("audit is configured but ../llm-audit/llm_audit.py is missing; "
+            try:
+                mod_path = resolve("llm-audit", start=HERE) / "llm_audit.py"
+            except LookupError as exc:
+                raise ConfigError(f"audit is configured but the llm-audit module was not found ({exc}); "
                                   "refusing to call without the audit trail (fail closed)")
             mod = load_file_module(mod_path, "llm_audit_sibling")
             opts = {k: v for k, v in spec.items() if k in ("content", "rotate")}

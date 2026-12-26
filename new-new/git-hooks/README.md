@@ -23,7 +23,7 @@ three ten-line shell hooks and one Python file.
 
 | Check id | What | Config key |
 |---|---|---|
-| `secret` | keys, tokens, credentialed URLs, literal password assignments. Uses the toolkit's `Gates and Hooks/secrets-scan/secrets_scan.py` when it is present, and a built-in pattern set otherwise. **The value is never printed** | `checks.secrets`, `secrets_scan_path` |
+| `secret` | keys, tokens, credentialed URLs, literal password assignments. Uses the secrets-scan module's `secrets_scan.py` when it is registered, and a built-in pattern set otherwise. **The value is never printed** | `checks.secrets`, `secrets_scan_path` |
 | `conflict-marker` | unresolved `<<<<<<<` / `=======` / `>>>>>>>` lines | `checks.conflict_markers` |
 | `large-file` / `binary-file` | over `max_kb`; binaries not on the allowlist | `checks.large_files`, `checks.binary` |
 | `crlf` / `bom` | CRLF line endings, UTF-8 BOM (Windows scripts exempt) | `checks.line_endings` |
@@ -81,8 +81,8 @@ Exit codes: 0 clean, 1 findings (the commit or push is blocked), 2 bad config or
 - `--all-files` reads blobs from the index, not the working tree. A Windows checkout with
   `core.autocrlf=true` therefore produces no false CRLF findings.
 - The built-in secret patterns are assembled from string fragments so that this file does not match
-  itself. The toolkit's secrets scanner is the stronger check, so keep `secrets_scan_path` pointing at
-  it when it is available. If the path is set but missing, the hook says so and falls back to the
+  itself. The toolkit's secrets scanner is the stronger check, so leave `secrets_scan_path` null (the
+  registered secrets-scan module is used) or point it at that scanner. If the path is set but missing, the hook says so and falls back to the
   built-in patterns.
 - Hooks are a convenience for the developer, not the control. The control is the CI job that runs
   `--all-files`, together with a branch rule that requires that job (see `repo-bootstrap`).

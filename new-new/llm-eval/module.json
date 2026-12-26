@@ -1,7 +1,9 @@
 {
+  "forge": true,
   "name": "llm-eval",
   "version": "0.1.0",
   "category": "ai",
+  "optional_depends_on": ["llm-client", "prompt-registry", "structured-output"],
   "purpose": "Regression-gated LLM evaluation: deterministic scorers plus a verified-evidence judge, attributed baselines, a CI gate in replay mode on PRs and live on a schedule.",
   "stacks": ["any", "python"],
   "entrypoints": {
@@ -12,6 +14,7 @@
   },
   "contributes": [
     {"from": "llm_eval.py", "to": "tools/llm-eval/llm_eval.py", "stacks": ["any"]},
+    {"from": "_kitpath.py", "to": "tools/llm-eval/_kitpath.py", "stacks": ["any"]},
     {"from": "llm-eval.example.json", "to": "evals/llm-eval.json", "stacks": ["any"]},
     {"from": "cases.example.jsonl", "to": "evals/cases.jsonl", "stacks": ["any"]},
     {"from": "ci/github-actions/llm-eval.yml", "to": ".github/workflows/llm-eval.yml", "stacks": ["github"]},

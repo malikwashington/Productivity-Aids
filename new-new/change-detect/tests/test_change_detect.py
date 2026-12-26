@@ -14,6 +14,7 @@ MODULE = Path(__file__).resolve().parent.parent
 EXAMPLE = str(MODULE / "change-detect.example.json")
 sys.path.insert(0, str(MODULE))
 import change_detect as cd  # noqa: E402
+from _kitpath import resolve  # noqa: E402
 
 
 def run(argv, env=None):
@@ -183,9 +184,10 @@ class VendorSnippetTests(unittest.TestCase):
         self.assertIn("--format matrix", jf)
 
     def test_sibling_pipeline_lint(self):
-        lint = MODULE.parent / "pipeline-lint" / "pipeline_lint.py"
-        if not lint.is_file():
-            self.skipTest("pipeline-lint not present")
+        folder = resolve("pipeline-lint", start=MODULE, optional=True, fallback="skipping the sibling lint test")
+        if folder is None:
+            self.skipTest("pipeline-lint not found through the registry")
+        lint = folder / "pipeline_lint.py"
         p = subprocess.run([sys.executable, str(lint), str(MODULE / "github-actions"), str(MODULE / "azure-devops"),
                             str(MODULE / "jenkins"), "--format", "json"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.assertEqual(json.loads(p.stdout.decode()), [], p.stdout.decode())

@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import load_patterns as lp  # noqa: E402
+from _kitpath import resolve  # noqa: E402
 
 
 def q(db, sql):
@@ -215,12 +216,12 @@ class VendorRenderTest(unittest.TestCase):
 
 
 class SiblingLintTest(unittest.TestCase):
-    """If ../sql-lint is present, every rendering must lint clean with its vendor pack."""
+    """If the sql-lint module is registered, every rendering must lint clean with its vendor pack."""
 
     def test_renderings_lint_clean(self):
-        lint_dir = ROOT.parent / "sql-lint"
-        if not (lint_dir / "sql_lint.py").exists():
-            self.skipTest("sibling sql-lint not present")
+        lint_dir = resolve("sql-lint", start=ROOT, optional=True, fallback="skipping the lint test")
+        if lint_dir is None or not (lint_dir / "sql_lint.py").exists():
+            self.skipTest("sql-lint not found through the registry")
         import importlib.util
         spec = importlib.util.spec_from_file_location("sql_lint_sibling", lint_dir / "sql_lint.py")
         sl = importlib.util.module_from_spec(spec)

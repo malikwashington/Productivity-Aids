@@ -1,7 +1,9 @@
 {
+  "forge": true,
   "name": "dq-assert",
   "version": "0.1.0",
   "category": "data-quality",
+  "optional_depends_on": ["sql-and-write-gates"],
   "purpose": "Data quality checks declared in JSON, compiled to read-only failing-row SQL; compile offline, run via DB-API, export to dbt or Glue DQDL",
   "stacks": ["any"],
   "entrypoints": {

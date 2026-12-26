@@ -1,7 +1,9 @@
 {
+  "forge": true,
   "name": "load-patterns",
   "version": "0.1.0",
   "category": "data-platform",
+  "optional_depends_on": ["sql-lint"],
   "purpose": "Render idempotent full-refresh / incremental / merge / CDC / SCD2 load SQL per dialect from one JSON spec",
   "stacks": ["any", "sql", "python"],
   "entrypoints": {

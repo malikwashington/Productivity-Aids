@@ -1,0 +1,657 @@
+{
+  "modules": {
+    "access-policy-test": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/access-policy-test"
+    },
+    "access-review": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/access-review"
+    },
+    "adr-log": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/adr-log"
+    },
+    "agent-loop": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
+        "llm-audit",
+        "llm-client",
+        "sql-and-write-gates"
+      ],
+      "path": "new-new/agent-loop"
+    },
+    "api-pull": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/api-pull"
+    },
+    "artifact-attest": {
+      "depends_on": [
+        "supply-chain-check"
+      ],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/artifact-attest"
+    },
+    "backfill-plan": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/backfill-plan"
+    },
+    "catalog-comments": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/catalog-comments"
+    },
+    "catalog-diff": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/catalog-diff"
+    },
+    "catalog-harvest": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "lineage graph/catalog-harvest"
+    },
+    "change-detect": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
+        "pipeline-lint"
+      ],
+      "path": "new-new/change-detect"
+    },
+    "change-window": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/change-window"
+    },
+    "ci-entrypoint": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/ci-entrypoint"
+    },
+    "ci-oidc-federation": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/ci-oidc-federation"
+    },
+    "claude-hooks": {
+      "depends_on": [],
+      "exports": {
+        "gate": "gate.py",
+        "guard": "guard.py"
+      },
+      "optional_depends_on": [],
+      "path": "claude-hooks"
+    },
+    "claude-project-bootstrap": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
+        "claude-hooks"
+      ],
+      "path": "new-new/claude-project-bootstrap"
+    },
+    "column-classify": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new stuff/column-classify"
+    },
+    "config-contract": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/config-contract"
+    },
+    "container-kit": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/container-kit"
+    },
+    "contract-check": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/contract-check"
+    },
+    "credential-rotation": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/credential-rotation"
+    },
+    "dag-spec": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
+        "lineage"
+      ],
+      "path": "new-new/dag-spec"
+    },
+    "data-profile": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/data-profile"
+    },
+    "deploy-evidence": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/deploy-evidence"
+    },
+    "deploy-promote": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
+        "change-window",
+        "deploy-evidence"
+      ],
+      "path": "new-new/deploy-promote"
+    },
+    "devtools": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "devtools"
+    },
+    "dq-assert": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
+        "sql-and-write-gates"
+      ],
+      "path": "new-new/dq-assert"
+    },
+    "drift-watch": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
+        "policy-check"
+      ],
+      "path": "new-new/drift-watch"
+    },
+    "egress-allowlist": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/egress-allowlist"
+    },
+    "env-doctor": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/env-doctor"
+    },
+    "evidence-fetchers": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "evidence-fetchers"
+    },
+    "feature-flags": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/feature-flags"
+    },
+    "finance": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "reports/finance"
+    },
+    "finkit": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "finkit"
+    },
+    "git-hooks": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
+        "secrets-scan"
+      ],
+      "path": "new-new/git-hooks"
+    },
+    "github-issues": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "utilities/github-issues"
+    },
+    "glue-job-scaffold": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "utilities/glue-job-scaffold"
+    },
+    "golden-run": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/golden-run"
+    },
+    "handover-pack": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/handover-pack"
+    },
+    "injection-pack": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
+        "llm-client"
+      ],
+      "path": "new-new/injection-pack"
+    },
+    "integration": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/_integration"
+    },
+    "kb-id": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new stuff/kb-id"
+    },
+    "knowledge-pack": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new stuff/knowledge-pack"
+    },
+    "lineage": {
+      "depends_on": [],
+      "exports": {
+        "build_lineage": "build_lineage.py"
+      },
+      "optional_depends_on": [],
+      "path": "lineage graph"
+    },
+    "llm-audit": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
+        "llm-client"
+      ],
+      "path": "new-new/llm-audit"
+    },
+    "llm-client": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
+        "llm-audit"
+      ],
+      "path": "new-new/llm-client"
+    },
+    "llm-eval": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
+        "llm-client",
+        "prompt-registry",
+        "structured-output"
+      ],
+      "path": "new-new/llm-eval"
+    },
+    "llmkit": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "llmkit"
+    },
+    "load-patterns": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
+        "sql-lint"
+      ],
+      "path": "new-new/load-patterns"
+    },
+    "log-kit": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/log-kit"
+    },
+    "markdown-checks": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "utilities/markdown-checks"
+    },
+    "mask-clone": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/mask-clone"
+    },
+    "mcp-stdio": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/mcp-stdio"
+    },
+    "md2docx": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "reports/md2docx"
+    },
+    "model-registry-drift": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/model-registry-drift"
+    },
+    "naming-tagging": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/naming-tagging"
+    },
+    "notify": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/notify"
+    },
+    "param-template": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new stuff/param-template"
+    },
+    "pipeline-lint": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
+        "ci-entrypoint"
+      ],
+      "path": "new-new/pipeline-lint"
+    },
+    "policy-check": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/policy-check"
+    },
+    "project-forge": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/project-forge"
+    },
+    "prompt-registry": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/prompt-registry"
+    },
+    "query-profile": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/query-profile"
+    },
+    "rag-lite": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
+        "llm-client"
+      ],
+      "path": "new-new/rag-lite"
+    },
+    "read-tabular": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "utilities/read-tabular"
+    },
+    "recon": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
+        "sql-and-write-gates"
+      ],
+      "path": "new-new/recon"
+    },
+    "redact": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/redact"
+    },
+    "reference-compare": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "reports/reference-compare"
+    },
+    "registry": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "guardrails/registry"
+    },
+    "release-version": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/release-version"
+    },
+    "repo-bootstrap": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/repo-bootstrap"
+    },
+    "report-contract": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new stuff/report-contract"
+    },
+    "report-pin": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new stuff/report-pin"
+    },
+    "report-profile": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "reports/report-profile"
+    },
+    "report-registry": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "reports/report-registry"
+    },
+    "restore-drill": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
+        "reference-compare"
+      ],
+      "path": "new-new/restore-drill"
+    },
+    "root-cause": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "reports/root-cause"
+    },
+    "safe-extract": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/safe-extract"
+    },
+    "sanitize": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/sanitize"
+    },
+    "schema-contract": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/schema-contract"
+    },
+    "secret-adapter": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/secret-adapter"
+    },
+    "secrets-scan": {
+      "depends_on": [],
+      "exports": {
+        "secrets_scan": "secrets_scan.py"
+      },
+      "optional_depends_on": [],
+      "path": "claude-hooks/kit/secrets-scan"
+    },
+    "segregation-check": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
+        "deploy-evidence"
+      ],
+      "path": "new-new/segregation-check"
+    },
+    "service-skeleton": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/service-skeleton"
+    },
+    "smoke-probe": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/smoke-probe"
+    },
+    "sql-and-write-gates": {
+      "depends_on": [],
+      "exports": {
+        "sql_guardrail": "sql_guardrail.py"
+      },
+      "optional_depends_on": [],
+      "path": "claude-hooks/kit/sql-and-write-gates"
+    },
+    "sql-lint": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/sql-lint"
+    },
+    "sql-migrate": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/sql-migrate"
+    },
+    "sql-scope-guard-tenant": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/sql-scope-guard-tenant"
+    },
+    "structured-output": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
+        "llm-client"
+      ],
+      "path": "new-new/structured-output"
+    },
+    "supply-chain-check": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/supply-chain-check"
+    },
+    "synth-data": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/synth-data"
+    },
+    "tenant-isolation": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/tenant-isolation"
+    },
+    "tf-bootstrap": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-new/tf-bootstrap"
+    },
+    "utilities": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "utilities"
+    },
+    "v3-capabilities": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "new-v3/capabilities"
+    },
+    "webhook-intake": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
+        "workflow-runner"
+      ],
+      "path": "new-new/webhook-intake"
+    },
+    "workflow-runner": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [
+        "llm-client"
+      ],
+      "path": "new-new/workflow-runner"
+    },
+    "xlkit": {
+      "depends_on": [],
+      "exports": {},
+      "optional_depends_on": [],
+      "path": "xlkit"
+    }
+  },
+  "version": 1
+}

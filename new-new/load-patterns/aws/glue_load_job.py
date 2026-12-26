@@ -1,6 +1,6 @@
 """Glue (Spark) job: land a source into a Redshift staging table, then apply a load-patterns script.
 
-NOT EXECUTED here (needs a Glue runtime); follows Utilities/glue-job-scaffold/job_template.py.
+NOT EXECUTED here (needs a Glue runtime); follows the glue-job-scaffold module's job_template.py.
 
 Render the SQL offline, upload it, and pass its S3 path:
     python load_patterns.py render --spec spec.json --dialect redshift --run-id '<run>' --out load.sql

@@ -1,0 +1,6 @@
+{
+  "name": "secrets-scan",
+  "exports": {
+    "secrets_scan": "secrets_scan.py"
+  }
+}

@@ -15,7 +15,7 @@ Usage:
     python catalog_diff.py --a <catalog folder A> --b <catalog folder B> [options]
 
 Inputs:
-    --a / --b           folders written by Lineage/catalog-harvest/harvest_*_catalog.py. Read when
+    --a / --b           folders written by the catalog-harvest module's harvest_*_catalog.py. Read when
                         present: tables.csv, columns.csv, views.csv, functions.csv,
                         select_privileges.csv, grants.csv (grantee, table_schema, table_name,
                         privilege_type - the information_schema.table_privileges shape).

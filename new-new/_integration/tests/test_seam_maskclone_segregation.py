@@ -10,11 +10,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-KIT = Path(__file__).resolve().parents[2]
-MASK = KIT / "mask-clone" / "mask_clone.py"
-SEG = KIT / "segregation-check" / "segregation_check.py"
-MODEL = KIT / "segregation-check" / "segregation.example.json"
-INVENTORY = KIT / "segregation-check" / "example" / "inventory.clean.json"
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from _kitpath import resolve  # noqa: E402
+
+MASK = resolve("mask-clone", start=HERE) / "mask_clone.py"
+SEG = resolve("segregation-check", start=HERE) / "segregation_check.py"
+MODEL = resolve("segregation-check", start=HERE) / "segregation.example.json"
+INVENTORY = resolve("segregation-check", start=HERE) / "example" / "inventory.clean.json"
 
 KEY = "0123456789abcdef0123456789abcdef"  # test-only key, obviously fake
 CONFIG = {"key_env": "MASK_CLONE_KEY", "tenant_column": "tenant_id", "reference_tables": [],
@@ -29,7 +32,6 @@ def run(*argv, env=None):
                           encoding="utf-8", errors="replace", timeout=120, env=env)
 
 
-@unittest.skipUnless(MASK.is_file() and SEG.is_file() and INVENTORY.is_file(), "mask-clone or segregation-check missing")
 class MaskCloneToSegregation(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())

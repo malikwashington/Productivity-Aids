@@ -24,7 +24,7 @@ python golden-run/golden_run.py drift --config _integration/golden-drift.json
 
 | Input | Meaning |
 |---|---|
-| `<module>/module.json` | Discovery. Every folder with a manifest is a module, and its `tests` command is run with `python -B`. |
+| `registry.json` | Discovery. Every registered module whose `module.json` is marked `"forge": true` is a kit module, wherever it lives, and its `tests` command is run with `python -B`. This folder is itself registered as `integration` (no forge marker). |
 | `--only NAME` | Run only these modules (repeatable). Integration and drift still run unless you switch them off. A partial run never overwrites `out/RESULTS.md`. |
 | `--no-node`, `--no-integration`, `--no-drift`, `--no-write` | Skip the Node test files, the seam tests or the drift check, or don't write `out/RESULTS.md`. |
 | `--timeout SECS` | Timeout for each command (default 600). |
@@ -36,7 +36,7 @@ The tests in `tests/`:
 | File | Proves |
 |---|---|
 | `test_manifests.py` | Every `module.json` is valid and has the required keys. `name` matches the folder, and `category` and the stack names are allowed. Every `from` path and entry-point script exists. Renderable contributes parse with project-forge's strict engine and use only declared vars. No two entries write the same path. Every script that a contributed CI file calls is contributed too. |
-| `test_kit_scans.py` | Python 3.9 grammar, pipeline-lint, container-lint, first-party action pins, README house sections, and generic identifier rules (sector terms, non-reserved email domains, non-test AWS accounts). Secrets-scan findings may only be fixtures or docs. |
+| `test_kit_scans.py` | Over every kit module and this one, enumerated from `registry.json`: Python 3.9 grammar, pipeline-lint, container-lint, first-party action pins, README house sections, and generic identifier rules (sector terms, non-reserved email domains, non-test AWS accounts). Secrets-scan findings may only be fixtures or docs. |
 | `test_seam_profile_synth.py` | synth-data accepts data-profile's real output and never replays suppressed values. |
 | `test_seam_column_classify.py` | column-classify output drives `redact columns`, `mask-clone plan`, `sanitize --classes` and `data-profile --sensitive`. |
 | `test_seam_injection_eval.py` | injection-pack's export and run output is a valid llm-eval `cases.jsonl`. |

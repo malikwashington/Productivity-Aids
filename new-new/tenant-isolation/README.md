@@ -64,7 +64,7 @@ python tenant_isolation.py audit --columns columns.csv --policies policies.csv -
 | `--spec` | copy `tenant-isolation.example.json`: `app` (role prefix), `tenant_key_type` (`text`/`uuid`/`integer`/`bigint`), `session_key`, `tenants`, `tables[]` (`name`, `tenant_key`, `columns`, `masks[]`), `unmask_roles`, `exempt_tables`, `break_glass` |
 | `--vendor` | `postgres` (default), `snowflake`, `databricks`, `redshift`, `sqlserver`, or `all` |
 | `--out` | a file, or a directory (required for `all`) receiving `<vendor>.sql` |
-| `--columns` | catalog CSV with `table` (or `object`) and `column` headers. Same shape as `column-classify` and `Lineage/catalog-harvest` output |
+| `--columns` | catalog CSV with `table` (or `object`) and `column` headers. Same shape as `column-classify` and the catalog-harvest module's output |
 | `--policies` | CSV with `table`, `policy`, and optional `rls_enabled` / `rls_forced`. For Postgres, export `pg_policies` joined to `pg_class.relrowsecurity` / `relforcerowsecurity` |
 | `--tenant-key` | the default tenant column name for audit (default `tenant_id`) |
 | `--strict` | every table must carry the tenant column or be in `exempt_tables` |

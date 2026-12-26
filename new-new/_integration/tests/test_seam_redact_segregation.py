@@ -8,11 +8,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-KIT = Path(__file__).resolve().parents[2]
-REDACT = KIT / "redact" / "redact.py"
-SEG = KIT / "segregation-check" / "segregation_check.py"
-MODEL = KIT / "segregation-check" / "segregation.example.json"
-INVENTORY = KIT / "segregation-check" / "example" / "inventory.clean.json"
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from _kitpath import resolve  # noqa: E402
+
+REDACT = resolve("redact", start=HERE) / "redact.py"
+SEG = resolve("segregation-check", start=HERE) / "segregation_check.py"
+MODEL = resolve("segregation-check", start=HERE) / "segregation.example.json"
+INVENTORY = resolve("segregation-check", start=HERE) / "example" / "inventory.clean.json"
 
 CSV = ("customer_id,contact_email,full_name,region\n"
        "1,a.person@example.com,Ann Example,north\n"
@@ -27,7 +30,6 @@ def run(*argv, cwd=None):
                           text=True, encoding="utf-8", errors="replace", timeout=120)
 
 
-@unittest.skipUnless(REDACT.is_file() and SEG.is_file() and INVENTORY.is_file(), "redact or segregation-check missing")
 class RedactToSegregation(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())

@@ -11,9 +11,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-KIT = Path(__file__).resolve().parents[2]
-AR = KIT / "access-review"
-SEG = KIT / "segregation-check"
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from _kitpath import resolve  # noqa: E402
+
+AR = resolve("access-review", start=HERE)
+SEG = resolve("segregation-check", start=HERE)
 
 
 def run(*argv):
@@ -21,8 +24,6 @@ def run(*argv):
                           encoding="utf-8", errors="replace", timeout=120)
 
 
-@unittest.skipUnless((AR / "aws" / "normalize_aws.py").is_file() and (SEG / "segregation_check.py").is_file(),
-                     "access-review or segregation-check missing")
 class AccessReviewToSegregation(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())

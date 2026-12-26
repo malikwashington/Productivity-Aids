@@ -12,9 +12,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-KIT = Path(__file__).resolve().parents[2]
-PROFILE = KIT / "data-profile" / "data_profile.py"
-SYNTH = KIT / "synth-data" / "synth_data.py"
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from _kitpath import resolve  # noqa: E402
+
+PROFILE = resolve("data-profile", start=HERE) / "data_profile.py"
+SYNTH = resolve("synth-data", start=HERE) / "synth_data.py"
 
 ORDERS = """id,status,amount,created,tenant_key,email
 1,open,10.5,2024-01-01,1,a.person@example.com
@@ -31,7 +34,6 @@ def run(*argv, cwd):
     return p.returncode, p.stdout + p.stderr
 
 
-@unittest.skipUnless(PROFILE.is_file() and SYNTH.is_file(), "data-profile or synth-data missing")
 class ProfileToSynth(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

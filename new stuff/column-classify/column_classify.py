@@ -15,7 +15,7 @@ Two findings matter and point opposite ways:
                                                                              class nobody wrote down
 
 This is about columns in a catalog, not secrets in text: for keys and tokens in files being written,
-use Gates and Hooks/secrets-scan/secrets_scan.py.
+use the secrets-scan module.
 
 Usage:
     python column_classify.py --columns <columns.csv> --ddl-dir <dir> [--config column-classify.json]
@@ -24,9 +24,9 @@ Usage:
 Inputs:
     --columns    UTF-8 CSV with headers; by default the columns `table`, `column`, `definition`
                  (rename via the config's object_column / name_column / definition_column).
-                 Lineage/catalog-harvest/harvest_*_catalog.py and the STTM extractor both emit one.
+                 the catalog-harvest module's harvest_*_catalog.py and the STTM extractor both emit one.
     --ddl-dir    one .sql per object, named "<object>.sql" (the file stem is the object id), as
-                 harvested by catalog-harvest or Investigation Tools/evidence-fetchers. Without it
+                 harvested by catalog-harvest or the evidence-fetchers module. Without it
                  the run is refused (exit 2, "no DDL read; cannot check gates"): a pass with no gate check proves nothing.
     --config     classes, their patterns and severity, the gate patterns, and the allowlist
                  (copy column-classify.example.json). Without one, built-in defaults are used.

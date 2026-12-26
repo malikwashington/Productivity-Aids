@@ -22,7 +22,7 @@ Inputs:
     --target-dir      folder that must be writable (default: config target_dir, else cwd)
     --online          allow network checks (CA verify, package index, clock skew)
     --preflight       also run the checks in a preflight JSON ({"preflight": {"checks": [...]}},
-                      the shape of Gates and Hooks/phase-gates/preflight-checks.ps1). Failed
+                      the shape of the claude-hooks module's phase-gates/preflight-checks.ps1). Failed
                       checks are blockers.
     --root            base for relative paths in --preflight checks (default: cwd)
     --emit-preflight  write the stack's checks as preflight JSON so the PowerShell gate can re-run

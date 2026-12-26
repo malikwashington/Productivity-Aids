@@ -1,7 +1,9 @@
 {
+  "forge": true,
   "name": "dag-spec",
   "version": "0.1.0",
   "category": "workflow",
+  "optional_depends_on": ["lineage"],
   "purpose": "One JSON DAG spec: validate it, render Mermaid and lineage CSVs, export to Airflow, Step Functions, Glue workflows, Databricks Jobs or cron, and run it locally today",
   "stacks": ["any"],
   "entrypoints": {

@@ -31,7 +31,7 @@ terraform show -json drift.tfplan > drift-plan.json
 python drift_watch.py --input drift-plan.json                         # attribute-level (preferred)
 python drift_watch.py --input drift.jsonl                             # resource-level, from the stream
 python drift_watch.py --input drift-plan.json --issue-draft issues/   # + issue drafts
-python ../../Utilities/github-issues/create_github_issues.py issues/drift-issues.csv <org>/<repo>   # preview; --apply to open
+python <github-issues folder>/create_github_issues.py issues/drift-issues.csv <org>/<repo>   # preview; --apply to open
 ```
 
 `ci/github-actions/drift-watch.yml` runs this on a weekday schedule for each env, using the
@@ -69,7 +69,7 @@ Classification, in order:
 
 The report shows only attribute **paths**, never values, so it is safe in a ticket even when the drift
 is on a password. The issue CSV has the `id,title,labels,body` columns that
-`Utilities/github-issues/create_github_issues.py` reads: one row for security, one for config, none for noise.
+the github-issues module's `create_github_issues.py` reads: one row for security, one for config, none for noise.
 
 Exit codes: 0 no security drift, 1 security drift, 2 bad input (including a Terraform error diagnostic in the stream).
 

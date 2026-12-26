@@ -22,5 +22,5 @@
     "pattern": "^(main|master|develop|release/[0-9][\\w.-]*|(feat|fix|docs|chore|refactor|perf|test|ci|build|hotfix)/[a-z0-9][a-z0-9._-]*)$",
     "skip": ["HEAD"]
   },
-  "secrets_scan_path": "../../Gates and Hooks/secrets-scan/secrets_scan.py"
+  "secrets_scan_path": null
 }

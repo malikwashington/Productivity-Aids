@@ -4,7 +4,7 @@
 handler: run(args, ctx) -> {"columns", "rows", "truncated", "guard"}
 
 Layer 1 - statement check. If the repo's parse-tree guardrail is importable
-          (../../../Gates and Hooks/sql-and-write-gates/sql_guardrail.py, needs sqlglot) AND the tool
+          (the sql-and-write-gates module's sql_guardrail.py, found by registry name, needs sqlglot) AND the tool
           config gives "allowed_schemas": [["<catalog>", "<schema>"], ...], its check() is used.
           Otherwise a built-in check: one statement, SELECT/WITH only, no write/DDL/attach/pragma
           keywords outside string literals.
@@ -21,7 +21,9 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-GUARD = HERE.parents[2] / "Gates and Hooks" / "sql-and-write-gates" / "sql_guardrail.py"
+if str(HERE.parent) not in sys.path:
+    sys.path.insert(0, str(HERE.parent))     # the module's own _kitpath.py
+from _kitpath import resolve  # noqa: E402
 FORBIDDEN = re.compile(r"\b(insert|update|delete|drop|alter|create|attach|detach|pragma|replace|vacuum|"
                        r"reindex|analyze|begin|commit|rollback|savepoint|release|grant|revoke|truncate|"
                        r"merge|upsert|load_extension|writefile|readfile)\b", re.I)
@@ -77,15 +79,22 @@ def builtin_check(sql: str) -> str:
     return sql.strip().rstrip(";")
 
 
+def guard_path():
+    """sql_guardrail.py of the sql-and-write-gates module, or None (the built-in check then runs)."""
+    return resolve("sql-and-write-gates", "sql_guardrail", start=HERE, optional=True,
+                   fallback="using the built-in read-only check")
+
+
 def guarded(sql: str, cfg: dict):
-    if cfg.get("allowed_schemas") and GUARD.is_file():
+    guard = guard_path() if cfg.get("allowed_schemas") else None
+    if guard is not None:
         try:
-            sys.path.insert(0, str(GUARD.parent))
+            sys.path.insert(0, str(guard.parent))
             import sql_guardrail as g    # noqa: E402
         except ImportError:
             g = None
         finally:
-            if sys.path and sys.path[0] == str(GUARD.parent):
+            if sys.path and sys.path[0] == str(guard.parent):
                 sys.path.pop(0)
         if g is not None and getattr(g, "sqlglot", None) is not None:
             try:

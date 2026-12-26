@@ -1,7 +1,9 @@
 {
+  "forge": true,
   "name": "injection-pack",
   "version": "0.1.0",
   "category": "ai",
+  "optional_depends_on": ["llm-client"],
   "purpose": "Prompt-injection test pack with seeded canary tokens, an untrusted-input screen, and llm-eval compatible export",
   "stacks": ["any"],
   "entrypoints": {
@@ -13,6 +15,7 @@
   },
   "contributes": [
     {"from": "injection_pack.py", "to": "tools/injection-pack/injection_pack.py", "stacks": ["any"], "render": false},
+    {"from": "_kitpath.py", "to": "tools/injection-pack/_kitpath.py", "stacks": ["any"], "render": false},
     {"from": "cases", "to": "tools/injection-pack/cases", "stacks": ["any"], "render": false},
     {"from": "injection-pack.example.json", "to": "tools/injection-pack/injection-pack.json", "stacks": ["any"], "render": false}
   ],

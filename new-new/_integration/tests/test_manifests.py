@@ -8,7 +8,9 @@ import sys
 import unittest
 from pathlib import Path
 
-KIT = Path(__file__).resolve().parents[2]
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from _kitpath import _find_registry, resolve  # noqa: E402
 REQUIRED = ("name", "version", "category", "purpose", "entrypoints", "tests")
 CATEGORIES = {"foundation", "security", "iac", "deploy", "data-quality", "data-sanitation",
               "data-segregation", "data-platform", "app", "ai", "workflow"}
@@ -23,9 +25,14 @@ EXTERNAL_REFS = {"tools/github-issues/create_github_issues.py"}
 
 
 def modules():
+    """Every registered module marked `"forge": true`."""
+    registry = _find_registry(HERE)
+    entries = json.loads(registry.read_text(encoding="utf-8"))["modules"]
     out = []
-    for d in sorted(KIT.iterdir()):
-        if d.is_dir() and not d.name.startswith(("_", ".")) and (d / "module.json").is_file():
+    for name in sorted(entries):
+        d = registry.parent / entries[name]["path"]
+        manifest = json.loads((d / "module.json").read_text(encoding="utf-8"))
+        if manifest.get("forge") is True:
             out.append(d)
     return out
 
@@ -96,9 +103,7 @@ class ManifestTests(unittest.TestCase):
                             self.assertIn(ref, tos, f"{to} calls {ref}, which no module contributes")
 
     def test_renderable_contributes_parse(self):
-        forge = KIT / "project-forge" / "_template.py"
-        if not forge.is_file():
-            self.skipTest("project-forge/_template.py not present")
+        forge = resolve("project-forge", start=HERE) / "_template.py"
         sys.path.insert(0, str(forge.parent))
         try:
             import _template as T

@@ -71,7 +71,7 @@ Exit codes: 0 completed; 1 stopped early (`budget_exhausted`, `loop_detected`, `
 ## Notes
 
 - **The example SQL tool** (`tools/sql_read.py`) has three independent layers:
-  1. A statement check. It uses the repo's parse-tree guardrail (`Gates and Hooks/sql-and-write-gates/sql_guardrail.py` `check()`) when sqlglot is installed and the tool config sets `allowed_schemas`. Otherwise it uses a built-in string-aware SELECT-only check.
+  1. A statement check. It uses the repo's parse-tree guardrail (the sql-and-write-gates module's `sql_guardrail.py` `check()`) when sqlglot is installed and the tool config sets `allowed_schemas`. Otherwise it uses a built-in string-aware SELECT-only check.
   2. A read-only connection (`mode=ro`, `query_only`).
   3. A sqlite authorizer that denies everything except SELECT/READ and safe functions.
 

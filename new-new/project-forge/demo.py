@@ -106,11 +106,11 @@ def serve_and_probe(recipe: str, project: Path, log: list) -> bool:
             proc.kill()
 
 
-def prove(recipe: str, mode: str, root: Path, toolkit: str = None) -> dict:
+def prove(recipe: str, mode: str, root: Path, registry: str = None) -> dict:
     name = {"api-python": "orders-api", "api-node": "orders-web", "data-pipeline": "sales-feed",
             "agent-tool-mcp": "item-tools", "rag-app": "policy-answers", "static-docs": "ops-handbook"}.get(recipe, "demo-project")
     project = root / name
-    forge = [sys.executable, FORGE] + (["--toolkit", toolkit] if toolkit else [])
+    forge = [sys.executable, FORGE] + (["--registry", registry] if registry else [])
     log: list = []
     print(f"  {recipe} ({mode}) -> {project}")
     t0 = time.monotonic()
@@ -140,7 +140,7 @@ def main(argv=None) -> int:
     ap.add_argument("--full", action="store_true", help="with --recipe: run the full proof (service recipes)")
     ap.add_argument("--budget", type=float, default=60.0, help="seconds allowed per recipe")
     ap.add_argument("--keep", action="store_true")
-    ap.add_argument("--toolkit")
+    ap.add_argument("--registry")
     ap.add_argument("--json")
     a = ap.parse_args(argv)
     if a.recipe:
@@ -153,7 +153,7 @@ def main(argv=None) -> int:
     results = []
     try:
         for r, m in plan:
-            results.append(prove(r, m, root, a.toolkit))
+            results.append(prove(r, m, root, a.registry))
     finally:
         if not a.keep:
             shutil.rmtree(root, ignore_errors=True)

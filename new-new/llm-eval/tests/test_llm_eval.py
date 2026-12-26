@@ -11,10 +11,14 @@ HERE = Path(__file__).resolve().parent
 MOD = HERE.parent
 sys.path.insert(0, str(MOD))
 import llm_eval as ev  # noqa: E402
+from _kitpath import resolve  # noqa: E402
 
-HAS_SO = (MOD.parent / "structured-output" / "structured_output.py").is_file()
-HAS_PR = (MOD.parent / "prompt-registry" / "prompt_registry.py").is_file()
-HAS_LC = (MOD.parent / "llm-client" / "llm_client.py").is_file()
+SO_DIR = resolve("structured-output", start=MOD, optional=True, fallback="tests that need it are skipped")
+PR_DIR = resolve("prompt-registry", start=MOD, optional=True, fallback="tests that need it are skipped")
+LC_DIR = resolve("llm-client", start=MOD, optional=True, fallback="tests that need it are skipped")
+HAS_SO = SO_DIR is not None and (SO_DIR / "structured_output.py").is_file()
+HAS_PR = PR_DIR is not None and (PR_DIR / "prompt_registry.py").is_file()
+HAS_LC = LC_DIR is not None and (LC_DIR / "llm_client.py").is_file()
 
 
 def O(text, **kw):
@@ -136,7 +140,7 @@ class EndToEnd(unittest.TestCase):
                     "prompts_dir": str(self.d / "prompts"), "prompt_lock": str(self.d / "prompts.lock.json")})
         self.cfg_path.write_text(json.dumps(cfg))
         if HAS_PR:
-            shutil.copytree(MOD.parent / "prompt-registry" / "prompts", self.d / "prompts")
+            shutil.copytree(PR_DIR / "prompts", self.d / "prompts")
         self.mock = MOD / "mock-responses.example.json"
 
     def tearDown(self):
@@ -148,7 +152,7 @@ class EndToEnd(unittest.TestCase):
         cfg = json.loads(self.cfg_path.read_text())
         cfg_dir_cases = self.d / "cases.jsonl"
         cfg_dir_cases.write_text((MOD / "cases.example.jsonl").read_text().replace(
-            "../prompt-registry/schemas/", str(MOD.parent / "prompt-registry" / "schemas").replace("\\", "/") + "/"))
+            "../prompt-registry/schemas/", str(PR_DIR / "schemas").replace("\\", "/") + "/"))
         cfg["cases"] = str(cfg_dir_cases)
         self.cfg_path.write_text(json.dumps(cfg))
         c = str(self.cfg_path)

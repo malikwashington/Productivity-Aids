@@ -1,7 +1,9 @@
 {
+  "forge": true,
   "name": "artifact-attest",
   "version": "0.1.0",
   "category": "deploy",
+  "depends_on": ["supply-chain-check"],
   "purpose": "Byte-for-byte reproducible tar.gz/zip with SHA256SUMS, CycloneDX SBOM, provenance, verify, rebuild-check and optional ssh-keygen signing.",
   "stacks": ["any"],
   "entrypoints": {

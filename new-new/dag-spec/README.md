@@ -24,7 +24,7 @@ on any box with Python.
 python dag_spec.py validate --spec dag-spec.example.json
 python dag_spec.py render mermaid --spec dag-spec.example.json --out docs/dag.mmd
 python dag_spec.py render lineage --spec dag-spec.example.json --out lineage_in/
-#   then: python "Lineage/lineage graph/build_lineage.py" build --in lineage_in --out lineage_out
+#   then: python "<lineage folder>/build_lineage.py" build --in lineage_in --out lineage_out
 
 python dag_spec.py export airflow    --spec dag.json --out airflow_dags/nightly_orders.py
 python dag_spec.py export aws-sfn    --spec dag.json --out deploy/nightly_orders.asl.json
@@ -64,7 +64,7 @@ SLA, isolated tasks.
 | Target | Produces | Executed here? |
 |---|---|---|
 | `render mermaid` | `graph TD` text | yes |
-| `render lineage` | `nodes.csv` + `edges.csv` for `Lineage/lineage graph/build_lineage.py`: `wf:<dag>` workflow, `job:<dag>.<task>` jobs, tables; edges `contains`, `triggers`, `reads`, `writes` | yes (the test feeds them to the builder when the repo has it) |
+| `render lineage` | `nodes.csv` + `edges.csv` for the lineage module's `build_lineage.py`: `wf:<dag>` workflow, `job:<dag>.<task>` jobs, tables; edges `contains`, `triggers`, `reads`, `writes` | yes (the test feeds them to the builder when the repo has it) |
 | `airflow/` | DAG file, `BashOperator` only, `retries`, `retry_delay`, `execution_timeout`, `{ds}` mapped to the `ds` macro | **not executed** (compiled for syntax only; Airflow is not installed) |
 | `aws/` `aws-sfn` | Step Functions ASL: one Parallel state per topological level, Glue `startJobRun.sync` tasks with Retry and TimeoutSeconds | **not executed** (JSON and state links checked) |
 | `aws/` `aws-glue` | Glue workflow + one SCHEDULED/ON_DEMAND start trigger + one CONDITIONAL (AND of SUCCEEDED) trigger per downstream task | **not executed** (JSON checked) |
@@ -84,7 +84,7 @@ input. `run_dag.py` 0 all succeeded, 1 a task failed or the lock is held, 2 bad 
   `RUN_DURATION_SECONDS` health rule plus a duration-warning notification. Cron: a comment.
 - **Step Functions is conservative**: a task waits for its whole previous level, not only its own
   dependencies. Correct, sometimes slower. Hand-tune the ASL if a level holds one very slow task.
-- **Glue retries live on the job** (`MaxRetries`, see `Utilities/glue-job-scaffold/deploy_glue_jobs.py`),
+- **Glue retries live on the job** (`MaxRetries`, see the glue-job-scaffold module's `deploy_glue_jobs.py`),
   not on triggers; the trigger action carries only `Timeout` in minutes. Glue passes no run date to
   jobs automatically.
 - A day-of-week schedule is shifted to AWS/Quartz numbering (Sunday = 1). A schedule that sets both

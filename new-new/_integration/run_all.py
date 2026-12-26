@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""run_all.py - run every new-new module's tests, the cross-module integration tests and the
+"""run_all.py - run every kit module's tests, the cross-module integration tests and the
 helper-copy drift check, and write one results table.
 
-Answers "does the whole kit still work, together, right now?": each folder with a module.json is
-discovered, its manifest `tests` command is run with `python -B` (no __pycache__, which would embed
-the local path), any Node `*.test.js` files are run with `node --test` when node is on PATH, then
-`_integration/tests/` and `golden-run drift` run against `_integration/golden-drift.json`.
+Answers "does the whole kit still work, together, right now?": each registered module whose
+module.json is marked `"forge": true` (read from registry.json, wherever the module lives) is found,
+its manifest `tests` command is run with `python -B` (no __pycache__, which would embed the local
+path), any Node `*.test.js` files are run with `node --test` when node is on PATH, then this
+module's tests/ and `golden-run drift` run against golden-drift.json next to this file.
 
 Usage:
     python run_all.py                    # everything; writes out/RESULTS.md next to this file
@@ -41,6 +42,9 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from _kitpath import _find_registry, resolve  # noqa: E402
+
 KIT = HERE.parent
 RAN_RE = re.compile(r"^Ran (\d+) tests? in", re.M)
 SUMMARY_RE = re.compile(r"^(OK|FAILED)(?: \((.*)\))?\s*$", re.M)
@@ -50,20 +54,26 @@ NODE_SKIP_RE = re.compile(r"^(?:#|ℹ) skipped (\d+)", re.M)
 
 
 def discover(only):
-    mods = []
-    for d in sorted(KIT.iterdir()):
-        if not d.is_dir() or d.name.startswith((".", "_")):
-            continue
-        man = d / "module.json"
-        if not man.is_file():
-            continue
-        if only and d.name not in only:
-            continue
+    """The registered modules whose manifest is marked `"forge": true` (the kit modules with tests)."""
+    registry = _find_registry(HERE)
+    if registry is None:
+        raise LookupError("no registry.json at or above %s" % HERE)
+    entries = json.loads(registry.read_text(encoding="utf-8"))["modules"]
+    mods, marked = [], []
+    for name in sorted(entries, key=lambda n: entries[n]["path"]):
+        d = registry.parent / entries[name]["path"]
         try:
-            m = json.loads(man.read_text(encoding="utf-8"))
+            m = json.loads((d / "module.json").read_text(encoding="utf-8"))
         except (OSError, ValueError) as e:
             m = {"_error": f"module.json unreadable: {e}"}
+        if m.get("forge") is not True:
+            continue
+        marked.append(d.name)
+        if only and d.name not in only:
+            continue
         mods.append((d, m))
+    if not marked:
+        raise LookupError('no registered module is marked "forge": true in %s' % registry)
     return mods
 
 
@@ -143,7 +153,11 @@ def main(argv=None):
     ap.add_argument("--timeout", type=int, default=600)
     a = ap.parse_args(argv)
 
-    mods = discover(set(a.only))
+    try:
+        mods = discover(set(a.only))
+    except LookupError as e:
+        print(f"run_all: {e}", file=sys.stderr)
+        return 2
     if a.only and len(mods) != len(set(a.only)):
         found = {d.name for d, _ in mods}
         print(f"unknown module(s): {', '.join(sorted(set(a.only) - found))}", file=sys.stderr)
@@ -193,7 +207,7 @@ def main(argv=None):
 
     drift_line = "not run"
     if not a.no_drift:
-        gr = KIT / "golden-run" / "golden_run.py"
+        gr = resolve("golden-run", start=HERE) / "golden_run.py"
         cfg = HERE / "golden-drift.json"
         if gr.is_file() and cfg.is_file():
             rc, out, secs = run([sys.executable, "-B", str(gr), "drift", "--config", str(cfg)], HERE, a.timeout)

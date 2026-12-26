@@ -1,0 +1,14 @@
+# Modules whose tests leave files, sockets or databases open. check_all runs these
+# without --fail-on-resource-warning. Remove a line once its module stops leaking.
+catalog-comments  # unclosed sqlite connection
+data-profile  # unclosed sqlite connection
+lineage  # unclosed files in glue and catalog tests
+load-patterns  # unclosed sqlite connection
+mcp-stdio  # HTTPError responses not closed
+notify  # HTTPError response not closed
+rag-lite  # unclosed sqlite connections
+release-version  # unclosed files
+smoke-probe  # HTTPError responses not closed
+synth-data  # unclosed sqlite connection
+webhook-intake  # HTTPError responses not closed
+utilities  # unclosed files in check-body-links and gen-docs tests

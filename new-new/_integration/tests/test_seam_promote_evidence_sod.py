@@ -11,10 +11,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-KIT = Path(__file__).resolve().parents[2]
-PROMOTE = KIT / "deploy-promote" / "deploy_promote.py"
-EVIDENCE = KIT / "deploy-evidence" / "deploy_evidence.py"
-SEG = KIT / "segregation-check"
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from _kitpath import resolve  # noqa: E402
+
+PROMOTE = resolve("deploy-promote", start=HERE) / "deploy_promote.py"
+EVIDENCE = resolve("deploy-evidence", start=HERE) / "deploy_evidence.py"
+SEG = resolve("segregation-check", start=HERE)
 DIGEST = "ab" * 32
 
 
@@ -24,9 +27,6 @@ def run(*argv, cwd=None):
                           encoding="utf-8", errors="replace", timeout=180, env=env)
 
 
-@unittest.skipUnless(PROMOTE.is_file() and EVIDENCE.is_file() and (SEG / "segregation_check.py").is_file()
-                     and (KIT / "change-window" / "change_window.py").is_file(),
-                     "deploy-promote, deploy-evidence, change-window or segregation-check missing")
 class PromoteEvidenceSod(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())

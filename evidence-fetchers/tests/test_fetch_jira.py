@@ -37,7 +37,7 @@ def run_main(*argv):
 
 class TicketIdTest(unittest.TestCase):
     def test_path_and_url_characters_are_refused_before_any_io(self):
-        for bad in ('../../etc', 'PROJ-1/../X', 'PROJ-1?x=1', 'PROJ', '-1', 'PROJ-1a', ''):
+        for bad in ('../../etc', 'PROJ-1/../X', 'PROJ-1?x=1', 'PROJ', '-1', 'PROJ-1a', ''):  # path-lint: allow traversal string under test, not a path that is opened
             with self.subTest(bad=bad):
                 code, out = run_main(bad, '--evidence-root', '/tmp/never', '--run-stamp', 's')
                 self.assertEqual(code, 1)
