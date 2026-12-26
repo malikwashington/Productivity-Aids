@@ -43,13 +43,19 @@ class Admission(unittest.TestCase):
         reports = [
             report("RPT-001",
                    columns=[column("order_status"), column("ship_date", "DATE"), column("region")],
-                   approved_filters=[approved("order_status", ["=", "IN"], ["Open", "Shipped"]),
+                   approved_filters=[dict(approved("order_status", ["=", "IN"], ["Open", "Shipped"]),
+                                          filter_id="f_status"),
                                      approved("ship_date", [">=", "<="], type_="DATE"),
                                      approved("region", ["=", "LIKE", "IS NULL"])]),
             report("RPT-002", columns=[column("id", "INT"), column("status")],
                    parameters=[{"name": "p_status", "type": "STRING", "column": "status", "required": False,
                                 "allowed": ["Open", "Closed"]}],
                    template="rpt2.sql"),
+            report("RPT-005", columns=[column("id", "INT"), column("status")],
+                   parameters=[{"name": "p0", "type": "STRING", "column": "status", "allowed": []}],
+                   approved_filters=[approved("id", ["="], type_="INT")]),
+            report("RPT-006", columns=[column("id", "INT"), column("status")],
+                   parameters=[{"name": "bad name", "type": "STRING", "column": "status", "allowed": []}]),
             report("RPT-003", status="draft", columns=[column("id", "INT"), column("status")],
                    parameters=[{"name": "p_status", "type": "STRING", "column": "status", "required": False,
                                 "allowed": ["Open", "Closed"]}]),
@@ -110,6 +116,45 @@ class RefusalTest(Admission):
         with self.assertRaisesRegex(rc.ReportError, "not an approved value"):
             self.svc.export_report("RPT-001", {"order_status": "Lost"}, fmt="csv")
         self.assertEqual(self.sx.calls, [])
+
+
+class KeyAndNameTest(Admission):
+    def test_filter_id_key_filters_the_column_it_was_checked_against(self):
+        self.svc.run_report("RPT-001", {"f_status": "Open"})
+        self.assertIn("`order_status`", self.sql())
+        self.assertNotIn("f_status", self.sql())
+
+    def test_filter_id_with_dot_is_mapped_too(self):
+        self.svc.run_report("RPT-001", {"R.ship_date": {"from": "2026-01-01"}})
+        self.assertIn("`ship_date` >=", self.sql())
+
+    def test_filter_id_value_is_still_checked(self):
+        with self.assertRaisesRegex(rc.ReportError, "not an approved value"):
+            self.svc.run_report("RPT-001", {"f_status": "Lost"})
+
+    def test_column_and_its_filter_id_together_are_refused(self):
+        with self.assertRaisesRegex(rc.ReportError, "given twice"):
+            self.svc.run_report("RPT-001", {"f_status": "Open", "order_status": "Open"})
+        self.assertEqual(self.sx.calls, [])
+
+    def test_parameter_name_colliding_with_filter_bind_name_is_refused(self):
+        with self.assertRaisesRegex(rc.ReportError, "collide"):
+            self.svc.run_report("RPT-005", {"id": 3}, params={"p0": "Open"})
+        self.assertEqual(self.sx.calls, [])
+
+    def test_parameter_name_that_is_not_an_identifier_is_refused(self):
+        with self.assertRaisesRegex(rc.ReportError, "not an identifier"):
+            self.svc.run_report("RPT-006", params={"bad name": "x"})
+        self.assertEqual(self.sx.calls, [])
+
+    def test_contains_on_a_date_column_is_checked_as_text(self):
+        reg = json.loads(self.registry.read_text())
+        reg["reports"][0]["approved_filters"][1]["operators"].append("LIKE")
+        self.registry.write_text(json.dumps(reg))
+        svc = rc.ReportRegistry(rc.Settings(registry=str(self.registry), warehouse_id="wh"),
+                                client=NS(statement_execution=self.sx))
+        svc.run_report("RPT-001", {"ship_date": {"contains": "2026-03"}})
+        self.assertEqual(self.bound(), {"p0": "2026-03"})
 
 
 class BasisTest(Admission):

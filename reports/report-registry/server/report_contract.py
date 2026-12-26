@@ -378,6 +378,8 @@ class Report:
             if str(op).upper() == "IS NULL":
                 checked.append((str(flt.get("column")), "IS NULL", None))
                 continue
+            if str(op).upper() == "LIKE":
+                declared = "STRING"      # LIKE matches text, whatever the column's type
             values = value if isinstance(value, (list, tuple)) else [value]
             for one in values:
                 if not _type_ok(one, declared):

@@ -245,6 +245,21 @@ class ReportRegistry:
                 out.append((col, '=', cond))
         return out
 
+    @staticmethod
+    def _by_column(r: dict, filters: dict | None) -> dict | None:
+        """Filter keys may be a column or a filter_id; the SQL and the contract must name the same column."""
+        if not filters:
+            return filters
+        rpt = report_contract.Report(r)
+        out: dict = {}
+        for key, cond in filters.items():
+            flt = rpt.filter_for(str(key))
+            col = str(flt.get('column')) if flt else key
+            if col in out:
+                raise ReportError(f"Filter on {col} is given twice (by column and by filter_id).")
+            out[col] = cond
+        return out
+
     def _admit(self, r: dict, filters: dict | None, columns: list | None, params: dict | None):
         """The contract decides before any SQL exists: a refusal is a ReportError, a pass is a Binding."""
         missing = [k for k in ('status', 'columns') if not r.get(k)]
@@ -268,6 +283,7 @@ class ReportRegistry:
     def _select(self, r: dict, filters, columns, binding) -> tuple[str, list]:
         cols = ', '.join(self._col(c) for c in columns) if columns else '*'
         where, params = self._where(filters)
+        conds = []
         if r.get('template'):
             try:
                 out = param_template.render(self._template(r), binding.named, mode='named')
@@ -278,6 +294,14 @@ class ReportRegistry:
         else:
             source = self._obj(r)
             bound = [(name, value) for name, (_col, value) in binding.parameters.items()]
+        for n, _v in bound:
+            if not IDENT.match(n):
+                raise ReportError(f"Report {r['id']}: parameter name '{n}' is not an identifier.")
+        clash = sorted({n for n, _v in bound} & {n for n, _v in params})
+        if clash:
+            raise ReportError(f"Report {r['id']}: parameter name(s) {', '.join(clash)} collide with filter bind "
+                              "names (p0, p1_from, ...); rename the parameter.")
+        if not r.get('template'):
             conds = [f"{self._col(col)} = :{name}" for name, (col, _v) in binding.parameters.items()]
             if conds:
                 where = (where + ' AND ' if where else ' WHERE ') + ' AND '.join(conds)
@@ -296,6 +320,7 @@ class ReportRegistry:
                    limit: int = 200, params: dict | None = None) -> Result:
         r = self._find(report)
         limit = max(1, min(int(limit or 200), MAX_ROWS_INLINE))
+        filters = self._by_column(r, filters)
         binding = self._admit(r, filters, columns, params)
         sql, bound = self._select(r, filters, columns, binding)
         cols, rows, _, _ = self._execute(sql, bound, limit)
@@ -310,6 +335,7 @@ class ReportRegistry:
         fmt = (fmt or 'xlsx').lower()
         if fmt not in ('xlsx', 'csv'):
             raise ReportError("format must be 'xlsx' or 'csv'")
+        filters = self._by_column(r, filters)
         binding = self._admit(r, filters, columns, params)
         sql, bound = self._select(r, filters, columns, binding)
         cols, rows, _, types = self._execute(sql, bound, MAX_ROWS_EXPORT)
