@@ -442,7 +442,9 @@
       "path": "new-new/query-profile"
     },
     "rag-lite": {
-      "depends_on": [],
+      "depends_on": [
+        "llmkit"
+      ],
       "exports": {},
       "optional_depends_on": [
         "llm-client"

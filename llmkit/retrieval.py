@@ -6,6 +6,7 @@ source.
 
 `rrf_fuse` merges ranked lists (keyword and vector, say) by reciprocal rank fusion. It
 needs only ranks, so lists whose scores are on different scales can still be merged.
+`rrf_scores` is the same fusion with each item's score kept.
 
 `collapse` folds results that repeat each other. Corpora that re-publish the same text
 (a quarterly report that copies last quarter's paragraph, a page mirrored on several
@@ -29,11 +30,11 @@ from __future__ import annotations
 
 import hashlib
 from fractions import Fraction
-from typing import Callable, NamedTuple
+from typing import Any, Callable, List, NamedTuple, Optional, Tuple
 
 from .dedupe import SHINGLE_WORDS, shingles
 
-__all__ = ["cut_passages", "rrf_fuse", "text_key", "overlap", "Collapsed", "collapse",
+__all__ = ["cut_passages", "rrf_fuse", "rrf_scores", "text_key", "overlap", "Collapsed", "collapse",
            "hit_at_k", "chance_at_k", "summarise", "DEFAULT_NEAR_SHARE"]
 
 #: Overlap coefficient at which two passages count as the same text re-published.
@@ -62,8 +63,9 @@ def cut_passages(text: str, max_chars: int = 1500) -> list:
     return passages
 
 
-def rrf_fuse(*ranked_lists, k: int = 60, key: Callable | None = None) -> list:
-    """Items from all lists, best fused rank first.
+def rrf_scores(*ranked_lists, k: int = 60,
+               key: Optional[Callable] = None) -> List[Tuple[Any, Fraction]]:
+    """[(item, score), ...] from all lists, best fused rank first.
 
     Each item scores sum(1 / (k + rank)) over the lists it appears in (rank from 1).
     `key(item)` identifies an item across lists (default: the item itself) and must
@@ -84,13 +86,21 @@ def rrf_fuse(*ranked_lists, k: int = 60, key: Callable | None = None) -> list:
             items.setdefault(ident, item)
         ranks.append((positions, len(positions) + 1))
 
+    def score(ident):
+        return sum(Fraction(1, k + positions[ident]) for positions, _ in ranks
+                   if ident in positions)
+
     def order(ident):
         listed = [positions.get(ident) for positions, _ in ranks]
-        score = sum(Fraction(1, k + r) for r in listed if r is not None)
-        return (-score, *(r if r is not None else absent
-                          for r, (_, absent) in zip(listed, ranks)))
+        return (-score(ident), *(r if r is not None else absent
+                                 for r, (_, absent) in zip(listed, ranks)))
 
-    return [items[ident] for ident in sorted(items, key=order)]
+    return [(items[ident], score(ident)) for ident in sorted(items, key=order)]
+
+
+def rrf_fuse(*ranked_lists, k: int = 60, key: Optional[Callable] = None) -> list:
+    """Items from all lists, best fused rank first; `rrf_scores` without the scores."""
+    return [item for item, _ in rrf_scores(*ranked_lists, k=k, key=key)]
 
 
 def text_key(text: str) -> str:

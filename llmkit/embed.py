@@ -26,11 +26,15 @@ Pass a dict as `usage` to accumulate `calls` and `tokens` across calls, for
 `pricing.embedding_cost`. `tokens` becomes None, and stays None, as soon as one
 response omits its token count, so a partial count is never mistaken for the total.
 
-`FakeEmbedder` hashes words into buckets. It is deterministic and offline, and texts
-that share words score higher than texts that do not, which is enough to test
-retrieval plumbing. It knows nothing about meaning.
+`HashingEmbedder` is the stdlib feature-hashing embedder: signed blake2b hashing of
+word and word-pair features into `dim` buckets, returned as plain lists and not
+normalised. rag-lite stores its vectors, so its output must not change. `FakeEmbedder`
+is the same hashing, normalised into the array shape the other embedders return. It is
+deterministic and offline, and texts that share words score higher than texts that do
+not, which is enough to test retrieval plumbing. It knows nothing about meaning.
 
-Needs numpy, imported on first use so the rest of llmkit works without it.
+The fake and HTTP embedders need numpy, imported on first use so the rest of llmkit
+works without it.
 """
 from __future__ import annotations
 
@@ -45,8 +49,9 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from typing import List
 
-__all__ = ["EmbedError", "FakeEmbedder", "OpenAIEmbedder", "VoyageEmbedder",
+__all__ = ["EmbedError", "FakeEmbedder", "HashingEmbedder", "OpenAIEmbedder", "VoyageEmbedder",
            "load_embedder", "KINDS"]
 
 KINDS = ("passage", "query")
@@ -71,11 +76,50 @@ def _check_kind(kind):
         raise ValueError(f"unknown kind {kind!r}; expected one of {', '.join(KINDS)}")
 
 
+_STOPWORDS = frozenset("a an and are as at be by for from has have in is it its of on or that the to "
+                       "was were will with this these those not no but if then so do does".split())
+_WORD = re.compile(r"\w+", re.UNICODE)
+
+
+def _tokens(text) -> list:
+    out = []
+    for tok in _WORD.findall((text or "").lower()):
+        if tok in _STOPWORDS:
+            continue
+        out.append(tok)
+        if "_" in tok:
+            out.extend(p for p in tok.split("_") if p and p not in _STOPWORDS)
+    return out
+
+
+class HashingEmbedder:
+    """Offline, deterministic feature-hashing embedder; standard library only.
+
+    Each word and each adjacent word pair is hashed (blake2b) to one of `dim` buckets
+    and adds +1 or -1 there. Vectors are lists of floats and are not normalised."""
+
+    def __init__(self, dim: int = 256):
+        if not isinstance(dim, int) or isinstance(dim, bool) or dim < 1:
+            raise ValueError(f"dim must be a positive int, not {dim!r}")
+        self.dim = dim
+
+    def _vector(self, text, max_tokens=None) -> list:
+        v = [0.0] * self.dim
+        toks = _tokens(text)[:max_tokens]
+        for feature in toks + [a + " " + b for a, b in zip(toks, toks[1:])]:
+            h = hashlib.blake2b(feature.encode("utf-8"), digest_size=8).digest()
+            v[int.from_bytes(h[:4], "little") % self.dim] += 1.0 if h[4] & 1 else -1.0
+        return v
+
+    def embed(self, texts: list) -> List[List[float]]:
+        return [self._vector(t) for t in texts]
+
+
 class FakeEmbedder:
     """Deterministic bag-of-hashed-words vectors; no network, no key.
 
     Named `fake-{dims}`, so an index built with one size refuses to open with
-    another."""
+    another. The vectors are `HashingEmbedder`'s, scaled to unit length."""
 
     def __init__(self, dims: int = 16, max_tokens: int = 512):
         if not isinstance(dims, int) or isinstance(dims, bool) or dims < 1:
@@ -83,6 +127,7 @@ class FakeEmbedder:
         self.name = f"fake-{dims}"
         self.dims = dims
         self.max_tokens = max_tokens
+        self._hashing = HashingEmbedder(dims)
 
     def embed(self, texts, kind, usage=None):
         """`usage`, if given, gets `calls` and `tokens` keys at 0: nothing is billed."""
@@ -94,10 +139,7 @@ class FakeEmbedder:
         texts = list(texts)
         rows = np.zeros((len(texts), self.dims), dtype=np.float32)
         for row, text in zip(rows, texts):
-            for token in re.findall(r"[^\W_]+", (text or "").lower())[:self.max_tokens]:
-                digest = hashlib.sha256(token.encode("utf-8")).digest()
-                position = int.from_bytes(digest[:4], "big") % self.dims
-                row[position] += 1.0 if digest[4] % 2 == 0 else -1.0
+            row[:] = self._hashing._vector(text, self.max_tokens)
             length = np.linalg.norm(row)
             if length:
                 row /= length

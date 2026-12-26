@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -205,10 +206,47 @@ class IndexTests(Base):
         self.assertTrue(res and all(r["source"].startswith("runbooks/") for r in res))
         self.assertEqual(rl.retrieve(con, "credential", k=10, filters={"domain": "nope"}), [])
 
-    def test_rrf(self):
-        fused = rl.rrf([[("a", 9), ("b", 8)], [("b", 1.0), ("c", 0.5)]], k=60)
-        self.assertEqual(fused[0][0], "b")
-        self.assertAlmostEqual(fused[0][1], 1 / 62 + 1 / 61)
+    def test_rrf_comes_from_llmkit(self):
+        import llmkit.embed
+        import llmkit.retrieval
+        self.assertFalse(hasattr(rl, "rrf"))
+        self.assertIs(rl.rrf_scores, llmkit.retrieval.rrf_scores)
+        self.assertIs(rl.HashingEmbedder, llmkit.embed.HashingEmbedder)
+
+    def test_hybrid_ranking_is_llmkit_rrf(self):
+        self.build()
+        con = rl.open_index(self.idx)
+        seen = []
+
+        def spy(*lists, **kw):
+            out = llmkit_rrf(*lists, **kw)
+            seen.append((lists, kw, out))
+            return out
+
+        llmkit_rrf = rl.rrf_scores
+        with mock.patch.object(rl, "rrf_scores", spy):
+            hits = rl.retrieve(con, "smoke probe consumer check", k=3, mode="hybrid")
+        self.assertEqual(len(seen), 1)
+        lists, kw, fused = seen[0]
+        self.assertEqual(len(lists), 2)
+        self.assertEqual(kw["k"], 60)
+        self.assertEqual([h["chunk_id"] for h in hits], [item[0] for item, _ in fused[:3]])
+        for hit, (_, score) in zip(hits, fused):
+            self.assertAlmostEqual(hit["score"], float(score), places=5)
+
+    def test_rrf_ties_break_by_rank_not_chunk_id(self):
+        fused = [(item[0], float(s)) for item, s in
+                 rl.rrf_scores([("zz", 1.0)], [("aa", 1.0)], key=lambda p: p[0])]
+        self.assertEqual([c for c, _ in fused], ["zz", "aa"])
+        fused = rl.rrf_scores([("a", 9), ("b", 8), ("b", 7)], [("b", 1.0), ("c", 0.5)],
+                              k=60, key=lambda p: p[0])
+        self.assertEqual(fused[0][0][0], "b")
+        self.assertAlmostEqual(float(fused[0][1]), 1 / 62 + 1 / 61)
+
+    def test_hashing_embedder_dim_floor_stays_a_config_error(self):
+        with self.assertRaises(rl.ConfigError):
+            rl.make_embedder({"type": "hashing", "dim": 4})
+        self.assertEqual(rl.make_embedder({"type": "hashing", "dim": 8}).dim, 8)
 
     def test_vector_and_hybrid_modes(self):
         self.build()
