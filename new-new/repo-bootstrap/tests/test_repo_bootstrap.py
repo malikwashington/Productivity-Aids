@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 MODULE = Path(__file__).resolve().parent.parent
+TEMPLATES = MODULE / "templates"
 sys.path.insert(0, str(MODULE))
 import repo_bootstrap as rb  # noqa: E402
 
@@ -79,6 +80,16 @@ class BootstrapTests(unittest.TestCase):
         readme = (self.target / "README.md").read_text(encoding="utf-8")
         for section in ("## Why", "## Usage", "### Inputs", "## Output", "## Notes"):
             self.assertIn(section, readme)
+
+    def test_pr_template_has_verification_and_review_record(self):
+        text = (TEMPLATES / "common" / "pull_request_template.md").read_text(encoding="utf-8")
+        for heading in ("## Verification", "## Review record"):
+            self.assertIn(heading, text)
+
+    def test_contributing_has_test_rules(self):
+        text = (TEMPLATES / "common" / "CONTRIBUTING.md").read_text(encoding="utf-8")
+        for heading in ("## Tests", "## What each CI check guards"):
+            self.assertIn(heading, text)
 
     def test_never_overwrites_without_force(self):
         (self.target / "README.md").write_text("mine\n", encoding="utf-8")

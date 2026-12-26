@@ -6,9 +6,7 @@ Starting points to copy into a client repository and fill in. Placeholders are i
 
 **`ci/one_file_per_commit.sh`** fails when a commit in a range changes more than N files outside an excluded folder: `sh one_file_per_commit.sh origin/main..HEAD [N=1] [DIR=tests/]`. Use it where work is built in small reviewed steps and each commit should be revertable on its own.
 
-**`pull_request_template.md`** goes in `.github/`. Use it when reviewers need to see how a change was checked, not just what it is: the Verification section asks for tests passed out of the total and for what was not verified.
-
-**`CONTRIBUTING.md`** states the test rules (tests before code, accepted tests frozen, no network, data or secret in a test, a run leaves the repository unchanged) and what each CI check guards. Use it once a second person, or a second agent, writes code or tests in the repository.
+**`pull_request_template.md`** and **`CONTRIBUTING.md`** now live in `new-new/repo-bootstrap/templates/common/`. The PR template asks for tests passed out of the total, what was not verified, and a review record. `CONTRIBUTING.md` states the test rules (tests before code, accepted tests frozen, no network, data or secret in a test, a run leaves the repository unchanged) and what each CI check guards. Use repo-bootstrap to render them.
 
 **`test-map.md`** maps each requirement to the tests that pin it, as `file::Class::method`. Use it when tests are written from a spec before the code; `python3 devtools/check_map.py tests/maps/*.md` keeps it from citing tests that do not exist.
 

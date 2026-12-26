@@ -23,7 +23,7 @@ asks for them. Here they come from reviewed templates, before the first feature 
 | File | GitHub | GitLab | Azure DevOps |
 |---|---|---|---|
 | CODEOWNERS (roles/teams) | `.github/CODEOWNERS` | `.gitlab/CODEOWNERS` | not rendered; use `required-reviewer` policies instead |
-| PR template (change type, risk, test evidence, rollback) | `.github/pull_request_template.md` | `.gitlab/merge_request_templates/Default.md` | `.azuredevops/pull_request_template.md` |
+| PR template (change type, risk, test evidence, rollback, verification, review record) | `.github/pull_request_template.md` | `.gitlab/merge_request_templates/Default.md` | `.azuredevops/pull_request_template.md` |
 | Issue templates (bug, feature) | `.github/ISSUE_TEMPLATE/*.md` + `config.yml` | `.gitlab/issue_templates/*.md` (front matter stripped) | not rendered; uses work items |
 | `.editorconfig`, `.gitattributes` (`* text=auto eol=lf`, binaries) | root | root | root |
 | `SECURITY.md`, `CONTRIBUTING.md`, `README.md` (house sections), `CHANGELOG.md` | root | root | root |
