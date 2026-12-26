@@ -182,7 +182,11 @@
       "path": "libs/data-classes"
     },
     "data-profile": {
-      "depends_on": [],
+      "depends_on": [
+        "column-actions",
+        "column-classify",
+        "data-classes"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/data-profile"
@@ -214,6 +218,9 @@
     },
     "dq-assert": {
       "depends_on": [
+        "column-actions",
+        "column-classify",
+        "data-classes",
         "sql-text"
       ],
       "exports": {},
@@ -605,7 +612,11 @@
       "path": "new-new/safe-extract"
     },
     "sanitize": {
-      "depends_on": [],
+      "depends_on": [
+        "column-actions",
+        "column-classify",
+        "data-classes"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/sanitize"
@@ -709,7 +720,11 @@
       "path": "new-new/synth-data"
     },
     "tenant-isolation": {
-      "depends_on": [],
+      "depends_on": [
+        "column-actions",
+        "column-classify",
+        "data-classes"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/tenant-isolation"

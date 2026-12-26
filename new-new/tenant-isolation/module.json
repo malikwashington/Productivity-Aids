@@ -2,6 +2,8 @@
   "forge": true,
   "name": "tenant-isolation",
   "version": "0.1.0",
+  "depends_on": ["column-classify", "data-classes", "column-actions"],
+  "optional_depends_on": [],
   "category": "data-segregation",
   "purpose": "Generate row policies, column masks, per-tenant roles and break-glass for five engines, and audit tenant tables for missing columns or policies",
   "stacks": ["any"],

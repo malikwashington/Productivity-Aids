@@ -6,7 +6,8 @@ tenant model is decided once (see the decision matrix in README.md), written dow
 and turned into the same shape of enforcement on every engine:
 
     - a row policy on EVERY tenant table, keyed on the tenant column;
-    - column masks for classified columns, with named unmask roles;
+    - column masks for classified columns, with named unmask roles: written in the spec as
+      column-actions actions, or derived from column-classify's classes for the release destination;
     - reader / writer roles per tenant, plus a break-glass role whose every use is logged;
     - the session-context pattern: the tenant is set ONCE from the authenticated identity
       (role membership), never from a query parameter or a request field.
@@ -18,6 +19,7 @@ missing its tenant column or its policy.
 Usage:
     python tenant_isolation.py generate --spec tenants.json [--vendor postgres|snowflake|databricks|
                                         redshift|sqlserver|all] [--out <file-or-dir>]
+                                        [--classes column_classes.csv --policy policy.json]
     python tenant_isolation.py audit    --columns columns.csv [--policies policies.csv]
                                         [--spec tenants.json] [--tenant-key tenant_id] [--strict]
                                         [--out tenant_audit.csv]
@@ -25,7 +27,15 @@ Usage:
 Inputs:
     --spec       the tenant spec (copy tenant-isolation.example.json): app prefix, tenant key type,
                  session key, tenants, tables (name, tenant_key, columns, masks), unmask roles,
-                 break-glass settings. Identifiers are validated; anything odd is exit 2.
+                 break-glass settings. Identifiers are validated; anything odd is exit 2. A mask is
+                 {"column": c, "action": <action>}, the action in column-actions' vocabulary; the
+                 engines render keep (no mask), null, redact, {"action": "mask", "keep_last": 4} and
+                 {"action": "mask", "keep_domain": true}. Anything else is exit 2.
+    --classes    column-classify's column_classes.csv (with --policy, the client policy it was
+                 written under). Each classified column of a spec table whose release action is not
+                 keep gets that action as a mask; where the spec already masks it, the stricter
+                 action wins. A class without a release rule is a gap: reported, exit 1, nothing
+                 written. A classification made under another policy is exit 2.
     --vendor     which generator(s) to run (default postgres). Generators live in <vendor>/generator.py
                  and only EMIT SQL - nothing is executed. Review it, then apply it with your own
                  migration tool (e.g. ../sql-migrate/).
@@ -37,11 +47,13 @@ Inputs:
                  `exempt_tables` - an unlisted shared table is a finding.
 
 Outputs:
-    generate     SQL on stdout, or <out>/<vendor>.sql per vendor (--vendor all needs a directory)
+    generate     SQL on stdout, or <out>/<vendor>.sql per vendor (--vendor all needs a directory);
+                 with gaps, the gap lines on stdout and no SQL
     audit        tenant_audit.csv (table, finding, detail) and a summary on stdout
 
-Exit codes: 0 clean, 1 audit findings, 2 bad input or config (fail closed).
-Standard library only.
+Exit codes: 0 clean, 1 audit findings or class gaps, 2 bad input or config (fail closed).
+Standard library only. Needs the column-actions, data-classes and column-classify modules, found by
+name through `_kitpath`.
 """
 from __future__ import annotations
 
@@ -55,13 +67,35 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from _kitpath import resolve  # noqa: E402
+
+sys.path.insert(0, str(resolve("column-actions", start=HERE)))
+sys.path.insert(0, str(resolve("data-classes", start=HERE)))
+from column_actions import actions  # noqa: E402
+from column_actions.actions import ActionError  # noqa: E402
+from column_actions.resolve import explain  # noqa: E402
+from data_classes.policy import PolicyError, load_policy, parse_policy  # noqa: E402,F401
+
+_spec = importlib.util.spec_from_file_location("column_classify",
+                                               str(resolve("column-classify", "column_classify", start=HERE)))
+column_classify = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(column_classify)
+
 VENDORS = ("postgres", "snowflake", "databricks", "redshift", "sqlserver")
 IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 QUALIFIED = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}(\.[A-Za-z_][A-Za-z0-9_]{0,62}){0,2}$")
 TENANT_ID = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 SESSION_KEY = re.compile(r"^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$")
 KEY_TYPES = ("text", "uuid", "integer", "bigint")
-MASK_KINDS = ("redact", "null", "last4", "email")
+# A mask is read by a tenant's own users through the warehouse, so classes resolve for release.
+DESTINATION = "release"
+TENANT_ISOLATION_SUPPORTS = frozenset({"keep", "null", "redact", "mask"})
+# What every vendor generator renders, keyed by mask_key: (action, keep_last, keep_domain).
+RENDERED = (("redact", None, None), ("null", None, None), ("mask", 4, None), ("mask", None, True))
+# The old `mask` kinds; a spec still using one fails with the action that replaces it.
+OLD_MASKS = {"last4": '{"action": "mask", "keep_last": 4}', "email": '{"action": "mask", "keep_domain": true}',
+             "redact": '{"action": "redact"}', "null": '{"action": "null"}'}
 
 
 class SpecError(Exception):
@@ -72,6 +106,27 @@ def _ident(value, what, pattern=IDENT) -> str:
     if not isinstance(value, str) or not pattern.match(value):
         raise SpecError(f"{what} {value!r} is not a plain identifier ({pattern.pattern})")
     return value
+
+
+def mask_key(action: dict) -> tuple:
+    """The generators' key for an action: (name, keep_last, keep_domain), unset params as None."""
+    return (action["action"], action.get("keep_last") or None, action.get("keep_domain") or None)
+
+
+def mask_action(spec, where: str) -> dict:
+    """Normalise one mask's action and refuse one the engines cannot render. `keep` means no mask."""
+    action = actions.normalise(spec, where=where)
+    actions.require_supported(action, TENANT_ISOLATION_SUPPORTS, tool="tenant-isolation", where=where)
+    if action["action"] == "keep":
+        return action
+    if action.get("scope") == "value":
+        action.pop("scope")
+    if "text" in action:
+        raise SpecError(f"{where}: redact renders as '****' on every engine; drop its text param")
+    if mask_key(action) not in RENDERED:
+        raise SpecError(f"{where}: the engines cannot render {json.dumps(action, sort_keys=True)}; a mask is "
+                        f'{{"action": "mask", "keep_last": 4}} or {{"action": "mask", "keep_domain": true}}')
+    return action
 
 
 def load_spec(path) -> dict:
@@ -118,18 +173,22 @@ def normalize(raw: dict) -> dict:
             raise SpecError(f"{name}: tenant_key {key} is not in its columns list")
         masks = []
         for m in t.get("masks") or []:
+            if not isinstance(m, dict):
+                raise SpecError(f"{name}: each mask must be an object")
             col = _ident(m.get("column"), f"{name} mask column")
-            kind = m.get("mask", "redact")
-            if kind not in MASK_KINDS:
-                raise SpecError(f"{name}.{col}: mask must be one of {MASK_KINDS}, not {kind!r}")
-            if col == key:
-                raise SpecError(f"{name}: the tenant key {col} cannot be masked; policies read it")
-            if not cols:
-                raise SpecError(f"{name}: masks need the table's full `columns` list (to build the view)")
-            if col not in cols:
-                raise SpecError(f"{name}: masked column {col} is not in its columns list")
+            if "mask" in m:
+                raise SpecError(f"{name}.{col}: `mask` is no longer read; write the action instead: "
+                                f'"action": {OLD_MASKS.get(m["mask"], "<a column-actions action>")}')
+            if "action" not in m:
+                raise SpecError(f"{name}.{col}: a mask needs an `action`, e.g. \"action\": \"redact\"")
+            try:
+                action = mask_action(m["action"], f"{name}.{col}")
+            except ActionError as e:
+                raise SpecError(str(e))
+            _check_mask_column(name, key, cols, col)
             unmask = [_ident(r, "unmask role") for r in m.get("unmask_roles", unmask_default)]
-            masks.append({"column": col, "mask": kind, "unmask_roles": unmask})
+            if action["action"] != "keep":
+                masks.append({"column": col, "action": action, "unmask_roles": unmask})
         tables.append({"name": name, "schema": name.rsplit(".", 1)[0] if "." in name else "",
                        "table": name.rsplit(".", 1)[-1], "tenant_key": key, "columns": cols,
                        "masks": masks})
@@ -154,8 +213,63 @@ def normalize(raw: dict) -> dict:
             "security_schema": sec, "tenants": tenants, "tables": tables,
             "unmask_roles": sorted({r for t in tables for m in t["masks"] for r in m["unmask_roles"]}
                                    | set(unmask_default)),
+            "unmask_default": unmask_default,
             "break_glass": break_glass, "exempt_tables": exempt, "_sha256": ""}
     return spec
+
+
+def _check_mask_column(name, key, cols, col) -> None:
+    if col == key:
+        raise SpecError(f"{name}: the tenant key {col} cannot be masked; policies read it")
+    if not cols:
+        raise SpecError(f"{name}: masks need the table's full `columns` list (to build the view)")
+    if col not in cols:
+        raise SpecError(f"{name}: masked column {col} is not in its columns list")
+
+
+def derive_masks(spec: dict, classes, policy) -> list:
+    """Add a mask for each classified column of a spec table whose release action is not keep.
+
+    Objects match tables as audit does (`c.s.t` matches `s.t`). Two objects that match the same
+    table.column must resolve to the same action, or SpecError names them: row order never picks.
+    Where the spec already masks the column the stricter action wins and its unmask roles stay.
+    Returns the gap lines (classes without a release rule); with gaps, nothing is changed.
+    """
+    gaps, found = [], {}
+    for row in classes.rows:
+        hits = [t for t in spec["tables"] if _same_table(row.object, t["name"])]
+        if not hits:
+            continue                                   # not a tenant table: not this tool's business
+        res = column_classify.resolve_for(row, policy, DESTINATION)
+        if res.gaps:
+            gaps.append(explain(res, column=f"{row.object}.{row.column}"))
+        for t in hits:
+            found.setdefault((t["name"], row.column), []).append((row, res))
+    if gaps:
+        return gaps
+    for t in spec["tables"]:
+        by_col = {m["column"]: m for m in t["masks"]}
+        tname = t["name"]
+        listed = [c for c in t["columns"] if (tname, c) in found]
+        for col in listed + sorted(c for n, c in found if n == tname and c not in t["columns"]):
+            hits = found[(tname, col)]
+            res = hits[0][1]
+            if any(r.action != res.action for _, r in hits[1:]):
+                objects = ", ".join(f"{row.object} ({json.dumps(r.action, sort_keys=True)} from {r.source})"
+                                    for row, r in hits)
+                raise SpecError(f"column {tname}.{col} resolves differently under {objects}; make the "
+                                f"classes or overrides agree, or classify one object only")
+            if res.action["action"] == "keep":
+                continue
+            where = f"{tname}.{col} ({res.source}, destination {DESTINATION})"
+            action = mask_action(res.action, where)
+            _check_mask_column(tname, t["tenant_key"], t["columns"], col)
+            if col in by_col:
+                by_col[col]["action"] = actions.stricter(by_col[col]["action"], action)
+            else:
+                by_col[col] = {"column": col, "action": action, "unmask_roles": list(spec["unmask_default"])}
+                t["masks"].append(by_col[col])
+    return []
 
 
 def reader_role(spec, tenant) -> str:
@@ -282,6 +396,19 @@ def audit(columns_rows, policies_rows=None, spec=None, tenant_key="tenant_id", s
 
 def cmd_generate(args) -> int:
     spec = load_spec(args.spec)
+    if args.classes:
+        if not args.policy:
+            raise SpecError("--classes needs --policy, the client policy column-classify ran under")
+        policy = load_policy(args.policy)
+        classes = column_classify.load_classes(args.classes)
+        column_classify.require_policy(classes, policy)
+        gaps = derive_masks(spec, classes, policy)
+        if gaps:
+            print(f"FAIL  classes with no {DESTINATION} rule (add the rule to the policy, or an override in "
+                  f"column-classify); nothing written:")
+            for g in gaps:
+                print(f"      - {g}")
+            return 1
     vendors = VENDORS if args.vendor == "all" else (args.vendor,)
     outputs = {v: generate(spec, v) for v in vendors}
     if not args.out:
@@ -317,13 +444,15 @@ def cmd_audit(args) -> int:
     return 1 if findings else 0
 
 
-def main(argv=None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Scaffold and audit the tenant isolation model.")
     sub = ap.add_subparsers(dest="cmd", required=True)
     g = sub.add_parser("generate", help="emit policies, masks and roles as SQL")
     g.add_argument("--spec", required=True)
     g.add_argument("--vendor", default="postgres", choices=VENDORS + ("all",))
     g.add_argument("--out")
+    g.add_argument("--classes", help="column_classes.csv written by column-classify under --policy")
+    g.add_argument("--policy", help="the client policy (data-classes); required with --classes")
     a = sub.add_parser("audit", help="find tenant tables missing the tenant column or a policy")
     a.add_argument("--columns", required=True)
     a.add_argument("--policies")
@@ -331,10 +460,14 @@ def main(argv=None) -> int:
     a.add_argument("--tenant-key", default="tenant_id")
     a.add_argument("--strict", action="store_true")
     a.add_argument("--out", default="tenant_audit.csv")
-    args = ap.parse_args(argv)
+    return ap
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
     try:
         return cmd_generate(args) if args.cmd == "generate" else cmd_audit(args)
-    except SpecError as e:
+    except (SpecError, ActionError, PolicyError, column_classify.ClassifyError) as e:
         sys.stderr.write(f"tenant_isolation: {e}\n")
         return 2
 

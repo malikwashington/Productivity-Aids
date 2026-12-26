@@ -27,7 +27,10 @@ Inputs:
                     The value is never printed.
     --columns       catalog-harvest columns.csv; --constraints the optional key list
                     (table_schema, table_name, constraint_type, column_name, ref_table_schema,
-                    ref_table_name, ref_column_name); --classified a column-classify output CSV
+                    ref_table_name, ref_column_name); --classified column-classify's
+                    column_classes.csv, read with its `load_classes`: a classified column's checks
+                    become error severity and gain a format check. Classes only steer severity here
+                    (no action, no destination), so no policy is needed.
 
 Outputs (compile): <out>/<nn>_<check>.sql and <out>/manifest.json
 Outputs (run):     <out>/results.json, <out>/junit.xml, <out>/results.md
@@ -58,6 +61,24 @@ if str(HERE) not in sys.path:
 from _kitpath import resolve  # noqa: E402
 sys.path.insert(0, str(resolve("sql-text", start=HERE)))
 from sql_text import strip  # noqa: E402
+
+
+_CLASSIFY = {}
+
+
+def column_classify():
+    """column-classify's exported module, loaded on first use: only bootstrap --classified reads it.
+    A missing module (LookupError) is bad input, so exit 2."""
+    if "mod" not in _CLASSIFY:
+        try:
+            path = resolve("column-classify", "column_classify", start=HERE)
+        except LookupError as e:
+            raise SystemExit(str(e))
+        spec = importlib.util.spec_from_file_location("column_classify", str(path))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _CLASSIFY["mod"] = mod
+    return _CLASSIFY["mod"]
 
 
 def guardrail_path():
@@ -414,10 +435,16 @@ def bootstrap(columns: Path, constraints=None, classified=None) -> dict:
             checks.append({"name": f"not_null_{t.split('.')[-1]}_{c}", "type": "not_null", "table": t,
                            "columns": [c], "severity": "warn"})
     if classified:
-        tagged = {}
-        for r in read_rows(classified):
-            if r.get("data_classes"):
-                tagged[(r.get("object", "").lower().split(".")[-1], r.get("column", "").lower())] = r["data_classes"]
+        cc = column_classify()
+        try:
+            rows = cc.load_classes(classified).rows
+        except cc.ClassifyError as e:
+            raise SystemExit(str(e))
+        found = {}      # objects are matched by their last part, so the classes of all of them are unioned
+        for r in rows:
+            if r.classes:
+                found.setdefault((r.object.lower().split(".")[-1], r.column.lower()), set()).update(r.classes)
+        tagged = {k: ";".join(sorted(v)) for k, v in found.items()}
         for chk in checks:
             for c in chk.get("columns") or [chk.get("column")]:
                 if (chk["table"].split(".")[-1], c) in tagged:
@@ -436,7 +463,7 @@ def bootstrap(columns: Path, constraints=None, classified=None) -> dict:
             "defaults": {"sample": 20}, "checks": checks}
 
 
-def main(argv=None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("compile", "run"):
@@ -453,7 +480,11 @@ def main(argv=None) -> int:
     p.add_argument("--constraints", type=Path)
     p.add_argument("--classified", type=Path)
     p.add_argument("--out", type=Path, required=True)
-    a = ap.parse_args(argv)
+    return ap
+
+
+def main(argv=None) -> int:
+    a = build_parser().parse_args(argv)
     try:
         if a.cmd == "bootstrap":
             suite = bootstrap(a.columns, a.constraints, a.classified)

@@ -34,7 +34,7 @@ Every validating rule takes on_fail: reject (row -> quarantine) | flag | null | 
 Usage:
     python sanitize.py run --input <in.csv> --rules <sanitize.json> --out <clean.csv>
                            [--quarantine quarantine.csv] [--flags flags.csv] [--audit audit.json]
-                           [--classes column_classes.csv] [--max-reject-rate 0.05]
+                           [--classes column_classes.csv --policy policy.json] [--max-reject-rate 0.05]
     python sanitize.py sql --rules <sanitize.json> --dialect postgres|snowflake|databricks
                            --table <schema.table> --columns a,b,c [--view <schema.clean_view>]
                            [--out clean.sql]
@@ -43,9 +43,13 @@ Inputs:
     --input       CSV. Encoding is detected: BOM (utf-8-sig / utf-16), then strict utf-8, then a
                   cp1252 fallback. The encoding used is recorded in the audit.
     --rules       rule set JSON (copy sanitize.example.json)
-    --classes     column-classify's column_classes.csv; any column with data_classes is classified
-                  (also: "classified_columns" in the rule set). The raw value of a classified column
-                  is never written to quarantine or flags - only its hash.
+    --classes     column-classify's column_classes.csv, read with its `load_classes`. A column is
+                  classified when its dev_copy action under --policy is anything but keep (also:
+                  "classified_columns" in the rule set). A column name classified under any object in
+                  the file counts. The raw value of a classified column is never written to
+                  quarantine or flags - only its hash.
+    --policy      the client policy (data-classes) the classes were written under; required with
+                  --classes, and a file classified under another policy is refused (exit 2).
 
 Outputs:
     --out         cleaned CSV (utf-8), rejected rows removed
@@ -56,12 +60,14 @@ Outputs:
     sql           (sql subcommand) one SELECT/VIEW that applies the same rules in-warehouse
 
 Exit codes: 0 clean, 1 reject rate above --max-reject-rate, 2 bad input / config / missing key.
-Standard library only (the sql/ dialects too).
+Standard library only (the sql/ dialects too). Needs the column-actions, data-classes and
+column-classify modules, found by name through `_kitpath`.
 """
 from __future__ import annotations
 
 import argparse
 import csv
+import importlib.util
 import datetime as dt
 import hashlib
 import io
@@ -76,9 +82,22 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import _tokenizer  # noqa: E402
+from _kitpath import resolve  # noqa: E402
+
+sys.path.insert(0, str(resolve("column-actions", start=HERE)))
+sys.path.insert(0, str(resolve("data-classes", start=HERE)))
+from column_actions import tokenizer  # noqa: E402
+from column_actions.actions import ActionError  # noqa: E402
+from data_classes.policy import PolicyError, load_policy, parse_policy  # noqa: E402,F401
+
+_spec = importlib.util.spec_from_file_location("column_classify",
+                                               str(resolve("column-classify", "column_classify", start=HERE)))
+column_classify = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(column_classify)
 
 VERSION = "0.1.0"
+# Classes decide which raw values stay out of quarantine and flags in a copy headed for development.
+DESTINATION = "dev_copy"
 DEFAULT_NULLS = ["", "N/A", "NA", "NULL", "-", "NONE", "NIL", "#N/A"]
 DEFAULT_GLOBAL = [{"rule": "mojibake"}, {"rule": "strip_control"}, {"rule": "nfc"},
                   {"rule": "trim"}, {"rule": "nulls"}]
@@ -407,31 +426,29 @@ def clean_row(row: dict, rs: Ruleset, counts):
     return out, rejects, flags
 
 
-def load_classes(path) -> set:
-    """Column names that column-classify gave any data class to."""
-    names = set()
-    with open(path, encoding="utf-8-sig", newline="") as fh:
-        rdr = csv.DictReader(fh)
-        if not rdr.fieldnames or "column" not in rdr.fieldnames:
-            raise ConfigError(f"{path}: expected column-classify output with a `column` header")
-        for r in rdr:
-            if (r.get("data_classes") or "").strip() and r.get("finding") != "allowlisted":
-                names.add(r["column"])
-    return names
+def classified_columns(classes, policy) -> set:
+    """Column names whose dev_copy action is not keep under `policy`.
+
+    Sanitize withholds a raw value whatever the action is, so a name that is classified under any
+    object in the file counts, and row order cannot decide. A class without a dev_copy rule
+    resolves to drop, so its column counts; a class the policy lacks raises PolicyError.
+    """
+    return {row.column for row in classes.rows
+            if column_classify.resolve_for(row, policy, DESTINATION).action["action"] != "keep"}
 
 
 class Hasher:
     """value_hash for quarantine/flags: HMAC when key_env is configured, else plain sha256."""
 
     def __init__(self, key_env):
-        self.key = _tokenizer.load_key(key_env) if key_env else None
-        self.method = (f"hmac-sha256 (key {_tokenizer.key_fingerprint(self.key)})" if self.key
+        self.key = tokenizer.load_key(key_env) if key_env else None
+        self.method = (f"hmac-sha256 (key {tokenizer.key_fingerprint(self.key)})" if self.key
                        else "sha256 (unkeyed: dictionary-reversible for low-entropy values; set key_env)")
 
     def __call__(self, value) -> str:
         value = "" if value is None else value
         if self.key:
-            return _tokenizer.digest(self.key, value, "SANITIZE")[:16]
+            return tokenizer.digest(self.key, value, "SANITIZE")[:16]
         return hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
 
 
@@ -439,16 +456,24 @@ ISSUE_FIELDS = ["row", "rule", "column", "value_hash", "value", "reason"]
 
 
 def run(args) -> int:
+    policy = None
     try:
         cfg = json.loads(Path(args.rules).read_text(encoding="utf-8"))
-        classified = load_classes(args.classes) if args.classes else set()
+        classified = set()
+        if args.classes:
+            if not args.policy:
+                raise ConfigError("--classes needs --policy, the client policy column-classify ran under")
+            policy = load_policy(args.policy)
+            classes = column_classify.load_classes(args.classes)
+            column_classify.require_policy(classes, policy)
+            classified = classified_columns(classes, policy)
         rs = Ruleset(cfg, classified)
         hasher = Hasher(rs.key_env)
         text, encoding = read_text(Path(args.input))
-    except _tokenizer.KeyMissing as e:
+    except tokenizer.KeyMissing as e:
         sys.stderr.write(f"sanitize: {e}\n")
         return 2
-    except (OSError, ValueError, ConfigError) as e:
+    except (OSError, ValueError, ConfigError) as e:   # PolicyError, ActionError and ClassifyError too
         sys.stderr.write(f"sanitize: {e}\n")
         return 2
     rdr = csv.DictReader(io.StringIO(text, newline=""))
@@ -513,6 +538,7 @@ def run(args) -> int:
         "reject_rate": round(rate, 6), "max_reject_rate": args.max_reject_rate,
         "threshold_breached": breached,
         "classified_columns": sorted(rs.classified & set(header)),
+        "policy": {"version": policy.version, "sha256": policy.sha256} if policy else None,
         "value_hash": hasher.method,
         "counts": {c: {r: dict(v) for r, v in rules.items()} for c, rules in sorted(counts.items())},
     }
@@ -553,7 +579,7 @@ def sql_cmd(args) -> int:
     return 0
 
 
-def main(argv=None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Cleanse and normalise a CSV with a JSON rule set.")
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", help="cleanse a CSV")
@@ -563,7 +589,8 @@ def main(argv=None) -> int:
     r.add_argument("--quarantine")
     r.add_argument("--flags")
     r.add_argument("--audit")
-    r.add_argument("--classes", help="column-classify column_classes.csv")
+    r.add_argument("--classes", help="column_classes.csv written by column-classify under --policy")
+    r.add_argument("--policy", help="the client policy (data-classes); required with --classes")
     r.add_argument("--max-reject-rate", type=float, default=None, help="e.g. 0.05 for 5%%")
     s = sub.add_parser("sql", help="emit the same rules as warehouse SQL (preview only)")
     s.add_argument("--rules", required=True)
@@ -572,7 +599,11 @@ def main(argv=None) -> int:
     s.add_argument("--columns", required=True)
     s.add_argument("--view", help="wrap as CREATE OR REPLACE VIEW <view> AS ...")
     s.add_argument("--out", help="write the SQL here instead of stdout")
-    args = ap.parse_args(argv)
+    return ap
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
     return run(args) if args.cmd == "run" else sql_cmd(args)
 
 

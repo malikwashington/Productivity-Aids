@@ -8,8 +8,8 @@ two profiles of the same data taken at different times (or from two environments
 distribution drift.
 
 Sensitive columns never leave the run as values: for a column named in --sensitive (a plain list,
-or a column-classify output CSV) the top values and min / max are suppressed, and in database mode
-the top-value query is not even issued.
+or a column-classify output CSV read under --policy) the top values and min / max are suppressed,
+and in database mode the top-value query is not even issued.
 
 Usage:
     python data_profile.py profile --csv <file> [--csv <file> ...] [options]
@@ -29,7 +29,10 @@ Inputs:
     --dialect      SQL expression templates: built-in sqlite, or sql/<dialect>.json.
     --config       thresholds and caps (copy data-profile.example.json)
     --sensitive    a text file of column names (one per line, `table.column` or `column`), or a
-                   column-classify output CSV (rows with data_classes set are sensitive)
+                   column-classify column_classes.csv, read with its `load_classes`: a column is
+                   sensitive when its release action under --policy is anything but keep
+    --policy       the client policy (data-classes) a column_classes.csv was written under;
+                   required with one, and a file classified under another policy is exit 2
     --columns-csv  catalog-harvest columns.csv (table_schema, table_name, column_name, data_type)
 
 Outputs:
@@ -38,7 +41,8 @@ Outputs:
     diff           --out-json / --out-md drift report; one line per finding on stdout
 
 Exit codes: 0 clean (profile / compile always, diff without drift), 1 drift found (diff),
-2 bad input or config.
+2 bad input or config. Needs the column-actions, data-classes and column-classify modules, found by
+name through `_kitpath`.
 """
 from __future__ import annotations
 
@@ -46,6 +50,7 @@ import argparse
 import csv
 import datetime as dt
 import importlib
+import importlib.util
 import json
 import math
 import os
@@ -58,6 +63,21 @@ from pathlib import Path
 
 VERSION = "0.1.0"
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from _kitpath import resolve  # noqa: E402
+
+sys.path.insert(0, str(resolve("column-actions", start=HERE)))
+sys.path.insert(0, str(resolve("data-classes", start=HERE)))
+from column_actions.actions import ActionError  # noqa: E402
+from data_classes.policy import PolicyError, load_policy, parse_policy  # noqa: E402,F401
+
+_spec = importlib.util.spec_from_file_location("column_classify",
+                                               str(resolve("column-classify", "column_classify", start=HERE)))
+column_classify = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(column_classify)
+
+# A profile is read by people outside the data's own environment, so classes resolve for release.
+DESTINATION = "release"
 NUM_RE = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
 INT_RE = re.compile(r"^[+-]?\d+$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -133,8 +153,24 @@ def load_config(path) -> dict:
 
 # ---------------------------------------------------------------------------------------------- sensitive
 
-def load_sensitive(path, extra) -> list:
-    """List of (object_or_None, column), lower-cased."""
+def classified_names(path, policy_path) -> list:
+    """`object.column` for each row of a column_classes.csv whose release action is not keep.
+
+    Each row resolves for its own object, so one object's override never loosens another's column.
+    A class without a release rule resolves to drop and counts; a class the policy lacks is exit 2.
+    """
+    if not policy_path:
+        raise InputError(f"--sensitive {path} is a column_classes.csv: give --policy, the client policy "
+                         f"column-classify ran under.")
+    policy = load_policy(policy_path)
+    classes = column_classify.load_classes(path)
+    column_classify.require_policy(classes, policy)
+    return [f"{row.object}.{row.column}" if row.object else row.column for row in classes.rows
+            if column_classify.resolve_for(row, policy, DESTINATION).action["action"] != "keep"]
+
+
+def load_sensitive(path, extra, policy_path=None) -> list:
+    """List of (object_or_None, column), lower-cased. A column_classes.csv needs `policy_path`."""
     names = list(extra or [])
     if path:
         p = Path(path)
@@ -143,10 +179,7 @@ def load_sensitive(path, extra) -> list:
         text = p.read_text(encoding="utf-8-sig")
         first = text.splitlines()[0] if text.strip() else ""
         if "data_classes" in first and "column" in first:
-            for row in csv.DictReader(text.splitlines()):
-                if (row.get("data_classes") or "").strip():
-                    obj = (row.get("object") or row.get("table") or "").strip()
-                    names.append(f"{obj}.{row['column']}" if obj else row["column"])
+            names += classified_names(p, policy_path)
         else:
             names += [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
     out = []
@@ -619,7 +652,7 @@ def write(path: Path, text: str) -> None:
 
 def cmd_profile(a) -> int:
     cfg = load_config(a.config)
-    rules = load_sensitive(a.sensitive, cfg.get("sensitive"))
+    rules = load_sensitive(a.sensitive, cfg.get("sensitive"), a.policy)
     tables, sets = [], {}
     for p in a.csv or []:
         entry, vs = profile_csv(Path(p), cfg, rules, a.delimiter)
@@ -654,7 +687,7 @@ def cmd_profile(a) -> int:
 
 def cmd_compile(a) -> int:
     cfg = load_config(a.config)
-    rules = load_sensitive(a.sensitive, cfg.get("sensitive"))
+    rules = load_sensitive(a.sensitive, cfg.get("sensitive"), a.policy)
     spec = load_dialect(a.dialect)
     cols = []
     if a.columns:
@@ -688,7 +721,7 @@ def cmd_diff(a) -> int:
     return 1 if findings else 0
 
 
-def main(argv=None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("profile")
@@ -716,10 +749,16 @@ def main(argv=None) -> int:
         s.add_argument("--config")
     for s in (p, c):
         s.add_argument("--sensitive")
-    a = ap.parse_args(argv)
+        s.add_argument("--policy", help="the client policy (data-classes); required when --sensitive is a "
+                                        "column_classes.csv")
+    return ap
+
+
+def main(argv=None) -> int:
+    a = build_parser().parse_args(argv)
     try:
         return {"profile": cmd_profile, "compile": cmd_compile, "diff": cmd_diff}[a.cmd](a)
-    except InputError as e:
+    except (InputError, PolicyError, ActionError, column_classify.ClassifyError) as e:
         print(f"[ERROR] {e}", file=sys.stderr)
         return 2
 

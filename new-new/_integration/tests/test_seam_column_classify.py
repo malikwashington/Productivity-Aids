@@ -174,7 +174,8 @@ class ColumnClassifySeam(unittest.TestCase):
         (self.d / "sanitize.json").write_text(json.dumps(rules), encoding="utf-8")
         rc, out = run(SANITIZE, "run", "--input", "customer.csv", "--rules", "sanitize.json", "--out", "clean.csv",
                       "--quarantine", "quarantine.csv", "--flags", "flags.csv", "--audit", "audit.json",
-                      "--classes", "column_classes.csv", "--max-reject-rate", "0.9", cwd=self.d)
+                      "--classes", "column_classes.csv", "--policy", "policy.json", "--max-reject-rate", "0.9",
+                      cwd=self.d)
         self.assertEqual(rc, 0, out)
         with open(self.d / "quarantine.csv", encoding="utf-8", newline="") as fh:
             q = list(csv.DictReader(fh))
@@ -185,9 +186,20 @@ class ColumnClassifySeam(unittest.TestCase):
         audit = json.loads((self.d / "audit.json").read_text(encoding="utf-8"))
         self.assertEqual(set(audit["classified_columns"]), SENSITIVE)
 
+    def test_sanitize_and_data_profile_refuse_classes_made_under_another_policy(self):
+        (self.d / "sanitize-stale.json").write_text(json.dumps({"global": [{"rule": "trim"}]}), encoding="utf-8")
+        rc, out = run(SANITIZE, "run", "--input", "customer.csv", "--rules", "sanitize-stale.json", "--out", "stale.csv",
+                      "--classes", "column_classes_gap.csv", "--policy", "policy.json", cwd=self.d)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("re-run column-classify with this policy", out)
+        rc, out = run(PROFILE, "profile", "--csv", "customer.csv", "--sensitive", "column_classes_gap.csv",
+                      "--policy", "policy.json", "--out-json", "stale.json", "--out-md", "stale.md", cwd=self.d)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("re-run column-classify with this policy", out)
+
     def test_data_profile_suppresses_classified_columns(self):
         rc, out = run(PROFILE, "profile", "--csv", "customer.csv", "--sensitive", "column_classes.csv",
-                      "--out-json", "profile.json", "--out-md", "profile.md", cwd=self.d)
+                      "--policy", "policy.json", "--out-json", "profile.json", "--out-md", "profile.md", cwd=self.d)
         self.assertEqual(rc, 0, out)
         prof = json.loads((self.d / "profile.json").read_text(encoding="utf-8"))
         cols = {c["name"]: c for c in prof["tables"][0]["columns"]}

@@ -2,6 +2,7 @@ import csv
 import datetime as dt
 import io
 import json
+import shlex
 import shutil
 import sqlite3
 import sys
@@ -180,10 +181,7 @@ class BootstrapTests(unittest.TestCase):
             w.writerow(["table_schema", "table_name", "constraint_type", "column_name", "ref_table_schema", "ref_table_name", "ref_column_name"])
             w.writerow(["s", "orders", "PRIMARY KEY", "order_id", "", "", ""])
             w.writerow(["s", "orders", "FOREIGN KEY", "customer_id", "s", "customer", "customer_id"])
-        with (self.tmp / "classes.csv").open("w", newline="", encoding="utf-8") as fh:
-            w = csv.writer(fh)
-            w.writerow(["object", "column", "data_classes", "severity"])
-            w.writerow(["s.customer", "email", "person_identifier", "high"])
+        write_classes(self.tmp / "classes.csv", [("s.customer", "email", ["person_identifier"])])
         suite = dq.bootstrap(self.tmp / "columns.csv", self.tmp / "keys.csv", self.tmp / "classes.csv")
         names = {c["name"]: c for c in suite["checks"]}
         self.assertEqual(names["pk_unique_orders"]["severity"], "error")
@@ -192,6 +190,58 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(names["format_customer_email"]["severity"], "error")
         compiled = dq.compile_suite(suite_defaults(suite), dq.SQLITE)
         self.assertTrue(compiled)
+
+
+    def test_bootstrap_reads_through_column_classify(self):
+        # classes come from column-classify's load_classes: the classes of every object that names the
+        # same table.column are unioned (row order never picks), and a row with no class tags nothing
+        rows = [("s.customer", "email", ["person_identifier"]), ("crm.customer", "email", ["contact"]),
+                ("s.orders", "customer_id", [])]
+        for order in (rows, rows[::-1]):
+            with self.subTest(first=order[0][0]):
+                write_classes(self.tmp / "classes.csv", order)
+                suite = dq.bootstrap(self.tmp / "columns.csv", classified=self.tmp / "classes.csv")
+                names = {c["name"]: c for c in suite["checks"]}
+                self.assertEqual(names["format_customer_email"]["note"], "classified: contact;person_identifier")
+                self.assertNotIn("note", names["not_null_orders_customer_id"])
+        # a file in column-classify's old shape is refused, as every reader of the file refuses it
+        (self.tmp / "old.csv").write_text("object,column,data_classes,severity\ns.customer,email,person_identifier,high\n",
+                                          encoding="utf-8")
+        code, out = quiet(dq.main, "bootstrap", "--columns", str(self.tmp / "columns.csv"),
+                          "--classified", str(self.tmp / "old.csv"), "--out", str(self.tmp / "suite.json"))
+        self.assertEqual(code, 2)
+        self.assertIn("old shape", out)
+        self.assertFalse((self.tmp / "suite.json").exists())
+
+    def test_documented_entrypoints_parse(self):
+        manifest = json.loads((ROOT / "module.json").read_text(encoding="utf-8"))
+        own = {n: line for n, line in manifest["entrypoints"].items() if shlex.split(line)[1] == "dq_assert.py"}
+        self.assertEqual(sorted(own), ["bootstrap", "compile", "run"])
+        for name, line in own.items():
+            with self.subTest(entrypoint=name), redirect_stderr(io.StringIO()):
+                dq.build_parser().parse_args(shlex.split(line)[2:])
+
+    def test_depends_on_the_masking_layer(self):
+        manifest = json.loads((ROOT / "module.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["depends_on"], ["sql-text", "column-classify", "data-classes", "column-actions"])
+
+
+CSV_FIELDS = ["object", "column", "data_classes", "extends", "overrides", "severity", "matched_on",
+              "gated", "gate", "finding", "definition", "policy_version", "policy_sha256"]
+
+
+def write_classes(path, rows):
+    """A column_classes.csv as column-classify writes it. rows: (object, column, classes). bootstrap
+    reads classes for severity only, so the policy hash is a placeholder."""
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=CSV_FIELDS, lineterminator="\n")
+        w.writeheader()
+        for obj, column, classes in rows:
+            w.writerow({"object": obj, "column": column, "data_classes": ";".join(classes), "extends": "",
+                        "overrides": "", "severity": "high" if classes else "",
+                        "matched_on": f"name:{column}" if classes else "", "gated": "false", "gate": "",
+                        "finding": "unmasked" if classes else "", "definition": "",
+                        "policy_version": "test.1", "policy_sha256": "0" * 64})
 
 
 def suite_defaults(suite):

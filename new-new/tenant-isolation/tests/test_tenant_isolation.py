@@ -6,6 +6,7 @@ import csv
 import io
 import json
 import re
+import shlex
 import sys
 import tempfile
 import unittest
@@ -68,12 +69,14 @@ class SpecValidation(unittest.TestCase):
             {"tables": []},
             {"tenant_key_type": "varchar"},
             {"tables": [{"name": "app.t", "tenant_key": "tenant_id", "columns": ["id", "tenant_id"],
-                         "masks": [{"column": "tenant_id", "mask": "redact"}]}]},
+                         "masks": [{"column": "tenant_id", "action": "redact"}]}]},
             {"tables": [{"name": "app.t", "tenant_key": "tenant_id",
-                         "masks": [{"column": "email", "mask": "redact"}]}]},
+                         "masks": [{"column": "email", "action": "redact"}]}]},
             {"tables": [{"name": "app.t", "tenant_key": "tenant_id", "columns": ["id"]}]},
             {"tables": [{"name": "app.t", "tenant_key": "tenant_id", "columns": ["id", "tenant_id", "e"],
-                         "masks": [{"column": "e", "mask": "scramble"}]}]},
+                         "masks": [{"column": "e", "action": "scramble"}]}]},
+            {"tables": [{"name": "app.t", "tenant_key": "tenant_id", "columns": ["id", "tenant_id", "e"],
+                         "masks": [{"column": "e"}]}]},
             {"break_glass": {"max_minutes": 0}},
         ]
         for override in cases:
@@ -89,6 +92,237 @@ class SpecValidation(unittest.TestCase):
             self.assertIn("tenant id", err)
             p.write_text("{not json", encoding="utf-8")
             self.assertEqual(run(["generate", "--spec", str(p)])[0], 2)
+
+
+def masked(column, action, **extra):
+    return [{"name": "app.t", "tenant_key": "tenant_id", "columns": ["id", "tenant_id", column],
+             "masks": [dict({"column": column, "action": action}, **extra)]}]
+
+
+class MaskActions(unittest.TestCase):
+    def write_spec(self, d, tables):
+        raw = copy.deepcopy(EXAMPLE)
+        raw["tables"] = tables
+        p = Path(d) / "spec.json"
+        p.write_text(json.dumps(raw), encoding="utf-8")
+        return p
+
+    def test_last4_kind_is_exit_2_with_new_shape(self):
+        expected = {"last4": '{"action": "mask", "keep_last": 4}',
+                    "email": '{"action": "mask", "keep_domain": true}',
+                    "redact": '"action"', "null": '"action"'}
+        with tempfile.TemporaryDirectory() as d:
+            for kind, names in expected.items():
+                with self.subTest(kind=kind):
+                    p = self.write_spec(d, [{"name": "app.t", "tenant_key": "tenant_id",
+                                             "columns": ["id", "tenant_id", "c"],
+                                             "masks": [{"column": "c", "mask": kind}]}])
+                    code, out, err = run(["generate", "--spec", str(p)])
+                    self.assertEqual(code, 2)
+                    self.assertEqual(out, "")
+                    self.assertIn(names, err)
+
+    def test_mask_keep_last_4_renders_like_last4(self):
+        sql = ti.generate(spec(tables=masked("card_number", {"action": "mask", "keep_last": 4}, unmask_roles=[])),
+                          "postgres")
+        self.assertIn("  '****' || right(card_number::text, 4) AS card_number", sql)
+
+    def test_every_vendor_renders_exactly_the_supported_shapes(self):
+        for vendor in ti.VENDORS:
+            with self.subTest(vendor=vendor):
+                self.assertEqual(set(ti.load_generator(vendor).MASK), set(ti.RENDERED))
+
+    def test_mask_expressions_are_unchanged(self):
+        # the four old kinds, rendered from their new action shapes (literal output before the switch)
+        cases = {"redact": ("redact", "'****'"), "null": ("null", "NULL"),
+                 "last4": ({"action": "mask", "keep_last": 4}, "'****' || right(c::text, 4)"),
+                 "email": ({"action": "mask", "keep_domain": True}, "regexp_replace(c::text, '^[^@]+', '****')")}
+        for old, (action, expr) in cases.items():
+            with self.subTest(old=old):
+                sql = ti.generate(spec(tables=masked("c", action, unmask_roles=[])), "postgres")
+                self.assertIn(f"  {expr} AS c\n", sql)
+        sqlserver = ti.generate(spec(tables=masked("c", {"action": "mask", "keep_last": 4})), "sqlserver")
+        self.assertIn("ADD MASKED WITH (FUNCTION = 'partial(0,\"****\",4)')", sqlserver)
+
+    def test_keep_is_no_mask(self):
+        s = spec(tables=masked("c", "keep"))
+        self.assertEqual(s["tables"][0]["masks"], [])
+        self.assertNotIn("app_view_owner", ti.generate(s, "postgres"))
+
+    def test_unsupported_or_unrenderable_action_is_exit_2(self):
+        bad = [{"action": "hmac"}, {"action": "drop"}, {"action": "redact", "scope": "detected"},
+               {"action": "redact", "text": "[gone]"}, {"action": "mask"}, {"action": "mask", "keep_last": 2},
+               {"action": "mask", "keep_last": 4, "keep_domain": True}]
+        with tempfile.TemporaryDirectory() as d:
+            for action in bad:
+                with self.subTest(action=action):
+                    code, out, err = run(["generate", "--spec", str(self.write_spec(d, masked("c", action)))])
+                    self.assertEqual(code, 2, err)
+                    self.assertEqual(out, "")
+
+
+DECISION = {"by": "privacy-officer", "justification": "fixture policy for the tenant tests", "covers": ["tests"]}
+
+
+def policy_doc(version="test.1", **rules):
+    return {"version": version, "classes": {
+        name: {"severity": "high", "decision": DECISION, "rules": r} for name, r in rules.items()}}
+
+
+POLICY = policy_doc(person_identifier={"release": {"action": "mask", "keep_domain": True}, "dev_copy": "hmac"},
+                    financial={"release": {"action": "mask", "keep_last": 4}},
+                    contact={"release": "keep"},
+                    secret={"release": "null"},
+                    internal={"dev_copy": "null"},             # no release rule: a gap
+                    hashed={"release": "hmac"})
+CSV_FIELDS = ["object", "column", "data_classes", "extends", "overrides", "severity", "matched_on",
+              "gated", "gate", "finding", "definition", "policy_version", "policy_sha256"]
+
+
+def write_classes(path, rows, policy):
+    """A column_classes.csv as column-classify writes it. rows: (object, column, classes)."""
+    parsed = ti.parse_policy(policy)
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=CSV_FIELDS, lineterminator="\n")
+        w.writeheader()
+        for obj, column, classes in rows:
+            w.writerow({"object": obj, "column": column, "data_classes": ";".join(classes),
+                        "extends": "", "overrides": "", "severity": "high" if classes else "",
+                        "matched_on": f"name:{column}" if classes else "", "gated": "false", "gate": "",
+                        "finding": "unmasked" if classes else "", "definition": "",
+                        "policy_version": parsed.version, "policy_sha256": parsed.sha256})
+
+
+ORDERS_CLASSES = [("app.orders", "customer_email", ["person_identifier"]),
+                  ("app.orders", "card_number", ["financial"]),
+                  ("app.orders", "amount", ["contact"]),
+                  ("app.orders", "order_id", []),
+                  ("app.currency_rates", "rate", ["secret"])]       # not a tenant table: not this tool's
+
+
+class DerivedMasks(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+        raw = copy.deepcopy(EXAMPLE)
+        for t in raw["tables"]:
+            t.pop("masks", None)
+        self.spec = self.d / "spec.json"
+        self.spec.write_text(json.dumps(raw), encoding="utf-8")
+        self.policy = self.d / "policy.json"
+        self.policy.write_text(json.dumps(POLICY), encoding="utf-8")
+        self.classes = self.d / "column_classes.csv"
+        write_classes(self.classes, ORDERS_CLASSES, POLICY)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def generate(self, *extra, policy=True):
+        return run(["generate", "--spec", str(self.spec), "--classes", str(self.classes),
+                    *(["--policy", str(self.policy)] if policy else []), *extra])
+
+    def test_generate_derives_masks_from_classes(self):
+        code, sql, err = self.generate()
+        self.assertEqual(code, 0, err)
+        block = table_block(sql, "app.orders")
+        self.assertIn("ELSE regexp_replace(customer_email::text, '^[^@]+', '****') END AS customer_email", block)
+        self.assertIn("ELSE '****' || right(card_number::text, 4) END AS card_number", block)
+        self.assertIn("  amount,\n", block)                       # release keep: not masked
+        self.assertIn("GRANT SELECT (order_id, tenant_id, amount, created_at) ON app.orders TO", block)
+        self.assertNotIn(" rate", sql)
+
+    def test_derived_masks_match_the_hand_written_example(self):
+        # the example's two masks, derived from classes instead, give the same SQL (unmask roles aside)
+        raw = copy.deepcopy(EXAMPLE)
+        raw["tables"][0]["masks"][1].pop("unmask_roles")
+        by_hand = ti.normalize(raw)
+        derived = ti.normalize({k: v for k, v in raw.items()} | {"tables": [
+            {k: v for k, v in t.items() if k != "masks"} for t in raw["tables"]]})
+        gaps = ti.derive_masks(derived, ti.column_classify.load_classes(self.classes), ti.load_policy(self.policy))
+        self.assertEqual(gaps, [])
+        for vendor in ti.VENDORS:
+            with self.subTest(vendor=vendor):
+                self.assertEqual(ti.generate(derived, vendor), ti.generate(by_hand, vendor))
+
+    def test_classes_without_policy_is_exit_2(self):
+        code, out, err = self.generate(policy=False)
+        self.assertEqual(code, 2)
+        self.assertIn("--policy", err)
+        self.assertEqual(out, "")
+
+    def test_classified_under_other_policy_is_exit_2(self):
+        newer = policy_doc("test.2", **{k: v["rules"] for k, v in POLICY["classes"].items()})
+        write_classes(self.classes, ORDERS_CLASSES, newer)
+        code, out, err = self.generate()
+        self.assertEqual(code, 2)
+        self.assertIn(ti.parse_policy(newer).sha256, err)
+        self.assertIn(ti.parse_policy(POLICY).sha256, err)
+
+    def test_unknown_class_is_exit_2(self):
+        write_classes(self.classes, [("app.orders", "amount", ["made_up"])], POLICY)
+        code, out, err = self.generate()
+        self.assertEqual(code, 2)
+        self.assertIn("made_up", err)
+
+    def test_class_without_a_release_rule_is_a_gap(self):
+        write_classes(self.classes, [("app.orders", "amount", ["internal"])], POLICY)
+        out_file = self.d / "out.sql"
+        code, out, err = self.generate("--out", str(out_file))
+        self.assertEqual(code, 1, err)
+        self.assertIn("amount: drop from fail_closed:internal; gaps: internal", out)
+        self.assertFalse(out_file.exists())
+
+    def test_action_tenant_isolation_cannot_apply_is_exit_2(self):
+        write_classes(self.classes, [("app.orders", "amount", ["hashed"])], POLICY)
+        code, out, err = self.generate()
+        self.assertEqual(code, 2)
+        self.assertIn("does not support action hmac", err)
+
+    def test_a_derived_mask_never_loosens_the_spec(self):
+        raw = json.loads(self.spec.read_text(encoding="utf-8"))
+        raw["tables"][0]["masks"] = [{"column": "card_number", "action": "null"},
+                                     {"column": "customer_email", "action": "keep"}]
+        self.spec.write_text(json.dumps(raw), encoding="utf-8")
+        code, sql, err = self.generate()
+        self.assertEqual(code, 0, err)
+        block = table_block(sql, "app.orders")
+        self.assertIn("ELSE NULL END AS card_number", block)                  # spec null beats class mask
+        self.assertIn("regexp_replace(customer_email::text", block)          # class mask beats spec keep
+
+    def test_classified_column_missing_from_the_columns_list_is_exit_2(self):
+        write_classes(self.classes, [("app.orders", "ssn", ["secret"])], POLICY)
+        code, _, err = self.generate()
+        self.assertEqual(code, 2)
+        self.assertIn("ssn", err)
+
+    def test_two_objects_resolving_differently_is_exit_2_whatever_the_row_order(self):
+        rows = [("app.orders", "amount", ["secret"]), ("db.app.orders", "amount", ["financial"])]
+        for order in (rows, rows[::-1]):
+            with self.subTest(first=order[0][0]):
+                write_classes(self.classes, order, POLICY)
+                code, _, err = self.generate()
+                self.assertEqual(code, 2)
+                self.assertIn("app.orders", err)
+                self.assertIn("db.app.orders", err)
+
+
+class Wiring(unittest.TestCase):
+    def test_mask_kinds_are_gone(self):
+        self.assertFalse(hasattr(ti, "MASK_KINDS"))
+        self.assertEqual(ti.TENANT_ISOLATION_SUPPORTS, {"keep", "null", "redact", "mask"})
+
+    def test_documented_entrypoints_parse(self):
+        manifest = json.loads((HERE / "module.json").read_text(encoding="utf-8"))
+        self.assertTrue(manifest["entrypoints"])
+        for name, line in manifest["entrypoints"].items():
+            argv = shlex.split(line)
+            self.assertEqual(argv[1], "tenant_isolation.py")
+            with self.subTest(entrypoint=name), redirect_stderr(io.StringIO()):
+                ti.build_parser().parse_args(argv[2:])
+
+    def test_depends_on_the_masking_layer(self):
+        manifest = json.loads((HERE / "module.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["depends_on"], ["column-classify", "data-classes", "column-actions"])
 
 
 class PostgresGenerator(unittest.TestCase):

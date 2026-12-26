@@ -4,7 +4,8 @@ Choose the tenant model, generate the row policies, masks and roles that enforce
 then audit the catalog for tenant tables that slipped through.
 
 **Technology:** Python 3.9+ (standard library only). Output: SQL for PostgreSQL 15+, Snowflake,
-Databricks Unity Catalog, Amazon Redshift, SQL Server 2022.
+Databricks Unity Catalog, Amazon Redshift, SQL Server 2022. Needs the `column-actions`,
+`data-classes` and `column-classify` modules, found by name through `_kitpath`.
 
 ## Why
 
@@ -52,6 +53,8 @@ created.
 python tenant_isolation.py generate --spec tenants.json                     # postgres
 python tenant_isolation.py generate --spec tenants.json --vendor snowflake --out sf.sql
 python tenant_isolation.py generate --spec tenants.json --vendor all --out ./tenant-sql/
+# masks derived from column-classify's classes, by each class's release rule in the client policy
+python tenant_isolation.py generate --spec tenants.json --classes column_classes.csv --policy client-policy.json
 
 # audit what the catalog actually has (exit 1 on any finding)
 python tenant_isolation.py audit --columns columns.csv --policies policies.csv --spec tenants.json --strict
@@ -64,13 +67,27 @@ python tenant_isolation.py audit --columns columns.csv --policies policies.csv -
 | `--spec` | copy `tenant-isolation.example.json`: `app` (role prefix), `tenant_key_type` (`text`/`uuid`/`integer`/`bigint`), `session_key`, `tenants`, `tables[]` (`name`, `tenant_key`, `columns`, `masks[]`), `unmask_roles`, `exempt_tables`, `break_glass` |
 | `--vendor` | `postgres` (default), `snowflake`, `databricks`, `redshift`, `sqlserver`, or `all` |
 | `--out` | a file, or a directory (required for `all`) receiving `<vendor>.sql` |
+| `--classes` | `column_classes.csv` from `new stuff/column-classify/`, read through its `load_classes`. Each classified column of a spec table whose `release` action is not `keep` gets that action as a mask (unmask roles: the spec's `unmask_roles`). Where the spec already masks the column, the stricter action wins and the spec's unmask roles stay. A class with no `release` rule is a gap: the gaps are printed, nothing is written, exit 1. A class the policy does not define, an action the engines cannot render, a classified column missing from the table's `columns`, or two objects matching one table that resolve differently, exit 2. Objects that match no spec table are ignored. |
+| `--policy` | the client policy (`data-classes`) the classes were written under. Required with `--classes`; a file classified under another policy exits 2, naming both hashes. |
 | `--columns` | catalog CSV with `table` (or `object`) and `column` headers. Same shape as `column-classify` and the catalog-harvest module's output |
 | `--policies` | CSV with `table`, `policy`, and optional `rls_enabled` / `rls_forced`. For Postgres, export `pg_policies` joined to `pg_class.relrowsecurity` / `relforcerowsecurity` |
 | `--tenant-key` | the default tenant column name for audit (default `tenant_id`) |
 | `--strict` | every table must carry the tenant column or be in `exempt_tables` |
 
-Masks: `redact` (`****`), `null`, `last4`, `email` (keeps the domain). A mask with
-`"unmask_roles": []` is never unmasked. Every identifier and tenant id is validated against a strict
+A mask is `{"column": c, "action": <action>}`, the action in `column-actions`' vocabulary. The
+engines render exactly these:
+
+| Action | Renders as |
+|---|---|
+| `"keep"` | no mask |
+| `"redact"` | `****` |
+| `"null"` | NULL |
+| `{"action": "mask", "keep_last": 4}` | `****` and the last four characters |
+| `{"action": "mask", "keep_domain": true}` | `****@` and the domain |
+
+Any other action or param exits 2 (a `redact` with its own `text`, too: every engine renders
+`****`). The old `"mask": "last4"` / `"email"` / `"redact"` / `"null"` key is no longer read and
+exits 2, naming the action that replaces it. A mask with `"unmask_roles": []` is never unmasked. Every identifier and tenant id is validated against a strict
 pattern before it reaches SQL, so a spec cannot inject.
 
 ## Output
@@ -113,3 +130,8 @@ Exit codes: 0 clean, 1 audit findings, 2 bad spec or input.
 - After applying, run `audit` in CI against a fresh catalog harvest, and run
   `../access-policy-test/` against the real roles. The generator, the audit and the role tests each
   catch a different failure.
+
+## Copied files
+
+`_kitpath.py` is a copy of `guardrails/registry/_kitpath.py` (drift group `kitpath`), the registry
+bootstrap that finds `column-actions`, `data-classes` and `column-classify` by name.

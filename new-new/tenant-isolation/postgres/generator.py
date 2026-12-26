@@ -15,11 +15,12 @@ from __future__ import annotations
 
 import tenant_isolation as ti
 
+# Keyed by tenant_isolation.mask_key: (action, keep_last, keep_domain).
 MASK = {
-    "redact": "'****'",
-    "null": "NULL",
-    "last4": "'****' || right({col}::text, 4)",
-    "email": "regexp_replace({col}::text, '^[^@]+', '****')",
+    ("redact", None, None): "'****'",
+    ("null", None, None): "NULL",
+    ("mask", 4, None): "'****' || right({col}::text, 4)",
+    ("mask", None, True): "regexp_replace({col}::text, '^[^@]+', '****')",
 }
 
 
@@ -193,7 +194,7 @@ def _masked_view(spec, table, grantees) -> str:
         if not m:
             lines.append(f"  {c}")
             continue
-        masked = MASK[m["mask"]].format(col=c)
+        masked = MASK[ti.mask_key(m["action"])].format(col=c)
         if m["unmask_roles"]:
             test = " OR ".join(f"pg_has_role(current_user, '{r}', 'MEMBER')" for r in m["unmask_roles"])
             lines.append(f"  CASE WHEN {test} THEN {c}::text ELSE {masked} END AS {c}")

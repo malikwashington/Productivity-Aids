@@ -1,10 +1,6 @@
 {
   "drift": {
     "groups": [
-      {"name": "hmac-tokenizer", "canonical": "column-actions:column_actions/tokenizer.py",
-       "files": [
-                 "sanitize:_tokenizer.py",
-                 "column-actions:column_actions/tokenizer.py"]},
       {"name": "service-dockerignore", "canonical": "service-skeleton:python/.dockerignore",
        "files": [
                  "service-skeleton:python/.dockerignore",
@@ -33,6 +29,7 @@
                  "deploy-promote:_kitpath.py",
                  "devtools:_kitpath.py",
                  "dq-assert:_kitpath.py",
+                 "data-profile:_kitpath.py",
                  "drift-watch:_kitpath.py",
                  "git-hooks:_kitpath.py",
                  "golden-run:_kitpath.py",
@@ -49,8 +46,10 @@
                  "recon:_kitpath.py",
                  "redact:_kitpath.py",
                  "supply-chain-check:_kitpath.py",
+                 "tenant-isolation:_kitpath.py",
                  "report-pin:_kitpath.py",
                  "safe-extract:_kitpath.py",
+                 "sanitize:_kitpath.py",
                  "segregation-check:_kitpath.py",
                  "sql-migrate:_kitpath.py",
                  "structured-output:_kitpath.py",
