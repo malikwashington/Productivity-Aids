@@ -17,10 +17,12 @@
                  "service-skeleton:powershell/.dockerignore"]},
       {"name": "libpath", "canonical": "ground-rules:tests/_libpath.py",
        "files": ["ground-rules:tests/_libpath.py", "sql-text:tests/_libpath.py",
-                 "holder-lock:tests/_libpath.py", "column-actions:tests/_libpath.py"]},
+                 "holder-lock:tests/_libpath.py", "column-actions:tests/_libpath.py",
+                 "data-classes:tests/_libpath.py"]},
       {"name": "kitpath", "canonical": "registry:_kitpath.py",
        "files": [
                  "registry:_kitpath.py",
+                 "data-classes:_kitpath.py",
                  "integration:_kitpath.py",
                  "agent-loop:_kitpath.py",
                  "project-forge:_kitpath.py",

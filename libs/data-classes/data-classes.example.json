@@ -1,0 +1,20 @@
+{
+  "version": "2026-12-25.1",
+  "classes": {
+    "person_identifier": {
+      "severity": "high",
+      "decision": {"by": "<role>", "justification": "<at least 20 characters: why these rules>", "covers": ["<scope>"]},
+      "rules": {"dev_copy": {"action": "hmac"}, "release": "drop", "message": {"action": "redact"}, "llm": {"action": "redact"}}
+    },
+    "financial": {
+      "severity": "high",
+      "decision": {"by": "<role>", "justification": "<at least 20 characters: why these rules>", "covers": ["<scope>"]},
+      "rules": {"dev_copy": {"action": "mask", "keep_last": 4}, "release": "drop", "message": "drop", "llm": "drop"}
+    },
+    "credential": {
+      "severity": "high",
+      "decision": {"by": "<role>", "justification": "<at least 20 characters: why these rules>", "covers": ["<scope>"]},
+      "rules": {"dev_copy": "drop", "release": "drop", "message": "drop", "llm": "drop"}
+    }
+  }
+}

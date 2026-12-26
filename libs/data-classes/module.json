@@ -1,0 +1,8 @@
+{
+  "name": "data-classes",
+  "exports": {
+    "policy": "data_classes/policy.py"
+  },
+  "depends_on": ["column-actions"],
+  "optional_depends_on": []
+}

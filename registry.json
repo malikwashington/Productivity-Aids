@@ -166,6 +166,16 @@
       ],
       "path": "new-new/dag-spec"
     },
+    "data-classes": {
+      "depends_on": [
+        "column-actions"
+      ],
+      "exports": {
+        "policy": "data_classes/policy.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/data-classes"
+    },
     "data-profile": {
       "depends_on": [],
       "exports": {},
