@@ -87,6 +87,20 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(rep["tool_log"][0]["decision"], "invalid_args")
         self.assertIn("/x: expected string", self.client.requests[1].messages[2]["content"][0]["content"])
 
+    def test_validator_is_structured_output(self):
+        self.assertFalse(hasattr(al, "validate_args"))
+        self.assertTrue(callable(al.structured_output().validate))
+
+    def test_empty_required_argument_is_rejected_through_structured_output(self):
+        # The old local validator let "" through a required string; the owner reports it missing.
+        ran = []
+        t = echo_tool(fn=lambda a, c: ran.append(a) or "x")
+        rep = self.agent([turn(("echo", {"x": ""})), turn(text="ok")], tools={"echo": t}).run("t")
+        self.assertEqual(ran, [])
+        self.assertEqual(rep["tool_log"][0]["decision"], "invalid_args")
+        self.assertIn("/: missing required property 'x'",
+                      self.client.requests[1].messages[2]["content"][0]["content"])
+
     def test_policy_write_and_irreversible(self):
         ran = []
         w = echo_tool("w", "write", lambda a, c: ran.append("w") or "w")

@@ -62,9 +62,12 @@ python http/mcp_http.py --config mcp-stdio.example.json --handlers example/handl
 | `--handlers` | Python file with `register(server)`; use `@server.tool(description=, input_schema=, read_only=)` and `@server.resource(uri, name, mime_type)`. See `example/handlers.py`. |
 | `--calls` (probe) | JSONL cases: `{"id", "tool", "arguments", "expect": {isError, contains[], not_contains[], equals, error_code}}` or `{"id", "method", "params", "expect"}`. See `calls.example.jsonl`. |
 
-Supported inputSchema subset: `type` (incl. lists), `properties`, `required`,
-`additionalProperties: false`, `enum`, `minLength`/`maxLength`, `minimum`/`maximum`, `pattern`, `items`.
-Anything else in a schema is passed to the client but not enforced.
+Arguments are checked by the `structured-output` module (`depends_on`), found by registry name, so the
+supported keywords are its list. A required argument that is `None`, `""`, `[]` or `{}` counts as missing unless
+its schema explicitly accepts it (`minLength: 0`, `minItems: 0`, `minProperties: 0`, an `enum`/`const` holding the
+value, or `null` in `type`); a bare `"type": "string"` does not accept `""`. The old local checker let an empty
+required argument through. Errors read `<json-pointer>: <message>`. Keywords it does not enforce are passed to the
+client unchecked.
 
 ## Output
 

@@ -20,7 +20,8 @@
     },
     "agent-loop": {
       "depends_on": [
-        "sql-text"
+        "sql-text",
+        "structured-output"
       ],
       "exports": {},
       "optional_depends_on": [
@@ -337,7 +338,9 @@
       "path": "new-new/llm-eval"
     },
     "llmkit": {
-      "depends_on": [],
+      "depends_on": [
+        "structured-output"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "llmkit"
@@ -369,7 +372,9 @@
       "path": "new-new/mask-clone"
     },
     "mcp-stdio": {
-      "depends_on": [],
+      "depends_on": [
+        "structured-output"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/mcp-stdio"
@@ -620,7 +625,9 @@
     },
     "structured-output": {
       "depends_on": [],
-      "exports": {},
+      "exports": {
+        "structured_output": "structured_output.py"
+      },
       "optional_depends_on": [
         "llm-client"
       ],

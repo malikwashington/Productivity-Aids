@@ -6,14 +6,15 @@ itself?". Three parts, all stdlib:
 
     validate(instance, schema)    JSON Schema subset; every error has a JSON-pointer path
     extract_json(text)            fenced block -> whole text -> first balanced {...}/[...] (string-aware)
-                                  -> the same again with trailing commas stripped
+                                  -> the same again with trailing commas stripped; with envelope_key the
+                                  object starting at the first {"<key>" is tried first
     call_structured(client, request, schema, max_repairs=2)
                                   calls the model, validates, and re-asks with the EXACT validation
                                   errors until it passes or the repair budget runs out
 
 Supported keywords: type, required, properties, additionalProperties, enum, const, minimum, maximum,
-exclusiveMinimum, exclusiveMaximum, minLength, maxLength, pattern, items, minItems, maxItems, uniqueItems, oneOf,
-anyOf, allOf, local $ref ("#/..."), $defs/definitions. Anything else is NOT enforced -
+exclusiveMinimum, exclusiveMaximum, minLength, maxLength, pattern, items, minItems, maxItems, minProperties,
+uniqueItems, oneOf, anyOf, allOf, local $ref ("#/..."), $defs/definitions. Anything else is NOT enforced -
 unsupported_keywords(schema) lists them so you never assume a check that is not there.
 
 Vendor strategies (the root validator always re-checks their output):
@@ -41,8 +42,8 @@ from typing import Any, Dict, List, Optional
 HERE = Path(__file__).resolve().parent
 SUPPORTED = {"type", "required", "properties", "additionalProperties", "enum", "const", "minimum",
              "maximum", "exclusiveMinimum", "exclusiveMaximum", "minLength", "maxLength", "pattern",
-             "items", "minItems", "maxItems", "uniqueItems", "oneOf", "anyOf", "allOf", "$ref", "$defs",
-             "definitions", "$schema", "$id", "title", "description", "default", "examples",
+             "items", "minItems", "maxItems", "minProperties", "uniqueItems", "oneOf", "anyOf", "allOf",
+             "$ref", "$defs", "definitions", "$schema", "$id", "title", "description", "default", "examples",
              "$comment"}
 TYPES = {"object", "array", "string", "number", "integer", "boolean", "null"}
 
@@ -122,8 +123,38 @@ def _json_equal(a, b) -> bool:
     return type(a) is type(b) and a == b
 
 
+def _is_empty(v) -> bool:
+    return v is None or v == "" or (isinstance(v, (list, dict)) and not v)
+
+
+def _accepts_empty(sub, value, root, _depth: int = 0) -> bool:
+    """True when the property's own schema explicitly accepts this empty value: an enum or const
+    containing it, "null" in type (for None), or minLength / minItems / minProperties written as 0."""
+    if _depth > 64 or not isinstance(sub, dict):
+        return False
+    if "$ref" in sub:
+        try:
+            if _accepts_empty(resolve_ref(sub["$ref"], root), value, root, _depth + 1):
+                return True
+        except SchemaError:
+            return False
+    if "enum" in sub and any(_json_equal(value, v) for v in sub["enum"]):
+        return True
+    if "const" in sub and _json_equal(value, sub["const"]):
+        return True
+    if value is None:
+        t = sub.get("type")
+        return t == "null" or (isinstance(t, list) and "null" in t)
+    key = {str: "minLength", list: "minItems", dict: "minProperties"}[type(value)]
+    return key in sub and sub[key] == 0 and not isinstance(sub[key], bool)
+
+
 def validate(instance, schema, root=None, path: str = "", _depth: int = 0) -> List[Dict[str, str]]:
-    """Return [] when valid, else [{"path": "/json/pointer", "message": "..."}]."""
+    """Return [] when valid, else [{"path": "/json/pointer", "message": "..."}].
+
+    A required property whose value is empty (None, "", [] or {}) is reported as missing, unless that
+    property's own schema explicitly accepts the value (see _accepts_empty). There is no flag: an empty
+    answer is not an answer, for model output and tool arguments alike."""
     root = schema if root is None else root
     if _depth > 64:
         raise SchemaError("schema recursion deeper than 64 ($ref cycle?)")
@@ -184,11 +215,18 @@ def validate(instance, schema, root=None, path: str = "", _depth: int = 0) -> Li
                 errs += validate(item, schema["items"], root, f"{path}/{i}", _depth + 1)
     if isinstance(instance, dict):
         props = schema.get("properties") or {}
+        if "minProperties" in schema and len(instance) < schema["minProperties"]:
+            err(f"object has fewer than minProperties {schema['minProperties']}")
+        missing = set()
         for k in schema.get("required") or []:
-            if k not in instance:
+            if k not in instance or (_is_empty(instance[k])
+                                     and not _accepts_empty(props.get(k), instance[k], root)):
+                missing.add(k)
                 err(f"missing required property {k!r}")
         for k, v in instance.items():
             p = f"{path}/{ptr_escape(k)}"
+            if k in missing:
+                continue
             if k in props:
                 errs += validate(v, props[k], root, p, _depth + 1)
             else:
@@ -200,8 +238,10 @@ def validate(instance, schema, root=None, path: str = "", _depth: int = 0) -> Li
     for sub in schema.get("allOf") or []:
         errs += validate(instance, sub, root, path, _depth + 1)
     if "anyOf" in schema:
-        if not any(not validate(instance, s, root, path, _depth + 1) for s in schema["anyOf"]):
-            err("does not match any schema in anyOf")
+        found = [validate(instance, s, root, path, _depth + 1) for s in schema["anyOf"]]
+        if not any(not f for f in found):
+            why = "; ".join(f"[{i}] {f[0]['message']}" for i, f in enumerate(found) if f)
+            err("does not match any schema in anyOf" + (f" ({why})" if why else ""))
     if "oneOf" in schema:
         n = sum(1 for s in schema["oneOf"] if not validate(instance, s, root, path, _depth + 1))
         if n != 1:
@@ -229,6 +269,73 @@ def unsupported_keywords(schema, path: str = "") -> List[str]:
 
 def format_errors(errs) -> str:
     return "\n".join(f"- {e['path']}: {e['message']}" for e in errs)
+
+
+# --------------------------------------------------------------------------------------- schema helpers
+# Length and pattern constraints that strict structured-output modes have refused.
+# Which keywords a provider rejects differs between providers and over time, so pass
+# your own `drop` when it differs; the dropped constraints can still be checked
+# locally with `validate` against the original schema.
+STRICT_DROP = ("minLength", "minItems", "pattern")
+
+# Keywords whose value is one subschema, a list of them, or a map of name -> subschema.
+# Everything else (enum, const, required, default, examples...) is data and is copied
+# untouched, so a property or enum value that happens to be spelled like a keyword
+# survives.
+_ONE = ("items", "additionalProperties", "not", "contains", "propertyNames", "if",
+        "then", "else", "additionalItems", "unevaluatedItems", "unevaluatedProperties")
+_MANY = ("anyOf", "allOf", "oneOf", "prefixItems")
+_NAMED = ("properties", "patternProperties", "$defs", "definitions", "dependentSchemas")
+
+
+def object_schema(_properties: Optional[dict] = None, **properties) -> dict:
+    """A strict object schema: every property required, no others allowed. That is the
+    shape strict structured-output modes demand of every object, nested ones too.
+
+    `object_schema(score={"type": "integer"}, note={"type": "string"})`. Pass a dict
+    first for property names that are not Python identifiers or clash with this
+    function's own argument."""
+    props = dict(_properties or {}, **properties)
+    return {"type": "object", "properties": props, "required": list(props),
+            "additionalProperties": False}
+
+
+def strict_copy(schema, drop=STRICT_DROP):
+    """A deep copy of `schema` without the keywords in `drop`, wherever a subschema
+    can hold them. The original is untouched, so you can send the copy and still
+    validate the reply against the original.
+
+    Only schema positions are cleaned: a property named "pattern", or an enum value
+    that is a dict with a "minLength" key, is data and is kept."""
+    drop = frozenset(drop)
+
+    def clean(node):
+        if not isinstance(node, dict):
+            return node
+        out = {}
+        for key, value in node.items():
+            if key in drop:
+                continue
+            if key in _NAMED and isinstance(value, dict):
+                out[key] = {name: clean(sub) for name, sub in value.items()}
+            elif key in _MANY and isinstance(value, list):
+                out[key] = [clean(sub) for sub in value]
+            elif key in _ONE:
+                out[key] = ([clean(sub) for sub in value] if isinstance(value, list)
+                            else clean(value))
+            else:
+                out[key] = _copy(value)
+        return out
+
+    return clean(schema)
+
+
+def _copy(value):
+    if isinstance(value, dict):
+        return {k: _copy(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_copy(v) for v in value]
+    return value
 
 
 # --------------------------------------------------------------------------------------- extraction
@@ -264,41 +371,57 @@ def strip_trailing_commas(s: str) -> str:
     return "".join(out)
 
 
+def _balanced_at(text: str, start: int) -> Optional[str]:
+    """The balanced {...} or [...] span opening at `start`, or None if it is cut off or mismatched."""
+    stack, in_str, i = [], False, start
+    while i < len(text):
+        c = text[i]
+        if in_str:
+            if c == "\\":
+                i += 2
+                continue
+            if c == '"':
+                in_str = False
+        elif c == '"':
+            in_str = True
+        elif c in "{[":
+            stack.append("}" if c == "{" else "]")
+        elif c in "}]":
+            if not stack or stack.pop() != c:
+                return None
+            if not stack:
+                return text[start:i + 1]
+        i += 1
+    return None
+
+
 def balanced_candidates(text: str, limit: int = 50):
     """Yield substrings that are balanced {...} or [...] spans, ignoring brackets inside strings."""
     yielded = 0
     for start, ch in enumerate(text):
         if ch not in "{[":
             continue
-        stack, in_str, i = [], False, start
-        while i < len(text):
-            c = text[i]
-            if in_str:
-                if c == "\\":
-                    i += 2
-                    continue
-                if c == '"':
-                    in_str = False
-            elif c == '"':
-                in_str = True
-            elif c in "{[":
-                stack.append("}" if c == "{" else "]")
-            elif c in "}]":
-                if not stack or stack.pop() != c:
-                    break
-                if not stack:
-                    yield text[start:i + 1]
-                    yielded += 1
-                    break
-            i += 1
+        span = _balanced_at(text, start)
+        if span is not None:
+            yield span
+            yielded += 1
         if yielded >= limit:
             return
 
 
-def extract_json(text: str) -> Any:
+def extract_json(text: str, *, envelope_key: Optional[str] = None) -> Any:
+    """The JSON value in model text that may also hold prose or fences. With `envelope_key`, the balanced
+    object starting at the first `{"<key>"` is tried before the other candidates, because the first `{` in
+    a reply is often an echoed schema or example. Raises ExtractError."""
     if not isinstance(text, str) or not text.strip():
         raise ExtractError("no text to extract JSON from")
-    candidates = [m.group(2) for m in FENCE.finditer(text) if m.group(1).lower() in ("", "json", "jsonc")]
+    anchored = []
+    if envelope_key:
+        at = text.find('{"' + envelope_key + '"')
+        span = _balanced_at(text, at) if at != -1 else None
+        if span is not None:
+            anchored.append(span)
+    candidates = anchored + [m.group(2) for m in FENCE.finditer(text) if m.group(1).lower() in ("", "json", "jsonc")]
     candidates.append(text.strip())
     for lenient in (False, True):
         for c in candidates:

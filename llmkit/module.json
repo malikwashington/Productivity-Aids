@@ -1,3 +1,6 @@
 {
-  "name": "llmkit"
+  "name": "llmkit",
+  "depends_on": [
+    "structured-output"
+  ]
 }

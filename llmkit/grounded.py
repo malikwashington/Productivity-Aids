@@ -24,7 +24,7 @@ model was actually shown, build it with `served(entries, payloads)`: a payload c
 when the sha256 of its canonical JSON matches a hash recorded when the tool served it
 (`toolbudget.Budget.entries` records exactly that).
 
-  REPLY_SCHEMA / reply_schema(...)   the reply shape, for jsonschema_lite or a provider
+  REPLY_SCHEMA / reply_schema(...)   the reply shape, for structured-output or a provider
   INSTRUCTIONS / instructions(...)   the prompt fragment that explains it to the model
   reply_problems(reply, ...)         why a reply's shape is wrong; [] when it is right
   claim_reason(claim, evidence, ...) why one claim is dropped, or None
@@ -92,7 +92,7 @@ _AFTER_PLURAL_POSSESSIVE = " \t\n,;:.!?)"
 def reply_schema(kinds=SECTION_KINDS, reasons=NOT_FOUND_REASONS) -> dict:
     """The reply shape as JSON Schema. `kinds=None` accepts any section kind.
 
-    It is looser than `reply_problems`: the subset jsonschema_lite understands cannot
+    It is looser than `reply_problems`: the subset structured-output understands cannot
     say "a part is either text or a ref", so `check` re-checks the exact shape."""
     kind = {"type": "string"}
     if kinds is not None:
@@ -129,7 +129,8 @@ def reply_schema(kinds=SECTION_KINDS, reasons=NOT_FOUND_REASONS) -> dict:
     return {
         "type": "object",
         "properties": {"sections": {"type": "array", "items": section},
-                       "not_found": {"type": "array", "items": missing}},
+                       "not_found": {"type": "array", "minItems": 0,
+                                     "items": missing}},
         "required": ["sections", "not_found"],
         "additionalProperties": False,
     }

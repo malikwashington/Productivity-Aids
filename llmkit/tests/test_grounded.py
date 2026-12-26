@@ -2,7 +2,8 @@ import copy
 import json
 import unittest
 
-from llmkit import grounded, jsonschema_lite
+from llmkit import grounded
+from llmkit._kit import structured_output
 
 EVIDENCE = {
     "rev-q3": {"text": "$4.1M", "source": "report.pdf"},
@@ -25,7 +26,14 @@ class ShapeTest(unittest.TestCase):
                      [{"ref": "note-7", "start": 0, "end": 18}],
                      not_found=[{"reason": "no_evidence", "subject": "margins"}])
         self.assertEqual(grounded.reply_problems(good), [])
-        self.assertEqual(jsonschema_lite.validate(good, grounded.REPLY_SCHEMA), [])
+        self.assertEqual(structured_output().validate(good, grounded.REPLY_SCHEMA), [])
+
+    def test_empty_not_found_is_a_valid_reply_but_empty_sections_is_not(self):
+        so = structured_output()
+        self.assertEqual(so.validate(reply([{"ref": "rev-q3"}]), grounded.REPLY_SCHEMA), [])
+        no_sections = {"sections": [], "not_found": []}
+        self.assertEqual([e["message"] for e in so.validate(no_sections, grounded.REPLY_SCHEMA)],
+                         ["missing required property 'sections'"])
 
     def test_bad_shapes(self):
         cases = {
@@ -55,7 +63,7 @@ class ShapeTest(unittest.TestCase):
         self.assertTrue(grounded.reply_problems(r, None, ("late",),
                                                 subject_pattern=r"[a-z]+"))
         schema = grounded.reply_schema(None, ("late",))
-        self.assertEqual(jsonschema_lite.validate(r, schema), [])
+        self.assertEqual(structured_output().validate(r, schema), [])
 
     def test_instructions_follow_the_options(self):
         self.assertIn("comparison", grounded.INSTRUCTIONS)

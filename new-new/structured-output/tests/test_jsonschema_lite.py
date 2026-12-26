@@ -1,6 +1,16 @@
+import sys
 import unittest
+from pathlib import Path
 
-from llmkit.jsonschema_lite import STRICT_DROP, object_schema, strict_copy, validate
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from structured_output import STRICT_DROP, object_schema, strict_copy  # noqa: E402
+from structured_output import validate as _validate  # noqa: E402
+
+
+def validate(obj, schema, path=""):
+    """The old jsonschema_lite call shape, over structured-output's `validate`: strings
+    of "<path>: <message>", path in JSON-pointer form."""
+    return [f"{e['path']}: {e['message']}" for e in _validate(obj, schema, path=path)]
 
 SCHEMA = {
     "type": "object",
@@ -25,16 +35,17 @@ class ValidateTest(unittest.TestCase):
         errs = validate({"score": 120, "band": "meh", "tags": [1], "bogus": 1,
                          "extra": {"x": "no"}}, SCHEMA)
         joined = "\n".join(errs)
-        for fragment in ("above maximum", "not in", "tags[0]: expected string",
-                         "unexpected field: bogus", "extra.x: expected number"):
+        for fragment in ("greater than maximum", "is not one of", "/tags/0: expected string",
+                         "additional property 'bogus' is not allowed",
+                         "/extra/x: expected number"):
             self.assertIn(fragment, joined)
 
     def test_bool_is_not_a_number(self):
         self.assertTrue(validate({"score": True, "band": "weak"}, SCHEMA))
 
     def test_empty_required_counts_as_missing(self):
-        self.assertIn("missing required field: band", validate({"score": 1, "band": ""}, SCHEMA))
-
+        self.assertIn("missing required property 'band'",
+                      "\n".join(validate({"score": 1, "band": ""}, SCHEMA)))
 
     def test_const_and_enum_keep_booleans_apart_from_numbers(self):
         # Regression: Python's True == 1 made `true` pass const 1 and enum [1].
@@ -43,7 +54,7 @@ class ValidateTest(unittest.TestCase):
         self.assertTrue(validate(1, {"enum": [True]}))
         self.assertEqual(validate(1.0, {"const": 1}), [])
         self.assertEqual(validate({"a": [1, False]}, {"const": {"a": [1, False]}}), [])
-        self.assertIn("is not 'x'", validate("y", {"const": "x"})[0])
+        self.assertIn('must equal "x"', validate("y", {"const": "x"})[0])
 
     def test_items_checked_without_a_type(self):
         self.assertTrue(validate([1], {"items": {"type": "string"}}))
@@ -60,11 +71,11 @@ class AnyOfTest(unittest.TestCase):
         self.assertEqual(validate({"ref": "S-1", "start": 0, "end": 4}, PARTS), [])
 
     def test_no_branch_names_each_problem(self):
-        errs = validate({"ref": "S-1"}, PARTS, "parts[0]")
+        errs = validate({"ref": "S-1"}, PARTS, "/parts/0")
         self.assertEqual(len(errs), 1)
-        self.assertIn("parts[0]: matches no anyOf branch", errs[0])
-        self.assertIn("[0] missing required field: parts[0].text", errs[0])
-        self.assertIn("[1] missing required field: parts[0].start", errs[0])
+        self.assertIn("/parts/0: does not match any schema in anyOf", errs[0])
+        self.assertIn("[0] missing required property 'text'", errs[0])
+        self.assertIn("[1] missing required property 'start'", errs[0])
 
     def test_nested_inside_items(self):
         schema = object_schema(parts={"type": "array", "items": PARTS})

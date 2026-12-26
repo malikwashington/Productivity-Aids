@@ -60,6 +60,11 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from _kitpath import resolve  # noqa: E402
+
 SERVER_VERSION = "0.1.0"
 SUPPORTED_VERSIONS = ("2025-06-18", "2025-03-26")
 LATEST_VERSION = SUPPORTED_VERSIONS[0]
@@ -94,57 +99,30 @@ def now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-# ---------------------------------------------------------------- tiny JSON-schema subset
-_TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": bool,
-          "array": list, "object": dict, "null": type(None)}
+# ---------------------------------------------------------------- schema check
+_SO: Dict[str, Any] = {}
 
 
-def validate_schema(value: Any, schema: dict, path: str = "arguments") -> List[str]:
-    """Validate against a minimal JSON-schema subset: type, properties, required,
-    additionalProperties (bool), enum, minLength/maxLength, minimum/maximum, pattern, items."""
-    errs: List[str] = []
-    t = schema.get("type")
-    if t:
-        types = t if isinstance(t, list) else [t]
-        ok = False
-        for name in types:
-            py = _TYPES.get(name)
-            if py is None:
-                continue
-            if name in ("integer", "number") and isinstance(value, bool):
-                continue
-            if isinstance(value, py):
-                ok = True
-        if not ok:
-            return [f"{path}: expected {t}, got {type(value).__name__}"]
-    if "enum" in schema and value not in schema["enum"]:
-        errs.append(f"{path}: {value!r} not in {schema['enum']}")
-    if isinstance(value, str):
-        if "minLength" in schema and len(value) < schema["minLength"]:
-            errs.append(f"{path}: shorter than {schema['minLength']}")
-        if "maxLength" in schema and len(value) > schema["maxLength"]:
-            errs.append(f"{path}: longer than {schema['maxLength']}")
-        if "pattern" in schema and not re.search(schema["pattern"], value):
-            errs.append(f"{path}: does not match pattern {schema['pattern']}")
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        if "minimum" in schema and value < schema["minimum"]:
-            errs.append(f"{path}: below minimum {schema['minimum']}")
-        if "maximum" in schema and value > schema["maximum"]:
-            errs.append(f"{path}: above maximum {schema['maximum']}")
-    if isinstance(value, list) and isinstance(schema.get("items"), dict):
-        for i, item in enumerate(value):
-            errs.extend(validate_schema(item, schema["items"], f"{path}[{i}]"))
-    if isinstance(value, dict):
-        props = schema.get("properties", {})
-        for req in schema.get("required", []):
-            if req not in value:
-                errs.append(f"{path}: missing required '{req}'")
-        for k, v in value.items():
-            if k in props:
-                errs.extend(validate_schema(v, props[k], f"{path}.{k}"))
-            elif schema.get("additionalProperties") is False:
-                errs.append(f"{path}: unexpected property '{k}'")
-    return errs
+def structured_output():
+    """The structured-output module (a required dependency): owns tool-argument checking. A required
+    argument that is empty (None, "", [] or {}) counts as missing unless its schema accepts it."""
+    if "mod" not in _SO:
+        path = resolve("structured-output", "structured_output", start=HERE)
+        spec = importlib.util.spec_from_file_location("mcp_stdio_structured_output", str(path))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+        _SO["mod"] = mod
+    return _SO["mod"]
+
+
+def check_args(args, schema) -> List[str]:
+    so = structured_output()
+    try:
+        errs = so.validate(args, schema)
+    except so.SchemaError as e:
+        return [f"/: bad tool schema: {e}"]
+    return [f"{e['path']}: {e['message']}" for e in errs]
 
 
 def fill(template: str, args: Dict[str, Any], builtins: Dict[str, str], quote: bool = False) -> str:
@@ -431,7 +409,7 @@ class Server:
                 raise RpcError(INVALID_PARAMS, f"unknown tool: {name}")
             if not isinstance(args, dict):
                 raise RpcError(INVALID_PARAMS, "arguments must be an object")
-            errs = validate_schema(args, tool.input_schema)
+            errs = check_args(args, tool.input_schema)
             if errs:
                 raise RpcError(INVALID_PARAMS, "invalid arguments", {"errors": errs})
             try:
@@ -571,6 +549,10 @@ def _error(rid: Any, code: int, message: str, data: Any = None) -> dict:
 
 
 def build_server(config_path: Optional[str], handlers: List[str]) -> Server:
+    try:
+        structured_output()
+    except LookupError as e:
+        raise ConfigError(f"mcp-stdio needs the structured-output module: {e}")
     cfg: dict = {}
     base = Path(".")
     if config_path:

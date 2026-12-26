@@ -7,7 +7,7 @@
      "usage": {...}, "cost_usd": str | None, "seconds": float | None}
 
 "ok" means the reply ended normally (`stop_reason` "end_turn"), its text blocks
-joined parse as JSON and the value passes `jsonschema_lite.validate` against the
+joined parse as JSON and the value passes `structured_output.validate` against the
 schema. "unscored" means a 200 reply that is not usable: another stop reason, text
 that is not JSON, or a value of the wrong shape; its usage and cost are still
 reported, because the call was billed. "failed" means nothing usable came back:
@@ -19,7 +19,7 @@ The schema is checked before anything is sent (`check_schema`). Keywords this cl
 refuses (`oneOf`, `allOf`, `not`, `$ref`, `$defs`, `prefixItems`, `if`/`then`/`else`)
 are ones the local shape check cannot evaluate, so a reply could pass here while
 breaking the schema. `anyOf`, `const` and `enum` are checked. For length and pattern
-constraints a strict endpoint refuses, send `jsonschema_lite.strict_copy(schema)` and
+constraints a strict endpoint refuses, send `structured_output.strict_copy(schema)` and
 validate against the original yourself.
 
 The key comes from the environment only (`ANTHROPIC_API_KEY`, or the variable named
@@ -42,7 +42,8 @@ import time
 import urllib.error
 import urllib.request
 
-from llmkit import jsonschema_lite, pricing
+from llmkit import pricing
+from llmkit._kit import structured_output
 from llmkit.runners import Runner, RunnerError
 
 __all__ = ["MESSAGES_URL", "API_VERSION", "UNSUPPORTED_KEYWORDS", "check_schema",
@@ -265,9 +266,11 @@ class MessagesClient:
             except (ValueError, RecursionError):
                 result["reason"] = "reply text is not JSON"
                 return
-            errors = jsonschema_lite.validate(value, schema)
+            so = structured_output()
+            errors = so.validate(value, schema)
             if errors:
-                result["reason"] = "reply does not match the schema: " + "; ".join(errors[:3])
+                result["reason"] = ("reply does not match the schema: "
+                                    + "; ".join(f"{e['path']}: {e['message']}" for e in errors[:3]))
                 return
         result.update(status="ok", value=value, reason=None)
 
@@ -276,7 +279,7 @@ class MessagesClient:
                on_result=None) -> Runner:
         """A `runner(prompt, *, label="") -> str` for code written against
         `runners.claude_cli`. The prompt is the user message. With a schema the reply
-        is the validated value re-serialized as JSON, so `runners.extract_json` and
+        is the validated value re-serialized as JSON, so `structured_output.extract_json` and
         `json.loads` both read it. Anything but "ok" raises RunnerError naming the
         label and the reason. `on_result(label, result)` sees every result dict, ok or
         not, for cost and failure logging."""

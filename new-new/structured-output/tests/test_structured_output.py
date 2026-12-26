@@ -67,8 +67,11 @@ class Validator(unittest.TestCase):
         self.assertEqual(so.validate(1.0, {"enum": [1]}), [])
         self.assertEqual(so.validate([1.0], {"const": [1]}), [])
 
-    def test_required_empty_string_stays_valid(self):
-        self.assertEqual(so.validate({"a": ""}, {"required": ["a"]}), [])
+    def test_required_empty_string_is_missing(self):
+        # Replaces test_required_empty_string_stays_valid: Malik ruled on 2026-12-26 that an
+        # empty required value is missing unless its schema explicitly accepts it.
+        errs = so.validate({"a": ""}, {"required": ["a"]})
+        self.assertEqual([e["message"] for e in errs], ["missing required property 'a'"])
 
     def test_good(self):
         self.assertEqual(so.validate(GOOD, SCHEMA), [])
@@ -78,7 +81,8 @@ class Validator(unittest.TestCase):
                "confidence": 2}
         errs = so.validate(bad, SCHEMA)
         ps = set(paths(errs))
-        for p in ("/summary", "/severity", "/items/0/id", "/items/0/note", "/items/0/zz", "/extra", "/confidence"):
+        self.assertIn("missing required property 'summary'", [e["message"] for e in errs])  # "" is empty
+        for p in ("/severity", "/items/0/id", "/items/0/note", "/items/0/zz", "/extra", "/confidence"):
             self.assertIn(p, ps)
 
     def test_required_and_types(self):
@@ -153,7 +157,7 @@ class CallStructured(unittest.TestCase):
         self.assertEqual(r.attempts, 2)
         repair = c.requests[1].messages[-1]["content"]
         self.assertIn("/severity", repair)
-        self.assertIn("/items", repair)
+        self.assertIn("missing required property 'items'", repair)       # [] is an empty required value
         self.assertEqual(c.requests[1].messages[-2]["role"], "assistant")
         self.assertIn("JSON Schema", c.requests[0].messages[0]["content"])
 

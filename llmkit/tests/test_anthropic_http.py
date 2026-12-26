@@ -6,8 +6,10 @@ import unittest
 from unittest import mock
 
 from llmkit import anthropic_http as ah
-from llmkit.jsonschema_lite import object_schema
+from llmkit._kit import structured_output
 from llmkit.runners import RunnerError
+
+object_schema = structured_output().object_schema
 
 KEY = "sk-ant-test-not-a-real-key"
 PRICE = {"input": "1.00", "cached_input": "0.10", "output": "5.00",
