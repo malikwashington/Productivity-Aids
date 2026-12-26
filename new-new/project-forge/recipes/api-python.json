@@ -44,6 +44,8 @@
       {"from": "templates/gitignore/python.gitignore", "to": ".gitignore", "merge": "append"}
     ]},
     {"module": "git-hooks", "exclude": ["git-hooks.example.json"]},
+    {"module": "release-version", "files": [{"from": "release.py", "to": "tools/release-version/release.py"}]},
+    {"module": "secrets-scan", "files": [{"from": "secrets_scan.py", "to": ".githooks/secrets_scan.py"}]},
     {"module": "config-contract", "stacks": ["python"], "exclude": ["config-contract.example.json", "example/*"]},
     {"module": "service-skeleton", "files": [
       {"from": "python/service.py", "to": "src/service.py"},
@@ -63,7 +65,8 @@
     {"module": "pipeline-lint", "exclude": ["pipeline-lint.example.json"]},
     {"module": "supply-chain-check", "files": [
       {"from": "pin_check.py", "to": "tools/supply-chain/pin_check.py"},
-      {"from": "lockfiles.py", "to": "tools/supply-chain/lockfiles.py"}
+      {"from": "lockfiles.py", "to": "tools/supply-chain/lockfiles.py"},
+      {"from": "sbom.py", "to": "tools/supply-chain/sbom.py"}
     ]}
   ],
   "files": [

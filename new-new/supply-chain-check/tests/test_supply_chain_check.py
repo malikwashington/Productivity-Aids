@@ -168,6 +168,19 @@ class TestPinCheck(unittest.TestCase):
 
 
 class TestSbom(unittest.TestCase):
+
+    def test_only_limits_the_lockfiles_and_epoch_stamps_the_document(self):
+        full, _ = sbom.build(DIRTY, "app", "1.0.0")
+        sources = sorted({c["properties"][0]["value"] for c in full["components"]})
+        self.assertGreater(len(sources), 1)
+        part, _ = sbom.build(DIRTY, "app", "1.0.0", only={sources[0]}, epoch=1700000000)
+        self.assertEqual({c["properties"][0]["value"] for c in part["components"]}, {sources[0]})
+        self.assertEqual(part["dependencies"][0]["dependsOn"], [c["bom-ref"] for c in part["components"]])
+        self.assertEqual(part["metadata"]["timestamp"], "2023-11-14T22:13:20Z")
+        with mock.patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "0"}):
+            again, _ = sbom.build(DIRTY, "app", "1.0.0", epoch=1700000000)
+        self.assertEqual(again["metadata"]["timestamp"], "2023-11-14T22:13:20Z")
+
     def test_generate_is_cyclonedx_and_deterministic(self):
         a, _ = sbom.build(DIRTY, "app", "1.0.0")
         b, _ = sbom.build(DIRTY, "app", "1.0.0")

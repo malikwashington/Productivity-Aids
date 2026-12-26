@@ -117,6 +117,24 @@
       ]
     },
     {
+      "module": "release-version",
+      "files": [
+        {
+          "from": "release.py",
+          "to": "tools/release-version/release.py"
+        }
+      ]
+    },
+    {
+      "module": "secrets-scan",
+      "files": [
+        {
+          "from": "secrets_scan.py",
+          "to": ".githooks/secrets_scan.py"
+        }
+      ]
+    },
+    {
       "module": "ci-entrypoint",
       "stacks": [
         "github",

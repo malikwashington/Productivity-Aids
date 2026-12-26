@@ -3,6 +3,7 @@
   "name": "release-version",
   "version": "0.1.0",
   "category": "deploy",
+  "exports": {"release": "release.py"},
   "purpose": "Next semantic version, grouped changelog, annotated tag, version-file bump and commit-message gate from conventional commits - stdlib only.",
   "stacks": ["any"],
   "entrypoints": {

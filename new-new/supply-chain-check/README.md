@@ -52,6 +52,7 @@ sh wheelhouse.sh requirements.txt wheelhouse
 | `--licenses-csv` | `name,version,license[,ecosystem]` - licenses for ecosystems whose lockfile does not record them (pypi, nuget, maven); overrides lockfile data for the same name+version |
 | `--today` | evaluation date for waivers (set it in CI for reproducible results) |
 | `SOURCE_DATE_EPOCH` | if set, `sbom.py` writes it as `metadata.timestamp`; otherwise no timestamp (byte-identical output) |
+| `sbom.build(..., only=, epoch=)` | for callers: `only` limits the document to those lockfile paths, `epoch` stamps the timestamp. artifact-attest uses both, through the `sbom` export |
 
 ### pin_check rules
 

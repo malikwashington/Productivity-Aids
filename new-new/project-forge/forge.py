@@ -251,6 +251,29 @@ def dependency_modules(modules: Dict[str, Module], names: List[str]) -> Dict[str
     return out
 
 
+def named_registered(modules: Dict[str, Module], names: List[str], bad=None) -> Dict[str, Module]:
+    """Registered modules a recipe names that are not forge-marked (secrets-scan, libs): a recipe can ship
+    chosen files of one (`{"module": ..., "files": [...]}`), since the module has no `contributes` of its own."""
+    registry = getattr(modules, "registry", None)
+    known = (registry or {}).get("modules", {})
+    skip = {n for n, _ in (bad or [])}
+    out: Dict[str, Module] = {}
+    for n in names:
+        if n in modules or n in skip or n not in known:
+            continue
+        folder = modules.root / known[n]["path"]
+        manifest: Dict[str, Any] = {"name": n}
+        try:
+            d = json.loads((folder / "module.json").read_text(encoding="utf-8"))
+            manifest["version"] = d["version"] if isinstance(d.get("version"), str) else "0.0.0"
+        except (OSError, ValueError, AttributeError):
+            pass
+        mod = Module(folder, manifest)
+        mod.entry = known[n]
+        out[n] = mod
+    return out
+
+
 def toolkit_digest(modules: Dict[str, Module]) -> str:
     return sha256("\n".join(f"{n}@{m.version}" for n, m in sorted(modules.items())).encode())[:16]
 
@@ -525,9 +548,11 @@ def render_all(recipe: Dict[str, Any], v: Dict[str, Any], modules: Dict[str, Mod
     """dest -> {data, sources, mode}. Raises ForgeError listing every render problem and conflict."""
     names = module_names(recipe, extra)
     deps = dependency_modules(modules, names)
-    specs, problems = collect(recipe, modules, extra, bad, deps)
+    named = named_registered(modules, names, bad)
+    specs, problems = collect(recipe, {**modules, **named}, extra, bad, deps)
     allmods = dict(modules)
     allmods.update(deps)
+    allmods.update(named)
     v = dict(v, modules=[{"name": n, "version": modules[n].version} for n in names if n in modules])
     files: Dict[str, Dict[str, Any]] = {}
     conflicts: Dict[str, List[str]] = {}

@@ -241,11 +241,12 @@
       "path": "finkit"
     },
     "git-hooks": {
-      "depends_on": [],
-      "exports": {},
-      "optional_depends_on": [
+      "depends_on": [
+        "release-version",
         "secrets-scan"
       ],
+      "exports": {},
+      "optional_depends_on": [],
       "path": "new-new/git-hooks"
     },
     "github-issues": {
@@ -513,7 +514,9 @@
     },
     "release-version": {
       "depends_on": [],
-      "exports": {},
+      "exports": {
+        "release": "release.py"
+      },
       "optional_depends_on": [],
       "path": "new-new/release-version"
     },
@@ -666,7 +669,9 @@
         "container-kit",
         "tf-bootstrap"
       ],
-      "exports": {},
+      "exports": {
+        "sbom": "sbom.py"
+      },
       "optional_depends_on": [],
       "path": "new-new/supply-chain-check"
     },

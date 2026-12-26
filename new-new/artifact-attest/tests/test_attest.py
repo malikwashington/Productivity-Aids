@@ -83,8 +83,37 @@ class TestBuild(Base):
         with open(os.path.join(dist, "sbom.cdx.json")) as fh:
             bom = json.load(fh)
         purls = [c["purl"] for c in bom["components"]]
-        self.assertEqual(purls, ["pkg:npm/%40scope/lib@1.0.0", "pkg:pypi/requests@2.32.3"])
+        # supply-chain-check's SBOM also records the unpinned `idna>=3` (no version), and skips the dev package
+        self.assertEqual(purls, ["pkg:npm/%40scope/lib@1.0.0", "pkg:pypi/idna", "pkg:pypi/requests@2.32.3"])
         self.assertEqual(bom["specVersion"], "1.5")
+        self.assertEqual(bom["metadata"]["timestamp"], "2023-11-14T22:13:20Z")  # SOURCE_DATE_EPOCH
+
+    def test_sbom_comes_from_supply_chain_check(self):
+        marker = {"bomFormat": "CycloneDX", "specVersion": "1.5", "marker": "from-supply-chain-check"}
+        mod = attest.sbom_module()
+        with mock.patch.object(mod, "build", return_value=(marker, [])) as built:
+            out = os.path.join(self.tmp, "dist", "app.tar.gz")
+            quiet(attest.build, self.src, out, argv=[])
+        with open(os.path.join(self.tmp, "dist", "sbom.cdx.json")) as fh:
+            self.assertEqual(json.load(fh), marker)
+        self.assertEqual(built.call_args.kwargs["epoch"], 1700000000)
+        self.assertEqual(built.call_args.kwargs["only"], {"pkg/app.py", "run.sh", "requirements.txt", "package-lock.json"})
+        for gone in ("sbom_components", "REQ_LINE"):
+            self.assertFalse(hasattr(attest, gone), gone)
+
+    def test_an_excluded_lockfile_is_not_in_the_sbom(self):
+        self.write("pkg/requirements.txt", "flask==3.0.0\n")
+        out = os.path.join(self.tmp, "dist", "app.tar.gz")
+        quiet(attest.build, self.src, out, excludes=["pkg/requirements.txt"], argv=[])
+        with open(os.path.join(self.tmp, "dist", "sbom.cdx.json")) as fh:
+            purls = [c["purl"] for c in json.load(fh)["components"]]
+        self.assertNotIn("pkg:pypi/flask@3.0.0", purls)
+        self.assertIn("pkg:pypi/requests@2.32.3", purls)
+
+    def test_an_unparseable_lockfile_is_exit_2(self):
+        self.write("package-lock.json", "{not json")
+        code = quiet(attest.main, ["build", "--src", self.src, "--out", os.path.join(self.tmp, "dist", "a.tar.gz")])
+        self.assertEqual(code, 2)
 
     def test_zip_deterministic(self):
         a = os.path.join(self.tmp, "a", "app.zip")

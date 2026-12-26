@@ -22,6 +22,7 @@
                  "registry:_kitpath.py",
                  "integration:_kitpath.py",
                  "agent-loop:_kitpath.py",
+                 "artifact-attest:_kitpath.py",
                  "change-detect:_kitpath.py",
                  "catalog-diff:_kitpath.py",
                  "claude-project-bootstrap:_kitpath.py",

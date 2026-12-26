@@ -55,7 +55,7 @@ Recipe keys:
 |---|---|
 | `name`, `version`, `description`, `stack`, `targets` | `stack` + `targets` (CI and vendor tags such as `github`, `azure-devops`) select contributed files by their `stacks` and `vendor` |
 | `vars` | `{name: {"default": ...}}` or `{"required": true}`; defaults may use earlier vars (`"{{name}}.example.com"`) and may be lists for `{{#each}}` |
-| `modules` | a module name (its `contributes`, filtered), or `{"module", "files", "stacks", "exclude", "render"}`. `files` lists sources explicitly; `"render": false` copies byte-for-byte |
+| `modules` | a module name (its `contributes`, filtered), or `{"module", "files", "stacks", "exclude", "render"}`. `files` lists sources explicitly; `"render": false` copies byte-for-byte. A registered module that is not forge-marked (secrets-scan, a lib) can be named with `files`, since it has no `contributes` |
 | `files` | forge-owned templates from `templates/`, same `from` / `to` / `render` / `merge` keys |
 | `project` | the handover-pack manifest block, rendered into `project.json` |
 | `post_steps`, `verify` | argv lists (no shell). Tokens: `{python}` and any `{{var}}` |
@@ -134,9 +134,12 @@ Rendering is under half a second; the rest is the generated repo proving itself.
   claude-project-bootstrap templates and script) are copied with `"render": false`.
 - **Workarounds for sibling content** (until those modules change):
   - `log-kit/SCHEMA.md` is excluded: git-hooks' `url-credentials` pattern flags its `scheme://user:pass@` example.
-  - `redact.py` trips the same pattern in two documentation lines. `rag-app` ships `.githooks/secrets_scan.py`,
-    which reuses hook_runner's own patterns, and `.githooks/secrets-baseline.json`, which lists those two exact
-    lines with a reason. If either line changes, or a secret appears anywhere else, the scan blocks again.
+  - `redact.py` trips the same pattern in two documentation lines. `rag-app` ships secrets-scan's own
+    `secrets_scan.py` as `.githooks/secrets_scan.py` (a recipe module entry; there is no forge copy of the
+    patterns), and `.githooks/secrets-baseline.json`, which lists `(path, kind)` = `tools/redact/redact.py`,
+    `url-credentials` with a reason. A secret of another kind, or in another file, blocks as usual.
+  - git-hooks depends on secrets-scan and release-version, so every recipe that ships git-hooks lists the
+    two files it resolves: `secrets_scan.py` into `.githooks/` and `release.py` into `tools/release-version/`.
   - The container-kit Dockerfiles use `FROM ${ARG}` with `__PIN_DIGEST__`, which `pin_check.py` cannot resolve.
     `supply-chain-check.json` ignores `^Dockerfile$`, and `project.json` carries it as risk R-01 until the digest is filled in.
   - Some modules contribute nothing in `module.json` (`claude-project-bootstrap`, `schema-contract`),

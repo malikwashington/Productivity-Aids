@@ -122,6 +122,24 @@
       ]
     },
     {
+      "module": "release-version",
+      "files": [
+        {
+          "from": "release.py",
+          "to": "tools/release-version/release.py"
+        }
+      ]
+    },
+    {
+      "module": "secrets-scan",
+      "files": [
+        {
+          "from": "secrets_scan.py",
+          "to": ".githooks/secrets_scan.py"
+        }
+      ]
+    },
+    {
       "module": "ci-entrypoint",
       "stacks": [
         "python",
@@ -251,10 +269,6 @@
     {
       "from": "templates/rag-app/githooks.json",
       "to": ".githooks.json"
-    },
-    {
-      "from": "templates/common/githooks/secrets_scan.py",
-      "to": ".githooks/secrets_scan.py"
     },
     {
       "from": "templates/rag-app/secrets-baseline.json",

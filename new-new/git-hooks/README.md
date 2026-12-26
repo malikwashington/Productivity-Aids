@@ -23,7 +23,7 @@ three ten-line shell hooks and one Python file.
 
 | Check id | What | Config key |
 |---|---|---|
-| `secret` | keys, tokens, credentialed URLs, literal password assignments. Uses the secrets-scan module's `secrets_scan.py` when it is registered, and a built-in pattern set otherwise. **The value is never printed** | `checks.secrets`, `secrets_scan_path` |
+| `secret` | keys, tokens, credentialed URLs, literal password assignments. The patterns belong to the secrets-scan module (`depends_on`): its `secrets_scan.py` is loaded by name, or from `secrets_scan_path` when that is set. A scanner that cannot be loaded is exit 2, never a pass. A finding is dropped when its `(path, kind)` is listed in `.githooks/secrets-baseline.json`. **The value is never printed** | `checks.secrets`, `secrets_scan_path` |
 | `conflict-marker` | unresolved `<<<<<<<` / `=======` / `>>>>>>>` lines | `checks.conflict_markers` |
 | `large-file` / `binary-file` | over `max_kb`; binaries not on the allowlist | `checks.large_files`, `checks.binary` |
 | `crlf` / `bom` | CRLF line endings, UTF-8 BOM (Windows scripts exempt) | `checks.line_endings` |
@@ -80,9 +80,14 @@ Exit codes: 0 clean, 1 findings (the commit or push is blocked), 2 bad config or
   clone works once it runs install.
 - `--all-files` reads blobs from the index, not the working tree. A Windows checkout with
   `core.autocrlf=true` therefore produces no false CRLF findings.
-- The built-in secret patterns are assembled from string fragments so that this file does not match
-  itself. The toolkit's secrets scanner is the stronger check, so leave `secrets_scan_path` null (the
-  registered secrets-scan module is used) or point it at that scanner. If the path is set but missing, the hook says so and falls back to the
-  built-in patterns.
+- There is no built-in pattern set. Leave `secrets_scan_path` null (the registered secrets-scan module is
+  used) or point it at a copy of that scanner. If the scanner is missing or will not load, the hook exits 2.
+- `.githooks/secrets-baseline.json` lists reviewed false positives:
+  `{"allow": [{"path": "docs/x.md", "kind": "url-credentials", "reason": "..."}]}`. An entry silences that
+  kind for that whole file. A baseline in any other shape is exit 2.
+- Commit subjects are parsed with `HEADER` from the release-version module (`depends_on`). This file keeps the
+  policy: `types`, `max_subject`, `require_scope`, `allow_prefixes`.
+- `_kitpath.py` is a copy of `guardrails/registry/_kitpath.py` (drift group `kitpath`). It is the registry bootstrap that finds
+  secrets-scan and release-version, so it cannot be loaded by name itself.
 - Hooks are a convenience for the developer, not the control. The control is the CI job that runs
   `--all-files`, together with a branch rule that requires that job (see `repo-bootstrap`).

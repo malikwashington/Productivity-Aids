@@ -6,6 +6,7 @@ them in different places, then checks the module used the sibling.
 import importlib.util
 import json
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -48,10 +49,36 @@ class RegistryResolveTests(unittest.TestCase):
         self.tmp = Path(tmp.name)
 
     def test_secrets_scanner_comes_from_secrets_scan(self):
-        near = relocated(self.tmp, ["secrets-scan"])
+        near = relocated(self.tmp, ["secrets-scan", "release-version"])
         hr = load(near, "hook_runner.py", "hr_reloc")
         label, _ = hr.secrets_scanner({})
         self.assertTrue(label.startswith("secrets-scan"), label)
+
+    def test_commit_header_comes_from_release_version(self):
+        near = relocated(self.tmp, ["secrets-scan", "release-version"])
+        hr = load(near, "hook_runner.py", "hr_reloc_msg")
+        self.assertTrue(Path(hr.release_module().__file__).resolve().is_relative_to(self.tmp.resolve() / "far"))
+
+    def run_runner(self, near):
+        repo = self.tmp / "repo"
+        repo.mkdir()
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run(git + ["init", "-q"], cwd=repo, check=True)
+        (repo / "a.py").write_text("x = 1\n", encoding="utf-8")
+        subprocess.run(git + ["add", "a.py"], cwd=repo, check=True)
+        return subprocess.run([sys.executable, "-B", str(near / "hook_runner.py"), "pre-commit"], cwd=repo,
+                              capture_output=True, text=True)
+
+    def test_missing_secrets_scan_is_exit_2(self):
+        near = relocated(self.tmp, ["release-version"])
+        p = self.run_runner(near)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("secrets-scan", p.stderr)
+
+    def test_with_secrets_scan_registered_the_same_repo_is_clean(self):
+        near = relocated(self.tmp, ["secrets-scan", "release-version"])
+        p = self.run_runner(near)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
 
 if __name__ == "__main__":
