@@ -331,6 +331,20 @@ class ProjectRegistry(ForgeTestCase):
         self.assertEqual(kp.resolve("nested", "cli", start=p / "tools"), (p / "tools/nested/nested.py").resolve())
         self.assertEqual(kp.resolve("flat", start=p / "tools/nested"), (p / "tools").resolve())
 
+    def test_add_brings_its_dependencies_and_registers_them(self):
+        self.write_recipe(["gamma"])
+        self.assertEqual(self.new()[0], 0)
+        p = self.tmp / "proj"
+        self.assertNotIn("flat", json.loads((p / "registry.json").read_text())["modules"])
+        rc, _, err = self.forge("add", "flat", "--project", p, "--apply")
+        self.assertEqual(rc, 0, err)
+        reg = json.loads((p / "registry.json").read_text())["modules"]
+        self.assertEqual(reg["flat"]["depends_on"], ["nested"])
+        self.assertEqual(reg["nested"]["path"], "tools/nested")
+        self.assertTrue((p / "tools/flat.py").is_file())
+        self.assertTrue((p / "tools/nested/nested.py").is_file())      # the dependency's files, on disk
+        self.assertEqual(self.forge("verify", "--project", p)[0], 0)
+
     def test_add_updates_the_registry(self):
         self.write_recipe(["nested"])
         self.assertEqual(self.new()[0], 0)

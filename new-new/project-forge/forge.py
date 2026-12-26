@@ -878,7 +878,8 @@ def cmd_add(args, modules, bad) -> int:
     v.update(parse_cli_vars(args.var))
     added = (m.get("added_modules") or []) + [args.module]
     files, names = render_all(recipe, v, modules, extra=added, bad=bad)
-    new_files = [d for d, f in files.items() if any(s.startswith(args.module + ":") for s in f["sources"])]
+    # the module's own files plus any dependency copies it pulls in: everything the project does not track
+    new_files = [d for d in files if d not in m["files"] and d not in GENERATED]
     existing = [d for d in new_files if (project / d).exists()]
     if existing and not args.force:
         raise ForgeError([f"{d} already exists in the project (pass --force to overwrite)" for d in existing])
