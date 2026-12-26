@@ -332,15 +332,18 @@ class ProjectRegistry(ForgeTestCase):
         self.assertEqual(kp.resolve("flat", start=p / "tools/nested"), (p / "tools").resolve())
 
     def test_add_updates_the_registry(self):
-        self.write_recipe(["flat"])
+        self.write_recipe(["nested"])
         self.assertEqual(self.new()[0], 0)
         p = self.tmp / "proj"
-        self.assertNotIn("nested", json.loads((p / "registry.json").read_text())["modules"])
-        rc, _, err = self.forge("add", "nested", "--project", p, "--apply")
+        # nested optionally depends on flat, so flat is copied whole as a dependency, not recipe-named
+        reg = json.loads((p / "registry.json").read_text())["modules"]
+        self.assertEqual(reg["flat"]["path"], "tools/flat")
+        self.assertEqual(reg["nested"]["optional_depends_on"], ["flat"])
+        rc, _, err = self.forge("add", "gamma", "--project", p, "--apply")
         self.assertEqual(rc, 0, err)
-        reg = json.loads((p / "registry.json").read_text())
-        self.assertEqual(reg["modules"]["flat"]["depends_on"], ["nested"])
-        self.assertEqual(reg["modules"]["nested"]["path"], "tools/nested")
+        reg = json.loads((p / "registry.json").read_text())["modules"]
+        self.assertEqual(reg["nested"]["path"], "tools/nested")
+        self.assertIn("flat", reg)
         self.assertEqual(self.forge("verify", "--project", p)[0], 0)
 
 

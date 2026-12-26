@@ -122,6 +122,22 @@ class SiblingScannerTests(RepoCase):
         label, _ = hook_runner.secrets_scanner({"secrets_scan_path": None})
         self.assertIn("secrets_scan.py", label)
 
+    def test_the_scanner_copy_in_the_repo_is_not_flagged_but_another_file_is(self):
+        scanner = resolve("secrets-scan", "secrets_scan", start=hook_runner.HERE, optional=True,
+                          fallback="skipping this test")
+        if scanner is None:
+            self.skipTest("secrets-scan module not found through the registry")
+        self.put("tools/ss/secrets_scan.py", scanner.read_bytes())
+        (self.repo / ".githooks.json").write_text(
+            json.dumps({"secrets_scan_path": str(self.repo / "tools/ss/secrets_scan.py")}), encoding="utf-8")
+        hook_runner._SCANNER.clear()
+        self.addCleanup(hook_runner._SCANNER.clear)
+        self.assertEqual(self.run_hook("pre-commit")[0], 0)
+        self.put("tools/other.py", scanner.read_bytes())
+        code, out, _ = self.run_hook("pre-commit")
+        self.assertEqual(code, 1)
+        self.assertIn("tools/other.py", out)
+
 
 class MessageAndBranchTests(RepoCase):
     def msg(self, text):

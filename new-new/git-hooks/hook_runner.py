@@ -215,7 +215,11 @@ def secrets_scanner(cfg: dict):
             spec.loader.exec_module(mod)
             scan_text = mod.scan_text
 
-            def fn(text, label, _scan=scan_text):
+            def fn(text, label, _scan=scan_text, _self=path.resolve()):
+                # the scanner's own source matches its own patterns (secrets_scan.py exempts itself the
+                # same way), and a generated project carries a copy of it
+                if Path(label).resolve() == _self:
+                    return []
                 found = []
                 for f in _scan(text, label):
                     m = re.match(r".*:(\d+): secret \[(.*)\]$", f)

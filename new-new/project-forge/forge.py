@@ -161,18 +161,28 @@ def find_registry(start: Path) -> Optional[Path]:
     return None
 
 
+class ModuleSet(Dict[str, Module]):
+    """The forge modules by name, plus the whole registry (`registry`: the parsed registry.json) so the
+    dependency closure can reach modules that are not forge recipes' modules (libs, secrets-scan, ...)."""
+    registry: Dict[str, Any] = {}
+    root: Path = HERE
+
+
 def discover(registry_path: Path) -> Tuple[Dict[str, Module], List[Tuple[str, List[str]]]]:
     """Load the module.json of every registered module marked `"forge": true` and validate it. A
     manifest with forge keys (`contributes`, `stacks`) but no marker is reported, so the marker cannot
     be dropped silently; registered modules with another kind of manifest are not forge's business."""
-    modules: Dict[str, Module] = {}
+    modules = ModuleSet()
     bad: List[Tuple[str, List[str]]] = []
     if not registry_path.is_file():
         raise ForgeError(f"registry not found: {registry_path}")
     try:
-        entries = json.loads(registry_path.read_text(encoding="utf-8"))["modules"]
+        data = json.loads(registry_path.read_text(encoding="utf-8"))
+        entries = data["modules"]
     except (ValueError, KeyError, OSError) as e:
         raise ForgeError(f"unreadable registry {registry_path}: {e}")
+    modules.registry = data
+    modules.root = registry_path.parent
     for reg_name in sorted(entries):
         folder = registry_path.parent / entries[reg_name]["path"]
         mj = folder / "module.json"
@@ -196,6 +206,49 @@ def discover(registry_path: Path) -> Tuple[Dict[str, Module], List[Tuple[str, Li
         mod.entry = entries[reg_name]
         modules[d["name"]] = mod
     return modules, bad
+
+
+def closure(registry: Dict[str, Any], names: List[str]) -> List[str]:
+    """`names` plus their depends_on and optional_depends_on, transitively, sorted. Cycles are fine (a
+    name is visited once); an unknown name raises LookupError."""
+    mods = registry["modules"]
+    seen: set = set()
+    todo = list(names)
+    while todo:
+        n = todo.pop()
+        if n in seen:
+            continue
+        if n not in mods:
+            raise LookupError(f"unknown module '{n}'")
+        seen.add(n)
+        todo += (mods[n].get("depends_on") or []) + (mods[n].get("optional_depends_on") or [])
+    return sorted(seen)
+
+
+def dependency_modules(modules: Dict[str, Module], names: List[str]) -> Dict[str, Module]:
+    """The closure members the recipe does not name, as Modules read from the registry (any registered
+    module, forge-marked or not). Edges to names the registry does not hold are dropped here: nothing
+    can be copied for them, and build_registry.py is what rejects a real dangling edge."""
+    registry = getattr(modules, "registry", None)
+    if not registry:
+        return {}
+    known = registry["modules"]
+    pruned = {"modules": {n: {"depends_on": [d for d in e.get("depends_on") or [] if d in known],
+                              "optional_depends_on": [d for d in e.get("optional_depends_on") or [] if d in known]}
+                          for n, e in known.items()}}
+    try:
+        wanted = closure(pruned, [n for n in names if n in known])
+    except LookupError as e:
+        raise ForgeError(str(e))
+    out: Dict[str, Module] = {}
+    for n in wanted:
+        if n in names:
+            continue
+        mod = Module(modules.root / known[n]["path"], {"name": n})
+        mod.name = n
+        mod.entry = known[n]
+        out[n] = mod
+    return out
 
 
 def toolkit_digest(modules: Dict[str, Module]) -> str:
@@ -333,7 +386,7 @@ def expand(src_root: Path, rel_from: str) -> List[Tuple[Path, str]]:
 
 
 def collect(recipe: Dict[str, Any], modules: Dict[str, Module], extra: Optional[List[str]] = None,
-            bad: Optional[List[Tuple[str, List[str]]]] = None) -> Tuple[List[Dict[str, Any]], List[str]]:
+            bad: Optional[List[Tuple[str, List[str]]]] = None, deps: Optional[Dict[str, Module]] = None) -> Tuple[List[Dict[str, Any]], List[str]]:
     """Every file spec the recipe implies: {module, src, from, to, render, merge}."""
     specs: List[Dict[str, Any]] = []
     problems: List[str] = []
@@ -368,6 +421,15 @@ def collect(recipe: Dict[str, Any], modules: Dict[str, Module], extra: Optional[
                 to = c["to"].rstrip("/") + ("/" + suffix if suffix else "")
                 specs.append({"module": name, "src": src, "from": (c["from"].rstrip("/") + ("/" + suffix if suffix else "")),
                               "to": to, "render": c.get("render", e.get("render", True)), "merge": c.get("merge")})
+    for name, mod in (deps or {}).items():
+        if not mod.path.is_dir():
+            problems.append(f"module '{name}' (a dependency): folder missing: {mod.path}")
+            continue
+        for src, suffix in expand(mod.path, "."):
+            if suffix.split("/")[0] == "tests":
+                continue
+            specs.append({"module": name, "src": src, "from": suffix, "to": f"tools/{name}/{suffix}",
+                          "render": False, "merge": None})
     for i, c in enumerate(recipe.get("files") or []):
         errs = validate_contrib(HERE, c)
         if errs:
@@ -417,11 +479,14 @@ def add_kitpath(files: Dict[str, Dict[str, Any]], names: List[str], modules: Dic
     return problems
 
 
-def project_registry(files: Dict[str, Dict[str, Any]], names: List[str], modules: Dict[str, Module]) -> bytes:
+def project_registry(files: Dict[str, Dict[str, Any]], names: List[str], modules: Dict[str, Module],
+                     whole: Optional[Dict[str, str]] = None) -> bytes:
     """registry.json for the generated project, in build_registry.py's format: each module's path is the
     folder its code landed in (exported .py files first, then its top-level .py files, then any exported
     file, then any file; the most common folder wins), exports are kept when the exported file landed inside that folder, and
-    dependencies are kept only on modules the project has."""
+    dependencies are kept only on modules the project has. A module in `whole` was copied entire into
+    that folder, so the folder is given, not guessed."""
+    whole = whole or {}
     landed: Dict[str, List[Tuple[str, str]]] = {}
     for dest, f in files.items():
         for label in f["sources"]:
@@ -432,8 +497,8 @@ def project_registry(files: Dict[str, Dict[str, Any]], names: List[str], modules
     for name in present:
         pairs = landed[name]
         exports = modules[name].entry.get("exports") or {}
-        folder = None
-        for pick in (lambda src: src in exports.values() and src.endswith(".py"),
+        folder = whole.get(name)
+        for pick in () if folder else (lambda src: src in exports.values() and src.endswith(".py"),
                      lambda src: "/" not in src and src.endswith(".py"),
                      lambda src: src in exports.values(),
                      lambda src: True):
@@ -458,8 +523,11 @@ def project_registry(files: Dict[str, Dict[str, Any]], names: List[str], modules
 def render_all(recipe: Dict[str, Any], v: Dict[str, Any], modules: Dict[str, Module],
                extra: Optional[List[str]] = None, bad=None) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
     """dest -> {data, sources, mode}. Raises ForgeError listing every render problem and conflict."""
-    specs, problems = collect(recipe, modules, extra, bad)
     names = module_names(recipe, extra)
+    deps = dependency_modules(modules, names)
+    specs, problems = collect(recipe, modules, extra, bad, deps)
+    allmods = dict(modules)
+    allmods.update(deps)
     v = dict(v, modules=[{"name": n, "version": modules[n].version} for n in names if n in modules])
     files: Dict[str, Dict[str, Any]] = {}
     conflicts: Dict[str, List[str]] = {}
@@ -493,12 +561,13 @@ def render_all(recipe: Dict[str, Any], v: Dict[str, Any], modules: Dict[str, Mod
                 conflicts.setdefault(dest, list(files[dest]["sources"])).append(label)
             continue
         files[dest] = {"data": data, "sources": [label], "mode": mode}
-    problems += add_kitpath(files, names, modules)
+    problems += add_kitpath(files, names, allmods)
     for gen in GENERATED:
         if gen in files:
             conflicts.setdefault(gen, list(files[gen]["sources"])).append(f"{FORGE_NAME}:{gen}")
     if "registry.json" not in files:
-        files["registry.json"] = {"data": project_registry(files, names, modules),
+        files["registry.json"] = {"data": project_registry(files, names + sorted(deps), allmods,
+                                                           {n: f"tools/{n}" for n in deps}),
                                   "sources": [f"{FORGE_NAME}:registry.json"], "mode": 0o644}
     if "project.json" not in files:
         files["project.json"] = {"data": dump_json(project_manifest(recipe, v, names, modules)),
