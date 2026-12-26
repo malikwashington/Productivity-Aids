@@ -448,7 +448,9 @@
       "path": "new-new/policy-check"
     },
     "project-forge": {
-      "depends_on": [],
+      "depends_on": [
+        "secrets-scan"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/project-forge"

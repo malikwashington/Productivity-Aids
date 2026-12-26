@@ -83,6 +83,7 @@ def build(root, name=None, version=None, include_dev=False, only=None, epoch=Non
     comps, errors = lockfiles.discover(root)
     if only is not None:
         comps = [c for c in comps if c["source"] in only]
+        errors = [e for e in errors if e.split(": cannot parse", 1)[0] in only]
     seen, cdx = set(), []
     for c in comps:
         if c.get("dev") and not include_dev:

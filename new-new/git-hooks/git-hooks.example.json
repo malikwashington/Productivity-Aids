@@ -16,6 +16,7 @@
     "types": ["feat", "fix", "docs", "style", "refactor", "perf", "test", "build", "ci", "chore", "revert"],
     "max_subject": 72,
     "require_scope": false,
+    "scope_pattern": "[a-z0-9._/-]+",
     "allow_prefixes": ["Merge ", "Revert ", "fixup! ", "squash! "]
   },
   "branch": {

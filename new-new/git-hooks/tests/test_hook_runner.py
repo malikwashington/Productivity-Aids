@@ -209,6 +209,18 @@ class CommitHeaderTests(unittest.TestCase):
         self.assertTrue(check("feat(api): " + "x" * 30, cfg))
         self.assertEqual(check("Merge branch 'x'", cfg), [])
 
+    def test_scope_pattern_defaults_to_the_old_rule_and_is_configurable(self):
+        check, cfg = hook_runner.check_commit_msg, hook_runner.DEFAULTS
+        self.assertEqual(check("feat(api/v2): ok", cfg), [])
+        self.assertTrue(check("feat(Foo Bar): x", cfg))
+        loose = {"commit_msg": dict(cfg["commit_msg"], scope_pattern=r"[A-Za-z ]+")}
+        self.assertEqual(check("feat(Foo Bar): x", loose), [])
+        self.assertTrue(check("feat(a1): x", loose))
+
+    def test_a_type_with_a_hyphen_cannot_match_header(self):
+        cfg = {"commit_msg": {"types": ["feat-x"], "max_subject": 72, "allow_prefixes": []}}
+        self.assertTrue(hook_runner.check_commit_msg("feat-x: y", cfg))
+
 
 class MessageAndBranchTests(RepoCase):
     def msg(self, text):

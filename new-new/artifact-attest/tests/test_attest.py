@@ -110,6 +110,22 @@ class TestBuild(Base):
         self.assertNotIn("pkg:pypi/flask@3.0.0", purls)
         self.assertIn("pkg:pypi/requests@2.32.3", purls)
 
+    def test_an_unparseable_lockfile_in_an_excluded_path_is_ignored(self):
+        os.makedirs(os.path.join(self.src, "skipme"))
+        self.write("skipme/package-lock.json", "{not json")
+        out = os.path.join(self.tmp, "dist", "a.tar.gz")
+        code = quiet(attest.main, ["build", "--src", self.src, "--out", out, "--exclude", "skipme/*"])
+        self.assertEqual(code, 0)
+
+    def test_an_unpinned_requirement_is_in_the_attested_sbom(self):
+        # the SBOM owner records `idna>=3` as a component with no version; the old inline copy skipped it
+        out = os.path.join(self.tmp, "dist", "app.tar.gz")
+        quiet(attest.build, self.src, out, argv=[])
+        with open(os.path.join(self.tmp, "dist", "sbom.cdx.json")) as fh:
+            comps = {c["purl"]: c for c in json.load(fh)["components"]}
+        self.assertIn("pkg:pypi/idna", comps)
+        self.assertNotIn("version", comps["pkg:pypi/idna"])
+
     def test_an_unparseable_lockfile_is_exit_2(self):
         self.write("package-lock.json", "{not json")
         code = quiet(attest.main, ["build", "--src", self.src, "--out", os.path.join(self.tmp, "dist", "a.tar.gz")])

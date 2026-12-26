@@ -64,6 +64,7 @@ DEFAULTS = {
         "types": ["feat", "fix", "docs", "style", "refactor", "perf", "test", "build", "ci", "chore", "revert"],
         "max_subject": 72,
         "require_scope": False,
+        "scope_pattern": r"[a-z0-9._/-]+",
         "allow_prefixes": ["Merge ", "Revert ", "fixup! ", "squash! ", "amend! "],
     },
     "branch": {
@@ -314,7 +315,9 @@ def check_commit_msg(text: str, cfg: dict, label="commit-msg") -> list:
         return []
     m = release_module().HEADER.match(subject)
     f = []
-    ok = bool(m) and m.group("type") in mc["types"] and (m.group("scope") or not mc.get("require_scope"))
+    scope = m.group("scope") if m else None
+    ok = (bool(m) and m.group("type") in mc["types"] and (bool(scope) or not mc.get("require_scope"))
+          and (scope is None or re.fullmatch(mc.get("scope_pattern", DEFAULTS["commit_msg"]["scope_pattern"]), scope) is not None))
     if not ok:
         f.append((label, 1, "commit-msg",
                   f"subject must be '<type>(<scope>)?: <summary>' with type in {', '.join(mc['types'])}"))

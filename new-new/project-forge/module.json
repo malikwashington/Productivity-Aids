@@ -3,6 +3,7 @@
   "name": "project-forge",
   "version": "0.1.0",
   "category": "workflow",
+  "depends_on": ["secrets-scan"],
   "purpose": "One-command, offline project generator composing the toolkit modules into a repo whose own CI and smoke probes pass, with sha256 manifest, verify and upgrade",
   "stacks": ["any", "python", "node", "sql", "docs"],
   "entrypoints": {

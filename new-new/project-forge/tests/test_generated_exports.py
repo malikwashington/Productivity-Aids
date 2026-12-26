@@ -75,6 +75,24 @@ class GeneratedExports(unittest.TestCase):
             self.assertEqual(bad.returncode, 1, bad.stdout)
             self.assertIn("tools/redact/redact.py", bad.stdout)
 
+    def test_the_post_run_scan_uses_the_secrets_scan_owner(self):
+        # github_pat and a 20-char gh token are patterns only the owner has (the old forge list lacked them)
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "a.txt").write_text("t = " + "github" + "_pat_" + "A" * 30 + "\nok = 1\n", encoding="utf-8")
+            Path(tmp, "b.txt").write_text("nothing here\n", encoding="utf-8")
+            hits = base.forge.builtin_secrets_scan(Path(tmp))
+            self.assertEqual(len(hits), 1, hits)
+            self.assertTrue(hits[0].startswith("a.txt:1:"), hits)
+            self.assertFalse(hasattr(base.forge, "SECRET_PATTERNS"))
+
+    def test_a_missing_secrets_scan_is_a_forge_error(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(base.forge, "resolve", side_effect=LookupError("unknown module 'secrets-scan'")):
+                with self.assertRaises(base.forge.ForgeError) as cm:
+                    base.forge.builtin_secrets_scan(Path(tmp))
+        self.assertIn("secrets-scan", str(cm.exception))
+
     def test_a_project_that_adds_artifact_attest_builds_with_the_sbom_owner(self):
         with tempfile.TemporaryDirectory() as tmp:
             project = generate(tmp, "api-python")

@@ -169,6 +169,20 @@ class TestPinCheck(unittest.TestCase):
 
 class TestSbom(unittest.TestCase):
 
+    def test_errors_outside_only_are_dropped(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        os.makedirs(os.path.join(tmp, "sub"))
+        with open(os.path.join(tmp, "requirements.txt"), "w") as fh:
+            fh.write("a==1.0\n")
+        with open(os.path.join(tmp, "sub", "package-lock.json"), "w") as fh:
+            fh.write("{not json")
+        _, errors = sbom.build(tmp)
+        self.assertTrue(errors)
+        doc, errors = sbom.build(tmp, only={"requirements.txt"})
+        self.assertEqual(errors, [])
+        self.assertEqual([c["purl"] for c in doc["components"]], ["pkg:pypi/a@1.0"])
+
     def test_only_limits_the_lockfiles_and_epoch_stamps_the_document(self):
         full, _ = sbom.build(DIRTY, "app", "1.0.0")
         sources = sorted({c["properties"][0]["value"] for c in full["components"]})

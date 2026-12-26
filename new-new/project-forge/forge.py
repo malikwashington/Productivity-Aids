@@ -46,6 +46,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import hashlib
+import importlib.util
 import json
 import os
 import posixpath
@@ -60,6 +61,7 @@ from typing import Any, Dict, List, Optional, Tuple
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import _template as T  # noqa: E402
+from _kitpath import resolve  # noqa: E402
 
 FORGE_VERSION = "0.1.0"
 FORGE_NAME = "project-forge"
@@ -688,22 +690,22 @@ def run_step(name: str, argv: List[str], cwd: Path, timeout: int = 300) -> bool:
     return ok
 
 
-# Assembled from pieces so this file never matches its own patterns.
-SECRET_PATTERNS = [re.compile(p) for p in (
-    r"\bAK" + r"IA[0-9A-Z]{16}\b", "-----BEGIN " + r"[A-Z ]*PRIVATE KEY-----", r"\bgh[pousr]" + r"_[A-Za-z0-9]{36,}",
-    r"\bxo" + r"x[baprs]-[A-Za-z0-9-]{10,}",
-    r"(?i)\b(pass" + r"word|passwd|secret|api_key)\b\s*[:=]\s*['\"][^'\"<>{}$\s]{12,}['\"]")]
-
-
 def builtin_secrets_scan(out: Path) -> List[str]:
-    """Fallback when the project has no git-hooks module: a small pattern set over every file."""
+    """Fallback when the project has no git-hooks module: secrets-scan's own scan_text over every file.
+    A missing or unloadable secrets-scan is a ForgeError (exit 2), not a pass."""
+    try:
+        path = resolve("secrets-scan", "secrets_scan", start=HERE)
+        spec = importlib.util.spec_from_file_location("toolkit_secrets_scan", str(path))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        scan_text = mod.scan_text
+    except (LookupError, OSError, SyntaxError, AttributeError, ImportError) as e:
+        raise ForgeError(f"secrets-scan unavailable, so the post-run secrets scan cannot run: {e}")
     hits = []
     for p in sorted(out.rglob("*")):
         if p.is_file() and ".git" not in p.relative_to(out).parts:
-            text = p.read_bytes().decode("utf-8", "replace")
-            for i, line in enumerate(text.splitlines(), 1):
-                if any(rx.search(line) for rx in SECRET_PATTERNS):
-                    hits.append(f"{p.relative_to(out).as_posix()}:{i}  possible secret")
+            rel = p.relative_to(out).as_posix()
+            hits += scan_text(p.read_bytes().decode("utf-8", "replace"), rel)
     return hits
 
 
