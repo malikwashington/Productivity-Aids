@@ -52,6 +52,11 @@ class HashingEmbedderTest(unittest.TestCase):
         self.assertGreater(sum(abs(x) for x in out[2]), 0)
         self.assertEqual(out, embed.HashingEmbedder(16).embed(["the", "", "data_set rows"]))
 
+    def test_max_tokens_cuts_the_text_before_hashing(self):
+        h = embed.HashingEmbedder(dim=64)
+        self.assertEqual(h._vector("alpha beta gamma delta", 2), h._vector("alpha beta"))
+        self.assertNotEqual(h._vector("alpha beta gamma delta"), h._vector("alpha beta"))
+
     def test_bad_dim(self):
         for bad in (0, -1, True, 2.5):
             with self.assertRaises(ValueError):
@@ -69,17 +74,9 @@ class FakeEmbedderTest(unittest.TestCase):
         self.assertEqual(float(np.abs(a[1]).sum()), 0.0)
         self.assertTrue(np.array_equal(a[0], a[2]))
         self.assertEqual(e.name, "fake-32")
-
-    def test_rows_are_the_hashing_vectors_scaled_to_unit_length(self):
-        text = "refund policy for orders"
-        raw = np.asarray(embed.HashingEmbedder(dim=8).embed([text])[0])
-        row = embed.FakeEmbedder(dims=8).embed([text], "passage")[0]
-        np.testing.assert_allclose(row, raw / np.linalg.norm(raw), rtol=1e-6)
-
-    def test_max_tokens_cuts_the_text_before_hashing(self):
-        e = embed.FakeEmbedder(dims=64, max_tokens=2)
-        a, b = e.embed(["alpha beta gamma delta", "alpha beta"], "passage")
-        self.assertTrue(np.array_equal(a, b))
+        # rows are HashingEmbedder's vectors scaled to unit length
+        raw = np.asarray(embed.HashingEmbedder(dim=32).embed(["revenue grew strongly"])[0])
+        np.testing.assert_allclose(a[0], raw / np.linalg.norm(raw), rtol=1e-6)
 
     def test_shared_words_score_higher(self):
         e = embed.FakeEmbedder(dims=256)
