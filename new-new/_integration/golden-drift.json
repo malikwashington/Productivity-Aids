@@ -28,6 +28,7 @@
                  "dag-spec:_kitpath.py",
                  "deploy-evidence:_kitpath.py",
                  "deploy-promote:_kitpath.py",
+                 "devtools:_kitpath.py",
                  "dq-assert:_kitpath.py",
                  "drift-watch:_kitpath.py",
                  "git-hooks:_kitpath.py",

@@ -88,7 +88,7 @@ Exit codes: 0 all passed, 1 a stage failed or was skipped, 2 bad config, unknown
   the properties that matter (SHA pins, permissions, timeouts, credentials, and calling only ci.py).
   Run `new-new/pipeline-lint` over them too.
 - **Verify the action SHAs before first use**, for example with
-  `git ls-remote https://github.com/actions/checkout refs/tags/v4.2.2`. Then mirror them into the
+  `git ls-remote https://github.com/actions/checkout refs/tags/v7.0.1`. Then mirror them into the
   client's allowed-actions list.
 - Presets are starting points that assume a hash-locked install (`--require-hashes`, `npm ci`,
   `--locked-mode`). The `sql-only` lint step calls `sqlfluff`. Remove that step if the tool isn't

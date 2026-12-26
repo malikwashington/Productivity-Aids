@@ -176,7 +176,9 @@
       "path": "new-new/deploy-promote"
     },
     "devtools": {
-      "depends_on": [],
+      "depends_on": [
+        "pipeline-lint"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "devtools"
@@ -425,7 +427,9 @@
     },
     "pipeline-lint": {
       "depends_on": [],
-      "exports": {},
+      "exports": {
+        "pipeline_lint": "pipeline_lint.py"
+      },
       "optional_depends_on": [
         "ci-entrypoint"
       ],

@@ -1,10 +1,18 @@
+import importlib.util
+import io
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+
+from devtools._kitpath import resolve
+
+HERE = Path(__file__).resolve().parent
 
 TEMPLATES = Path(__file__).resolve().parents[1] / "templates"
 SCRIPT = TEMPLATES / "ci" / "one_file_per_commit.sh"
@@ -21,17 +29,28 @@ class WorkflowTemplateTests(unittest.TestCase):
         return [(p.name, p.read_text(encoding="utf-8")) for p in found]
 
     def test_each_workflow_is_hardened(self):
+        # Permissions, timeouts, SHA pins and persist-credentials are pipeline-lint's rules
+        # (test_templates_pass_pipeline_lint); what stays here is specific to these templates.
         for name, text in self.workflows():
             with self.subTest(name):
-                self.assertIn("permissions:\n  contents: read\n", text)
                 self.assertIn("cancel-in-progress: true", text)
-                self.assertIn("timeout-minutes:", text)
-                self.assertEqual(text.count("actions/checkout@"), text.count("persist-credentials: false"))
-                # A tag can be moved to other code (the 2025 tj-actions compromise did
-                # exactly that); a full commit SHA cannot. The comment names the release.
-                for line in re.findall(r"uses: .*", text):
-                    self.assertRegex(line, r"^uses: [\w.-]+/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$")
                 self.assertNotIn("\t", text)
+
+    def test_templates_pass_pipeline_lint(self):
+        lint_dir = resolve("pipeline-lint", start=HERE)
+        spec = importlib.util.spec_from_file_location(
+            "pipeline_lint", resolve("pipeline-lint", "pipeline_lint", start=HERE))
+        lint = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, str(lint_dir))
+        try:
+            spec.loader.exec_module(lint)
+        finally:
+            sys.path.remove(str(lint_dir))
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = lint.main([str(TEMPLATES / "ci" / "github"),
+                              "--config", str(lint_dir / "pipeline-lint.example.json")])
+        self.assertEqual(code, 0, out.getvalue() + err.getvalue())
 
     def test_jobs_that_run_project_code_check_the_tree_is_unchanged(self):
         for name, text in self.workflows():

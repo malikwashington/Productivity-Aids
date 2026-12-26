@@ -57,4 +57,4 @@ Two entries may not write the same `to` path when their stacks can both be selec
 - No company, industry, client, person, host, account or brand identifiers anywhere. Use `example.com`, `<placeholder>` values, account `123456789012`, and roles such as `data-owner`, never names.
 - "Regulated environment" stays generic. Do not refer to any specific industry or regulator.
 - Default Anthropic model ids: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`.
-- GitHub Actions: first-party `actions/*` only, pinned to a full commit SHA with a `# vX` comment. Least-privilege `permissions:`, `timeout-minutes` on every job, event data passed through `env:`.
+- GitHub Actions: `actions/*` and `astral-sh/*` only, pinned to a full commit SHA with a `# vX` comment (`standards/ACTION-PINNING.md`). Least-privilege `permissions:`, `timeout-minutes` on every job, event data passed through `env:`.

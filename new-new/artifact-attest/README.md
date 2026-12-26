@@ -76,7 +76,7 @@ Exit codes: 0 ok, 1 mismatch / not reproducible / bad signature, 2 bad input.
 ## Notes
 
 - **Vendor snippets, not executed here:** `github-actions/build-attest.yml` uses first-party actions pinned
-  by SHA (`checkout` v4.2.2, `setup-python` v5.6.0, `upload-artifact` v4.6.2). Re-check those SHAs against
+  by SHA (`checkout` v7.0.1, `setup-python` v5.6.0, `upload-artifact` v4.6.2). Re-check those SHAs against
   the release tags before first use. `azure-devops/azure-pipelines.yml` and `gitlab/.gitlab-ci.yml` are
   also included. None of the three was run in the authoring environment. The GitLab image digest is a
   `__PIN_DIGEST__` placeholder.
