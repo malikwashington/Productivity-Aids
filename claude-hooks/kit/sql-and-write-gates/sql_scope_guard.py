@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""sql_scope_guard_tenant.py - parse-tree checks that a read query states its own scope, INCLUDING
-its tenant (sqlglot). Extended copy of new stuff/sql-scope-guard/sql_scope_guard.py: rules 1-3 are
-unchanged; rule 4 is new.
+"""sql_scope_guard.py - parse-tree checks that a read query states its own scope, INCLUDING
+its tenant (sqlglot). Rules 1-3 say what the query names and narrows; rule 4 pins its tenant.
 
 Answers "does this query say what it wants - and whose rows it wants?". Library AND PreToolUse hook.
 Companion to sql-and-write-gates/sql_guardrail.py, which decides WHAT may be queried (statement
@@ -32,16 +31,16 @@ Rules
        - an unqualified tenant column resolves only when the SELECT reads exactly one source, or
          exactly one governed table. Anything that cannot be resolved does not count (fail closed).
 
-Library use:   from sql_scope_guard_tenant import check, ScopeError, load_config
+Library use:   from sql_scope_guard import check, ScopeError, load_config
                check(sql, dialect="databricks", governed_tables={"sales.orders": "tenant_id"})
 Hook use (settings.json -> hooks.PreToolUse, matcher = your SQL tool names exactly):
-               python "$CLAUDE_PROJECT_DIR/.claude/hooks/kit/sql-scope-guard-tenant/sql_scope_guard_tenant.py"  (timeout 10)
-  Config: sql-scope-guard-tenant.json beside this file (copy sql-scope-guard-tenant.example.json),
-  or the path in env SQL_SCOPE_GUARD_TENANT_CONFIG. Deny = permissionDecision JSON on stdout,
+               python "$CLAUDE_PROJECT_DIR/.claude/hooks/kit/sql-scope-guard/sql_scope_guard.py"  (timeout 10)
+  Config: sql-scope-guard.json beside this file (copy sql-scope-guard.example.json),
+  or the path in env SQL_SCOPE_GUARD_CONFIG. Deny = permissionDecision JSON on stdout,
   exit 0. Missing sqlglot, missing or invalid config, or an unreadable payload fails CLOSED (exit 2).
-Check mode:    python sql_scope_guard_tenant.py --sql "SELECT ..." [--config cfg.json]
+Check mode:    python sql_scope_guard.py --sql "SELECT ..." [--config cfg.json]
                       [--governed sales.orders=tenant_id] [--tenant-value bind|session|bind_or_session|any]
-               python sql_scope_guard_tenant.py --file q.sql [--dialect databricks] [--allow-row-list]
+               python sql_scope_guard.py --file q.sql [--dialect databricks] [--allow-row-list]
 Exit codes: 0 every rule passes, 1 a rule failed, 2 bad input or config.
 Requires: pip install sqlglot
 """
@@ -55,7 +54,10 @@ import sys
 from dataclasses import dataclass
 
 MAX_SQL_CHARS = 20_000
-CONFIG_ENV = "SQL_SCOPE_GUARD_TENANT_CONFIG"
+CONFIG_ENV = "SQL_SCOPE_GUARD_CONFIG"
+OLD_CONFIG_ENV = "SQL_SCOPE_GUARD_TENANT_CONFIG"
+OLD_CONFIG_FILE = "sql-scope-guard-tenant.json"
+CONFIG_FILE = "sql-scope-guard.json"
 TENANT_VALUE_MODES = ("bind", "session", "bind_or_session", "any")
 DEFAULT_SESSION_FUNCTIONS = ("current_setting", "session_context", "sys_context")
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*$")
@@ -553,25 +555,30 @@ def _deny(reason: str) -> None:
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
         "permissionDecision": "deny",
-        "permissionDecisionReason": f"[sql-scope-guard-tenant] {reason}",
+        "permissionDecisionReason": f"[sql-scope-guard] {reason}",
     }}))
     sys.exit(0)
 
 
 def _fail_closed(reason: str) -> None:
-    sys.stderr.write(f"sql-scope-guard-tenant: BLOCKED. {reason}\n")
+    sys.stderr.write(f"sql-scope-guard: BLOCKED. {reason}\n")
     sys.exit(2)
 
 
 def hook_main() -> None:
+    here = os.path.dirname(os.path.abspath(__file__))
+    if os.environ.get(OLD_CONFIG_ENV):
+        _fail_closed(f"env {OLD_CONFIG_ENV} is no longer read; set {CONFIG_ENV} instead.")
+    if not os.environ.get(CONFIG_ENV) and not os.path.exists(os.path.join(here, CONFIG_FILE)) \
+            and os.path.exists(os.path.join(here, OLD_CONFIG_FILE)):
+        _fail_closed(f"{OLD_CONFIG_FILE} is no longer read; rename it to {CONFIG_FILE}.")
     if sqlglot is None:
         _fail_closed("sqlglot is not installed (pip install sqlglot); refusing to pass an unchecked statement.")
-    cfg_path = os.environ.get(CONFIG_ENV) or os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), "sql-scope-guard-tenant.json")
+    cfg_path = os.environ.get(CONFIG_ENV) or os.path.join(here, CONFIG_FILE)
     try:
         cfg = load_config(cfg_path)
     except ConfigError as e:
-        _fail_closed(f"{e}; copy sql-scope-guard-tenant.example.json.")
+        _fail_closed(f"{e}; copy sql-scope-guard.example.json.")
     try:
         payload = json.load(sys.stdin)
     except ValueError:
@@ -598,7 +605,7 @@ def main(argv=None) -> int:
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--sql")
     src.add_argument("--file")
-    ap.add_argument("--config", help="sql-scope-guard-tenant.json; flags below override it")
+    ap.add_argument("--config", help="sql-scope-guard.json; flags below override it")
     ap.add_argument("--dialect")
     ap.add_argument("--governed", action="append", default=[], metavar="TABLE=TENANT_COLUMN",
                     help="a tenant-governed table (repeatable); adds to the config's governedTables")

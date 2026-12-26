@@ -615,7 +615,8 @@
     "sql-and-write-gates": {
       "depends_on": [],
       "exports": {
-        "sql_guardrail": "sql_guardrail.py"
+        "sql_guardrail": "sql_guardrail.py",
+        "sql_scope_guard": "sql_scope_guard.py"
       },
       "optional_depends_on": [],
       "path": "claude-hooks/kit/sql-and-write-gates"
@@ -633,12 +634,6 @@
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/sql-migrate"
-    },
-    "sql-scope-guard-tenant": {
-      "depends_on": [],
-      "exports": {},
-      "optional_depends_on": [],
-      "path": "new-new/sql-scope-guard-tenant"
     },
     "sql-text": {
       "depends_on": [],

@@ -61,7 +61,7 @@ Leave `Read` and `Grep` out of the matcher if spawning Python on every read is t
 |---|---|
 | `guards/` | Restricts Bash commands, file writes and SQL tool calls, and stops the main session publishing on its own. `/dev` relaxes the guards for one session |
 | `phase-gates/` | Blocks a workflow when a prerequisite is missing, and checks a subagent's output before it may finish |
-| `sql-and-write-gates/` | `sql_guardrail.py` checks SQL by parsing it (needs `sqlglot`); `side_effect_gate.py` blocks non-SELECT SQL, sends and tracker deletions |
+| `sql-and-write-gates/` | `sql_guardrail.py` checks SQL by parsing it (needs `sqlglot`); `sql_scope_guard.py` is the third SQL gate: it checks that a read query names its columns, narrows its rows, and pins every tenant-governed table to one tenant (needs `sqlglot`; config `sql-scope-guard.json` or env `SQL_SCOPE_GUARD_CONFIG`); `side_effect_gate.py` blocks non-SELECT SQL, sends and tracker deletions |
 | `secrets-scan/` | Blocks secrets being written to disk; also a command-line scanner |
 | `common/` | Helpers the PowerShell hooks load |
 
@@ -73,7 +73,7 @@ That copies the kit to `<project>/.claude/hooks/kit/` and creates the config fil
 
 The kit and `guard.py` overlap on secrets and sends. `guards/guard-sql.ps1` and `guards/guard-bash.sh` have their own tests, and the dev-mode, write and output-validator rules have a few; the other guards are only tested for blocking when they cannot read their input. The PowerShell tests were run with PowerShell 7.7.1 on macOS, not with Windows PowerShell 5.
 
-`guard-sql.ps1` refuses SQL it might read differently from the server, such as `$$` strings, a backslash before a quote (including `ESCAPE '\'`) and nested comments. It only reads the text, so a function with an ordinary name can still write. Give the MCP server a read-only role as well.
+The text-level WHERE check in `guards/guard-sql.ps1` is needed only on machines without `sqlglot`; where `sql_scope_guard.py` runs it checks the parse tree instead. `guard-sql.ps1` refuses SQL it might read differently from the server, such as `$$` strings, a backslash before a quote (including `ESCAPE '\'`) and nested comments. It only reads the text, so a function with an ordinary name can still write. Give the MCP server a read-only role as well.
 
 ## Tests
 

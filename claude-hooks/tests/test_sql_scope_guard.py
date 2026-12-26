@@ -1,4 +1,4 @@
-"""Tests for sql_scope_guard_tenant.py. Offline and deterministic.
+"""Tests for sql_scope_guard.py. Offline and deterministic.
 
 The rule tests need sqlglot; without it they are skipped with that reason. The config-parsing
 tests are pure Python and always run.
@@ -11,12 +11,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent.parent
+KIT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "kit")
+HERE = Path(os.path.join(KIT, "sql-and-write-gates"))
 sys.path.insert(0, str(HERE))
 
-import sql_scope_guard_tenant as g  # noqa: E402
+import sql_scope_guard as g  # noqa: E402
 
-SCRIPT = HERE / "sql_scope_guard_tenant.py"
+SCRIPT = HERE / "sql_scope_guard.py"
 NO_SQLGLOT = g.sqlglot is None
 SKIP_REASON = "sqlglot is not installed (pip install sqlglot); the rule checks cannot run without it"
 
@@ -60,12 +61,12 @@ class ConfigParsing(unittest.TestCase):
                 g.load_config(bad)
 
     def test_example_config_loads(self):
-        cfg = g.load_config({**json.loads((HERE / "sql-scope-guard-tenant.example.json").read_text("utf-8")),
+        cfg = g.load_config({**json.loads((HERE / "sql-scope-guard.example.json").read_text("utf-8")),
                              "governedTables": {"s.t": "tenant_id"}})
         self.assertEqual(cfg["governed_tables"], {("s", "t"): "tenant_id"})
 
     def test_example_json_is_valid_json_with_placeholders(self):
-        data = json.loads((HERE / "sql-scope-guard-tenant.example.json").read_text("utf-8"))
+        data = json.loads((HERE / "sql-scope-guard.example.json").read_text("utf-8"))
         self.assertIn("governedTables", data)
 
     def test_missing_config_file(self):
@@ -330,7 +331,7 @@ class CommandLineAndHook(unittest.TestCase):
         out = json.loads(r.stdout)["hookSpecificOutput"]
         self.assertEqual(out["permissionDecision"], "deny")
         self.assertEqual(out["hookEventName"], "PreToolUse")
-        self.assertTrue(out["permissionDecisionReason"].startswith("[sql-scope-guard-tenant]"))
+        self.assertTrue(out["permissionDecisionReason"].startswith("[sql-scope-guard]"))
         self.assertIn("tenant-scoped", out["permissionDecisionReason"])
 
     def test_hook_allow_is_silent(self):
@@ -345,6 +346,30 @@ class CommandLineAndHook(unittest.TestCase):
         self.assertEqual(self.hook({"tenantValue": "nope"}, good).returncode, 2)       # invalid config
         self.assertEqual(self.hook({}, "not json").returncode, 2)                      # bad payload
         self.assertEqual(self.hook({}, json.dumps({"tool_input": {"x": "y"}})).returncode, 2)   # no SQL
+
+
+class OldConfigShape(unittest.TestCase):
+    """Runs with or without sqlglot: the old names are refused before sqlglot is needed."""
+
+    def run_hook(self, script, env_extra):
+        env = {k: v for k, v in os.environ.items() if k not in (g.CONFIG_ENV, g.OLD_CONFIG_ENV)}
+        env.update(env_extra)
+        return subprocess.run([sys.executable, str(script)], input='{"tool_input": {"sql": "SELECT 1"}}',
+                              capture_output=True, text=True, env=env, timeout=60)
+
+    def test_old_env_name_is_refused_naming_the_new_one(self):
+        r = self.run_hook(SCRIPT, {g.OLD_CONFIG_ENV: "x.json"})
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("SQL_SCOPE_GUARD_CONFIG", r.stderr)
+
+    def test_old_config_file_name_is_refused_naming_the_new_one(self):
+        with tempfile.TemporaryDirectory() as d:
+            script = Path(d) / "sql_scope_guard.py"
+            script.write_text(SCRIPT.read_text("utf-8"), "utf-8")
+            (Path(d) / "sql-scope-guard-tenant.json").write_text("{}")
+            r = self.run_hook(script, {})
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("sql-scope-guard.json", r.stderr)
 
 
 if __name__ == "__main__":

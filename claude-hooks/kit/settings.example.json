@@ -25,13 +25,15 @@
       {
         "matcher": "mcp__<pg-server>__query|mcp__<redshift-server>__query",
         "hooks": [
-          { "type": "command", "onFailure": "block", "timeout": 10, "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"$CLAUDE_PROJECT_DIR/.claude/hooks/kit/guards/guard-sql.ps1\"" }
+          { "type": "command", "onFailure": "block", "timeout": 10, "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"$CLAUDE_PROJECT_DIR/.claude/hooks/kit/guards/guard-sql.ps1\"" },
+          { "type": "command", "onFailure": "block", "timeout": 10, "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/kit/sql-and-write-gates/sql_scope_guard.py\"" }
         ]
       },
       {
         "matcher": "mcp__<sql-server>__run_query",
         "hooks": [
-          { "type": "command", "onFailure": "block", "timeout": 10, "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/kit/sql-and-write-gates/sql_guardrail.py\"" }
+          { "type": "command", "onFailure": "block", "timeout": 10, "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/kit/sql-and-write-gates/sql_guardrail.py\"" },
+          { "type": "command", "onFailure": "block", "timeout": 10, "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/kit/sql-and-write-gates/sql_scope_guard.py\"" }
         ]
       },
       {
