@@ -129,7 +129,9 @@
     },
     "container-kit": {
       "depends_on": [],
-      "exports": {},
+      "exports": {
+        "container_lint": "container_lint.py"
+      },
       "optional_depends_on": [],
       "path": "new-new/container-kit"
     },
@@ -660,7 +662,10 @@
       "path": "new-new/structured-output"
     },
     "supply-chain-check": {
-      "depends_on": [],
+      "depends_on": [
+        "container-kit",
+        "tf-bootstrap"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/supply-chain-check"
@@ -679,7 +684,9 @@
     },
     "tf-bootstrap": {
       "depends_on": [],
-      "exports": {},
+      "exports": {
+        "tf_bootstrap": "tf_bootstrap.py"
+      },
       "optional_depends_on": [],
       "path": "new-new/tf-bootstrap"
     },
