@@ -19,6 +19,13 @@ def doc():
 
 
 class TestPolicy(unittest.TestCase):
+    def test_validate_decision_is_public_and_strict(self):
+        self.assertIn("validate_decision", policy.__all__)
+        ok = {"by": "dpo", "justification": "names and emails identify a person", "covers": ["x"]}
+        self.assertEqual(policy.validate_decision("c", ok), ok)
+        with self.assertRaisesRegex(policy.PolicyError, "justification"):
+            policy.validate_decision("c", {"by": "dpo"})
+
     def test_example_loads(self):
         p = policy.load_policy(EXAMPLE)
         self.assertEqual(sorted(p.classes), ["credential", "financial", "person_identifier"])

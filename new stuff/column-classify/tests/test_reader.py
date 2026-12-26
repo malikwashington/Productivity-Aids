@@ -91,6 +91,14 @@ class ReaderTests(unittest.TestCase):
         with self.assertRaisesRegex(cc.ClassifyError, "old shape.*policy_sha256"):
             cc.load_classes(self.p)
 
+    def test_thin_override_decision_in_csv_is_refused(self):
+        thin = [dict(OVERRIDE[0], decision={"by": "someone"})]
+        write_csv(self.p, self.v1, rows=[{"object": "t", "column": "a", "data_classes": "person_identifier",
+                                          "overrides": json.dumps(thin), "severity": "high",
+                                          "matched_on": "name:x", "finding": "superseded"}])
+        with self.assertRaisesRegex(cc.ClassifyError, "justification"):
+            cc.load_classes(self.p)
+
     def test_no_rows_is_refused(self):
         write_csv(self.p, self.v1, rows=[])
         with self.assertRaisesRegex(cc.ClassifyError, "no rows"):

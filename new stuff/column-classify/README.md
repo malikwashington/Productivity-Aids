@@ -21,7 +21,7 @@ Two findings matter, and they point in opposite directions:
 | `gated_not_classified` | gated in the DDL, **no class** in the catalog — over-masking, or a class nobody wrote down |
 | `gated` | classified and gated — as intended |
 | `no_ddl` | classified, but its object has no DDL to check against — unproven, so it counts toward `--fail-on` like `unmasked` |
-| `superseded` | the config overrides the class rules for this column (`columns.<name>.overrides`), with a reason and a recorded decision; the DDL gate is not judged |
+| `superseded` | the config overrides the class rules for this column for **every** destination (`columns.<name>.overrides`), each with a reason and a full decision (`by`, `justification` of at least 20 characters, `covers`, checked by data-classes' `validate_decision`); the DDL gate is not judged. An override for only some destinations leaves the DDL finding, so a hole for the others still fails `--fail-on` |
 
 This is about **columns in a catalog**. For keys and tokens in files being written, use
 the secrets-scan module's `secrets_scan.py` — different job, different tool.
@@ -83,6 +83,8 @@ bootstrap that finds `data-classes` and `column-actions` by name.
 
 `matched_on` records *why* a column was classified (`name:mail_stop`, `definition:email address`),
 so a false positive is traceable to the pattern that caused it and fixable in one place.
+
+A `columns.<object.column>` key that matches no column in `--columns` exits 2 naming the key.
 
 ## How classification works
 

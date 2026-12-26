@@ -11,6 +11,9 @@ from typing import Any, Dict, Iterable, Mapping, NamedTuple, Optional
 
 from column_actions.actions import ActionError, normalise
 
+__all__ = ["DESTINATIONS", "SEVERITIES", "MIN_JUSTIFICATION", "PolicyError", "DataClass", "Policy",
+           "parse_policy", "load_policy", "rules_for", "validate_decision"]
+
 DESTINATIONS = ("dev_copy", "release", "message", "llm")
 SEVERITIES = ("low", "medium", "high")
 MIN_JUSTIFICATION = 20
@@ -38,7 +41,8 @@ def _hash(doc: Mapping) -> str:
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _decision(name: str, decision: Any) -> dict:
+def validate_decision(name: str, decision: Any) -> dict:
+    """The one check of a recorded decision (by, justification, covers); `name` labels the error."""
     if not isinstance(decision, dict):
         raise PolicyError(f"class {name}: decision must be an object with by, justification and covers")
     by, why, covers = decision.get("by"), decision.get("justification"), decision.get("covers")
@@ -68,7 +72,7 @@ def parse_policy(doc: Mapping) -> Policy:
         severity = body.get("severity")
         if severity not in SEVERITIES:
             raise PolicyError(f"class {name}: unknown severity {severity!r}; use one of {', '.join(SEVERITIES)}")
-        decision = _decision(name, body.get("decision"))
+        decision = validate_decision(name, body.get("decision"))
         rules_in = body.get("rules", {})
         if not isinstance(rules_in, dict):
             raise PolicyError(f"class {name}: rules must be an object")

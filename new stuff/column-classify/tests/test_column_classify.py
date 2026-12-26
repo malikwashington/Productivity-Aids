@@ -93,7 +93,10 @@ class ColumnClassifyTests(unittest.TestCase):
         self.assertEqual(code, 0)
         (self.d / "ddl").mkdir()
         (self.d / "ddl" / "sales.customer.sql").write_text(DDL, encoding="utf-8")
-        (self.d / "example.json").write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
+        # the example's placeholder key must be replaced with a real column before it runs
+        text = EXAMPLE.read_text(encoding="utf-8").replace(
+            "<catalog>.<schema>.<view>.<column that looks sensitive but is not>", "sales.customer.status")
+        (self.d / "example.json").write_text(text, encoding="utf-8")
         (self.d / "client-policy.json").write_text(json.dumps(policy_doc()), encoding="utf-8")
         code, out = run("--columns", "cols.csv", "--ddl-dir", "ddl", "--config", "example.json", cwd=self.d)
         self.assertNotEqual(code, 2, out)
@@ -131,9 +134,10 @@ class ColumnClassifyTests(unittest.TestCase):
 
     def test_override_marks_superseded_and_written_row_carries_policy(self):
         (self.d / "cols.csv").write_text(CATALOG + "sales.customer,contact_email,mail\n", encoding="utf-8")
-        override = {"destination": "release", "action": {"action": "keep"},
-                    "reason": "published business address", "decision": decision()}
-        write_config(self.d, "cc2.json", columns={"sales.customer.contact_email": {"overrides": [override]}})
+        overrides = [{"destination": d, "action": {"action": "keep"},
+                      "reason": "published business address", "decision": decision()}
+                     for d in ("dev_copy", "release", "message", "llm")]
+        write_config(self.d, "cc2.json", columns={"sales.customer.contact_email": {"overrides": overrides}})
         (self.d / "ddl").mkdir()
         (self.d / "ddl" / "sales.customer.sql").write_text(DDL, encoding="utf-8")
         code, out = run("--columns", "cols.csv", "--ddl-dir", "ddl", "--config", "cc2.json",
@@ -142,7 +146,7 @@ class ColumnClassifyTests(unittest.TestCase):
         with open(self.d / "classes.csv", encoding="utf-8", newline="") as fh:
             rows = {r["column"]: r for r in csv.DictReader(fh)}
         self.assertEqual(rows["contact_email"]["finding"], "superseded")
-        self.assertEqual(json.loads(rows["contact_email"]["overrides"])[0]["destination"], "release")
+        self.assertEqual(json.loads(rows["contact_email"]["overrides"])[1]["destination"], "release")
         self.assertTrue(rows["email"]["policy_sha256"].startswith("sha256:"))
         self.assertEqual(rows["email"]["policy_version"], "v1")
 
@@ -154,6 +158,46 @@ class ColumnClassifyTests(unittest.TestCase):
         code, out = run("--columns", "cols.csv", "--ddl-dir", "ddl", "--config", "cc3.json", cwd=self.d)
         self.assertEqual(code, 2, out)
         self.assertIn("reason", out)
+
+    def _setup_ddl(self):
+        (self.d / "ddl").mkdir(exist_ok=True)
+        (self.d / "ddl" / "sales.customer.sql").write_text(DDL, encoding="utf-8")
+
+    def test_thin_override_decision_is_exit_2(self):
+        override = {"destination": "release", "action": {"action": "keep"}, "reason": "r",
+                    "decision": {"by": "someone"}}
+        write_config(self.d, "thin.json", columns={"sales.customer.email": {"overrides": [override]}})
+        self._setup_ddl()
+        code, out = run("--columns", "cols.csv", "--ddl-dir", "ddl", "--config", "thin.json", cwd=self.d)
+        self.assertEqual(code, 2, out)
+        self.assertIn("justification", out)
+
+    def test_partial_override_keeps_the_ddl_finding(self):
+        # `phone` has no gate in the DDL; an override for llm only must not hide the hole for the rest
+        (self.d / "cols.csv").write_text(CATALOG + "sales.customer,phone,contact phone\n", encoding="utf-8")
+        def ov(dest):
+            return {"destination": dest, "action": {"action": "keep"}, "reason": "reviewed", "decision": decision()}
+        self._setup_ddl()
+        write_config(self.d, "part.json", columns={"sales.customer.phone": {"overrides": [ov("llm")]}})
+        code, out = run("--columns", "cols.csv", "--ddl-dir", "ddl", "--config", "part.json", "--out", "p.csv", cwd=self.d)
+        self.assertEqual(code, 1, out)
+        with open(self.d / "p.csv", encoding="utf-8", newline="") as fh:
+            rows = {r["column"]: r for r in csv.DictReader(fh)}
+        self.assertEqual(rows["phone"]["finding"], "unmasked")
+        write_config(self.d, "all.json", columns={"sales.customer.phone": {"overrides": [
+            ov(d) for d in ("dev_copy", "release", "message", "llm")]}})
+        code, out = run("--columns", "cols.csv", "--ddl-dir", "ddl", "--config", "all.json", "--out", "a.csv", cwd=self.d)
+        self.assertEqual(code, 0, out)
+        with open(self.d / "a.csv", encoding="utf-8", newline="") as fh:
+            rows = {r["column"]: r for r in csv.DictReader(fh)}
+        self.assertEqual(rows["phone"]["finding"], "superseded")
+
+    def test_columns_key_matching_nothing_is_exit_2(self):
+        write_config(self.d, "typo.json", columns={"sales.customer.emial": {"extends": ["financial"]}})
+        self._setup_ddl()
+        code, out = run("--columns", "cols.csv", "--ddl-dir", "ddl", "--config", "typo.json", cwd=self.d)
+        self.assertEqual(code, 2, out)
+        self.assertIn("sales.customer.emial", out)
 
     def test_module_json_exports_reader(self):
         mod = json.loads((ROOT / "module.json").read_text(encoding="utf-8"))

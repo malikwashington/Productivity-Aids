@@ -59,7 +59,7 @@ sys.path.insert(0, str(_resolve("column-actions", start=HERE)))
 sys.path.insert(0, str(_resolve("data-classes", start=HERE)))
 from column_actions.actions import ActionError, normalise  # noqa: E402
 from column_actions.resolve import Override, Resolution, resolve  # noqa: E402
-from data_classes.policy import DESTINATIONS, Policy, PolicyError, load_policy, rules_for  # noqa: E402
+from data_classes.policy import DESTINATIONS, Policy, PolicyError, load_policy, rules_for, validate_decision  # noqa: E402
 
 CSV_FIELDS = ["object", "column", "data_classes", "extends", "overrides", "severity", "matched_on",
               "gated", "gate", "finding", "definition", "policy_version", "policy_sha256"]
@@ -143,9 +143,10 @@ def _override(where: str, spec) -> Override:
     reason = spec.get("reason")
     if not isinstance(reason, str) or not reason.strip():
         raise ClassifyError(f"{where}: an override needs a reason")
-    decision = spec.get("decision")
-    if not isinstance(decision, dict) or not str(decision.get("by") or "").strip():
-        raise ClassifyError(f"{where}: an override needs decision.by")
+    try:
+        decision = validate_decision(where, spec.get("decision"))
+    except PolicyError as exc:
+        raise ClassifyError(str(exc)) from exc
     try:
         action = normalise(spec.get("action"), where=where)
     except ActionError as exc:
@@ -409,7 +410,7 @@ def main(argv=None) -> int:
     windows_cache: dict = {}
 
     out_rows, by_class, by_finding = [], {}, {}
-    seen_gated = set()
+    seen_gated, used_keys = set(), set()
     for row in rows:
         object_id = str(row.get(obj_col, "")).strip()
         column = str(row.get(name_col, "")).strip()
@@ -417,6 +418,7 @@ def main(argv=None) -> int:
             continue
         definition = str(row.get(def_col, "") or "") if def_col else ""
         classes, matched = classify(column, definition, matchers)
+        used_keys.add(f"{object_id}.{column}".lower())
         extends, overrides = cfg["_columns"].get(f"{object_id}.{column}".lower(), ((), ()))
         added = [c for c in extends if c not in classes]
         severities = [m["severity"] for m in matchers if m["name"] in classes]
@@ -439,7 +441,9 @@ def main(argv=None) -> int:
         if gate:
             seen_gated.add((object_id, column))
 
-        if overrides:
+        if overrides and {o.destination for o in overrides} >= set(DESTINATIONS):
+            # Only an override for every destination retires the gate check. A partial one leaves
+            # the DDL finding, so a hole for the other destinations still counts toward --fail-on.
             finding = "superseded"
         elif classes and windows is None:
             finding = "no_ddl"
@@ -469,6 +473,12 @@ def main(argv=None) -> int:
             "policy_version": policy.version, "policy_sha256": policy.sha256,
         })
 
+    stray = sorted(set(cfg["_columns"]) - used_keys)
+    if stray:
+        print(f"columns.{stray[0]} matches no column in --columns; a typo would drop its "
+              f"extends or overrides. Fix or remove it.", file=sys.stderr)
+        return 2
+
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with open(out_path, "w", encoding="utf-8", newline="") as fh:
@@ -481,7 +491,8 @@ def main(argv=None) -> int:
     if by_class:
         print("data classes")
         for name, count in sorted(by_class.items(), key=lambda kv: -kv[1]):
-            severity = next(m["severity"] for m in matchers if m["name"] == name)
+            severity = next((m["severity"] for m in matchers if m["name"] == name),
+                            policy.classes[name].severity)
             print(f"  {name:<22} {count:>6}  ({severity})")
     else:
         print("data classes: none matched")
