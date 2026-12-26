@@ -211,6 +211,7 @@ class ColumnClassifySeam(unittest.TestCase):
             with open(self.d / name, encoding="utf-8", newline="") as fh:
                 rows = list(csv.DictReader(fh))
             self.assertEqual({r[SUPERSEDED] for r in rows}, CONTACT_VALUES, name)
+            self.assertEqual(set(rows[0]), {"customer_id", "status", SUPERSEDED}, name)
         rc, out = run(PROFILE, "profile", "--csv", "customer.csv", "--sensitive", "column_classes.csv",
                       "--policy", "policy.json", "--out-json", "profile-same.json", "--out-md", "profile-same.md",
                       cwd=self.d)
@@ -235,6 +236,11 @@ class ColumnClassifySeam(unittest.TestCase):
         text = (tgt / "customer.csv").read_text(encoding="utf-8")
         for v in CONTACT_VALUES:
             self.assertNotIn(v, text)
+        with open(tgt / "customer.csv", encoding="utf-8", newline="") as fh:
+            tokens = [r[SUPERSEDED] for r in csv.DictReader(fh)]
+        self.assertEqual(len(set(tokens)), len(CONTACT_VALUES))
+        for t in tokens:   # an hmac token: the class label, then hex
+            self.assertRegex(t, r"^PERSON_IDENTIFIER_[0-9a-f]{12}$")
 
     def test_safe_extract_run(self):
         rc, out = self.safe_extract("extract.csv", "extract-manifest.json")

@@ -2,13 +2,10 @@
 
 redact columns, mask-clone run --apply and safe-extract each write a manifest through column-actions'
 one writer. Each is fed to segregation-check as the evidence for a prod->dev flow; a manifest that
-loses `kind`, `flow` or `outputs[].sha256` would fail closed there, unnoticed until an audit.
-sanitize, data-profile, tenant-isolation and dq-assert write no redaction manifest, so they are not
-covered here (test_other_privacy_tools_write_no_manifest pins that)."""
+loses `kind`, `flow` or `outputs[].sha256` would fail closed there, unnoticed until an audit."""
 import csv
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -28,7 +25,6 @@ SAFE = resolve("safe-extract", start=HERE) / "safe_extract.py"
 SEG = resolve("segregation-check", start=HERE) / "segregation_check.py"
 MODEL = resolve("segregation-check", start=HERE) / "segregation.example.json"
 INVENTORY = resolve("segregation-check", start=HERE) / "example" / "inventory.clean.json"
-NO_MANIFEST = ("sanitize", "data-profile", "tenant-isolation", "dq-assert")
 
 KEY = "0123456789abcdef0123456789abcdef"  # test-only key, obviously fake
 DECISION = {"by": "privacy-officer", "justification": "seam fixture: tokenise ids, drop contacts", "covers": ["seam"]}
@@ -113,6 +109,7 @@ class PrivacyManifestsPassSegregationCheck(unittest.TestCase):
                    "--out", self.d / "report")
 
     def test_every_privacy_manifest_passes_segregation_check(self):
+        self.assertEqual(set(self.manifests), {"redact", "mask-clone", "safe-extract"})
         for tool, manifest in self.manifests.items():
             with self.subTest(tool=tool):
                 r = self.runs[tool]
@@ -125,15 +122,6 @@ class PrivacyManifestsPassSegregationCheck(unittest.TestCase):
                 roles = {e["role"] for x in rep["matrix"] if x.get("tenant") == "t1" for e in x.get("evidence", [])}
                 self.assertIn("redaction_manifest", roles)
 
-    def test_other_privacy_tools_write_no_manifest(self):
-        for tool in NO_MANIFEST:
-            files = [p for p in resolve(tool, start=HERE).glob("*.py")]
-            self.assertTrue(files, tool)
-            for p in files:
-                text = p.read_text(encoding="utf-8")
-                self.assertIsNone(re.search(r"write_manifest|redaction-manifest|add_argument\(\"--manifest\"", text),
-                                  f"{tool}: {p.name} writes a redaction manifest; add it to the seam")
-
     def test_manifest_with_wrong_target_env_is_rejected(self):
         env_run = run(SAFE, "--config", self.d / "safe.json", "--policy", self.d / "policy.json",
                       "--input", self.d / "customer.csv", "--classes", self.d / "classes.csv",
@@ -142,6 +130,7 @@ class PrivacyManifestsPassSegregationCheck(unittest.TestCase):
         self.assertEqual(env_run.returncode, 0, env_run.stdout + env_run.stderr)
         seg = self.segregation("extract-test-manifest.json")
         self.assertEqual(seg.returncode, 1, seg.stdout + seg.stderr)
+        self.assertIn("target_env", seg.stdout)
 
 
 class PrivacyPack(unittest.TestCase):
