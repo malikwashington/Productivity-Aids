@@ -243,6 +243,15 @@ class SqlTool(unittest.TestCase):
         r = sqlt.run({"sql": "SELECT 'drop table; delete' AS s -- update\n"}, self.ctx)
         self.assertEqual(r["rows"], [["drop table; delete"]])
 
+    def test_sql_read_uses_sql_text(self):
+        """The keyword scan goes through sql_text.strip.blank_literals, looked up on the module."""
+        from unittest import mock
+        sql_text = sys.modules["sql_text"]
+        real = sql_text.strip.blank_literals
+        with mock.patch.object(sql_text.strip, "blank_literals", side_effect=real) as spy:
+            sqlt.run({"sql": "SELECT 1"}, self.ctx)
+        self.assertEqual(spy.call_count, 1)
+
     def test_engine_layers_catch_what_text_misses(self):
         conn = sqlite3.connect(self.db.resolve().as_uri() + "?mode=ro", uri=True)
         conn.set_authorizer(sqlt._authorizer)
@@ -278,6 +287,9 @@ class CLIAndTranslate(unittest.TestCase):
             for f in ("tools.example.json", "mock-script.example.json"):
                 shutil.copy(MOD / f, d / f)
             shutil.copytree(MOD / "tools", d / "tools")
+            lib = resolve("sql-text", start=MOD)     # the copied tool finds its lib through a registry
+            (d / "registry.json").write_text(json.dumps({"version": 1, "modules": {
+                "sql-text": {"path": str(lib), "exports": {}, "depends_on": [], "optional_depends_on": []}}}))
             sqlt.make_example(d / "out" / "example.db")
             cfg = json.loads((MOD / "agent-loop.example.json").read_text())
             cfg["approver"] = {"type": "deny"}

@@ -89,3 +89,4 @@ Exit codes: 0 clean, 1 drift found, 2 bad input.
 - `pin` never grants certification. It carries forward one that still holds, and drops one that does
   not (recording `decertified_at`).
 - Commit `pins.json`. The point of a pin is that it is older than the thing it is checking.
+- Comment stripping comes from the `sql-text` lib (`depends_on`), found by name through `_kitpath.py`. That file is a copy of `guardrails/registry/_kitpath.py` (drift group `kitpath`): it is the registry bootstrap, so it cannot be loaded by name itself.

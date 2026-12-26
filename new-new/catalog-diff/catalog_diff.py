@@ -47,6 +47,13 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from _kitpath import resolve  # noqa: E402
+sys.path.insert(0, str(resolve("sql-text", start=HERE)))
+from sql_text import strip  # noqa: E402
+
 WS = re.compile(r"\s+")
 FIELDS = ["kind", "category", "object", "column", "a", "b", "note"]
 CATEGORY = {
@@ -58,48 +65,8 @@ CATEGORY = {
 }
 
 
-# --- report-pin `text` normalisation, copied so this module stands alone -------------------------
-def strip_comments(sql: str) -> str:
-    """Remove -- and /* */ comments without touching comment-like text inside string literals."""
-    out, i, n = [], 0, len(sql)
-    while i < n:
-        ch = sql[i]
-        if ch in ("'", '"', "`"):
-            quote = ch
-            out.append(ch)
-            i += 1
-            while i < n:
-                out.append(sql[i])
-                if sql[i] == "\\" and quote == "'" and i + 1 < n:
-                    out.append(sql[i + 1])
-                    i += 2
-                    continue
-                if sql[i] == quote:
-                    if i + 1 < n and sql[i + 1] == quote:
-                        out.append(sql[i + 1])
-                        i += 2
-                        continue
-                    i += 1
-                    break
-                i += 1
-            continue
-        if ch == "-" and i + 1 < n and sql[i + 1] == "-":
-            while i < n and sql[i] != "\n":
-                i += 1
-            out.append("\n")
-            continue
-        if ch == "/" and i + 1 < n and sql[i + 1] == "*":
-            end = sql.find("*/", i + 2)
-            i = n if end == -1 else end + 2
-            out.append(" ")
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
 def normalise_sql(sql: str) -> str:
-    return WS.sub(" ", strip_comments(sql or "")).strip().rstrip(";").strip()
+    return WS.sub(" ", strip.strip_comments(sql or "")).strip().rstrip(";").strip()
 
 
 def sha12(text: str) -> str:

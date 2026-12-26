@@ -82,3 +82,5 @@ Exit codes:
 - The dbt export needs the `dbt_utils` and `dbt_expectations` packages for range, regex, row_count, freshness and composite-unique checks. Custom checks are listed for you to write as singular tests.
 - The DQDL export writes `warn` checks to a separate `<table>.warn.dqdl` ruleset, because DQDL has no severity. Checks with a `where` filter become `CustomSql` rules. A referential rule needs the parent dataset registered in the Glue job under the table's short name.
 - The vendor `dialect.json` files are compiled in the tests, but they have not been run against a live engine.
+
+- Read-only keyword scanning comes from the `sql-text` lib (`depends_on`); the comment and literal blanking is no longer a local copy.

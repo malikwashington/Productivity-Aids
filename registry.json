@@ -19,7 +19,9 @@
       "path": "new-new/adr-log"
     },
     "agent-loop": {
-      "depends_on": [],
+      "depends_on": [
+        "sql-text"
+      ],
       "exports": {},
       "optional_depends_on": [
         "llm-audit",
@@ -55,7 +57,9 @@
       "path": "new-new/catalog-comments"
     },
     "catalog-diff": {
-      "depends_on": [],
+      "depends_on": [
+        "sql-text"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/catalog-diff"
@@ -175,7 +179,9 @@
       "path": "devtools"
     },
     "dq-assert": {
-      "depends_on": [],
+      "depends_on": [
+        "sql-text"
+      ],
       "exports": {},
       "optional_depends_on": [
         "sql-and-write-gates"
@@ -445,7 +451,9 @@
       "path": "utilities/read-tabular"
     },
     "recon": {
-      "depends_on": [],
+      "depends_on": [
+        "sql-text"
+      ],
       "exports": {},
       "optional_depends_on": [
         "sql-and-write-gates"
@@ -489,7 +497,9 @@
       "path": "new stuff/report-contract"
     },
     "report-pin": {
-      "depends_on": [],
+      "depends_on": [
+        "sql-text"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new stuff/report-pin"
@@ -587,7 +597,9 @@
       "path": "new-new/sql-lint"
     },
     "sql-migrate": {
-      "depends_on": [],
+      "depends_on": [
+        "sql-text"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/sql-migrate"
@@ -597,6 +609,14 @@
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/sql-scope-guard-tenant"
+    },
+    "sql-text": {
+      "depends_on": [],
+      "exports": {
+        "strip": "sql_text/strip.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/sql-text"
     },
     "structured-output": {
       "depends_on": [],

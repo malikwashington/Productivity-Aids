@@ -81,3 +81,5 @@ Exit codes: 0 completed; 1 stopped early (`budget_exhausted`, `loop_detected`, `
 - A tool exception is reported to the model as `Tool failed: <Type>: <message>`. The stack trace is never sent.
 - `anthropic/translate.py` and `openai-compatible/translate.py` convert the tool and message shapes if you drive the loop with your own client instead of `../llm-client`.
 - `send_notification` in the example is **simulated**: it appends to an outbox file. Swap in your approved channel; the loop's approval gate stays in front of it.
+
+- The `sql_read` tool's keyword scan uses `sql_text.strip.blank_literals` from the `sql-text` lib (`depends_on`). It now blanks empty quotes and `[ident]` names and handles `'q\'s'`, which its old local copy did not.

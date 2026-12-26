@@ -66,6 +66,12 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import _kitpath  # noqa: E402  (this module's own `resolve` is the secret resolver)
+sys.path.insert(0, str(_kitpath.resolve("sql-text", start=HERE)))
+from sql_text import strip  # noqa: E402
+
 WS = re.compile(r"\s+")
 V_RE = re.compile(r"^([VU])(\d+(?:[._]\d+)*)__(.+)\.sql$", re.I)
 R_RE = re.compile(r"^R__(.+)\.sql$", re.I)
@@ -92,48 +98,8 @@ def now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
-# ---------------------------------------------------------------- normalisation (copied from report-pin)
-def strip_comments(sql: str) -> str:
-    """Remove -- and /* */ comments without touching comment-like text inside string literals."""
-    out, i, n = [], 0, len(sql)
-    while i < n:
-        ch = sql[i]
-        if ch in ("'", '"', "`"):
-            quote = ch
-            out.append(ch)
-            i += 1
-            while i < n:
-                out.append(sql[i])
-                if sql[i] == "\\" and quote == "'" and i + 1 < n:
-                    out.append(sql[i + 1])
-                    i += 2
-                    continue
-                if sql[i] == quote:
-                    if i + 1 < n and sql[i + 1] == quote:
-                        out.append(sql[i + 1])
-                        i += 2
-                        continue
-                    i += 1
-                    break
-                i += 1
-            continue
-        if ch == "-" and i + 1 < n and sql[i + 1] == "-":
-            while i < n and sql[i] != "\n":
-                i += 1
-            out.append("\n")
-            continue
-        if ch == "/" and i + 1 < n and sql[i + 1] == "*":
-            end = sql.find("*/", i + 2)
-            i = n if end == -1 else end + 2
-            out.append(" ")
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
 def canonical(sql: str) -> str:
-    return WS.sub(" ", strip_comments(sql)).strip().rstrip(";").strip()
+    return WS.sub(" ", strip.strip_comments(sql)).strip().rstrip(";").strip()
 
 
 def checksum(sql: str) -> str:
@@ -186,7 +152,7 @@ def split_statements(sql: str, dialect: str = "sqlite") -> list:
             buf.append(ch)
             i += 1
         out.append("".join(buf))
-    return [s.strip() for s in out if strip_comments(s).strip()]
+    return [s.strip() for s in out if strip.strip_comments(s).strip()]
 
 
 # ---------------------------------------------------------------- migration files
@@ -289,7 +255,7 @@ def analyse(files: dict, history, dialect: str, vendor: dict) -> dict:
         res["warn"].append(f"{name} does not match V<n>__name.sql, U<n>__name.sql or R__name.sql; ignored")
     if not vendor.get("transactional_ddl", True):
         for m in files["V"] + files["R"]:
-            for stmt in split_statements(strip_comments(m.text), dialect):
+            for stmt in split_statements(strip.strip_comments(m.text), dialect):
                 head = WS.sub(" ", stmt).strip().upper()
                 padded = f" {head} "
                 if head.startswith("CREATE ") and " IF NOT EXISTS " not in padded and " OR REPLACE " not in padded:
@@ -570,7 +536,7 @@ class CliAdapter:
     @staticmethod
     def _terminated(text: str) -> str:
         text = text.rstrip()
-        return text if strip_comments(text).rstrip().endswith(";") else text + "\n;"
+        return text if strip.strip_comments(text).rstrip().endswith(";") else text + "\n;"
 
     def ensure_history(self):
         ok, err = self._run(self.vendor["history_ddl"].replace("{table}", self.table))

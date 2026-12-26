@@ -48,14 +48,14 @@ class RegistryResolveTests(unittest.TestCase):
         self.tmp = Path(tmp.name)
 
     def test_audit_and_request_come_from_siblings(self):
-        near = relocated(self.tmp, ["llm-audit", "llm-client", "sql-and-write-gates"])
+        near = relocated(self.tmp, ["llm-audit", "llm-client", "sql-and-write-gates", "sql-text"])
         al = load(near, "agent_loop.py", "al_reloc")
         self.assertIsNot(al.request_class(), al._Req)
         audit = al.make_audit({"path": "a.jsonl"}, self.tmp)
         self.assertNotIsInstance(audit, al.FallbackAudit)
 
     def test_sql_tool_finds_the_guardrail_through_the_registry(self):
-        near = relocated(self.tmp, ["llm-audit", "llm-client", "sql-and-write-gates"])
+        near = relocated(self.tmp, ["llm-audit", "llm-client", "sql-and-write-gates", "sql-text"])
         sqlt = load(near / "tools", "sql_read.py", "sqlt_reloc")
         guard = sqlt.guard_path()
         self.assertEqual(guard.name, "sql_guardrail.py")
@@ -66,7 +66,7 @@ class RegistryResolveTests(unittest.TestCase):
             import sqlglot  # noqa: F401
         except ImportError:
             self.skipTest("sqlglot not installed; the resolution test above covers the lookup")
-        near = relocated(self.tmp, ["llm-audit", "llm-client", "sql-and-write-gates"])
+        near = relocated(self.tmp, ["llm-audit", "llm-client", "sql-and-write-gates", "sql-text"])
         sqlt = load(near / "tools", "sql_read.py", "sqlt_reloc2")
         _, guard = sqlt.guarded("SELECT id FROM cat.sch.t", {"allowed_schemas": [["cat", "sch"]]})
         self.assertEqual(guard, "sql_guardrail")

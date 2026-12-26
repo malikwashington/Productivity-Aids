@@ -59,6 +59,8 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 from _kitpath import resolve  # noqa: E402
+sys.path.insert(0, str(resolve("sql-text", start=HERE)))
+from sql_text import strip  # noqa: E402
 
 
 def guardrail_path():
@@ -93,39 +95,8 @@ DML_DDL = re.compile(r"\b(INSERT|UPDATE|DELETE|MERGE|CREATE|DROP|ALTER|TRUNCATE|
                      r"PUT|REMOVE|OPTIMIZE|REFRESH|ANALYZE)\b", re.IGNORECASE)
 
 
-def _blank_literals(sql: str) -> str:
-    out, i, n = [], 0, len(sql)
-    while i < n:
-        ch = sql[i]
-        if ch in ("'", '"', "`") or (ch == "[" and "]" in sql[i:]):
-            close = "]" if ch == "[" else ch
-            j = i + 1
-            while j < n:
-                if sql[j] == close:
-                    if close != "]" and j + 1 < n and sql[j + 1] == close:
-                        j += 2
-                        continue
-                    break
-                j += 1
-            out.append(" x ")
-            i = j + 1
-            continue
-        if sql.startswith("--", i):
-            j = sql.find("\n", i)
-            i = n if j == -1 else j
-            continue
-        if sql.startswith("/*", i):
-            j = sql.find("*/", i + 2)
-            i = n if j == -1 else j + 2
-            out.append(" ")
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
 def builtin_readonly(sql: str) -> None:
-    body = _blank_literals(sql).strip().rstrip(";").strip()
+    body = strip.blank_literals(sql).strip().rstrip(";").strip()
     if not body:
         raise ValueError("empty statement")
     if ";" in body:

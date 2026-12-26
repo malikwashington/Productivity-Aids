@@ -3,6 +3,7 @@
   "name": "sql-migrate",
   "version": "0.1.0",
   "category": "data-platform",
+  "depends_on": ["sql-text"],
   "purpose": "Versioned SQL migrations with Flyway-compatible names, a checksummed history table and an offline CI verify",
   "stacks": ["any"],
   "entrypoints": {
