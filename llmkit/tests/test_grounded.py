@@ -28,12 +28,16 @@ class ShapeTest(unittest.TestCase):
         self.assertEqual(grounded.reply_problems(good), [])
         self.assertEqual(structured_output().validate(good, grounded.REPLY_SCHEMA), [])
 
-    def test_empty_not_found_is_a_valid_reply_but_empty_sections_is_not(self):
+    def test_empty_not_found_is_a_valid_reply(self):
         so = structured_output()
         self.assertEqual(so.validate(reply([{"ref": "rev-q3"}]), grounded.REPLY_SCHEMA), [])
-        no_sections = {"sections": [], "not_found": []}
-        self.assertEqual([e["message"] for e in so.validate(no_sections, grounded.REPLY_SCHEMA)],
-                         ["missing required property 'sections'"])
+
+    def test_all_not_found_reply_passes_schema_and_gate(self):
+        # Ruling R9: sections: [] is a legitimate "could not answer" reply.
+        r = {"sections": [], "not_found": [{"reason": "no_evidence", "subject": "margins"}]}
+        self.assertEqual(structured_output().validate(r, grounded.REPLY_SCHEMA), [])
+        self.assertEqual(grounded.reply_problems(r), [])
+        self.assertTrue(grounded.check(r, EVIDENCE)["schema_ok"])
 
     def test_bad_shapes(self):
         cases = {

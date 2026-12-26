@@ -128,7 +128,7 @@ def reply_schema(kinds=SECTION_KINDS, reasons=NOT_FOUND_REASONS) -> dict:
     }
     return {
         "type": "object",
-        "properties": {"sections": {"type": "array", "items": section},
+        "properties": {"sections": {"type": "array", "minItems": 0, "items": section},
                        "not_found": {"type": "array", "minItems": 0,
                                      "items": missing}},
         "required": ["sections", "not_found"],
