@@ -252,6 +252,18 @@
       "optional_depends_on": [],
       "path": "new-new/golden-run"
     },
+    "ground-rules": {
+      "depends_on": [],
+      "exports": {
+        "canonical": "ground_rules/canonical.py",
+        "contract": "ground_rules/contract.py",
+        "errors": "ground_rules/errors.py",
+        "require": "ground_rules/require.py",
+        "verdict": "ground_rules/verdict.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/ground-rules"
+    },
     "handover-pack": {
       "depends_on": [],
       "exports": {},

@@ -97,7 +97,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`carry_forward.py`](carry_forward.py) | A prior blocking finding survives at its original severity unless positively disproved; absence is not disproof | 5, 1 |
 | [`loosening_audit.py`](loosening_audit.py) | Report a control moved in its declared permissive direction, as a class distinct from any change | 2, 1 |
 | [`single_root.py`](single_root.py) | Refuse a name two resolvers can both resolve, and flag one resolving into a retired tree | 6, 1 |
-| [`canonical_json.py`](canonical_json.py) | A byte-stable canonical form, because `sort_keys=True` is not a fingerprint | 3 |
+| [`canonical_json.py`](../../libs/ground-rules/ground_rules/canonical.py) | A byte-stable canonical form, because `sort_keys=True` is not a fingerprint. Moved to ground-rules as `ground_rules.canonical` (consolidation Task 1) | 3 |
 | [`settle.py`](settle.py) | A poll loop with three outcomes, so an unreadable probe never becomes success | 1 |
 | [`temporary_lifecycle.py`](temporary_lifecycle.py) | One rule for flags, waivers and pins: owner, expiry, closed-ticket coupling, and the retirement asymmetry | 2 |
 | [`suppression_hygiene.py`](suppression_hygiene.py) | A waiver that dies with the line it excuses; an unused one reports itself | 2, 5 |

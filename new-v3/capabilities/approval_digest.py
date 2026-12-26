@@ -39,7 +39,7 @@ Deliberately not:
     - It does not decide what the upstream set is. Which things an approval rests on is domain knowledge,
       and inferring it would either miss one or include everything.
     - It does not re-approve or cascade. Invalidation is automatic; approval is a human act.
-    - It does not canonicalise. It delegates to `canonical_json`, so one definition of "the same content"
+    - It does not canonicalise. It delegates to `ground_rules.canonical`, so one definition of "the same content"
       serves every digest in the kit.
 
 Evidence:
@@ -53,7 +53,13 @@ from __future__ import annotations
 
 from typing import Any, Iterable, Mapping, NamedTuple, Optional, Sequence
 
-from canonical_json import digest as _canonical_digest
+import sys
+from pathlib import Path
+
+# Temporary: canonical_json moved to ground-rules (consolidation Task 1). Task 8 moves this file into
+# content-pins, which depends on ground-rules, and deletes these two lines.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "libs" / "ground-rules"))  # path-lint: allow temporary, removed by consolidation Task 8
+from ground_rules.canonical import digest as _canonical_digest  # noqa: E402
 
 __all__ = [
     "APPROVED",

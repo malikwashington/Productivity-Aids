@@ -4,18 +4,15 @@ The defining behaviour: `sort_keys=True` is not a fingerprint, so every ambiguit
 resolved here — separators, ASCII escaping, integral floats, mixed key types, sets, and non-finite
 values. A suite that hashed one tidy dict would pass against `json.dumps(obj, sort_keys=True)`.
 
-    python3 -m unittest discover -s new-v3/capabilities/tests -t .
+    python3 -B -m unittest discover -s libs/ground-rules/tests -t libs/ground-rules
 """
 from __future__ import annotations
 
 import json
-import sys
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-import canonical_json as cj  # noqa: E402
+import _libpath  # noqa: F401
+from ground_rules import canonical as cj
 
 
 class TestTheDefaultsThatBreakIt(unittest.TestCase):
