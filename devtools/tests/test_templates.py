@@ -28,13 +28,41 @@ class WorkflowTemplateTests(unittest.TestCase):
                          ["lint.yml", "one-file-per-commit.yml", "pins.yml", "tests.yml"])
         return [(p.name, p.read_text(encoding="utf-8")) for p in found]
 
+    USES_LINE = r"^uses: [\w.-]+/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$"
+
+    def check_hardened(self, text):
+        """The template-specific hardening that pipeline-lint's looser rules do not pin."""
+        self.assertIn("permissions:\n  contents: read\n", text)
+        self.assertIn("cancel-in-progress: true", text)
+        # A tag can be moved to other code (the 2025 tj-actions compromise did exactly
+        # that); a full commit SHA cannot. The comment names the release, on every action.
+        for line in re.findall(r"uses: .*", text):
+            self.assertRegex(line, self.USES_LINE)
+        self.assertNotIn("\t", text)
+
     def test_each_workflow_is_hardened(self):
-        # Permissions, timeouts, SHA pins and persist-credentials are pipeline-lint's rules
-        # (test_templates_pass_pipeline_lint); what stays here is specific to these templates.
+        # Timeouts, SHA pins and persist-credentials are pipeline-lint's rules
+        # (test_templates_pass_pipeline_lint).
         for name, text in self.workflows():
             with self.subTest(name):
-                self.assertIn("cancel-in-progress: true", text)
-                self.assertNotIn("\t", text)
+                self.check_hardened(text)
+
+    def test_hardening_asserts_fail_on_a_bad_copy(self):
+        text = dict(self.workflows())["tests.yml"]
+        sha = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+        bad = {
+            "write permission": text.replace("permissions:\n  contents: read\n", "permissions:\n  contents: write\n"),
+            "empty permissions": text.replace("permissions:\n  contents: read\n", "permissions: {}\n"),
+            "no comment": text.replace("@%s # v7.0.1" % sha, "@%s" % sha, 1),
+            "double space": text.replace("@%s # v7.0.1" % sha, "@%s  # v7.0.1" % sha, 1),
+            "vX comment": text.replace("@%s # v7.0.1" % sha, "@%s # v7" % sha, 1),
+        }
+        bad["setup-uv no comment"] = re.sub(r"(uses: astral-sh/\S+@[0-9a-f]{40}) # v\S+", r"\1", text)
+        for label, mutated in bad.items():
+            with self.subTest(label):
+                self.assertNotEqual(mutated, text)
+                with self.assertRaises(AssertionError):
+                    self.check_hardened(mutated)
 
     def test_templates_pass_pipeline_lint(self):
         lint_dir = resolve("pipeline-lint", start=HERE)
