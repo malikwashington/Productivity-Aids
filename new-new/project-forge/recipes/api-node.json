@@ -212,6 +212,19 @@
         {
           "from": "docker/node/.dockerignore",
           "to": ".dockerignore"
+        },
+        {
+          "from": "container_lint.py",
+          "to": "tools/container-kit/container_lint.py"
+        }
+      ]
+    },
+    {
+      "module": "tf-bootstrap",
+      "files": [
+        {
+          "from": "tf_bootstrap.py",
+          "to": "tools/tf-bootstrap/tf_bootstrap.py"
         }
       ]
     },
