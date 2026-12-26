@@ -15,7 +15,8 @@ Each part leaves the repo green and is mergeable on its own.
 **Order of the whole effort (decided 2026-12-19):**
 1. Fix the known defects on `fix/known-defects` and merge.
 2. Run Parts A and B of this plan.
-3. Do the folds. Their modules depend on each other by name, so they need `resolve()`. New modules such as `column-actions`, `data-classes`, `pricing` and `spend` are created directly in their final folders. The folds have a separate plan, written against Part A's interfaces; see "Fold into existing modules" in `NEW-MODULES-ANALYSIS.md`.
+3. Do the folds. Their modules depend on each other by name, so they need `resolve()`. New modules such as `column-actions`, `data-classes`, `pricing` and `spend` are created directly in their final folders. The folds plan is `2026-12-25-folds.md`, written against Part A's interfaces; its tasks 21 and 25–32 need consolidation libs.
+   The capability consolidation (`2026-12-25-capability-consolidation.md`, decided 2026-12-25) runs in this step too: it turns `new-v3/capabilities/` into `libs/ground-rules` plus 25 mechanism libs, created directly in `libs/`, and leaves six fold tasks (F1–F6) for the folds plan.
 4. Run Part C.
 5. Run Part D, with Task 13 generalised from one scaffolding flatpack to any pack defined in `packs/<name>.json`: privacy, AI and scaffolding.
 
@@ -284,6 +285,8 @@ Tasks 0 and 1 only added files, so a baseline taken now still describes the code
 
 ## Part C: The moves
 
+Before running Part C, apply the Part C and Part D items in "Changes to other plans" of `2026-12-25-folds.md` (Tasks 8, 10, 11, 12, 13 and 14 shrink because the folds already did that work).
+
 Every task in Part C follows the same steps:
 1. Run `move_module.py <name> --to <dest> --apply` for each module in the task.
 2. Fix every text reference it reports.
@@ -326,7 +329,7 @@ Moves:
   - handover-pack
   - `new stuff/report-contract` and `new stuff/param-template`, as siblings of report-registry; the fold is a later plan.
 - `tools/lineage/`: the contents of `lineage graph/`. Its name becomes `lineage`.
-- `tools/ops/`: notify, webhook-intake, workflow-runner, env-doctor, `utilities/github-issues`, `utilities/markdown-checks`, `utilities/mdtable`, `utilities/swatch`.
+- `tools/ops/`: notify (renamed to msg-team in Task 15), webhook-intake, workflow-runner, env-doctor, `utilities/github-issues`, `utilities/markdown-checks`, `utilities/mdtable`, `utilities/swatch`.
 
 Commit one commit per subfolder, with the message `move <group> into tools/<group>/`.
 
@@ -345,6 +348,7 @@ Commit one commit per subfolder, with the message `move <group> into tools/<grou
 
 **Files:**
 - Move `llmkit/`, `finkit/`, `xlkit/` and `devtools/` (what remains of it) to `libs/<name>/`.
+- `libs/ground-rules` and the 25 mechanism libs from the capability consolidation are already in `libs/`; nothing of `new-v3/` is left to move.
 - Modify:
   - the `requirements.txt` comments;
   - every README test command: `-t .` becomes `-t libs`, and `PYTHONPATH=libs`;
@@ -415,4 +419,4 @@ Commit one commit per subfolder, with the message `move <group> into tools/<grou
   - `committed-results-file-stands-in-for-a-run`: seen → countered, at the known-defects Task 14 commit (`git-hooks: macOS-safe install; integration results are an output, not a committed file`), not this plan's Task 2.
 
   The librarian commits and pushes.
-- [ ] **Step 2:** Rename `notify` with `move_module.py notify --rename <name Malik chooses>`. If he has not chosen a name, leave this item in the "Refactoring queue".
+- [ ] **Step 2:** Rename `notify` with `move_module.py notify --rename msg-team` (name decided by Malik, 2026-12-25).

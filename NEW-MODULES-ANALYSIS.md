@@ -1,6 +1,6 @@
 # How new-new/ and new stuff/ fit the rest of the repo
 
-Analysis only, written 2026-12-19 against commit 0b0d1b7. Nothing has been moved or changed yet. This is the basis for deciding the reorganisation.
+Written 2026-12-19 against commit 0b0d1b7 as the basis for the reorganisation. Since then the known defects have been fixed on `fix/known-defects` and merged (964f435), and `new-v3/` was added (97305e7); nothing has been moved yet.
 
 How it was checked: five read-only reviews, one per area. Each read the new module's README and main file against the existing code it overlaps and ran the module's own tests. Claims marked *(checked)* I confirmed myself against the code. The rest come from the reviews and should be confirmed when the change is made. All `new-new/` suites ran offline. The seven `new stuff/` modules have no tests and no `module.json`.
 
@@ -68,7 +68,7 @@ The design that follows:
 - `ai/`: agent-loop\*, llm-client\*, llm-eval\*, llm-audit\*, structured-output\*, prompt-registry\*, rag-lite\*, mcp-stdio\*, injection-pack, model-registry-drift.
 - `reports/`: root-cause, finance, md2docx, reference-compare, report-profile, and report-registry (with report-contract and param-template folded in), plus report-pin and handover-pack.
 - `lineage/`: everything now in `lineage graph/` (build_lineage, catalog-harvest, glue-inventory, sttm-extract). The rename removes the space.
-- `ops/`: notify\*, webhook-intake\*, workflow-runner\*, `logq` (from log-kit), env-doctor, github-issues, markdown-checks, mdtable, swatch.
+- `ops/`: msg-team (today's notify)\*, webhook-intake\*, workflow-runner\*, `logq` (from log-kit), env-doctor, github-issues, markdown-checks, mdtable, swatch.
 
 **guardrails/**
 - `claude/`: everything now in `claude-hooks/` (guard, gate, and the kit: guards, phase-gates, secrets-scan, sql-and-write-gates). The tenant scope guard joins sql-and-write-gates.
@@ -314,7 +314,7 @@ None of it should move here.
 
 Marked for refactoring, not yet done.
 
-- **Rename `new-new/notify`.** It is a Python script (`notify.py`, 557 lines) that sends reviewed team messages: email, webhook, Slack, Teams, SES; drafts unless `--send`. `../cli-tools/go/notify` is a Go binary that posts a macOS notification when a command finishes. The jobs are different, but the shared name will collide as soon as either is installed as a `notify` command, and it confuses anyone reading both. Candidate names are `team-notify` and `notify-reviewed`; this is Malik's call. The rename touches:
+- **Rename `new-new/notify` to `msg-team`** (decided, Malik, 2026-12-25). It is a Python script (`notify.py`, 557 lines) that sends reviewed team messages: email, webhook, Slack, Teams, SES; drafts unless `--send`. `../cli-tools/go/notify` is a Go binary that posts a macOS notification when a command finishes. The jobs are different, but the shared name would collide as soon as either is installed as a `notify` command. The rename touches:
   - the module folder and its `module.json` name;
   - the `webhook-intake` and `workflow-runner` references, if any;
   - forge recipes, and the kit README table.
@@ -353,7 +353,7 @@ Parts to build from:
 
 ### A message gate for outgoing messages
 
-For notify, once it is renamed. Before a draft is written, check the rendered text with redact's detectors under the policy's `message` rules. Add a known-values list built from the classified columns of the data the message was rendered from. Patterns cannot catch names; this can. Refuse the draft if anything is left.
+For `msg-team` (today's `new-new/notify`). Before a draft is written, check the rendered text with redact's detectors under the policy's `message` rules. Add a known-values list built from the classified columns of the data the message was rendered from. Patterns cannot catch names; this can. Refuse the draft if anything is left.
 
 Parts to build from:
 - **Send guards that hold without a Claude Code session:** job-search `guards.py` (`assert_no_send` at line 229, `assert_not_secret_path` at line 303, `assert_not_human_authored` at line 331). It is the same deny floor as the PreToolUse hook, called from code, so it also holds under cron. It becomes `guardrails/send-floor`, minus the job-board vocabulary.
@@ -482,11 +482,154 @@ A full pass on 2026-12-19 over job search, skill-generator, the Claude skills in
 
 Pattern and anti-pattern candidates from the same pass are listed in the scratch notes and go to the librarian, which reads each source itself.
 
+### Library intake from machines that are not Malik's
+
+`new-v3/seed_pattern_library.py` existed to fill library entries on a machine that cannot hold the library. Writing straight into the library breaks the rule that only librarians write it, and the seed format is not the library's. What is needed instead is an intake path: the other machine submits entries, and a librarian on Malik's machine reconciles each one against the library and commits. Two candidate shapes:
+- **Inbox repo or issue queue.** Submissions are pushed to a separate, write-only inbox; a librarian pulls and drains it. Least to build; the submitting machine needs a git credential scoped to the inbox.
+- **Intake API.** A small HTTP endpoint built on `webhook-intake` (signed submissions, idempotent by entry id) queues entries; the same librarian drains the queue. No git credential on the foreign machine.
+
+Either way the submission format is the seed's entry format (it is what `devtools/library_checklist.py` parses), and the librarian, not the submitter, decides merge, sighting or new entry. Until one exists, `seed_pattern_library.py --apply` must not be run against the real library.
+
 ### Library
 
 - **A pattern entry for "the module that writes a format owns its reader".** A librarian adds it once this doc and the folding plan are committed. It counters `every-consumer-parses-the-shared-file-itself`.
 
+## new-v3/capabilities
+
+Added 2026-12-25, merged into master at 97305e7. The branch brought three things:
+- **`new-v3/capabilities/`:** 147 single-file stdlib capabilities, 26.6k lines, with 2,735 tests.
+- **The pattern-library seed:** `new-v3/pattern-library-seed.md` and its splitter `seed_pattern_library.py`.
+- **`.claude/agents/repo-miner-orchestrator.md`:** the agent that produced them.
+
+The folder's README defines a capability as something below a module: you paste it into a module, or import it from `libs/` once that exists.
+
+How it was checked:
+- All suites pass on 97305e7:
+
+  | Suite | Result |
+  |---|---|
+  | Capabilities | 2735 OK |
+  | Integration | 1461 / 0 / 55, drift clean |
+  | devtools | 86 OK |
+
+- Three read-only reviews, 49 capabilities each, read every file, grepped the kit for overlap and reproduced each defect with `python3 -B`.
+- I re-ran or re-read four of them myself: `gap_register`, `decision_merge`, `threshold_margin` and `headroom`.
+- The full reviews, with repro scripts that run from any directory, are in [docs/reviews/2026-12-25-new-v3/](docs/reviews/2026-12-25-new-v3/).
+- None of the 147 contain personal data.
+
+### Overlap with the kit
+
+Five capabilities duplicate a module that already exists:
+
+| Capability | Already in | Which is stronger |
+|---|---|---|
+| `chain_verify` | deploy-evidence `chain_problems`, llm-audit `verify` | the kit: it recomputes each digest, the capability only checks links |
+| `rowset_fingerprint` | recon | recon owns the SQL side; the capability adds buckets but has three defects |
+| `temporary_lifecycle` | feature-flags `flags_lint.py` | same finding kinds |
+| `version_lock` | prompt-registry lock | the capability passes on an empty lock |
+| `generated_artifact` | knowledge-pack `cmd_verify` | the capability is the general form, also wanted by handover-pack `stale_generated` and the per-module contribution test |
+
+The rest:
+- **30 partly overlap.** A module already has a narrower version, for example artifact-attest's `write_zip` and `deterministic_archive`.
+- **37 would serve a named module** that has no version today. For example, notify has no suppression, which `escalate_once` provides; synth-data's `rng_for` would use `keyed_random`.
+- **75 have no counterpart.**
+
+Most of them land on work this doc already plans:
+
+| Planned work | Capabilities |
+|---|---|
+| decision queue | `approval_digest`, `decision_merge`, `review_hash`, `gap_register`, `decide_number` |
+| mass-change cap | `blast_radius`, `shrink_gate`, `held_removal` |
+| masking and message gate | `secret_sink`, `redact_or_fail`, `privacy_scan`, `public_projection` |
+| llm-client split | `usage_meter`, `run_budget` |
+| delivery | `set_manifest`, `immutable_archive`, `pointer_publish`, `junit_gate` |
+
+`junit_gate` would replace `deploy_evidence.junit_summary`.
+
+### Overlap inside the folder
+
+This is the bigger finding. The 147 come down to about twenty mechanisms, and most mechanisms are implemented several times with different rules. The defects cluster where those copies disagree.
+
+| Mechanism | Capabilities |
+|---|---|
+| Verdict roll-up, never pass on empty | `verdict_rollup`, `fail_closed_rollup`, `evidence_rollup`, `attested_verdict`, `evaluated_scope`, `coverage_denominator`, `checked_population`, `fitness_envelope`, `verdict_tripwire`, `readiness`. Three different empty-input behaviours. |
+| Absence is not proof, freshness | `absence_verdict`, `endpoint_proof`, `freshness_window`, `vouched_freshness`, `decay_pin`, `settle`, `witness_quorum` |
+| Declared against present | `link_graph`, `reciprocity`, `propagation_diff`, `catalog_parity`, `router_reachability`, `dead_definition`, `dead_flag`, `exception_register` |
+| Hand-kept facts in documents | `doc_claims`, `hand_count`, `enumeration_anchor`, `clause_sync`, `stale_comment`. `hand_count` and `doc_claims` hold the same detector twice. |
+| Canonical form and approval pins | `canonical_json`, `review_hash`, `approval_digest`, `config_cache_key`, `descriptor_identity`, `intent_pin`, plus six module copies |
+| Test-run honesty | `junit_gate`, `test_report_gate`, `suite_floor`, `check_executed`, `unfalsifiable_test` |
+| Did the write land | `submission_ledger`, `may_have_landed`, `landed_assertion`, `step_outcome` |
+| Leases and claims | `leased_claim`, `subject_claim`: same mechanism, two APIs |
+| Forward-only pointers, immutable names | `published_pointer`, `pointer_publish`, `watermark_advance`, `version_lock`, `immutable_archive`, `monolith_pin` |
+| Budgets and deadlines | `nested_budget`, `sub_deadline`, `deadline_read`, `path_budget`, `run_budget`, `headroom`, `threshold_margin` |
+| Shrinking populations, loosening | `shrink_gate`, `shrink_ratchet`, `blast_radius`, `held_removal`, `loosening_audit`, `accepted_baseline`, `suppression_hygiene` |
+| Temporary things | `temporary_lifecycle`, `suppression_hygiene`, `exception_register`, `dead_flag`, `plan_status`, `deferral_markers` |
+| Tracked against ignored | `ignore_contract`, `harness_reachability`: one copied `_matches`, which shares a defect |
+| Allowlist projection | `field_allowlist`, `privacy_scan`, `public_projection` |
+| Parameters and placeholders | `parameter_contract`, `template_params`, `unfilled_slot`, `spec_loader` |
+
+### Defects
+
+There are 70 reproduced defects (25, 28 and 17 by batch) and 30 suspected ones. Per-file detail is in the reviews. They fall into a few classes, and most classes cross mechanisms:
+
+- **Empty input reads as pass, against the README's own rule.** About twenty capabilities do this, among them:
+  - `held_removal` releases when no source was named.
+  - `version_lock` passes an empty lock.
+  - `attested_verdict` passes with `floor=0`.
+  - `prefilter_parity` proves a claim over zero positives.
+  - `result_envelope`, `suite_floor` and `unfilled_slot` also pass on nothing.
+- **NaN passes.** `absence_verdict`, `headroom`, `hook_liveness` and `threshold_margin` all read NaN as within limits or alive. `rowset_fingerprint` raises `OverflowError` on inf.
+- **A repeated name: last or first wins.**
+  - `fail_closed_rollup` lets a later deny through as allow.
+  - `evaluated_scope` loses a fail.
+  - `evidence_rollup` raises the band when one source is counted twice.
+  - The same happens in `set_manifest`, `suppression_hygiene`, `history_sweep` and `pointer_publish`.
+- **Digests that change by process or by Python version.** Sets are hashed in hash order in `config_cache_key` and `review_hash`. `monolith_pin` hashes `ast.dump`, which differs between 3.11, 3.12 and 3.14.
+- **Separators that aren't escaped.** Distinct rows collide in `rowset_fingerprint`, and distinct seeds collide in `keyed_random`.
+- **A bare string iterated as characters:** `scope_stamp`, `sql_identifier`, `run_budget`, `single_root`.
+- **Security-relevant:**
+  - `address_guard` allows NAT64 (`64:ff9b::7f00:1`) and IPv4-compatible loopback.
+  - `artifact_evidence.verify` hashes files outside `root` through `../`.
+  - `effect_adjudication` lets `echo $(deploy.sh)` through.
+  - `field_allowlist`'s identity guard is case-sensitive.
+  - `secret_sink` passes bytes and dict values.
+  - `redact_or_fail` passes the placeholder to `re.subn` as a template.
+  - `oracle_independence` misses `from sys import path`.
+- **Destroys state:**
+  - `decision_merge` loses a decided row on the second merge.
+  - `gap_register` drops the prefix and width on the second item.
+  - `submission_ledger.confirm` replaces a confirmed remote id.
+  - `decide_number` allows supersede cycles.
+  - `deterministic_archive` rewrites newlines inside binary entries by default.
+- **The docstring promises something the code doesn't do:**
+  - `chain_verify` says `digest_of` is injected, but `verify` has no such parameter.
+  - `nested_budget` says an equal pair is flagged, but it isn't.
+  - `quantity` says comparison refuses mixed units, but it doesn't.
+  - `keyed_random` and `path_budget` say names can't collide, but they do.
+- **Not 3.9-safe:** `tests/test_opaque_failure.py:54` uses a 3.10 signature of `traceback.format_exception`.
+
+Why 2,735 tests missed these: each suite leads with the unsafe default its own capability exists to prevent, as the README asks. But NaN, duplicates, empty input, hash seed and Python version are inputs no capability owns, so no suite owned them either. One shared property suite per mechanism, run over every capability in it, would catch each class once.
+
+### The seed and its splitter
+
+`seed_pattern_library.py --apply` writes straight into the pattern library. Only librarians write the library, so it must not be run that way. Its own premise, that the library "does not exist yet", is also out of date. A librarian is carrying the 59 seed entries into the library as source material instead.
+
+### Recommendation
+
+Fix and consolidate the capabilities before migration Part A moves anything into `libs/`:
+1. Merge each mechanism into one small module with one set of rules for empty input, NaN and repeated names. Following "small modules and packs", that's roughly twenty libs rather than 147 files.
+2. Fold the five duplicates into the modules they duplicate.
+3. Fix the 70 defects test-first, starting with the security and state-destroying ones.
+
+**Decided (Malik, 2026-12-25): consolidate.** The design is `docs/superpowers/specs/2026-12-25-capability-consolidation-design.md`: `ground-rules` plus 25 mechanism libs, every capability assigned once, all 2,735 tests carried by a ledger. The plan is `docs/superpowers/plans/2026-12-25-capability-consolidation.md`. It runs after migration Parts A+B, alongside the folds.
+
+## Decided 2026-12-25
+
+- `new-new/notify` becomes `msg-team` (see Refactoring queue).
+- Shared helpers are imported by name through the registry, not copied. A copy stays only where there is a stated reason for it, such as the bootstrap that finds the registry; each such copy has a drift group.
+- One `actions/checkout` version across the kit and the devtools templates, pinned by commit hash, with `astral-sh` on the owner allowlist. The version is chosen when the change is made, from the newest released tag.
+- The consolidation plan's seven provisional rulings are confirmed as written.
+
 ## Open decisions
 
-- The new name for `new-new/notify` (see Refactoring queue).
-- Whether to keep the copy-the-helper convention for small helpers, now that modules can find each other by name. Either way, every copied helper needs a drift group.
+- How library entries arrive from machines that are not Malik's: inbox repo or intake API (see "Library intake from machines that are not Malik's").
