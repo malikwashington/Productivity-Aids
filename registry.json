@@ -423,12 +423,6 @@
       "optional_depends_on": [],
       "path": "new-new/notify"
     },
-    "param-template": {
-      "depends_on": [],
-      "exports": {},
-      "optional_depends_on": [],
-      "path": "new stuff/param-template"
-    },
     "pipeline-lint": {
       "depends_on": [],
       "exports": {
@@ -528,12 +522,6 @@
       "optional_depends_on": [],
       "path": "new-new/repo-bootstrap"
     },
-    "report-contract": {
-      "depends_on": [],
-      "exports": {},
-      "optional_depends_on": [],
-      "path": "new stuff/report-contract"
-    },
     "report-pin": {
       "depends_on": [
         "sql-text"
@@ -550,7 +538,11 @@
     },
     "report-registry": {
       "depends_on": [],
-      "exports": {},
+      "exports": {
+        "param_template": "server/param_template.py",
+        "report_contract": "server/report_contract.py",
+        "report_core": "server/report_core.py"
+      },
       "optional_depends_on": [],
       "path": "reports/report-registry"
     },

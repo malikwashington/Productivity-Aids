@@ -1,3 +1,8 @@
 {
-  "name": "report-registry"
+  "name": "report-registry",
+  "exports": {
+    "report_core": "server/report_core.py",
+    "report_contract": "server/report_contract.py",
+    "param_template": "server/param_template.py"
+  }
 }

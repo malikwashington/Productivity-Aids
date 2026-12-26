@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import importlib
 import json
 import os
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
@@ -18,6 +20,10 @@ from pathlib import Path
 from typing import Any
 
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:      # the contract and template files sit beside this one
+    sys.path.insert(0, str(HERE))
+report_contract = importlib.import_module('report_contract')
+param_template = importlib.import_module('param_template')
 IDENT = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
 MAX_ROWS_INLINE = 1000          # rows returned to Claude by run_report
 MAX_ROWS_EXPORT = 1_000_000     # safety cap for export_report
@@ -58,6 +64,7 @@ class Result:
     truncated: bool
     sql: str
     extra: dict = field(default_factory=dict)
+    basis: str = ''      # report_contract's label: certified, governed, or ad hoc: variant of <id>
 
 
 class ReportRegistry:
@@ -218,10 +225,63 @@ class ReportRegistry:
                 params.append((p, cond))
         return (' WHERE ' + ' AND '.join(parts)) if parts else '', params
 
-    def _select(self, r: dict, filters, columns) -> tuple[str, list]:
+    @staticmethod
+    def _triples(filters: dict | None) -> list[tuple[str, str, Any]]:
+        """The registry's filter shape as report_contract's (column, operator, value) triples."""
+        out = []
+        for col, cond in (filters or {}).items():
+            if cond is None:
+                out.append((col, 'IS NULL', None))
+            elif isinstance(cond, list):
+                out.append((col, 'IN', cond))
+            elif isinstance(cond, dict):
+                if 'contains' in cond:
+                    out.append((col, 'LIKE', cond['contains']))
+                if 'from' in cond:
+                    out.append((col, '>=', cond['from']))
+                if 'to' in cond:
+                    out.append((col, '<=', cond['to']))
+            else:
+                out.append((col, '=', cond))
+        return out
+
+    def _admit(self, r: dict, filters: dict | None, columns: list | None, params: dict | None):
+        """The contract decides before any SQL exists: a refusal is a ReportError, a pass is a Binding."""
+        missing = [k for k in ('status', 'columns') if not r.get(k)]
+        if missing:
+            raise ReportError(
+                f"Report {r['id']} has no contract fields ({', '.join(missing)}), so it cannot be run. "
+                "Each report in reports.json needs status, runnable, columns, parameters, approved_filters and "
+                "missing_columns; see reports.example.json.")
+        try:
+            return report_contract.Report(r).resolve(params=params, filters=self._triples(filters), columns=columns)
+        except report_contract.ContractError as e:
+            raise ReportError(str(e))
+
+    def _template(self, r: dict) -> str:
+        path = Path(self.s.registry).parent / r['template']
+        try:
+            return path.read_text(encoding='utf-8')
+        except OSError as e:
+            raise ReportError(f"Report {r['id']}: template {r['template']} could not be read ({e.strerror or e}).")
+
+    def _select(self, r: dict, filters, columns, binding) -> tuple[str, list]:
         cols = ', '.join(self._col(c) for c in columns) if columns else '*'
         where, params = self._where(filters)
-        return f"SELECT {cols} FROM {self._obj(r)}{where}", params
+        if r.get('template'):
+            try:
+                out = param_template.render(self._template(r), binding.named, mode='named')
+            except param_template.TemplateError as e:
+                raise ReportError(f"Report {r['id']}: {e}")
+            source = f"({out.sql}) q"
+            bound = list(out.bound.items())
+        else:
+            source = self._obj(r)
+            bound = [(name, value) for name, (_col, value) in binding.parameters.items()]
+            conds = [f"{self._col(col)} = :{name}" for name, (col, _v) in binding.parameters.items()]
+            if conds:
+                where = (where + ' AND ' if where else ' WHERE ') + ' AND '.join(conds)
+        return f"SELECT {cols} FROM {source}{where}", bound + params
 
     # ---------------------------------------------------------------- tools
     def describe_report(self, report: str) -> dict:
@@ -233,23 +293,26 @@ class ReportRegistry:
                     notes=r['notes'], columns=fields)
 
     def run_report(self, report: str, filters: dict | None = None, columns: list[str] | None = None,
-                   limit: int = 200) -> Result:
+                   limit: int = 200, params: dict | None = None) -> Result:
         r = self._find(report)
         limit = max(1, min(int(limit or 200), MAX_ROWS_INLINE))
-        sql, params = self._select(r, filters, columns)
-        cols, rows, _, _ = self._execute(sql, params, limit)
+        binding = self._admit(r, filters, columns, params)
+        sql, bound = self._select(r, filters, columns, binding)
+        cols, rows, _, _ = self._execute(sql, bound, limit)
         truncated = len(rows) > limit
         # with a row limit the warehouse cannot report the full count: total is known only when not truncated
-        return Result(r['name'], cols, rows[:limit], None if truncated else len(rows), truncated, sql)
+        return Result(r['name'], cols, rows[:limit], None if truncated else len(rows), truncated, sql,
+                      basis=binding.basis)
 
     def export_report(self, report: str, filters: dict | None = None, columns: list[str] | None = None,
-                      fmt: str = 'xlsx') -> dict:
+                      fmt: str = 'xlsx', params: dict | None = None) -> dict:
         r = self._find(report)
         fmt = (fmt or 'xlsx').lower()
         if fmt not in ('xlsx', 'csv'):
             raise ReportError("format must be 'xlsx' or 'csv'")
-        sql, params = self._select(r, filters, columns)
-        cols, rows, _, types = self._execute(sql, params, MAX_ROWS_EXPORT)
+        binding = self._admit(r, filters, columns, params)
+        sql, bound = self._select(r, filters, columns, binding)
+        cols, rows, _, types = self._execute(sql, bound, MAX_ROWS_EXPORT)
         total = len(rows)
         if total > MAX_ROWS_EXPORT:
             raise ReportError(f'More than {MAX_ROWS_EXPORT:,} rows: add filters to export a smaller part of the report.')
@@ -272,12 +335,13 @@ class ReportRegistry:
             ws.freeze_panes = 'A2'
             info = wb.create_sheet('About')
             for k, v in (('Report', r['name']), ('Report ID', r['id']), ('Source object', f"{self._obj(r)}"),
-                         ('Filters', json.dumps(filters or {})), ('Rows', len(rows)),
+                         ('Filters', json.dumps(filters or {})), ('Parameters', json.dumps(params or {})),
+                         ('Basis', binding.basis), ('Rows', len(rows)),
                          ('Exported', dt.datetime.now().isoformat(timespec='seconds')), ('Notes', r['notes'])):
                 info.append([k, v])
             wb.save(path)
         return dict(report=r['name'], path=str(path), rows=len(rows), columns=len(cols),
-                    complete=len(rows) >= total, sql=sql)
+                    complete=len(rows) >= total, sql=sql, basis=binding.basis)
 
     @staticmethod
     def _new_file(folder: Path, stem: str, ext: str) -> Path:

@@ -4,11 +4,11 @@ import sys
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[1] / "server"
 sys.path.insert(0, str(ROOT))
 import report_contract  # noqa: E402
 
-EXAMPLE = ROOT / "report-contract.example.json"
+EXAMPLE = ROOT / "reports.example.json"
 
 
 def run(*argv):

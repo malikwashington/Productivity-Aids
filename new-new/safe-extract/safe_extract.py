@@ -8,7 +8,7 @@ written, and any failure writes nothing at all.
 
 Rules, in order:
     trim        strip, collapse whitespace, remove control and zero-width characters
-    allowlist   every column must be allowed - by a report-contract registry entry (--registry +
+    allowlist   every column must be allowed - by a report-registry reports.json entry (--registry +
                 --report) or by config allowed_columns. Any other column fails, unless its action
                 is `drop` (then it never leaves).
     classified  a column classified sensitive (column-classify's column_classes.csv, or config
@@ -32,7 +32,7 @@ Inputs:
     --input      a CSV result to make shareable, or --db + --query to run a DB-API query
                  (--driver, default sqlite3, imported lazily)
     --query      the SQL behind the extract; its sha256 goes in the manifest
-    --registry / --report   take the column allowlist from a report-contract registry entry
+    --registry / --report   take the column allowlist from a report-registry reports.json entry
     --classes    column-classify column_classes.csv (matched on column name; config
                  classes_object restricts it to one object)
 

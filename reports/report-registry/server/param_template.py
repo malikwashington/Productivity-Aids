@@ -21,7 +21,7 @@ Two output modes:
              Nothing is interpolated, so nothing can be injected.
     literal  writes the values into the SQL. Needed when the driver cannot bind, or when the exact
              text has to be hashed or shown. Only use it for values already checked against an
-             allowed list (see ../report-contract/).
+             allowed list (see report_contract.py beside this file).
 
 Usage:
     python param_template.py --template rpt-001.sql --values '{"p_order_status":"Shipped"}'

@@ -88,7 +88,15 @@ class Case(unittest.TestCase):
         self.registry = self.dir / "reports.json"
         self.registry.write_text(json.dumps({
             "output_catalog": "cat", "output_schema": "sch", "output_prefix": "", "access_contact": "the data team",
-            "reports": [{"id": "RPT-001", "name": "Orders", "output": "orders", "source_views": [], "notes": ""}],
+            "reports": [{
+                "id": "RPT-001", "name": "Orders", "output": "orders", "source_views": [], "notes": "",
+                "status": "certified", "runnable": True, "missing_columns": [], "parameters": [],
+                "columns": [{"name": n, "type": t, "label": n} for n, t in
+                            (("id", "INT"), ("active", "BOOLEAN"), ("country", "STRING"), ("qty", "INT"))],
+                "approved_filters": [{"filter_id": f"RPT-001.{n}", "column": n, "operators": ["=", "IN"],
+                                      "data_type": t, "allowed": [], "source": "test"}
+                                     for n, t in (("active", "BOOLEAN"), ("country", "STRING"), ("qty", "INT"))],
+            }],
         }), encoding="utf-8")
         patcher = mock.patch.dict(sys.modules, fake_sdk_modules())
         patcher.start()

@@ -33,7 +33,7 @@ Library use:
     binding.parameters       # {"p_order_status": ("order_status", "Shipped")}
     binding.named            # {"p_status": "Approved"}  -> pass as statement parameters, never pasted
 
-Registry shape: see report-contract.example.json. Values are validated, never interpolated: resolve()
+Registry shape: see reports.example.json. Values are validated, never interpolated: resolve()
 returns them for the driver to bind. Exit codes: 0 clean, 1 problems found, 2 bad input (including a column named twice in --columns).
 """
 from __future__ import annotations
@@ -47,7 +47,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 STATUSES = ("draft", "certified", "blocked")
-OPERATORS = ("=", "!=", "<>", ">", ">=", "<", "<=", "IN", "NOT IN", "LIKE", "BETWEEN")
+OPERATORS = ("=", "!=", "<>", ">", ">=", "<", "<=", "IN", "NOT IN", "LIKE", "BETWEEN", "IS NULL")
 STRING_TYPES = ("STRING", "VARCHAR", "CHAR", "TEXT")
 INT_TYPES = ("INT", "INTEGER", "BIGINT", "SMALLINT", "TINYINT", "LONG")
 NUM_TYPES = ("DECIMAL", "NUMERIC", "DOUBLE", "FLOAT", "REAL")
@@ -155,7 +155,7 @@ class Report:
 
     @property
     def object(self) -> str:
-        return str(self.raw.get("object", ""))
+        return str(self.raw.get("object") or self.raw.get("output") or "")
 
     @property
     def columns(self) -> list:
@@ -375,6 +375,9 @@ class Report:
                 raise ContractError(f"Filter {flt.get('filter_id')} allows {', '.join(map(str, ops))}, "
                                     f"not {op!r}.")
             declared = flt.get("data_type") or (self.column(str(flt.get("column"))) or {}).get("type") or "STRING"
+            if str(op).upper() == "IS NULL":
+                checked.append((str(flt.get("column")), "IS NULL", None))
+                continue
             values = value if isinstance(value, (list, tuple)) else [value]
             for one in values:
                 if not _type_ok(one, declared):

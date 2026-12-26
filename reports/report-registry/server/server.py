@@ -14,7 +14,8 @@ The registry is read on the first tool call, not at start-up, so a missing or in
 to Claude as a tool error that says how to fix it, instead of stopping the server.
 
 Registry: {"output_catalog", "output_schema", "output_prefix", "access_contact",
-           "reports": [{"id", "name", "output", "source_views", "notes"}]}
+           "reports": [{"id", "name", "output", "source_views", "notes", "status", "runnable", "columns",
+                        "parameters", "approved_filters", "missing_columns", "template"?}]}
 Each report is a view or table <output_catalog>.<output_schema>.<output_prefix><output>; adding a report is a
 registry change, not a code change.
 
@@ -41,10 +42,17 @@ How to work:
 2. Before filtering, call describe_report to get the exact column names, their definitions and lineage.
 3. Use run_report to show results (up to 1000 rows). Filters: {column: value}, {column: [v1, v2]},
    {column: {"from": a, "to": b}}, {column: {"contains": "text"}}, {column: null}.
+   Some reports take parameters (describe_report does not list them; a refusal names them): pass them as `params`.
 4. When the user wants the whole report or a file, use export_report (Excel by default, CSV on request) and give
    them the file path.
 
 Rules:
+- Every request is checked against the report's contract before any query runs. It is refused when the report is
+  blocked or not runnable, has no contract fields, when a filter column is not approved, when an operator is not
+  allowed for it, when a value is outside its approved list or the wrong type, or when a column is not one the report
+  returns. Pass the refusal text on as it is; do not retry with another column or value to get around it.
+- run_report returns `basis`: certified, governed (the report is still a draft) or "ad hoc: variant of <id>" (fewer
+  columns than the report declares). Always say which when you show numbers.
 - Say which report and filters the numbers come from. If truncated is true, say that only the first rows are shown
   and offer an export.
 - Read each report's notes: some reports are drafts or have inferred filters; say so when you show them.
@@ -90,26 +98,28 @@ async def describe_report(report: str) -> dict:
 
 @mcp.tool(annotations=READ_ONLY)
 async def run_report(report: str, filters: Optional[dict[str, Any]] = None, columns: Optional[list[str]] = None,
-                     limit: int = 200) -> dict:
+                     limit: int = 200, params: Optional[dict[str, Any]] = None) -> dict:
     """Run one report on Databricks as the signed-in user and return up to `limit` rows (max 1000).
     filters: {column: value} for equality, {column: [v1, v2]} for a list, {column: {'from': a, 'to': b}} for a
     range, {column: {'contains': 'text'}} for text search, {column: null} for empty values.
-    columns: optional subset of columns. For the full result use export_report."""
+    columns: optional subset of columns. params: {name: value} for the report's own parameters.
+    The request is refused, with the reason, when it is outside the report's contract.
+    For the full result use export_report."""
     def go():
-        r = registry().run_report(report, filters, columns, limit)
+        r = registry().run_report(report, filters, columns, limit, params)
         return {'report': r.report, 'columns': r.columns, 'rows': r.rows, 'rows_returned': len(r.rows),
                 'total_rows': r.total_rows if r.total_rows is not None else f'more than {len(r.rows)}',
-                'truncated': r.truncated, 'sql': r.sql}
+                'truncated': r.truncated, 'basis': r.basis, 'sql': r.sql}
     return await anyio.to_thread.run_sync(lambda: _safe(go))
 
 
 @mcp.tool(annotations=LOCAL_WRITE)
 async def export_report(report: str, filters: Optional[dict[str, Any]] = None, columns: Optional[list[str]] = None,
-                        format: Literal['xlsx', 'csv'] = 'xlsx') -> dict:
-    """Export the FULL result of one report (same filters as run_report) to Excel or CSV in the user's
+                        format: Literal['xlsx', 'csv'] = 'xlsx', params: Optional[dict[str, Any]] = None) -> dict:
+    """Export the FULL result of one report (same filters and params as run_report, same refusals) to Excel or CSV in the user's
     export folder and return the file path, row and column counts."""
     return await anyio.to_thread.run_sync(
-        lambda: _safe(lambda: registry().export_report(report, filters, columns, format)))
+        lambda: _safe(lambda: registry().export_report(report, filters, columns, format, params)))
 
 
 def main():

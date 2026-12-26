@@ -15,7 +15,7 @@ written, and one failure means no file and no manifest. A half-safe extract is n
 | Rule | Behaviour |
 |---|---|
 | trim | NFC, strip control and zero-width characters, collapse whitespace (counted) |
-| allowlist | each column must be listed by a report-contract registry entry (`--registry --report`) or by config `allowed_columns`. Any other column fails unless its action is `drop`. A `blocked` or non-runnable report fails |
+| allowlist | each column must be listed by a report-registry reports.json entry (`--registry --report`) or by config `allowed_columns`. Any other column fails unless its action is `drop`. A `blocked` or non-runnable report fails |
 | classified | a column classified sensitive (column-classify's `column_classes.csv` and/or config `classified`) must have an action, otherwise it fails |
 | row cap | more than `max_rows` rows fails |
 | group size | aggregate columns from a group smaller than `min_group_size.k` are blanked, or the run fails when `action` is `fail` |
@@ -52,7 +52,7 @@ python safe_extract.py --config safe-extract.json --db data.sqlite --query query
 | `--config` | copy `safe-extract.example.json` |
 | `--input` | a CSV result (UTF-8, BOM tolerated); or `--db` + `--query` to run it (`--driver`, default `sqlite3`, imported lazily) |
 | `--query` | the SQL behind the extract. Its sha256 goes into the manifest |
-| `--registry`, `--report` | report-contract registry and report id. The report's `columns[].name` are the allowlist |
+| `--registry`, `--report` | report-registry reports.json and report id. The report's `columns[].name` are the allowlist |
 | `--classes` | column-classify output. Matched on column name; config `classes_object` limits it to one object |
 | `--out`, `--manifest` | the shareable CSV; manifest defaults to `<out>.manifest.json` |
 | `--by` | who is producing it (default: the OS user) |
@@ -89,4 +89,4 @@ Exit codes: 0 written, 1 a rule failed (nothing written), 2 bad input or config,
   masking. That is expected.
 - `--input` and `--db` are the trust boundary. This tool vets what it is given; it does not prove the
   query was the approved one. Pair `query_sha256` with `../../new stuff/report-pin/`, or a
-  report-contract `resolve`, to show that.
+  report_contract `resolve` (in report-registry), to show that.
