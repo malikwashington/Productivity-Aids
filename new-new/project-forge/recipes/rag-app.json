@@ -184,10 +184,6 @@
         {
           "from": "redact.py",
           "to": "tools/redact/redact.py"
-        },
-        {
-          "from": "_tokenizer.py",
-          "to": "tools/redact/_tokenizer.py"
         }
       ]
     },

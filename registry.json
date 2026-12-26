@@ -515,7 +515,11 @@
       "path": "new-new/recon"
     },
     "redact": {
-      "depends_on": [],
+      "depends_on": [
+        "column-actions",
+        "column-classify",
+        "data-classes"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/redact"

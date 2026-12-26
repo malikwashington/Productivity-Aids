@@ -70,7 +70,7 @@ class Detectors(unittest.TestCase):
         self.assertTrue(text.endswith(")."))
 
     def test_custom_and_allow(self):
-        p = R.Profile({"custom": [{"label": "EMPLOYEE_ID", "pattern": r"\bE\d{6}\b"}],
+        p = R.Profile({"custom": [{"label": "EMPLOYEE_ID", "pattern": r"\bE\d{6}\b", "class": "person_identifier"}],
                        "allow": [r"[a-z.]+@example\.com"]})
         self.assertEqual(labels("E123456 and a.person@example.com and b@test.example.org", p),
                          ["EMPLOYEE_ID", "EMAIL"])
@@ -85,7 +85,7 @@ class Detectors(unittest.TestCase):
                              ["PERSON", "PERSON"])
 
     def test_bad_profile(self):
-        for cfg in ({"detectors": ["NOPE"]}, {"mode": "shred"}, {"custom": [{"label": "bad label", "pattern": "a"}]},
+        for cfg in ({"detectors": ["NOPE"]}, {"mode": "shred"}, {"custom": [{"label": "bad label", "pattern": "a", "class": "c"}]},
                     {"allow": ["("]}):
             with self.assertRaises(R.RedactError):
                 R.Profile(cfg)
@@ -113,8 +113,9 @@ class RedactModes(unittest.TestCase):
             R.rehydrate("<EMAIL_1>", vault)
 
     def test_mask(self):
+        # column-actions' mask with no params: every character, no last 4, no first letter (F13 carry)
         out, vault = R.redact_text("card 4111 1111 1111 1111 mail a.person@example.com", {"mode": "mask"})
-        self.assertEqual(out, "card **** **** **** 1111 mail a***@***")
+        self.assertEqual(out, "card " + "*" * 19 + " mail " + "*" * 20)
         self.assertIsNone(vault)
 
     def test_token_needs_key(self):
@@ -174,6 +175,52 @@ class Scan(unittest.TestCase):
         self.assertEqual(quiet(R.main, ["scan", str(self.d / "nope")])[0], 2)
 
 
+DECISION = {"by": "privacy-officer", "justification": "fixture policy for the redact tests", "covers": ["tests"]}
+
+
+def policy_doc(**rules):
+    """A policy with one class per keyword argument; each value is that class's rules."""
+    return {"version": "test.1", "classes": {
+        name: {"severity": "high", "decision": DECISION, "rules": r} for name, r in rules.items()}}
+
+
+POLICY = policy_doc(
+    person_identifier={"dev_copy": "hmac", "release": "drop", "llm": "keep"},
+    credential={"dev_copy": "drop", "release": "drop", "llm": "drop"},
+    financial={"dev_copy": {"action": "mask", "keep_last": 4}, "llm": "redact"},
+)
+CSV_FIELDS = ["object", "column", "data_classes", "extends", "overrides", "severity", "matched_on",
+              "gated", "gate", "finding", "definition", "policy_version", "policy_sha256"]
+
+
+def override(destination, action):
+    return {"destination": destination, "action": action, "reason": "fixture override",
+            "decision": DECISION}
+
+
+def write_classes(path, rows, policy):
+    """A column_classes.csv as column-classify writes it. rows: (column, classes, overrides[, object])."""
+    parsed = R.parse_policy(policy)
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=CSV_FIELDS, lineterminator="\n")
+        w.writeheader()
+        for column, classes, overrides, *obj in rows:
+            w.writerow({"object": obj[0] if obj else "s.t", "column": column, "data_classes": ";".join(classes),
+                        "extends": "", "overrides": json.dumps(overrides) if overrides else "",
+                        "severity": "high" if classes else "", "matched_on": f"name:{column}" if classes else "",
+                        "gated": "false", "gate": "", "finding": "unmasked" if classes else "", "definition": "",
+                        "policy_version": parsed.version, "policy_sha256": parsed.sha256})
+
+
+CLASS_ROWS = [
+    ("email", ["person_identifier"], []),
+    ("password", ["credential"], []),
+    ("date_of_birth", ["person_identifier"], [override("dev_copy", {"action": "generalize", "how": "year"})]),
+    ("postal_code", ["person_identifier"], [override("dev_copy", {"action": "generalize", "how": "zip3"})]),
+    ("notes", [], [override("dev_copy", {"action": "redact", "scope": "detected"})]),
+]
+
+
 class Columns(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -183,40 +230,37 @@ class Columns(unittest.TestCase):
             "id,email,password,date_of_birth,postal_code,notes,amount\n"
             "1,a.person@example.com,hunter2,1990-02-14,90210,call 555-010-0142,10\n"
             "2,b.person@example.com,pw,1985-07-01,10001,,20\n", encoding="utf-8")
+        self.policy = self.d / "policy.json"
+        self.policy.write_text(json.dumps(POLICY), encoding="utf-8")
         self.classes = self.d / "column_classes.csv"
-        self.classes.write_text(
-            "object,column,data_classes,severity,matched_on,gated,gate,finding,definition\n"
-            "s.t,email,person_identifier,high,name:email,false,,unmasked,\n"
-            "s.t,password,credential,high,name:password,false,,unmasked,\n"
-            "s.t,date_of_birth,person_identifier,high,name:date_of_birth,false,,unmasked,\n"
-            "s.t,postal_code,person_identifier,high,name:postal_code,false,,unmasked,\n", encoding="utf-8")
+        write_classes(self.classes, CLASS_ROWS, POLICY)
         self.cfg = self.d / "c.json"
         self.cfg.write_text(json.dumps({"profiles": {"pipeline": {
-            "key_env": "REDACT_TEST_KEY",
-            "class_actions": {"person_identifier": "hmac", "credential": "drop"},
-            "columns": {"date_of_birth": {"action": "generalize", "how": "year"},
-                        "postal_code": {"action": "generalize", "how": "zip3"},
-                        "notes": {"action": "redact", "mode": "mask"}}}}}), encoding="utf-8")
+            "key_env": "REDACT_TEST_KEY", "mode": "mask"}}}), encoding="utf-8")
         os.environ["REDACT_TEST_KEY"] = KEY
 
     def tearDown(self):
         os.environ.pop("REDACT_TEST_KEY", None)
         self.tmp.cleanup()
 
-    def run_cols(self, *extra):
+    def run_cols(self, *extra, destination="dev_copy", policy=None):
         return quiet(R.main, ["columns", "--input", str(self.inp), "--out", str(self.d / "out.csv"),
                               "--classes", str(self.classes), "--config", str(self.cfg),
+                              "--policy", str(policy or self.policy), "--destination", destination,
                               "--profile", "pipeline", "--source-env", "prod", "--target-env", "dev", *extra])
+
+    def rows(self):
+        with open(self.d / "out.csv", encoding="utf-8", newline="") as fh:
+            return list(csv.DictReader(fh))
 
     def test_actions_and_manifest(self):
         self.assertEqual(self.run_cols()[0], 0)
-        with open(self.d / "out.csv", encoding="utf-8", newline="") as fh:
-            rows = list(csv.DictReader(fh))
+        rows = self.rows()
         self.assertNotIn("password", rows[0])
         self.assertRegex(rows[0]["email"], r"^EMAIL_[0-9a-f]{12}$")
         self.assertEqual(rows[0]["date_of_birth"], "1990")
         self.assertEqual(rows[0]["postal_code"], "902")
-        self.assertEqual(rows[0]["notes"], "call ***-***-****")
+        self.assertEqual(rows[0]["notes"], "call ************")
         self.assertEqual(rows[0]["amount"], "10")
         m = json.loads((self.d / "redaction_manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(m["kind"], "redaction-manifest")
@@ -227,34 +271,193 @@ class Columns(unittest.TestCase):
         self.assertTrue(m["key_fingerprint"])
         self.assertNotIn(KEY, json.dumps(m))
 
+    def test_manifest_records_destination_and_policy(self):
+        self.assertEqual(self.run_cols()[0], 0)
+        m = json.loads((self.d / "redaction_manifest.json").read_text(encoding="utf-8"))
+        parsed = R.parse_policy(POLICY)
+        self.assertEqual(m["destination"], "dev_copy")
+        self.assertEqual(m["policy"], {"version": "test.1", "sha256": parsed.sha256})
+        self.assertEqual(m["sources"]["email"], "class:person_identifier")
+        self.assertEqual(m["sources"]["date_of_birth"], "override:privacy-officer")
+        self.assertEqual(m["sources"]["amount"], "unclassified")
+
     def test_same_value_same_token_as_text_mode(self):
         self.run_cols()
-        with open(self.d / "out.csv", encoding="utf-8", newline="") as fh:
-            email_token = next(csv.DictReader(fh))["email"]
-        tok = R._tokenizer.token(R._tokenizer.load_key("REDACT_TEST_KEY"), "a.person@example.com", "EMAIL")
+        email_token = self.rows()[0]["email"]
+        tok = R.tokenizer.token(R.tokenizer.load_key("REDACT_TEST_KEY"), "a.person@example.com", "EMAIL")
         self.assertEqual(email_token, tok)
 
-    def test_gap_exits_1(self):
-        cfg = json.loads(self.cfg.read_text(encoding="utf-8"))
-        del cfg["profiles"]["pipeline"]["class_actions"]["credential"]
-        self.cfg.write_text(json.dumps(cfg), encoding="utf-8")
-        code, out, _ = self.run_cols()
+    def test_class_without_rule_is_a_gap_and_writes_nothing(self):
+        # message has no financial rule: drop, reported as a gap, nothing written
+        write_classes(self.classes, [("amount", ["financial"], [])], POLICY)
+        code, out, _ = self.run_cols(destination="message")
         self.assertEqual(code, 1)
-        self.assertIn("password (classes: credential)", out)
+        self.assertIn("amount: drop from fail_closed:financial; gaps: financial", out)
         self.assertFalse((self.d / "out.csv").exists())
+
+    def test_unmatched_column_is_kept(self):
+        write_classes(self.classes, [("amount", [], [])], POLICY)
+        self.assertEqual(self.run_cols()[0], 0)
+        self.assertEqual(self.rows()[0]["amount"], "10")
+        self.assertEqual(self.rows()[0]["email"], "a.person@example.com")
+
+    def test_column_under_two_objects_gets_the_strictest(self):
+        write_classes(self.classes, [("email", ["person_identifier"], [], "s.t"),
+                                     ("email", ["credential"], [], "s.u")], POLICY)
+        self.assertEqual(self.run_cols()[0], 0)
+        self.assertNotIn("email", self.rows()[0])
+
+    def test_unknown_class_is_exit_2(self):
+        write_classes(self.classes, [("amount", ["financial", "made_up"], [])], POLICY)
+        code, _, err = self.run_cols()
+        self.assertEqual(code, 2)
+        self.assertIn("made_up", err)
+        self.assertFalse((self.d / "out.csv").exists())
+
+    def test_columns_needs_policy_and_destination(self):
+        base = ["columns", "--input", str(self.inp), "--out", str(self.d / "out.csv"),
+                "--classes", str(self.classes), "--config", str(self.cfg), "--profile", "pipeline"]
+        for extra in (["--destination", "dev_copy"], ["--policy", str(self.policy)]):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+                R.main(base + extra)
+            self.assertEqual(cm.exception.code, 2, extra)
+        self.assertFalse((self.d / "out.csv").exists())
+
+    def test_columns_refuses_stale_classification(self):
+        newer = policy_doc(**{**{k: v["rules"] for k, v in POLICY["classes"].items()},
+                              "credential": {"dev_copy": "null"}})
+        newer["version"] = "test.2"
+        write_classes(self.classes, CLASS_ROWS, newer)
+        code, _, err = self.run_cols()
+        self.assertEqual(code, 2)
+        self.assertIn(R.parse_policy(newer).sha256, err)
+        self.assertIn(R.parse_policy(POLICY).sha256, err)
+        self.assertFalse((self.d / "out.csv").exists())
+
+    def test_columns_refuses_unsupported_action(self):
+        doc = policy_doc(person_identifier={"release": {"action": "date_shift", "key_column": "id"}},
+                         credential={"release": "drop"})
+        self.policy.write_text(json.dumps(doc), encoding="utf-8")
+        write_classes(self.classes, [("email", ["person_identifier"], []), ("password", ["credential"], [])], doc)
+        code, _, err = self.run_cols(destination="release")
+        self.assertEqual(code, 2)
+        self.assertIn("date_shift", err)
+        self.assertIn("email", err)
+        self.assertFalse((self.d / "out.csv").exists())
+
+    def test_detector_scrub_needs_mask_or_token_mode(self):
+        self.cfg.write_text(json.dumps({"profiles": {"pipeline": {"key_env": "REDACT_TEST_KEY"}}}), encoding="utf-8")
+        code, _, err = self.run_cols()
+        self.assertEqual(code, 2)
+        self.assertIn("placeholder", err)
 
     def test_missing_key_exit_2_writes_nothing(self):
         os.environ.pop("REDACT_TEST_KEY")
         self.assertEqual(self.run_cols()[0], 2)
         self.assertFalse((self.d / "out.csv").exists())
 
-    def test_fake_and_generalize_helpers(self):
-        key = KEY.encode()
-        self.assertTrue(R.fake_value(key, "x", "email", "EMAIL").endswith("@example.com"))
-        self.assertRegex(R.fake_value(key, "x", "phone", "PHONE"), r"^555-01\d\d$")
-        self.assertEqual(R.fake_value(key, "x", "name", "N"), R.fake_value(key, "x", "name", "N"))
-        self.assertEqual(R.generalize("2026-03-09", "month"), "2026-03")
-        self.assertEqual(R.generalize("14/02/1990", "year"), "1990")
+
+class OldConfigShape(unittest.TestCase):
+    """The old per-profile column keys are a hard break: exit 2, naming the new key."""
+
+    def run_with(self, profile_cfg):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d) / "c.json"
+            cfg.write_text(json.dumps({"profiles": {"p": profile_cfg}}), encoding="utf-8")
+            (Path(d) / "x.txt").write_text("nothing\n", encoding="utf-8")
+            return quiet(R.main, ["scan", str(Path(d) / "x.txt"), "--config", str(cfg), "--profile", "p"])
+
+    def test_class_actions_is_exit_2_naming_policy_rules(self):
+        code, _, err = self.run_with({"class_actions": {"credential": "drop"}})
+        self.assertEqual(code, 2)
+        self.assertIn("class_actions", err)
+        self.assertIn("rules", err)
+        self.assertIn("--policy", err)
+
+    def test_columns_is_exit_2_naming_overrides(self):
+        code, _, err = self.run_with({"columns": {"email": "mask"}})
+        self.assertEqual(code, 2)
+        self.assertIn("columns.<object>.<column>.overrides", err)
+
+
+class DetectorClasses(unittest.TestCase):
+    def test_every_detector_has_a_class(self):
+        self.assertEqual(set(R.DETECTOR_CLASS), set(R.ALL))
+        self.assertEqual(R.DETECTOR_CLASS["CARD"], "financial")
+        self.assertEqual(R.DETECTOR_CLASS["URL_CREDENTIALS"], "credential")
+        self.assertEqual(R.DETECTOR_CLASS["DOB"], "person_identifier")
+
+    def test_custom_detector_without_class_is_exit_2(self):
+        with self.assertRaises(R.RedactError):
+            R.Profile({"custom": [{"label": "EMPLOYEE_ID", "pattern": r"\bE\d{6}\b"}]})
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d) / "c.json"
+            cfg.write_text(json.dumps({"profiles": {"p": {"custom": [{"label": "EMPLOYEE_ID", "pattern": "E1"}]}}}),
+                           encoding="utf-8")
+            (Path(d) / "x.txt").write_text("E1\n", encoding="utf-8")
+            code, _, err = quiet(R.main, ["scan", str(Path(d) / "x.txt"), "--config", str(cfg), "--profile", "p"])
+        self.assertEqual(code, 2)
+        self.assertIn("class", err)
+
+    def test_redact_supports(self):
+        self.assertNotIn("date_shift", R.REDACT_SUPPORTS)
+        self.assertIn("redact:detected", R.REDACT_SUPPORTS)
+
+
+class RedactFor(unittest.TestCase):
+    def setUp(self):
+        os.environ["REDACT_TEST_KEY"] = KEY
+        self.profile = R.Profile({"key_env": "REDACT_TEST_KEY"})
+
+    def tearDown(self):
+        os.environ.pop("REDACT_TEST_KEY", None)
+
+    def test_redact_for_llm_keeps_what_the_policy_keeps(self):
+        policy = R.parse_policy(policy_doc(person_identifier={"llm": "keep"}, financial={"llm": "redact"}))
+        self.assertEqual(R.redact_for("a@example.com 4111111111111111", policy=policy, destination="llm"),
+                         ("a@example.com [CARD]", {"CARD": 1}))
+
+    def test_hmac_rule_writes_a_token(self):
+        policy = R.parse_policy(policy_doc(person_identifier={"message": "hmac"}))
+        text, counts = R.redact_for("mail alice@example.com", policy=policy, destination="message",
+                                    profile=self.profile)
+        tok = R.tokenizer.token(KEY.encode(), "alice@example.com", "EMAIL")
+        self.assertEqual((text, counts), (f"mail {tok}", {"EMAIL": 1}))
+
+    def test_missing_rule_fails_closed(self):
+        policy = R.parse_policy(policy_doc(person_identifier={"release": "keep"}, financial={"release": "keep"}))
+        text, counts = R.redact_for("a@example.com 4111111111111111", policy=policy, destination="llm")
+        self.assertEqual(text, "[EMAIL] [CARD]")
+        self.assertEqual(counts, {"EMAIL": 1, "CARD": 1, "fail_closed:person_identifier": 1,
+                                  "fail_closed:financial": 1})
+
+    def test_class_the_policy_lacks_raises(self):
+        policy = R.parse_policy(policy_doc(person_identifier={"llm": "keep"}))
+        with self.assertRaises(R.PolicyError):
+            R.redact_for("4111111111111111", policy=policy, destination="llm")
+
+    def test_custom_detector_uses_its_declared_class(self):
+        profile = R.Profile({"custom": [{"label": "EMPLOYEE_ID", "pattern": r"\bE\d{6}\b", "class": "staff"}]})
+        policy = R.parse_policy(policy_doc(staff={"llm": "drop"}))
+        self.assertEqual(R.redact_for("id E123456", policy=policy, destination="llm", profile=profile),
+                         ("id [EMPLOYEE_ID]", {"EMPLOYEE_ID": 1}))
+
+
+class MovedToColumnActions(unittest.TestCase):
+    def test_tokens_unchanged_after_move(self):
+        # the Task 13 golden key and token
+        os.environ["REDACT_GOLDEN_KEY"] = "0123456789abcdef0123456789abcdef"
+        try:
+            out, _ = R.redact_text("alice@example.com", {"mode": "token", "key_env": "REDACT_GOLDEN_KEY"})
+        finally:
+            os.environ.pop("REDACT_GOLDEN_KEY")
+        self.assertEqual(out, "EMAIL_e2143b6a7492")
+
+    def test_no_copy_survives_in_redact(self):
+        for name in ("ACTIONS", "_norm_action", "generalize", "fake_value", "mask_value", "apply_action",
+                     "load_classes", "FAKE_FIRST", "FAKE_LAST", "_tokenizer"):
+            self.assertFalse(hasattr(R, name), name)
+        self.assertFalse((HERE / "_tokenizer.py").exists())
 
 
 class CliTextAndSelftest(unittest.TestCase):

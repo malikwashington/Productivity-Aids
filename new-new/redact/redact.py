@@ -25,28 +25,32 @@ Subcommands:
     redact     free text, mode mask | token (HMAC) | placeholder. Placeholder mode gives stable
                <EMAIL_1>, <PERSON_2> within a document and writes a LOCAL vault (JSON, with a TTL).
     rehydrate  swap placeholders back from the vault (refuses an expired vault).
-    columns    per-column actions on CSV: keep, drop, mask, hmac, generalize, null, fake, redact -
-               from column-classify's column_classes.csv (class_actions) or explicit config.
+    columns    per-column actions on CSV for one --destination: each column classified in
+               column-classify's column_classes.csv gets its classes' rules from the client policy
+               (--policy, data-classes), or its recorded override; actions come from column-actions.
     selftest   built-in positive/negative corpus; precision and recall per detector.
 
 Library:
-    from redact import redact_text, rehydrate, load_profile
+    from redact import redact_text, redact_for, rehydrate, load_profile
     text, vault = redact_text("mail a.person@example.com", profile)   # profile: dict or name
     original    = rehydrate(model_reply, vault)
+    text, counts = redact_for(prompt, policy=policy, destination="llm")  # each span by its class's rule
 
 Usage:
     python redact.py scan <path>... [--config redact.json] [--profile NAME] [--report scan.json]
     python redact.py redact [--in FILE|-] [--out FILE] [--mode placeholder|mask|token]
                             [--vault vault.json] [--manifest m.json] [--config] [--profile]
     python redact.py rehydrate --in FILE --vault vault.json [--out FILE]
-    python redact.py columns --input in.csv --out out.csv [--classes column_classes.csv]
-                             [--config] [--profile] [--manifest m.json]
+    python redact.py columns --input in.csv --out out.csv --policy policy.json --destination dev_copy
+                             [--classes column_classes.csv] [--config] [--profile] [--manifest m.json]
                              [--source-env prod --target-env dev]
     python redact.py selftest [--min-precision 0.95] [--min-recall 0.95]
 
 Exit codes: 0 clean, 1 findings (scan) / gaps (columns) / selftest below threshold,
-            2 bad input or config, missing key, expired vault.
-Standard library only. The vault holds raw values: it stays on local disk and is never sent.
+            2 bad input or config, missing key, expired vault, a classification made under another
+            policy, an unknown class, or an action redact cannot apply.
+Standard library only. Needs column-actions, data-classes and column-classify, found by name
+through `_kitpath`. The vault holds raw values: it stays on local disk and is never sent.
 """
 from __future__ import annotations
 
@@ -54,6 +58,7 @@ import argparse
 import csv
 import datetime as dt
 import hashlib
+import importlib.util
 import io
 import ipaddress
 import json
@@ -63,16 +68,41 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
+from typing import Dict, Tuple
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import _tokenizer  # noqa: E402
+from _kitpath import resolve  # noqa: E402
+
+sys.path.insert(0, str(resolve("column-actions", start=HERE)))
+sys.path.insert(0, str(resolve("data-classes", start=HERE)))
+from column_actions import actions, manifest, tokenizer  # noqa: E402
+from column_actions.actions import VOCABULARY, ActionError  # noqa: E402
+from column_actions.resolve import Resolution, explain  # noqa: E402
+from data_classes.policy import DESTINATIONS, PolicyError, load_policy, parse_policy, rules_for  # noqa: E402,F401
+
+_spec = importlib.util.spec_from_file_location("column_classify",
+                                               str(resolve("column-classify", "column_classify", start=HERE)))
+column_classify = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(column_classify)
 
 VERSION = "0.1.0"
 ALL = ["URL_CREDENTIALS", "EMAIL", "IBAN", "CARD", "NATIONAL_ID", "DOB", "IPV6", "IPV4", "PHONE",
        "PERSON"]
 DEFAULT_PROFILE = {"detectors": "all", "mode": "placeholder", "vault_ttl_seconds": 3600,
                    "allow": [], "custom": [], "roster": None, "key_env": None}
+# Profile keys that moved out of redact; an old config fails with the new place named (no reader for it).
+MOVED_KEYS = {
+    "class_actions": "a class's action is now its rule per destination in the client policy "
+                     "(classes.<class>.rules.<destination>), given with --policy",
+    "columns": "a per-column action is now an override in column-classify's config "
+               "(columns.<object>.<column>.overrides)",
+    "default_action": "a column no pattern classified is kept; classify it with column-classify "
+                      "(columns.<object>.<column>.extends) to change that",
+}
+# Every action column-actions knows except date_shift (a text span has no entity to shift by), plus the
+# detector scrub, which only redact can apply.
+REDACT_SUPPORTS = (frozenset(VOCABULARY) - {"date_shift"}) | {"redact:detected"}
 PLACEHOLDER = re.compile(r"<([A-Z][A-Z0-9_]*)_(\d+)>")
 TEXT_EXT = {".txt", ".log", ".md", ".sql", ".yaml", ".yml", ".xml", ".html", ".ini", ".cfg", ""}
 
@@ -161,6 +191,14 @@ DETECTORS = {
                          r"|(?<![\w(])(?:\(\d{3}\) ?|\d{3}[ .-])\d{3}[ .-]\d{4}(?!\w)"
                          r"|(?<!\w)0\d{1,4}[ .-]\d{3,4}[ .-]\d{3,4}(?!\w)"), _phone),
 }
+# The data class of each detector's finding, looked up in the client policy by redact_for.
+DETECTOR_CLASS = {
+    "EMAIL": "person_identifier", "PHONE": "person_identifier", "NATIONAL_ID": "person_identifier",
+    "DOB": "person_identifier", "PERSON": "person_identifier", "IPV4": "person_identifier",
+    "IPV6": "person_identifier",
+    "CARD": "financial", "IBAN": "financial",
+    "URL_CREDENTIALS": "credential",
+}
 DOB_KEYWORD = re.compile(r"\b(?:d\.?o\.?b\.?|date of birth|birth ?date|born(?: on)?|birthday)\b\W{0,3}",
                          re.IGNORECASE)
 DATE_SHAPE = re.compile(r"\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}"
@@ -172,6 +210,9 @@ DATE_SHAPE = re.compile(r"\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}"
 class Profile:
     def __init__(self, cfg: dict, name: str = "default", base_dir: Path = None):
         cfg = {**DEFAULT_PROFILE, **(cfg or {})}
+        for old, now in MOVED_KEYS.items():
+            if old in cfg:
+                raise RedactError(f"profile {name}: {old} is no longer read; {now}")
         self.name = name
         self.cfg = cfg
         det = cfg["detectors"]
@@ -188,9 +229,14 @@ class Profile:
                            for c in cfg.get("custom", [])]
         except (KeyError, re.error, AttributeError) as e:
             raise RedactError(f"profile {name}: bad allow/custom pattern ({e})")
-        for label, _ in self.custom:
+        self.classes = dict(DETECTOR_CLASS)
+        for (label, _), c in zip(self.custom, cfg.get("custom", [])):
             if not re.fullmatch(r"[A-Z][A-Z0-9_]*", label):
                 raise RedactError(f"profile {name}: custom label {label!r} must be UPPER_SNAKE")
+            if not isinstance(c.get("class"), str) or not c["class"].strip():
+                raise RedactError(f"profile {name}: custom detector {label} needs a \"class\" "
+                                  f"(the data class the policy rules it by)")
+            self.classes[label] = c["class"]
         self.roster = None
         if cfg.get("roster") and "PERSON" in self.detectors:
             path = Path(cfg["roster"])
@@ -212,8 +258,8 @@ class Profile:
     def key(self) -> bytes:
         if self._key is None:
             try:
-                self._key = _tokenizer.load_key(self.key_env)
-            except _tokenizer.KeyMissing as e:
+                self._key = tokenizer.load_key(self.key_env)
+            except tokenizer.KeyMissing as e:
                 raise RedactError(str(e))
         return self._key
 
@@ -277,15 +323,6 @@ def find_spans(text: str, profile) -> list:
     return out
 
 
-def mask_value(value: str, label: str, char: str = "*") -> str:
-    keep = 4 if label in ("CARD", "IBAN") else 0
-    alnum = [i for i, ch in enumerate(value) if ch.isalnum()]
-    visible = set(alnum[-keep:]) if keep else set()
-    if label == "EMAIL" and "@" in value:
-        return value[:1] + char * 3 + "@" + char * 3
-    return "".join(ch if (i in visible or not ch.isalnum()) else char for i, ch in enumerate(value))
-
-
 def new_vault(ttl: int) -> dict:
     now = int(time.time())
     return {"kind": "redact-vault", "version": VERSION, "created_at": now, "expires_at": now + ttl,
@@ -295,6 +332,11 @@ def new_vault(ttl: int) -> dict:
 def _norm(label, value):
     """Case-fold the labels where case carries no meaning, so A@example.com and a@example.com share a slot."""
     return value.lower() if label in ("EMAIL", "PERSON") else value
+
+
+def _token(profile, value, label):
+    """The HMAC token of one span; an email is case-folded first, so A@example.com and a@example.com join."""
+    return tokenizer.token(profile.key(), value.lower() if label == "EMAIL" else value, label)
 
 
 def _vault_index(vault):
@@ -330,14 +372,41 @@ def redact_text(text: str, profile=None, mode: str = None, vault: dict = None, c
                 vault["map"][ph] = value
             repl = ph
         elif mode == "token":
-            repl = _tokenizer.token(profile.key(), value.lower() if label == "EMAIL" else value, label)
+            repl = _token(profile, value, label)
         else:
-            repl = mask_value(value, label)
+            repl = actions.apply(value, {"action": "mask"}, key=None, label=label)
         out.append(text[pos:s])
         out.append(repl)
         pos = e
     out.append(text[pos:])
     return "".join(out), (vault if mode == "placeholder" else None)
+
+
+def redact_for(text: str, *, policy, destination: str, profile=None) -> Tuple[str, Dict[str, int]]:
+    """Redact `text` for one destination: each detected span gets its class's rule in `policy`.
+
+    `keep` leaves the span, `hmac` writes its token, any other action writes `[<LABEL>]`. A class
+    with no rule for the destination fails closed: `[<LABEL>]`, also counted as `fail_closed:<class>`.
+    A class the policy does not define raises PolicyError. Returns the text and the counts of
+    replaced spans per label.
+    """
+    profile = _as_profile(profile)
+    counts: Counter = Counter()
+    out, pos = [], 0
+    for s, e, label in find_spans(text, profile):
+        cls = profile.classes[label]
+        rule = rules_for(policy, [cls], destination)[cls]
+        if rule is not None and rule["action"] == "keep":
+            continue
+        value = text[s:e]
+        if rule is None:
+            counts[f"fail_closed:{cls}"] += 1
+        repl = _token(profile, value, label) if rule is not None and rule["action"] == "hmac" else f"[{label}]"
+        counts[label] += 1
+        out += [text[pos:s], repl]
+        pos = e
+    out.append(text[pos:])
+    return "".join(out), dict(counts)
 
 
 def check_vault(vault: dict):
@@ -461,108 +530,30 @@ def scan(paths, profile, ignore=()):
 
 # --------------------------------------------------------------------------- columns
 
-FAKE_FIRST = ["Alex", "Sam", "Jordan", "Taylor", "Casey", "Riley", "Morgan", "Jamie", "Quinn", "Avery"]
-FAKE_LAST = ["Sample", "Example", "Tester", "Placeholder", "Demo", "Mock", "Dummy", "Fixture"]
-ACTIONS = {"keep", "drop", "mask", "hmac", "generalize", "null", "fake", "redact"}
+def plan_columns(header, classes, policy, destination: str):
+    """Return ({column: Resolution}, gaps) for one destination.
 
-
-def _norm_action(a, where):
-    if isinstance(a, str):
-        a = {"action": a}
-    if not isinstance(a, dict) or a.get("action") not in ACTIONS:
-        raise RedactError(f"{where}: action must be one of {', '.join(sorted(ACTIONS))}")
-    if a["action"] == "generalize" and a.get("how") not in ("year", "month", "zip3", "prefix"):
-        raise RedactError(f"{where}: generalize needs how = year | month | zip3 | prefix")
-    if a["action"] == "redact" and a.get("mode", "mask") not in ("mask", "token"):
-        raise RedactError(f"{where}: redact in a column takes mode mask or token (a per-cell vault "
-                          f"would be unusable)")
-    return a
-
-
-def generalize(value: str, how: str, n: int = 3) -> str:
-    if not value:
-        return value
-    if how in ("year", "month"):
-        m = re.search(r"\b(\d{4})-(\d{1,2})", value) or None
-        if m:
-            return m.group(1) if how == "year" else f"{m.group(1)}-{int(m.group(2)):02d}"
-        m = re.search(r"\b(\d{4})\b", value)
-        return m.group(1) if (m and how == "year") else ""
-    if how == "zip3":
-        return _digits(value)[:3] or value[:3]
-    return value[:n]
-
-
-def fake_value(key: bytes, value: str, kind: str, label: str) -> str:
-    h = _tokenizer.digest(key, value, "FAKE_" + label)
-    if kind == "email":
-        return f"user.{h[:8]}@example.com"
-    if kind == "phone":
-        return f"555-01{int(h[:4], 16) % 100:02d}"
-    if kind == "name":
-        return f"{FAKE_FIRST[int(h[:4], 16) % len(FAKE_FIRST)]} {FAKE_LAST[int(h[4:8], 16) % len(FAKE_LAST)]}"
-    if kind == "digits":
-        return _tokenizer.preserve(key, value, label)
-    return f"{label.lower()}_{h[:10]}"
-
-
-def load_classes(path):
-    out = {}
-    with open(path, encoding="utf-8-sig", newline="") as fh:
-        rdr = csv.DictReader(fh)
-        if not rdr.fieldnames or "column" not in rdr.fieldnames:
-            raise RedactError(f"{path}: expected column-classify output with a `column` header")
-        for r in rdr:
-            classes = [c for c in re.split(r"[;,|]", r.get("data_classes") or "") if c.strip()]
-            if classes and r.get("finding") != "allowlisted":
-                out.setdefault(r["column"], set()).update(c.strip() for c in classes)
-    return out
-
-
-def plan_columns(header, cfg: dict, classes: dict):
-    """Return ({column: action}, gaps). A classified column with no action is a gap."""
-    explicit = {c: _norm_action(a, f"columns.{c}") for c, a in (cfg.get("columns") or {}).items()}
-    class_actions = {k: _norm_action(a, f"class_actions.{k}") for k, a in (cfg.get("class_actions") or {}).items()}
-    default = _norm_action(cfg.get("default_action", "keep"), "default_action")
-    unknown = set(explicit) - set(header)
-    if unknown:
-        raise RedactError(f"config names columns not in the input: {', '.join(sorted(unknown))}")
+    A column with no row in `classes` resolves with no classes (kept, `unclassified`). A column name
+    under several objects gets the strictest of their resolutions. Gaps are `explain` lines for the
+    columns where a class had no rule; such a column resolves to drop.
+    """
+    rows = {}
+    for row in (classes.rows if classes else ()):
+        rows.setdefault(row.column, []).append(row)
     plan, gaps = {}, []
     for col in header:
-        if col in explicit:
-            plan[col] = explicit[col]
-        elif col in classes:
-            acts = [class_actions[c] for c in sorted(classes[col]) if c in class_actions]
-            if not acts:
-                gaps.append(f"{col} (classes: {', '.join(sorted(classes[col]))})")
-                continue
-            order = ["drop", "null", "hmac", "fake", "mask", "generalize", "redact", "keep"]
-            plan[col] = sorted(acts, key=lambda a: order.index(a["action"]))[0]   # strictest wins
+        found = [column_classify.resolve_for(r, policy, destination) for r in rows.get(col, ())]
+        if not found:
+            res = Resolution({"action": "keep"}, "unclassified", ())
         else:
-            plan[col] = default
+            res = min(found, key=lambda r: actions.rank(r.action))        # strictest; the first on a tie
+            res = res._replace(gaps=tuple(sorted({g for r in found for g in r.gaps})))
+        actions.require_supported(res.action, REDACT_SUPPORTS, tool="redact",
+                                  where=f"column {col} ({res.source}, destination {destination})")
+        plan[col] = res
+        if res.gaps:
+            gaps.append(explain(res, column=col))
     return plan, gaps
-
-
-def apply_action(value, act, profile, col, counts):
-    a = act["action"]
-    if a == "keep" or value is None or value == "":
-        return value
-    counts[f"{col}:{a}"] += 1
-    label = act.get("label", col.upper())
-    if a == "mask":
-        return mask_value(value, act.get("label", ""))
-    if a == "hmac":
-        return _tokenizer.token(profile.key(), value, label)
-    if a == "generalize":
-        return generalize(value, act["how"], int(act.get("n", 3)))
-    if a == "null":
-        return ""
-    if a == "fake":
-        return fake_value(profile.key(), value, act.get("kind", "text"), label)
-    if a == "redact":
-        text, _ = redact_text(value, profile, mode=act.get("mode", "mask"))
-        return text
-    return value
 
 
 # --------------------------------------------------------------------------- manifest
@@ -575,21 +566,19 @@ def sha256_file(p) -> str:
     return sha256_bytes(Path(p).read_bytes())
 
 
-def write_manifest(path, profile, mode, inputs, outputs, counts, args=None, extra=None):
-    m = {
-        "kind": "redaction-manifest", "tool": "redact", "version": VERSION,
-        "created_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "profile": {"name": profile.name, "sha256": profile.sha256, "detectors": profile.detectors},
-        "mode": mode,
-        "key_fingerprint": _tokenizer.key_fingerprint(profile._key) if profile._key else None,
-        "inputs": inputs, "outputs": outputs,
-        "counts": dict(sorted(counts.items())),
-        "flow": {"source_env": getattr(args, "source_env", None), "target_env": getattr(args, "target_env", None)},
-    }
-    if extra:
-        m.update(extra)
-    Path(path).write_text(json.dumps(m, indent=2) + "\n", encoding="utf-8")
-    return m
+def write_manifest(path, profile, mode, inputs, outputs, counts, args=None, extra=None,
+                   destination=None, policy=None):
+    """Write the redaction manifest through column-actions' writer. Text redaction has no policy:
+    its destination and policy fields are null."""
+    return manifest.write_manifest(
+        path, tool="redact", version=VERSION, destination=destination,
+        policy=(policy.version, policy.sha256) if policy else (None, None),
+        inputs=inputs, outputs=outputs, counts=counts,
+        key_fingerprint=tokenizer.key_fingerprint(profile._key) if profile._key else None,
+        flow={"source_env": getattr(args, "source_env", None), "target_env": getattr(args, "target_env", None)},
+        now=dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        extra={"profile": {"name": profile.name, "sha256": profile.sha256, "detectors": profile.detectors},
+               "mode": mode, **(extra or {})})
 
 
 # --------------------------------------------------------------------------- selftest
@@ -712,8 +701,11 @@ def cmd_rehydrate(args):
 
 def cmd_columns(args):
     profile = load_profile(args.config, args.profile)
-    cfg = profile.cfg
-    classes = load_classes(args.classes) if args.classes else {}
+    policy = load_policy(args.policy)
+    classes = None
+    if args.classes:
+        classes = column_classify.load_classes(args.classes)
+        column_classify.require_policy(classes, policy)
     try:
         raw = Path(args.input).read_bytes()
         text = raw.decode("utf-8-sig")
@@ -723,38 +715,55 @@ def cmd_columns(args):
     header = rdr.fieldnames or []
     if not header:
         raise RedactError(f"{args.input}: no header row")
-    plan, gaps = plan_columns(header, cfg, classes)
+    plan, gaps = plan_columns(header, classes, policy, args.destination)
     if gaps:
-        print("FAIL  classified columns with no action (add class_actions or columns entries):")
+        print(f"FAIL  classes with no rule for destination {args.destination} (add the rule to the policy, "
+              f"or an override in column-classify); nothing written:")
         for g in gaps:
             print(f"      - {g}")
         return 1
-    needs_key = any(a["action"] in ("hmac", "fake") or (a["action"] == "redact" and a.get("mode") == "token")
-                    for a in plan.values())
-    if needs_key:
+    acts = {c: r.action for c, r in plan.items()}
+    scrubs = [c for c, a in acts.items() if actions.strictness_key(a) == "redact:detected"]
+    if scrubs and profile.mode == "placeholder":
+        raise RedactError(f"columns {', '.join(scrubs)}: a detector scrub needs profile mode mask or token "
+                          f"(a per-cell placeholder vault would be unusable)")
+    if any(a["action"] in actions.KEYED for a in acts.values()) or (scrubs and profile.mode == "token"):
         profile.key()                                     # fail closed before writing anything
-    out_cols = [c for c in header if plan[c]["action"] != "drop"]
+    key = profile._key
+
+    def scrub(v):
+        return redact_text(v, profile, profile.mode)[0]
+
+    out_cols = [c for c in header if acts[c]["action"] != "drop"]
     counts = Counter()
     buf = io.StringIO()
     w = csv.DictWriter(buf, fieldnames=out_cols, lineterminator="\n")
     w.writeheader()
     rows = 0
     for row in rdr:
-        w.writerow({c: apply_action(row.get(c), plan[c], profile, c, counts) for c in out_cols})
+        out = {}
+        for c in out_cols:
+            value = row.get(c)
+            if acts[c]["action"] != "keep" and value not in (None, ""):
+                counts[f"{c}:{acts[c]['action']}"] += 1
+            out[c] = actions.apply(value, acts[c], key=key, label=c.upper(), row=row, scrub=scrub)
+        w.writerow(out)
         rows += 1
     for c in header:
-        if plan[c]["action"] == "drop":
+        if acts[c]["action"] == "drop":
             counts[f"{c}:drop"] = rows
     data = buf.getvalue().encode("utf-8")
     Path(args.out).write_bytes(data)
-    manifest = args.manifest or str(Path(args.out).with_name("redaction_manifest.json"))
-    write_manifest(manifest, profile, "columns",
+    path = args.manifest or str(Path(args.out).with_name("redaction_manifest.json"))
+    write_manifest(path, profile, "columns",
                    [{"path": str(args.input), "sha256": sha256_bytes(raw)}],
                    [{"path": str(args.out), "sha256": sha256_bytes(data)}], counts, args,
-                   extra={"rows": rows, "columns": {c: plan[c] for c in header},
-                          "classified": {c: sorted(v) for c, v in classes.items()}})
-    print(f"columns: {rows} rows; {sum(1 for a in plan.values() if a['action'] != 'keep')} columns "
-          f"transformed; manifest {manifest}")
+                   destination=args.destination, policy=policy,
+                   extra={"rows": rows, "columns": acts, "sources": {c: plan[c].source for c in header},
+                          "classified": {r.column: list(r.classes) for r in (classes.rows if classes else ())
+                                         if r.classes}})
+    print(f"columns: {rows} rows; {sum(1 for a in acts.values() if a['action'] != 'keep')} columns "
+          f"transformed for {args.destination}; manifest {path}")
     return 0
 
 
@@ -796,7 +805,9 @@ def main(argv=None) -> int:
     c = sub.add_parser("columns")
     c.add_argument("--input", required=True)
     c.add_argument("--out", required=True)
-    c.add_argument("--classes")
+    c.add_argument("--policy", required=True, help="the client policy (data-classes)")
+    c.add_argument("--destination", required=True, choices=DESTINATIONS)
+    c.add_argument("--classes", help="column_classes.csv written by column-classify under --policy")
     c.add_argument("--manifest")
     c.add_argument("--source-env")
     c.add_argument("--target-env")
@@ -808,7 +819,7 @@ def main(argv=None) -> int:
     try:
         return {"scan": cmd_scan, "redact": cmd_redact, "rehydrate": cmd_rehydrate,
                 "columns": cmd_columns, "selftest": cmd_selftest}[args.cmd](args)
-    except RedactError as e:
+    except (RedactError, ActionError, PolicyError, column_classify.ClassifyError) as e:
         sys.stderr.write(f"redact: {e}\n")
         return 2
 

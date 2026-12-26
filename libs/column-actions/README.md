@@ -21,5 +21,5 @@ Consumers, from folds Tasks 16 to 19: redact, mask-clone, safe-extract, sanitize
 
 Copied files:
 
-- `column_actions/tokenizer.py` is a byte-identical copy of `new-new/redact/_tokenizer.py` (drift group `hmac-tokenizer`). It is temporary: the tools still import their own copies until they switch to this lib. Folds Task 16 deletes redact's copy and Task 18 drops the group.
+- `column_actions/tokenizer.py` is the canonical file of drift group `hmac-tokenizer`; the byte-identical copies left in `sanitize`, `mask-clone` and `safe-extract` are temporary, until those tools switch to this lib. redact's copy is gone (folds Task 16); Task 18 drops the group.
 - `tests/_libpath.py` is a copy of `libs/ground-rules/tests/_libpath.py` (drift group `libpath`). It is the registry bootstrap that lets a lib's tests import the lib by name.

@@ -64,7 +64,8 @@ class ColumnClassifySeam(unittest.TestCase):
         (cls.d / "ddl" / "sales.customer.sql").write_text(DDL, encoding="utf-8")
         # column-classify requires a client policy that defines every class its patterns produce.
         decision = {"by": "privacy-officer", "justification": "fixture policy for the seam test", "covers": ["seam"]}
-        rules = {"dev_copy": "drop", "release": "drop", "message": "drop", "llm": "drop"}
+        # no `llm` rule: redact columns --destination llm then has a class without a rule (a gap).
+        rules = {"dev_copy": "drop", "release": "drop", "message": "drop"}
         policy = {"version": "seam.1", "classes": {
             n: {"severity": "high", "decision": decision, "rules": rules}
             for n in ("credential", "person_identifier", "person_attribute", "financial", "special_category")}}
@@ -87,13 +88,11 @@ class ColumnClassifySeam(unittest.TestCase):
 
     def test_redact_columns(self):
         cfg = {"default_profile": "pipeline", "profiles": {"pipeline": {
-            "detectors": "all", "mode": "token", "key_env": "REDACT_TOKEN_KEY",
-            "class_actions": {"person_identifier": "hmac", "credential": "drop", "person_attribute": "mask",
-                              "financial": "mask", "special_category": "null"},
-            "default_action": "keep"}}}
+            "detectors": "all", "mode": "token", "key_env": "REDACT_TOKEN_KEY"}}}
         (self.d / "redact.json").write_text(json.dumps(cfg), encoding="utf-8")
         rc, out = run(REDACT, "columns", "--input", "customer.csv", "--out", "redacted.csv",
-                      "--classes", "column_classes.csv", "--config", "redact.json", "--profile", "pipeline",
+                      "--classes", "column_classes.csv", "--policy", "policy.json", "--destination", "dev_copy",
+                      "--config", "redact.json", "--profile", "pipeline",
                       "--manifest", "redact-manifest.json", "--source-env", "prod", "--target-env", "dev",
                       cwd=self.d, env={"REDACT_TOKEN_KEY": KEY})
         self.assertEqual(rc, 0, out)
@@ -103,13 +102,15 @@ class ColumnClassifySeam(unittest.TestCase):
         self.assertIn("open", text)  # unclassified columns are kept
 
     def test_redact_reports_a_gap_for_an_unmapped_class(self):
-        cfg = {"profiles": {"p": {"detectors": "all", "mode": "token", "key_env": "REDACT_TOKEN_KEY",
-                                  "class_actions": {}, "default_action": "keep"}}, "default_profile": "p"}
+        cfg = {"profiles": {"p": {"detectors": "all", "mode": "token", "key_env": "REDACT_TOKEN_KEY"}},
+               "default_profile": "p"}
         (self.d / "redact-gap.json").write_text(json.dumps(cfg), encoding="utf-8")
         rc, out = run(REDACT, "columns", "--input", "customer.csv", "--out", "gap.csv",
-                      "--classes", "column_classes.csv", "--config", "redact-gap.json",
-                      cwd=self.d, env={"REDACT_TOKEN_KEY": KEY})
+                      "--classes", "column_classes.csv", "--policy", "policy.json", "--destination", "llm",
+                      "--config", "redact-gap.json", cwd=self.d, env={"REDACT_TOKEN_KEY": KEY})
         self.assertEqual(rc, 1, out)
+        self.assertIn("fail_closed:person_identifier", out)
+        self.assertFalse((self.d / "gap.csv").exists())
 
     def test_mask_clone_plan_run_verify(self):
         cfg = {"key_env": "MASK_CLONE_KEY", "tenant_column": "tenant_id", "require_tenant_filter": False,

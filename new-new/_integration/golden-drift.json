@@ -1,9 +1,8 @@
 {
   "drift": {
     "groups": [
-      {"name": "hmac-tokenizer", "canonical": "redact:_tokenizer.py",
+      {"name": "hmac-tokenizer", "canonical": "column-actions:column_actions/tokenizer.py",
        "files": [
-                 "redact:_tokenizer.py",
                  "sanitize:_tokenizer.py",
                  "mask-clone:_tokenizer.py",
                  "safe-extract:_tokenizer.py",
@@ -49,6 +48,7 @@
                  "pipeline-lint:_kitpath.py",
                  "rag-lite:_kitpath.py",
                  "recon:_kitpath.py",
+                 "redact:_kitpath.py",
                  "supply-chain-check:_kitpath.py",
                  "report-pin:_kitpath.py",
                  "segregation-check:_kitpath.py",
