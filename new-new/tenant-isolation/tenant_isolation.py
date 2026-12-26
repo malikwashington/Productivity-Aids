@@ -30,11 +30,11 @@ Inputs:
                  break-glass settings. Identifiers are validated; anything odd is exit 2. A mask is
                  {"column": c, "action": <action>}, the action in column-actions' vocabulary; the
                  engines render keep (no mask), null, redact, {"action": "mask", "keep_last": 4} and
-                 {"action": "mask", "keep_domain": true}. Anything else is exit 2.
+                 {"action": "mask", "keep_domain": true}; drop renders as null. Anything else is exit 2.
     --classes    column-classify's column_classes.csv (with --policy, the client policy it was
                  written under). Each classified column of a spec table whose release action is not
                  keep gets that action as a mask; where the spec already masks it, the stricter
-                 action wins. A class without a release rule is a gap: reported, exit 1, nothing
+                 action wins, and two different actions of the same strictness are exit 2. A class without a release rule is a gap: reported, exit 1, nothing
                  written. A classification made under another policy is exit 2.
     --vendor     which generator(s) to run (default postgres). Generators live in <vendor>/generator.py
                  and only EMIT SQL - nothing is executed. Review it, then apply it with your own
@@ -114,8 +114,11 @@ def mask_key(action: dict) -> tuple:
 
 
 def mask_action(spec, where: str) -> dict:
-    """Normalise one mask's action and refuse one the engines cannot render. `keep` means no mask."""
+    """Normalise one mask's action and refuse one the engines cannot render. `keep` means no mask.
+    `drop` renders as null: a column cannot be dropped from a tenant table, and NULL is the closest."""
     action = actions.normalise(spec, where=where)
+    if action["action"] == "drop":
+        action = {"action": "null"}
     actions.require_supported(action, TENANT_ISOLATION_SUPPORTS, tool="tenant-isolation", where=where)
     if action["action"] == "keep":
         return action
@@ -232,7 +235,8 @@ def derive_masks(spec: dict, classes, policy) -> list:
 
     Objects match tables as audit does (`c.s.t` matches `s.t`). Two objects that match the same
     table.column must resolve to the same action, or SpecError names them: row order never picks.
-    Where the spec already masks the column the stricter action wins and its unmask roles stay.
+    Where the spec already masks the column the stricter action wins and its unmask roles stay;
+    two different actions of the same rank raise SpecError (either one would leak what the other hides).
     Returns the gap lines (classes without a release rule); with gaps, nothing is changed.
     """
     gaps, found = [], {}
@@ -265,7 +269,12 @@ def derive_masks(spec: dict, classes, policy) -> list:
             action = mask_action(res.action, where)
             _check_mask_column(tname, t["tenant_key"], t["columns"], col)
             if col in by_col:
-                by_col[col]["action"] = actions.stricter(by_col[col]["action"], action)
+                mine = by_col[col]["action"]
+                if actions.rank(mine) == actions.rank(action) and mask_key(mine) != mask_key(action):
+                    raise SpecError(f"{tname}.{col}: the spec masks it as {json.dumps(mine, sort_keys=True)} and "
+                                    f"the classes as {json.dumps(action, sort_keys=True)} ({res.source}); neither is "
+                                    f"stricter, so write one action for it in the spec")
+                by_col[col]["action"] = actions.stricter(mine, action)
             else:
                 by_col[col] = {"column": col, "action": action, "unmask_roles": list(spec["unmask_default"])}
                 t["masks"].append(by_col[col])

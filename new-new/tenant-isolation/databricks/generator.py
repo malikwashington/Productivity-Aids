@@ -10,12 +10,15 @@ from __future__ import annotations
 
 import tenant_isolation as ti
 
-# Keyed by tenant_isolation.mask_key: (action, keep_last, keep_domain).
+# Keyed by tenant_isolation.mask_key: (action, keep_last, keep_domain). The masks fail closed: a
+# value of 4 characters or fewer, an empty value, NULL, or an address with no @ is all stars, and
+# keep_domain keeps only what follows the LAST @.
 MASK = {
     ("redact", None, None): "'****'",
     ("null", None, None): "CAST(NULL AS STRING)",
-    ("mask", 4, None): "concat('****', right(val, 4))",
-    ("mask", None, True): "regexp_replace(val, '^[^@]+', '****')",
+    ("mask", 4, None): "CASE WHEN length(val) > 4 THEN concat('****', right(val, 4)) ELSE '****' END",
+    ("mask", None, True): "CASE WHEN instr(val, '@') > 0 THEN concat('****@', substring_index(val, '@', -1)) "
+                          "ELSE '****' END",
 }
 
 

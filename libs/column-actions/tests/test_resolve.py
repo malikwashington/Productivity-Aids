@@ -21,6 +21,31 @@ class TestResolve(unittest.TestCase):
                             destination="release")
         self.assertEqual(r.source, "class:b")
 
+    def test_tied_masks_with_different_params_escalate_to_redact(self):
+        # R38: keep_last and keep_domain share a rank; class-name order must not pick which one leaks
+        for names in (("card", "email"), ("email", "card")):
+            parents = {names[0]: {"action": "mask", "keep_last": 4}, names[1]: {"action": "mask", "keep_domain": True}}
+            with self.subTest(names=names):
+                r = resolve.resolve(parents, destination="release")
+                self.assertEqual(r.action, {"action": "redact"})
+                self.assertEqual(r.source, "tie:card,email")
+                self.assertEqual(r.gaps, ())
+
+    def test_tied_generalize_year_and_month_escalate_to_redact(self):
+        r = resolve.resolve({"a": {"action": "generalize", "how": "month"}, "b": {"action": "generalize", "how": "year"}},
+                            destination="release")
+        self.assertEqual((r.action, r.source), ({"action": "redact"}, "tie:a,b"))
+
+    def test_identical_tied_actions_merge(self):
+        r = resolve.resolve({"a": {"action": "mask", "keep_last": 4}, "b": {"action": "mask", "keep_last": 4}},
+                            destination="release")
+        self.assertEqual((r.action, r.source), ({"action": "mask", "keep_last": 4}, "class:a"))
+
+    def test_a_stricter_parent_still_beats_a_tie(self):
+        r = resolve.resolve({"a": {"action": "mask", "keep_last": 4}, "b": {"action": "mask", "keep_domain": True},
+                             "c": {"action": "null"}}, destination="release")
+        self.assertEqual((r.action, r.source), ({"action": "null"}, "class:c"))
+
     def test_override_for_destination_wins(self):
         overrides = [resolve.Override("release", {"action": "keep"}, "public figure", {"by": "dpo", "ticket": "PRIV-7"}),
                      resolve.Override("dev_copy", {"action": "null"}, "other destination", {"by": "x"})]

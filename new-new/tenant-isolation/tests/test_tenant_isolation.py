@@ -7,6 +7,7 @@ import io
 import json
 import re
 import shlex
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -123,20 +124,20 @@ class MaskActions(unittest.TestCase):
                     self.assertIn(names, err)
 
     def test_mask_keep_last_4_renders_like_last4(self):
+        # R37: the old last4 form, made fail-closed: a value of 4 characters or fewer is all stars
         sql = ti.generate(spec(tables=masked("card_number", {"action": "mask", "keep_last": 4}, unmask_roles=[])),
                           "postgres")
-        self.assertIn("  '****' || right(card_number::text, 4) AS card_number", sql)
+        self.assertIn("  CASE WHEN length(card_number::text) > 4 THEN '****' || right(card_number::text, 4) ELSE '****' END AS card_number", sql)
 
     def test_every_vendor_renders_exactly_the_supported_shapes(self):
         for vendor in ti.VENDORS:
             with self.subTest(vendor=vendor):
                 self.assertEqual(set(ti.load_generator(vendor).MASK), set(ti.RENDERED))
 
-    def test_mask_expressions_are_unchanged(self):
-        # the four old kinds, rendered from their new action shapes (literal output before the switch)
+    def test_mask_expressions(self):
         cases = {"redact": ("redact", "'****'"), "null": ("null", "NULL"),
-                 "last4": ({"action": "mask", "keep_last": 4}, "'****' || right(c::text, 4)"),
-                 "email": ({"action": "mask", "keep_domain": True}, "regexp_replace(c::text, '^[^@]+', '****')")}
+                 "last4": ({"action": "mask", "keep_last": 4}, "CASE WHEN length(c::text) > 4 THEN '****' || right(c::text, 4) ELSE '****' END"),
+                 "email": ({"action": "mask", "keep_domain": True}, "CASE WHEN strpos(c::text, '@') > 0 THEN '****@' || reverse(split_part(reverse(c::text), '@', 1)) ELSE '****' END")}
         for old, (action, expr) in cases.items():
             with self.subTest(old=old):
                 sql = ti.generate(spec(tables=masked("c", action, unmask_roles=[])), "postgres")
@@ -144,13 +145,64 @@ class MaskActions(unittest.TestCase):
         sqlserver = ti.generate(spec(tables=masked("c", {"action": "mask", "keep_last": 4})), "sqlserver")
         self.assertIn("ADD MASKED WITH (FUNCTION = 'partial(0,\"****\",4)')", sqlserver)
 
+    def test_drop_renders_as_null(self):
+        # R39: a column cannot be dropped from a tenant table; drop renders as NULL, the closest mask
+        s = spec(tables=masked("c", "drop", unmask_roles=[]))
+        self.assertEqual(s["tables"][0]["masks"][0]["action"], {"action": "null"})
+        self.assertIn("  NULL AS c\n", ti.generate(s, "postgres"))
+
+    def test_masks_fail_closed_on_short_empty_null_and_multi_at_values(self):
+        # R37: the postgres expressions, run in SQLite with the postgres functions they call shimmed
+        # in Python (right, strpos, split_part, reverse; `::text` dropped). Short, empty and NULL
+        # values give '****'; an address keeps only what follows its LAST @.
+        con = sqlite3.connect(":memory:")
+        con.create_function("right", 2, lambda v, n: None if v is None else (v[-n:] if n else ""))
+        con.create_function("strpos", 2, lambda v, x: None if v is None else v.find(x) + 1)
+        con.create_function("split_part", 3, lambda v, d, i: None if v is None else (v.split(d) + [""] * i)[i - 1])
+        con.create_function("reverse", 1, lambda v: None if v is None else v[::-1])
+        pg = ti.load_generator("postgres").MASK
+
+        def run_mask(key, value):
+            expr = pg[key].format(col="c").replace("::text", "")
+            return con.execute(f"SELECT {expr} FROM (SELECT ? AS c)", (value,)).fetchone()[0]
+
+        last4, domain = ("mask", 4, None), ("mask", None, True)
+        cases = [(last4, "4111111111111111", "****1111"), (last4, "abcde", "****bcde"), (last4, "abcd", "****"),
+                 (last4, "abc", "****"), (last4, "", "****"), (last4, None, "****"),
+                 (domain, "a.person@example.com", "****@example.com"), (domain, "a@b@example.org", "****@example.org"),
+                 (domain, "no-at-sign", "****"), (domain, "", "****"), (domain, None, "****"),
+                 (domain, "trailing@", "****@")]
+        for key, value, want in cases:
+            with self.subTest(key=key, value=value):
+                self.assertEqual(run_mask(key, value), want)
+        con.close()
+
+    def test_every_sql_vendor_guards_short_values_and_masks_to_the_last_at(self):
+        want = {
+            "snowflake": ("CASE WHEN LENGTH(val) > 4 THEN '****' || RIGHT(val, 4) ELSE '****' END",
+                          "CASE WHEN POSITION('@', val) > 0 THEN '****@' || REVERSE(SPLIT_PART(REVERSE(val), '@', 1)) "
+                          "ELSE '****' END"),
+            "databricks": ("CASE WHEN length(val) > 4 THEN concat('****', right(val, 4)) ELSE '****' END",
+                           "CASE WHEN instr(val, '@') > 0 THEN concat('****@', substring_index(val, '@', -1)) "
+                           "ELSE '****' END"),
+            "redshift": ("(CASE WHEN LENGTH(val) > 4 THEN '****' || RIGHT(val, 4) ELSE '****' END)::VARCHAR(256)",
+                         "(CASE WHEN STRPOS(val, '@') > 0 THEN '****@' || REVERSE(SPLIT_PART(REVERSE(val), '@', 1)) "
+                         "ELSE '****' END)::VARCHAR(256)"),
+        }
+        for vendor, (last4, domain) in want.items():
+            with self.subTest(vendor=vendor):
+                mask = ti.load_generator(vendor).MASK
+                self.assertEqual((mask[("mask", 4, None)], mask[("mask", None, True)]), (last4, domain))
+        self.assertIn("CASE WHEN instr(c, '@') > 0 THEN concat('****@', substring_index(c, '@', -1))",
+                      ti.generate(spec(tables=masked("c", {"action": "mask", "keep_domain": True})), "databricks"))
+
     def test_keep_is_no_mask(self):
         s = spec(tables=masked("c", "keep"))
         self.assertEqual(s["tables"][0]["masks"], [])
         self.assertNotIn("app_view_owner", ti.generate(s, "postgres"))
 
     def test_unsupported_or_unrenderable_action_is_exit_2(self):
-        bad = [{"action": "hmac"}, {"action": "drop"}, {"action": "redact", "scope": "detected"},
+        bad = [{"action": "hmac"}, {"action": "redact", "scope": "detected"},
                {"action": "redact", "text": "[gone]"}, {"action": "mask"}, {"action": "mask", "keep_last": 2},
                {"action": "mask", "keep_last": 4, "keep_domain": True}]
         with tempfile.TemporaryDirectory() as d:
@@ -174,7 +226,8 @@ POLICY = policy_doc(person_identifier={"release": {"action": "mask", "keep_domai
                     contact={"release": "keep"},
                     secret={"release": "null"},
                     internal={"dev_copy": "null"},             # no release rule: a gap
-                    hashed={"release": "hmac"})
+                    hashed={"release": "hmac"},
+                    dropped={"release": "drop"})
 CSV_FIELDS = ["object", "column", "data_classes", "extends", "overrides", "severity", "matched_on",
               "gated", "gate", "finding", "definition", "policy_version", "policy_sha256"]
 
@@ -225,8 +278,8 @@ class DerivedMasks(unittest.TestCase):
         code, sql, err = self.generate()
         self.assertEqual(code, 0, err)
         block = table_block(sql, "app.orders")
-        self.assertIn("ELSE regexp_replace(customer_email::text, '^[^@]+', '****') END AS customer_email", block)
-        self.assertIn("ELSE '****' || right(card_number::text, 4) END AS card_number", block)
+        self.assertIn("ELSE CASE WHEN strpos(customer_email::text, '@') > 0 THEN '****@' || reverse(split_part(reverse(customer_email::text), '@', 1)) ELSE '****' END END AS customer_email", block)
+        self.assertIn("ELSE CASE WHEN length(card_number::text) > 4 THEN '****' || right(card_number::text, 4) ELSE '****' END END AS card_number", block)
         self.assertIn("  amount,\n", block)                       # release keep: not masked
         self.assertIn("GRANT SELECT (order_id, tenant_id, amount, created_at) ON app.orders TO", block)
         self.assertNotIn(" rate", sql)
@@ -287,7 +340,28 @@ class DerivedMasks(unittest.TestCase):
         self.assertEqual(code, 0, err)
         block = table_block(sql, "app.orders")
         self.assertIn("ELSE NULL END AS card_number", block)                  # spec null beats class mask
-        self.assertIn("regexp_replace(customer_email::text", block)          # class mask beats spec keep
+        self.assertIn("strpos(customer_email::text, '@')", block)            # class mask beats spec keep
+
+    def test_a_tie_between_spec_and_class_masks_is_exit_2(self):
+        # R36: keep_last and keep_domain share a rank; neither may silently win (each direction leaks)
+        for spec_action, cls in [({"action": "mask", "keep_last": 4}, "person_identifier"),
+                                 ({"action": "mask", "keep_domain": True}, "financial")]:
+            with self.subTest(spec=spec_action, cls=cls):
+                raw = json.loads(self.spec.read_text(encoding="utf-8"))
+                raw["tables"][0]["masks"] = [{"column": "customer_email", "action": spec_action}]
+                self.spec.write_text(json.dumps(raw), encoding="utf-8")
+                write_classes(self.classes, [("app.orders", "customer_email", [cls])], POLICY)
+                code, out, err = self.generate()
+                self.assertEqual(code, 2, err)
+                self.assertEqual(out, "")
+                self.assertIn('"keep_last": 4', err)
+                self.assertIn('"keep_domain": true', err)
+
+    def test_a_class_drop_rule_renders_as_null(self):
+        write_classes(self.classes, [("app.orders", "amount", ["dropped"])], POLICY)
+        code, sql, err = self.generate()
+        self.assertEqual(code, 0, err)
+        self.assertIn("ELSE NULL END AS amount", table_block(sql, "app.orders"))
 
     def test_classified_column_missing_from_the_columns_list_is_exit_2(self):
         write_classes(self.classes, [("app.orders", "ssn", ["secret"])], POLICY)
@@ -422,8 +496,8 @@ class PostgresGenerator(unittest.TestCase):
                       "app_tenant_a_writer, app_tenant_b_writer;", block)
         self.assertIn("CREATE OR REPLACE VIEW app.orders_v WITH (security_barrier = true) AS", block)
         self.assertIn("CASE WHEN pg_has_role(current_user, 'app_data_owner', 'MEMBER') THEN customer_email::text "
-                      "ELSE regexp_replace(customer_email::text, '^[^@]+', '****') END AS customer_email", block)
-        self.assertIn("'****' || right(card_number::text, 4) AS card_number", block)   # no unmask roles
+                      "ELSE CASE WHEN strpos(customer_email::text, '@') > 0 THEN '****@' || reverse(split_part(reverse(customer_email::text), '@', 1)) ELSE '****' END END AS customer_email", block)
+        self.assertIn("  CASE WHEN length(card_number::text) > 4 THEN '****' || right(card_number::text, 4) ELSE '****' END AS card_number", block)   # no unmask roles
         self.assertIn("ALTER VIEW app.orders_v OWNER TO app_view_owner;", block)
         self.assertIn("GRANT SELECT ON app.orders_v TO app_tenant_a_reader, app_tenant_b_reader", block)
 

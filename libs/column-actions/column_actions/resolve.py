@@ -3,7 +3,10 @@
 A column has parent classes; each class has a rule per destination, or none. The rules, in order:
   1. exactly one override for the destination wins (two raise);
   2. otherwise the strictest parent rule wins, and a parent with no rule counts as `drop`
-     (fail closed) and is reported as a gap;
+     (fail closed) and is reported as a gap. When distinct actions share the strictest rank
+     (mask keep_last vs keep_domain, generalize year vs month), neither is safe for the other's
+     data, so the column gets the constant `redact` with source `tie:<class>,<class>`; identical
+     actions merge;
   3. a column with no parents is kept.
 """
 from typing import Any, Mapping, NamedTuple, Optional, Sequence, Tuple
@@ -41,17 +44,20 @@ def resolve(parents: Mapping[str, Optional[Mapping]], *, destination: str,
         return Resolution(action, f"override:{by}", ())
     if not parents:
         return Resolution({"action": "keep"}, "unclassified", ())
-    best, gaps = None, []
+    candidates, gaps = [], []
     for name in sorted(parents):
         rule = parents[name]
         if rule is None:
             gaps.append(name)
-            candidate = Resolution({"action": "drop"}, f"fail_closed:{name}", ())
+            candidates.append((name, Resolution({"action": "drop"}, f"fail_closed:{name}", ())))
         else:
-            candidate = Resolution(normalise(rule, where=f"class {name}, destination {destination}"),
-                                   f"class:{name}", ())
-        if best is None or rank(candidate.action) < rank(best.action):
-            best = candidate
+            candidates.append((name, Resolution(normalise(rule, where=f"class {name}, destination {destination}"),
+                                                f"class:{name}", ())))
+    top = min(rank(c.action) for _, c in candidates)
+    tied = [(name, c) for name, c in candidates if rank(c.action) == top]
+    best = tied[0][1]
+    if any(c.action != best.action for _, c in tied[1:]):
+        best = Resolution({"action": "redact"}, "tie:" + ",".join(name for name, _ in tied), ())
     return best._replace(gaps=tuple(gaps))
 
 

@@ -10,12 +10,15 @@ from __future__ import annotations
 import tenant_isolation as ti
 
 TYPES = {"text": "VARCHAR(256)", "uuid": "VARCHAR(36)", "integer": "INTEGER", "bigint": "BIGINT"}
-# Keyed by tenant_isolation.mask_key: (action, keep_last, keep_domain).
+# Keyed by tenant_isolation.mask_key: (action, keep_last, keep_domain). The masks fail closed: a
+# value of 4 characters or fewer, an empty value, NULL, or an address with no @ is all stars, and
+# keep_domain keeps only what follows the LAST @.
 MASK = {
     ("redact", None, None): "'****'::VARCHAR(256)",
     ("null", None, None): "NULL::VARCHAR(256)",
-    ("mask", 4, None): "('****' || RIGHT(val, 4))::VARCHAR(256)",
-    ("mask", None, True): "REGEXP_REPLACE(val, '^[^@]+', '****')::VARCHAR(256)",
+    ("mask", 4, None): "(CASE WHEN LENGTH(val) > 4 THEN '****' || RIGHT(val, 4) ELSE '****' END)::VARCHAR(256)",
+    ("mask", None, True): "(CASE WHEN STRPOS(val, '@') > 0 THEN '****@' || REVERSE(SPLIT_PART(REVERSE(val), '@', 1)) "
+                          "ELSE '****' END)::VARCHAR(256)",
 }
 
 
