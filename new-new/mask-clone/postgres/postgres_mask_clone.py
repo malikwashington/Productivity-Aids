@@ -12,7 +12,8 @@ Shape, per table:
 Tokens use pgcrypto hmac() over label || chr(31) || value with the key from
 current_setting('mask.key'), which reproduces mask_clone.py's Python tokens exactly, so in-warehouse
 and Python-masked tables join. Set the key in the session (`SET mask.key = ...` typed or piped from a
-vault), never in the file. preserve is hashed instead (no faithful SQL form).
+vault), never in the file. preserve and fake kind digits have no faithful SQL form and are refused
+(exit 2); mask those columns with mask_clone.py run.
 
 Usage:
     python postgres/postgres_mask_clone.py --plan plan.json --source-schema prod --target-schema dev

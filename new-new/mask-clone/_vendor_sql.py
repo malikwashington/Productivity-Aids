@@ -16,11 +16,13 @@ salt, but the tokens differ from the Python ones. Do not mix the two paths withi
 
 Every other value rule is the same formula as column-actions' Python rule over the dialect's keyed
 hex: `fake` (with column-actions' name tables), generalize `year`/`month` (searched anywhere in the
-value), `zip3`, `prefix`, `bucket`, `null` and `redact`; NULL and '' come back unchanged. Two
-actions have no faithful SQL form: `preserve` is hashed instead (documented in each generator),
-and `fake` kind `digits` (format-preserving) is refused with exit 2. The year/month search treats
-ASCII letters, digits and `_` as word characters; Python also counts non-ASCII letters and digits,
-so a date glued to one (`é2024-01`) can differ.
+value), `zip3`, `prefix`, `bucket`, `date_shift`, `null` and `redact`; NULL and '' come back
+unchanged. Where SQL cannot match Python it fails closed or refuses, never diverges silently:
+    preserve, fake kind digits   format-preserving, no SQL form: refused (exit 2), naming the column
+    generalize year/month        a value with any non-ASCII character becomes NULL (Python's word
+                                 boundary counts non-ASCII letters and digits; the SQL one cannot)
+    date_shift                   only a YYYY-MM-DD date (1- or 2-digit month and day, as Python reads
+                                 it) is shifted; anything else, timestamps included, becomes NULL
 """
 from __future__ import annotations
 
@@ -41,6 +43,7 @@ SPAN_DEFAULT = 30
 # Python's \b(\d{4})-(\d{1,2}) and \b(\d{4})\b in POSIX form; the leading group stands for \b.
 YEAR_MONTH = "(^|[^A-Za-z0-9_])[0-9]{4}-[0-9]{1,2}"
 YEAR_ONLY = "(^|[^A-Za-z0-9_])[0-9]{4}([^A-Za-z0-9_]|$)"
+ISO_DATE = "^[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}$"
 
 
 class GenError(Exception):
@@ -121,6 +124,10 @@ class Dialect:
         """The first match of a POSIX pattern in `val` as text; NULL or '' when there is none."""
         raise NotImplementedError
 
+    def is_ascii(self, x: str) -> str:
+        """True when the text `x` holds only ASCII characters (one byte each in UTF-8)."""
+        return f"(OCTET_LENGTH({x}) = CHAR_LENGTH({x}))"
+
 
 def _pick(index_sql: str, names: list) -> str:
     """CASE over a 0-based index into a fixed list of names."""
@@ -136,8 +143,10 @@ def _rule(entry: dict, val: str, key_col: str, d: Dialect) -> str:
         return "NULL"
     if s == "redact":
         return lit(p.get("text", "[REDACTED]"))
-    if s in ("hmac", "preserve"):
-        # preserve has no faithful in-warehouse form; hashing is the safe fallback.
+    if s == "preserve":
+        raise GenError(f"{where}: preserve is format-preserving and has no SQL form; mask this column "
+                       f"with mask_clone.py run, or give its class another dev_copy rule")
+    if s == "hmac":
         up = label.upper()
         return f"{lit(up + '_')} || {d.left(d.keyed_hex(up, val), 12)}"
     if s == "fake":
@@ -160,7 +169,8 @@ def _rule(entry: dict, val: str, key_col: str, d: Dialect) -> str:
         span = int(p.get("span_days", SPAN_DEFAULT))
         m = f"MOD({d.hex8_to_int(d.left(d.keyed_hex('DATESHIFT', key_col), 8))}, {2 * span})"
         days = f"(CASE WHEN {m} < {span} THEN {m} - {span} ELSE {m} - {span - 1} END)"
-        return d.add_days(val, days)
+        iso = f"NULLIF({d.regex_substr(val, ISO_DATE)}, '')"
+        return f"(CASE WHEN {iso} IS NULL THEN NULL ELSE {d.add_days(val, days)} END)"
     if s == "generalize":
         how, n = p.get("how"), int(p.get("n", 3))
 
@@ -170,8 +180,10 @@ def _rule(entry: dict, val: str, key_col: str, d: Dialect) -> str:
             ym = rx(val, YEAR_MONTH)
             year = rx(ym, "[0-9]{4}")
             if how == "month":
-                return f"{year} || '-' || {d.lpad(rx(ym, '[0-9]{1,2}$'), 2, '0')}"
-            return f"COALESCE({year}, {rx(rx(val, YEAR_ONLY), '[0-9]{4}')})"
+                out = f"{year} || '-' || {d.lpad(rx(ym, '[0-9]{1,2}$'), 2, '0')}"
+            else:
+                out = f"COALESCE({year}, {rx(rx(val, YEAR_ONLY), '[0-9]{4}')})"
+            return f"(CASE WHEN {d.is_ascii(d.as_text(val))} THEN {out} END)"
         if how == "zip3":
             return d.left(f"TRIM({d.as_text(val)})", 3)
         if how == "prefix":

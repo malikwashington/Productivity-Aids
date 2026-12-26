@@ -24,11 +24,11 @@ Rules, in order:
 
 Usage:
     python safe_extract.py --config safe-extract.json --policy policy.json --input result.csv [--query q.sql]
-                           --out share.csv
+                           --out share.csv --source-env prod --target-env partner
     python safe_extract.py --config safe-extract.json --policy policy.json --db data.sqlite --query q.sql
                            --out share.csv [--registry reports.json --report RPT-001]
                            [--classes column_classes.csv] [--manifest share.manifest.json] [--by <operator>]
-                           [--source-env prod --target-env partner]
+                           --source-env prod --target-env partner
 
 Inputs:
     --config     rules (copy safe-extract.example.json); holds only the NAME of the key env var
@@ -43,8 +43,8 @@ Inputs:
 Outputs:
     --out        the shareable CSV - written only when every rule passes
     --manifest   (default <out>.manifest.json) a redaction manifest written by column-actions:
-                 policy, destination release, input and output sha256, flow (--source-env,
-                 --target-env), counts, plus query sha256, row count, columns, classes, actions, who
+                 policy, destination release, input and output sha256, flow (--source-env and
+                 --target-env, both required), counts, plus query sha256, row count, columns, classes, actions, who
     stdout       one line per rule
 
 Exit codes: 0 written, 1 a rule failed (nothing written), 2 bad input or config, missing key, a
@@ -211,7 +211,8 @@ def plan_columns(header, cfg, classes, policy):
     for col in header:
         rows = by_col.get(col) or ([column_classify.Classification("config:classified", col, (), (), "")]
                                    if col in extra else [])
-        rows = [r._replace(classes=tuple(dict.fromkeys(r.classes + tuple(extra.get(col, ()))))) for r in rows]
+        # config `classified` first: the first class is the token label, as before the move
+        rows = [r._replace(classes=tuple(dict.fromkeys(tuple(extra.get(col, ())) + r.classes))) for r in rows]
         found = [(r, column_classify.resolve_for(r, policy, DESTINATION)) for r in rows]
         cls = list(dict.fromkeys(c for r in rows for c in r.classes))
         if cls:
@@ -435,7 +436,7 @@ def _write_manifest_atomic(path: Path, **fields):
             os.remove(tmp)
 
 
-def main(argv=None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Make a query result fit to share, or refuse.")
     ap.add_argument("--config", required=True)
     ap.add_argument("--policy", required=True, help="the client policy (data-classes)")
@@ -450,9 +451,15 @@ def main(argv=None) -> int:
     ap.add_argument("--out", required=True)
     ap.add_argument("--manifest")
     ap.add_argument("--by", help="who is producing the extract (default: the OS user)")
-    ap.add_argument("--source-env", help="environment the data comes from, recorded as the manifest's flow")
-    ap.add_argument("--target-env", help="where the extract goes, recorded as the manifest's flow")
-    args = ap.parse_args(argv)
+    ap.add_argument("--source-env", required=True,
+                    help="environment the data comes from, recorded as the manifest's flow")
+    ap.add_argument("--target-env", required=True,
+                    help="where the extract goes, recorded as the manifest's flow")
+    return ap
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
     try:
         cfg = load_json(args.config)
         sql = None

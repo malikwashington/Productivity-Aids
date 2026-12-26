@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import shlex
 import sqlite3
 import sys
 import tempfile
@@ -139,7 +140,8 @@ class Base(unittest.TestCase):
 
     def args(self, *extra):
         return ["--config", str(self.cfg_path), "--input", str(self.input), "--out", str(self.out),
-                "--policy", str(self.policy_path), "--by", "data-owner", *extra]
+                "--policy", str(self.policy_path), "--by", "data-owner",
+                "--source-env", "prod", "--target-env", "partner", *extra]
 
     def manifest(self):
         return json.loads((self.d / "share.csv.manifest.json").read_text(encoding="utf-8"))
@@ -195,7 +197,8 @@ class PassTests(Base):
         q = self.d / "q.sql"
         q.write_text(f"SELECT {', '.join(HEADER)} FROM v", encoding="utf-8")
         code, text = run(["--config", str(self.cfg_path), "--db", str(db), "--query", str(q),
-                          "--out", str(self.out), "--policy", str(self.policy_path)])
+                          "--out", str(self.out), "--policy", str(self.policy_path),
+                          "--source-env", "prod", "--target-env", "partner"])
         self.assertEqual(code, 0, text)
         self.assertEqual(len(read(self.out)), 12)
 
@@ -347,7 +350,7 @@ class PolicyTests(Base):
         self.assertIn("safe-extract does not support action fake", text)
 
     def test_manifest_records_policy(self):
-        code, text = run(self.args("--source-env", "prod", "--target-env", "partner"))
+        code, text = run(self.args())
         self.assertEqual(code, 0, text)
         m = self.manifest()
         self.assertEqual(m["kind"], "redaction-manifest")
@@ -408,6 +411,43 @@ class PolicyTests(Base):
                 self.assertEqual(code, 2, text)
                 self.assertIn("column_actions.member_ref", text)
                 self.assertIn(phrase, text)
+
+    def test_tokens_unchanged_from_before_the_move(self):
+        # Goldens recorded from safe-extract at 8701da7 (old _tokenizer.py, config `classified`
+        # listed before the column_classes.csv classes, so the token label is PERSON_IDENTIFIER).
+        self.write_input([["East", "A", "40", "1.0", "a@example.com", "M-000101"]])
+        self.cfg.update(min_group_size=None, suppression=None,
+                        classified={"contact_email": ["person_identifier"]})
+        self.cfg["column_actions"]["member_ref"] = {"action": "preserve", "keep_last": 4}
+        self.save()
+        self.rules["contact"] = {"release": "hmac"}
+        self.save_policy()
+        classes = self.write_classes([("c.s.v", "contact_email", "contact", None)])
+        code, text = run(self.args(*classes))
+        self.assertEqual(code, 0, text)
+        row = read(self.out)[0]
+        self.assertEqual(row["contact_email"], "PERSON_IDENTIFIER_a69eea7d1c22")
+        self.assertEqual(row["member_ref"], "M-930101")
+
+    def test_flow_envs_are_required(self):
+        for drop in ("--source-env", "--target-env"):
+            with self.subTest(missing=drop):
+                argv = self.args()
+                i = argv.index(drop)
+                del argv[i:i + 2]
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+                    se.main(argv)
+                self.assertEqual(cm.exception.code, 2)
+        self.assertFalse(self.out.exists())
+
+    def test_documented_entrypoints_parse(self):
+        manifest = json.loads((HERE / "module.json").read_text(encoding="utf-8"))
+        self.assertTrue(manifest["entrypoints"])
+        for name, line in manifest["entrypoints"].items():
+            argv = shlex.split(line)
+            self.assertEqual(argv[1], "safe_extract.py")
+            with self.subTest(entrypoint=name), contextlib.redirect_stderr(io.StringIO()):
+                se.build_parser().parse_args(argv[2:])
 
     def test_policy_is_required(self):
         argv = [a for a in self.args() if a not in ("--policy", str(self.policy_path))]

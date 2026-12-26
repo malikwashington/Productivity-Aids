@@ -119,9 +119,11 @@ classification made under another policy, an unknown class, or an action mask-cl
   don't mix the two paths in one dataset. Every other rule is the same formula as the Python one
   (`fake` with the same name tables, `generalize` year/month searched anywhere in the value), and NULL
   and `''` stay as they are; `tests/test_mask_clone.py` pins this by running the shared SQL in SQLite
-  against the Python results. `preserve` is hashed in SQL, and `fake` kind `digits` has no SQL form,
-  so the generators refuse it (exit 2). The year/month search counts only ASCII letters, digits and
-  `_` as word characters, so a date glued to a non-ASCII letter can differ from Python.
+  against the Python results. Where SQL cannot match Python it fails closed or refuses:
+  `preserve` and `fake` kind `digits` (format-preserving) have no SQL form, so the generators refuse
+  them (exit 2, naming the column); `generalize` year/month gives NULL for any value with a non-ASCII
+  character; `date_shift` shifts only a `YYYY-MM-DD` date and gives NULL for anything else,
+  timestamps included (Python keeps a timestamp's time).
 - **Dynamic masking is not de-identification.** A Snowflake masking policy, a Databricks column mask or
   Redshift DDM leaves the real value stored. A privileged role, or anyone with access to the files
   under a Databricks shallow clone, sees it. Use `--physical` (or the Postgres generator, which is always

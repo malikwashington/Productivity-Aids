@@ -41,7 +41,7 @@ Two shapes of relationship are supported, and they can be combined:
 export SAFE_EXTRACT_KEY=...     # only needed for hmac / preserve actions; missing -> exit 2
 
 python safe_extract.py --config safe-extract.json --policy client-policy.json --input result.csv \
-                       --query query.sql --out share.csv
+                       --query query.sql --out share.csv --source-env prod --target-env partner
 python safe_extract.py --config safe-extract.json --policy client-policy.json --db data.sqlite \
                        --query query.sql --out share.csv --registry reports.json --report RPT-001 \
                        --classes column_classes.csv --source-env prod --target-env partner
@@ -59,7 +59,10 @@ python safe_extract.py --config safe-extract.json --policy client-policy.json --
 | `--classes` | column-classify's `column_classes.csv`, written under `--policy` (another policy's file exits 2 naming both hashes). Matched on column name; config `classes_object` limits it to one object (no row for that object exits 2). Without `classes_object`, a column name under several objects must resolve to the same action and label, or the run exits 2 naming them |
 | `--out`, `--manifest` | the shareable CSV; manifest defaults to `<out>.manifest.json` |
 | `--by` | who is producing it (default: the OS user) |
-| `--source-env`, `--target-env` | recorded as the manifest's `flow`, which segregation-check compares with a declared flow |
+| `--source-env`, `--target-env` | required. Recorded as the manifest's `flow`, which segregation-check compares with a declared flow |
+
+A token's label is the column's first class, config `classified` before the column_classes.csv
+classes (as before the move, so existing tokens are unchanged), or the column name.
 
 Actions are column-actions' action objects: `keep`, `drop`, `null`, `redact`, `hmac` (typed token
 `PERSON_IDENTIFIER_3f9a…`), `preserve` (format-preserving; `keep_last`), `mask` (`keep_last`:

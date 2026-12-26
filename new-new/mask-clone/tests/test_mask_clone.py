@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import shlex
 import sqlite3
 import sys
 import tempfile
@@ -524,7 +525,13 @@ class SqliteTests(Base):
 
 class VendorSqlTests(Base):
     """Snapshot tests of the generators, rewritten for the column-actions names (fake, preserve,
-    generalize how=...) and the empty-value guard."""
+    generalize how=...), the empty-value guard and the fail-closed guards. preserve has no SQL form,
+    so the plan here tokenises card numbers instead."""
+
+    def setUp(self):
+        super().setUp()
+        self.rules["financial"] = {"dev_copy": "hmac"}
+        self.save_policy()
 
     def test_postgres_physical_copy(self):
         sql = pg.generate(self.plan(), "prod", "dev", tenants=["T-A"])
@@ -539,6 +546,9 @@ class VendorSqlTests(Base):
         self.assertIn("'FAKE_CONTACT' || chr(31)", sql)
         self.assertIn("'user.' || LEFT(", sql)
         self.assertIn("LEFT(TRIM((zip_code)::text), 3)", sql)
+        self.assertIn("birth_date = CASE WHEN birth_date IS NULL THEN NULL WHEN (birth_date)::text = '' THEN '' "
+                      "ELSE (CASE WHEN NULLIF(substring((birth_date)::text from "
+                      "'(^[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}$)'), '') IS NULL THEN NULL ELSE to_char((birth_date)::date + ", sql)
         self.assertNotIn("segment =", sql)
         self.assertNotIn(KEY, sql)
 
@@ -605,6 +615,18 @@ class VendorSqlTests(Base):
         self.assertIn("fake kind digits", err.getvalue())
         self.assertIn("customer.full_name", err.getvalue())
 
+    def test_preserve_is_refused_in_sql(self):
+        self.rules["financial"] = {"dev_copy": {"action": "preserve", "keep_last": 4}}
+        self.save_policy()
+        p = self.d / "plan.json"
+        self.assertEqual(run(self.base("plan") + ["--out", str(p)])[0], 0)
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = vs.run(pg.main, ["--plan", str(p), "--source-schema", "prod", "--target-schema", "dev"])
+        self.assertEqual(code, 2)
+        self.assertIn("orders.card_number", err.getvalue())
+        self.assertIn("preserve", err.getvalue())
+
     def test_cli_emits_sql(self):
         p = self.d / "plan.json"
         run(self.base("plan") + ["--out", str(p)])
@@ -642,6 +664,20 @@ class SqliteDialect(vs.Dialect):
     def regex_substr(self, val, pattern):
         return f"rx({val}, {vs.lit(pattern)})"
 
+    def is_ascii(self, x):
+        return f"(length(CAST({x} AS BLOB)) = length({x}))"
+
+    def add_days(self, val, days):
+        return f"addd({val}, {days})"
+
+
+def _add_days(value, days):
+    """A warehouse's date + n days, formatted YYYY-MM-DD; reads Y-M-D with 1- or 2-digit parts."""
+    if value is None or days is None:
+        return None
+    y, m, d = (int(x) for x in value.split("-"))
+    return (dt.date(y, m, d) + dt.timedelta(days=days)).isoformat()
+
 
 def _search(value, pattern):
     m = None if value is None else re.search(pattern, value)
@@ -657,6 +693,7 @@ def sqlite_eval(expr, values):
     con.create_function("FLOOR", 1, lambda x: None if x is None else math.floor(x))
     con.create_function("LPAD", 3, lambda s, n, c: None if s is None else s.rjust(n, c))
     con.create_function("rx", 2, _search)
+    con.create_function("addd", 2, _add_days)
     con.execute("CREATE TABLE t (v, k)")
     con.executemany("INSERT INTO t VALUES (?, ?)", [(v, v) for v in values])
     got = [r[0] for r in con.execute(f"SELECT {expr} FROM t ORDER BY rowid")]
@@ -692,9 +729,20 @@ class SqlPythonParityTests(unittest.TestCase):
 
     def test_generalize_year_and_month_search_anywhere(self):
         values = ["2024-03-15", "2024-3-5", "born 2024-03-01 in X", "1999", "in 1999.", "x2024-01",
-                  "2024-123", "12345-01", "no date", "2024-ab", "", None, "15/03/2024"]
+                  "2024-123", "12345-01", "no date", "2024-ab", "", None, "15/03/2024",
+                  "é2024-01", "\u06632024-01", "Zoë1999"]
         self.same("generalize", {"how": "year"}, values)
         self.same("generalize", {"how": "month"}, values)
+
+    def test_date_shift_matches_and_reads_only_iso_dates(self):
+        values = ["2024-03-15", "2024-3-5", "1999-12-31", "03/15/2024", "15.03.2024", "2024-03-15 ",
+                  "x2024-03-15", "", None]
+        got = self.same("date_shift", {"key_column": "k", "span_days": 30}, values)
+        self.assertEqual(got[3:7], [None] * 4, "only the ISO dates Python reads are shifted")
+        # a timestamp is shifted by Python, keeping its time; the SQL has no faithful form and nulls it
+        entry = {"table": "t", "column": "v", "strategy": "date_shift", "label": "X", "params": {"key_column": "k"}}
+        sql = sqlite_eval(vs.expression(entry, "v", "k", SqliteDialect()), ["2024-03-15T10:00:00", "2024-03-15 10:00:00"])
+        self.assertEqual(sql, [None, None])
 
     def test_other_generalize_rules_match(self):
         self.same("generalize", {"how": "zip3"}, [" 02134", "10001", ""])
@@ -705,6 +753,20 @@ class SqlPythonParityTests(unittest.TestCase):
         self.same("null", {}, ["x", "", None])
         self.same("redact", {}, ["x", "", None])
         self.same("redact", {"text": "<gone>"}, ["x", ""])
+
+
+class EntrypointTests(unittest.TestCase):
+    def test_documented_entrypoints_parse(self):
+        manifest = json.loads((HERE / "module.json").read_text(encoding="utf-8"))
+        parsed = 0
+        for name, line in manifest["entrypoints"].items():
+            argv = shlex.split(line)
+            if argv[1] != "mask_clone.py":
+                continue
+            with self.subTest(entrypoint=name), contextlib.redirect_stderr(io.StringIO()):
+                mc.build_parser().parse_args(argv[2:])
+            parsed += 1
+        self.assertEqual(parsed, 3)
 
 
 if __name__ == "__main__":

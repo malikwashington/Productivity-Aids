@@ -575,7 +575,7 @@ def cmd_verify(args) -> int:
     return 1 if failed else 0
 
 
-def main(argv=None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Plan, run and verify a masked lower-environment copy.")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("plan", "run", "verify"):
@@ -601,7 +601,11 @@ def main(argv=None) -> int:
         else:
             p.add_argument("--sample", type=int, default=200)
             p.add_argument("--seed", type=int, default=7)
-    args = ap.parse_args(argv)
+    return ap
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
     try:
         return {"plan": cmd_plan, "run": cmd_run, "verify": cmd_verify}[args.cmd](args)
     except (tk.KeyMissing, ConfigError, ActionError, PolicyError, column_classify.ClassifyError) as e:

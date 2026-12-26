@@ -60,6 +60,9 @@ class Databricks(v.Dialect):
     def regex_substr(self, val, pattern):
         return f"regexp_extract(CAST({val} AS STRING), {v.lit(pattern)}, 0)"
 
+    def is_ascii(self, x):
+        return f"(octet_length({x}) = char_length({x}))"
+
 
 def generate(plan, source, target, unmask_group=None, scope="mask", key="salt", tables=None,
              tenants=None, physical=False) -> str:
