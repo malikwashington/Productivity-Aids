@@ -34,7 +34,8 @@ FILLED = {
     "setup_command": "python ci.py --stage setup", "owners_default": "@example-org/dev",
     "owners_platform": "@example-org/platform", "owners_docs": "@example-org/dev", "owners_security": "@example-org/sec",
     "security_contact": "security@example.com", "security_url": "https://example.com/security",
-    "security_ack_days": "3",
+    "security_ack_days": "3", "tests_dir": "spec", "max_files_per_commit": "2",
+    "one_file_branches": "build/*",
 }
 
 
@@ -104,6 +105,9 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         text = (self.target / "CONTRIBUTING.md").read_text(encoding="utf-8")
         self.assertEqual(re.findall(r"<[^<>\s][^<>]*>", text), [])
+        self.assertIn("more than 2 file(s) outside `spec/`", text)
+        self.assertIn("`build/*` branches", text)
+        self.assertIn("python devtools/check_map.py spec/maps/*.md", text)
 
     def test_never_overwrites_without_force(self):
         (self.target / "README.md").write_text("mine\n", encoding="utf-8")

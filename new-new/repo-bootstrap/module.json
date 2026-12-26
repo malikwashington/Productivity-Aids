@@ -44,7 +44,10 @@
     "owners_security": "required",
     "security_contact": "required",
     "security_url": "required",
-    "security_ack_days": "required"
+    "security_ack_days": "required",
+    "tests_dir": "required",
+    "max_files_per_commit": "required",
+    "one_file_branches": "required"
   },
   "post_steps": ["python tools/repo-bootstrap/repo_bootstrap.py check --config tools/repo-bootstrap/bootstrap.json --target ."],
   "tests": "python -m unittest discover -s tests",

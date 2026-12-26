@@ -49,6 +49,15 @@
     },
     "security_ack_days": {
       "default": "3"
+    },
+    "tests_dir": {
+      "default": "tests"
+    },
+    "max_files_per_commit": {
+      "default": "1"
+    },
+    "one_file_branches": {
+      "default": "build/*"
     }
   },
   "modules": [

@@ -19,6 +19,9 @@
     "security_contact": {"default": "security@example.com"},
     "security_url": {"default": "https://example.com/security"},
     "security_ack_days": {"default": "3"},
+    "tests_dir": {"default": "tests"},
+    "max_files_per_commit": {"default": "1"},
+    "one_file_branches": {"default": "build/*"},
     "probes": {"default": [
       {"name": "healthz", "path": "/healthz", "field": "$.status", "expect": "ok"},
       {"name": "readyz", "path": "/readyz", "field": "$.status", "expect": "ready"},
