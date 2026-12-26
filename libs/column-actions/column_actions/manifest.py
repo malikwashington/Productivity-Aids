@@ -1,7 +1,8 @@
 """column_actions.manifest: the one redaction-manifest writer.
 
 segregation-check accepts a manifest as evidence only with `kind`, `flow` and `outputs[].sha256`,
-so the writer refuses an output without a digest and an `extra` that would overwrite a core field.
+so the writer refuses an empty output list, an output without a digest and an `extra` that would
+overwrite a core field.
 """
 import json
 from pathlib import Path
@@ -18,6 +19,8 @@ def write_manifest(path, *, tool: str, version: str, destination: str, policy: T
                    key_fingerprint: Optional[str], flow: Mapping[str, Optional[str]], now: str,
                    extra: Optional[Mapping] = None) -> dict:
     """Write the manifest to `path` (JSON, indent 2, trailing newline) and return it."""
+    if not outputs:
+        raise ActionError("manifest has no outputs; segregation-check needs at least one hashed output")
     for i, out in enumerate(outputs):
         if not out.get("sha256"):
             raise ActionError(f"manifest outputs[{i}] has no sha256")

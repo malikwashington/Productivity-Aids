@@ -11,9 +11,10 @@ Rules, in order:
     allowlist   every column must be allowed - by a report-registry reports.json entry (--registry +
                 --report) or by config allowed_columns. Any other column fails, unless its action
                 is `drop` (then it never leaves).
-    classified  a column classified sensitive (column-classify's column_classes.csv, or config
-                `classified`) must have an action: drop | null | hmac | preserve[:N] | mask[:N] |
-                generalize:year|month|zip3|prefix:N. A classified column with no action fails.
+    classified  a column classified sensitive (column-classify's column_classes.csv, plus config
+                `classified`) gets its classes' `release` rule from the client policy (--policy,
+                data-classes), or the override column-classify recorded for it. A class with no
+                release rule fails. Other columns may take an action from config `column_actions`.
     row cap     more than max_rows rows fails (an extract that size is a copy, not an extract).
     group size  aggregate columns from a group smaller than min_group_size.k are blanked (or the
                 run fails, with action "fail").
@@ -22,27 +23,34 @@ Rules, in order:
                 exactly one hidden cell, so the hidden value cannot be recovered by subtraction.
 
 Usage:
-    python safe_extract.py --config safe-extract.json --input result.csv [--query q.sql] --out share.csv
-    python safe_extract.py --config safe-extract.json --db data.sqlite --query q.sql --out share.csv
-                           [--registry reports.json --report RPT-001] [--classes column_classes.csv]
-                           [--manifest share.manifest.json] [--by <operator>]
+    python safe_extract.py --config safe-extract.json --policy policy.json --input result.csv [--query q.sql]
+                           --out share.csv
+    python safe_extract.py --config safe-extract.json --policy policy.json --db data.sqlite --query q.sql
+                           --out share.csv [--registry reports.json --report RPT-001]
+                           [--classes column_classes.csv] [--manifest share.manifest.json] [--by <operator>]
+                           [--source-env prod --target-env partner]
 
 Inputs:
     --config     rules (copy safe-extract.example.json); holds only the NAME of the key env var
+    --policy     the client policy (data-classes); a classified column gets its classes' release rule
     --input      a CSV result to make shareable, or --db + --query to run a DB-API query
                  (--driver, default sqlite3, imported lazily)
     --query      the SQL behind the extract; its sha256 goes in the manifest
     --registry / --report   take the column allowlist from a report-registry reports.json entry
-    --classes    column-classify column_classes.csv (matched on column name; config
-                 classes_object restricts it to one object)
+    --classes    column-classify's column_classes.csv, written under --policy (matched on column
+                 name; config classes_object restricts it to one object)
 
 Outputs:
     --out        the shareable CSV - written only when every rule passes
-    --manifest   (default <out>.manifest.json) query sha256, input and output sha256, row count,
-                 columns, classes, actions, who, when, and per-rule counts
+    --manifest   (default <out>.manifest.json) a redaction manifest written by column-actions:
+                 policy, destination release, input and output sha256, flow (--source-env,
+                 --target-env), counts, plus query sha256, row count, columns, classes, actions, who
     stdout       one line per rule
 
-Exit codes: 0 written, 1 a rule failed (nothing written), 2 bad input or config, or missing key.
+Exit codes: 0 written, 1 a rule failed (nothing written), 2 bad input or config, missing key, a
+            classification made under another policy, an unknown class, or an action safe-extract
+            cannot apply (fake, date_shift).
+Needs column-actions, data-classes and column-classify, found by name through `_kitpath`.
 """
 from __future__ import annotations
 
@@ -52,6 +60,7 @@ import datetime as dt
 import getpass
 import hashlib
 import importlib
+import importlib.util
 import io
 import json
 import os
@@ -61,13 +70,29 @@ import tempfile
 import unicodedata
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import _tokenizer as tk  # noqa: E402
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from _kitpath import resolve  # noqa: E402
+
+sys.path.insert(0, str(resolve("column-actions", start=HERE)))
+sys.path.insert(0, str(resolve("data-classes", start=HERE)))
+from column_actions import actions, manifest, tokenizer as tk  # noqa: E402
+from column_actions.actions import VOCABULARY, ActionError  # noqa: E402
+from column_actions.resolve import Resolution  # noqa: E402
+from data_classes.policy import PolicyError, load_policy  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location("column_classify",
+                                               str(resolve("column-classify", "column_classify", start=HERE)))
+column_classify = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(column_classify)
 
 VERSION = "0.1.0"
+DESTINATION = "release"
+# An extract leaves the governed environment: no invented values (fake) and no per-entity shift
+# (date_shift needs the entity column to travel with it).
+SAFE_EXTRACT_SUPPORTS = frozenset(VOCABULARY) - {"fake", "date_shift"}
 ZERO_WIDTH = re.compile("[\u200b\u200c\u200d\u2060\ufeff]")
 WS = re.compile(r"\s+")
-ACTION = re.compile(r"^(drop|null|hmac|preserve(:\d+)?|mask(:\d+)?|generalize:(year|month|zip3|prefix:\d+))$")
 
 
 class ConfigError(Exception):
@@ -143,24 +168,78 @@ def registry_columns(path, report_id):
     raise ConfigError(f"{path}: report {report_id!r} not found")
 
 
-def read_classes(path, object_filter=None) -> dict:
-    """{column: [classes]} from a column_classes.csv (or table,column,data_class list)."""
-    try:
-        with open(path, encoding="utf-8-sig", newline="") as fh:
-            rows = list(csv.DictReader(fh))
-    except OSError as e:
-        raise ConfigError(f"{path}: {e}")
-    out = {}
-    for r in rows:
-        obj = (r.get("object") or r.get("table") or "").strip()
-        if object_filter and obj != object_filter and not obj.endswith("." + object_filter):
-            continue
-        classes = [c.strip() for c in (r.get("data_classes") or r.get("data_class") or "").split(";") if c.strip()]
-        col = (r.get("column") or "").strip()
-        if col and classes:
-            out.setdefault(col, [])
-            out[col].extend(c for c in classes if c not in out[col])
-    return out
+def _suggest(spec: str) -> str:
+    """The action object for an old `name:arg` string, for the error message."""
+    name, _, arg = spec.partition(":")
+    obj = {"action": name}
+    if name in ("mask", "preserve") and arg.isdigit():
+        obj["keep_last"] = int(arg)
+    elif name == "generalize":
+        how, _, n = arg.partition(":")
+        obj["how"] = how
+        if n.isdigit():
+            obj["n"] = int(n)
+    return json.dumps(obj)
+
+
+def config_action(col: str, spec):
+    """A `column_actions` entry as an action object. The old `mask:4` strings are a hard break."""
+    where = f"column_actions.{col}"
+    if isinstance(spec, str) and ":" in spec:
+        raise ConfigError(f"{where}: {spec!r} is the old string form; write an action object: {_suggest(spec)}")
+    return actions.normalise(spec, where=where)
+
+
+def plan_columns(header, cfg, classes, policy):
+    """Resolve one release action per extract column. Returns (plan, labels, classified, failures).
+
+    plan: {column: Resolution}. A column gets the release rule of its classes (from `classes`, the
+    column_classes.csv rows, plus config `classified`) or its recorded override; a column nothing
+    classified takes its config `column_actions` entry, or is kept. A classified column may not also
+    have a config action (ConfigError): its action is the policy's. A column name under several
+    objects must resolve to the same action and token label under each, or ConfigError names them.
+    failures: one line per column whose class has no release rule (such a column resolves to drop).
+    """
+    explicit = {c: config_action(c, a) for c, a in (cfg.get("column_actions") or {}).items()}
+    extra = cfg.get("classified") or {}
+    if not isinstance(extra, dict) or not all(isinstance(v, list) for v in extra.values()):
+        raise ConfigError("classified must map a column to a list of class names")
+    by_col = {}
+    for r in (classes.rows if classes else ()):
+        by_col.setdefault(r.column, []).append(r)
+    plan, labels, classified, failures = {}, {}, {}, []
+    for col in header:
+        rows = by_col.get(col) or ([column_classify.Classification("config:classified", col, (), (), "")]
+                                   if col in extra else [])
+        rows = [r._replace(classes=tuple(dict.fromkeys(r.classes + tuple(extra.get(col, ()))))) for r in rows]
+        found = [(r, column_classify.resolve_for(r, policy, DESTINATION)) for r in rows]
+        cls = list(dict.fromkeys(c for r in rows for c in r.classes))
+        if cls:
+            classified[col] = cls
+        res, label = Resolution({"action": "keep"}, "unclassified", ()), col.upper()
+        missing = sorted({g for _, x in found for g in x.gaps})
+        if missing:
+            failures.append(f"classified: column {col} ({';'.join(cls)}) has no {DESTINATION} rule for class "
+                            f"{', '.join(missing)}")
+            res = Resolution({"action": "drop"}, "fail_closed", tuple(missing))
+        elif found:
+            keyed = [(r, x, x.action.get("label") or (r.classes[0] if r.classes else col).upper()) for r, x in found]
+            _, res, label = keyed[0]
+            if any((x.action, lab) != (res.action, label) for _, x, lab in keyed[1:]):
+                objects = ", ".join(f"{r.object} ({json.dumps(x.action, sort_keys=True)} label {lab} from {x.source})"
+                                    for r, x, lab in keyed)
+                raise ConfigError(f"column {col} resolves differently under {objects}; set classes_object "
+                                  f"in the config to the object this extract comes from")
+        if col in explicit:
+            if res.source != "unclassified":
+                raise ConfigError(f"column_actions.{col}: column {col} is classified ({res.source}); its action "
+                                  f"is the policy's {DESTINATION} rule, or an override in column-classify "
+                                  f"(columns.<object>.<column>.overrides)")
+            res = Resolution(explicit[col], "config:column_actions", ())
+        actions.require_supported(res.action, SAFE_EXTRACT_SUPPORTS, tool="safe-extract",
+                                  where=f"column {col} ({res.source}, destination {DESTINATION})")
+        plan[col], labels[col] = res, label
+    return plan, labels, classified, failures
 
 
 # ---------------------------------------------------------------------------------------- rules
@@ -265,52 +344,17 @@ def suppress(header, rows, scfg):
     return hidden, len(constraints)
 
 
-def apply_action(action, value, label, key):
-    if value == "":
-        return value
-    if action == "null":
-        return ""
-    if action == "hmac":
-        return tk.token(key, value, label)
-    if action.startswith("preserve"):
-        n = int(action.split(":")[1]) if ":" in action else 0
-        return tk.preserve(key, value, label, keep_last=n)
-    if action.startswith("mask"):
-        n = int(action.split(":")[1]) if ":" in action else 0
-        keep = value[-n:] if 0 < n < len(value) else ""
-        return "*" * (len(value) - len(keep)) + keep
-    if action.startswith("generalize:"):
-        rule = action.split(":", 1)[1]
-        if rule in ("year", "month"):
-            m = re.match(r"^(\d{4})-(\d{2})", value)
-            if not m:
-                return ""
-            return m.group(1) if rule == "year" else f"{m.group(1)}-{m.group(2)}"
-        if rule == "zip3":
-            return value[:3]
-        if rule.startswith("prefix:"):
-            return value[:int(rule.split(":")[1])]
-    raise ConfigError(f"unknown action {action!r}")
-
-
-def build(header, rows, cfg, allow, classes):
-    """Run every rule. Returns (failures, out_header, out_rows, report)."""
-    failures, report = [], {}
-    if len(set(header)) != len(header):
-        raise ConfigError("the extract has duplicate column names")
+def build(header, rows, cfg, allow, plan, labels, failures=()):
+    """Run every rule. `plan` and `labels` come from plan_columns; `failures` are the ones found so
+    far. Returns (failures, out_header, out_rows, report)."""
+    failures, report = list(failures), {}
     report["trim_changed_cells"] = trim_pass(rows)
-    actions = dict(cfg.get("column_actions") or {})
-    for col, act in actions.items():
-        if not ACTION.match(str(act)):
-            raise ConfigError(f"column_actions[{col!r}] = {act!r} is not a known action")
+    acts = {c: plan[c].action for c in header}
 
     allowed = set(allow)
     for c in header:
-        if c not in allowed and actions.get(c) != "drop":
+        if c not in allowed and acts[c]["action"] != "drop":
             failures.append(f"allowlist: column {c} is not allowed for this extract")
-    for c in header:
-        if c in classes and c not in actions:
-            failures.append(f"classified: column {c} ({';'.join(classes[c])}) has no drop/mask action")
 
     cap = cfg.get("max_rows")
     if cap is not None and len(rows) > int(cap):
@@ -346,25 +390,24 @@ def build(header, rows, cfg, allow, classes):
         report["suppressed_complementary"] = sum(1 for v in hidden.values() if v == "complementary")
         report["total_relationships_checked"] = n_constraints
 
-    out_header = [c for c in header if actions.get(c) != "drop"]
-    report["dropped_columns"] = [c for c in header if actions.get(c) == "drop"]
-    needs_key = any(a == "hmac" or a.startswith("preserve") for c, a in actions.items() if c in ix)
+    out_header = [c for c in header if acts[c]["action"] != "drop"]
+    report["dropped_columns"] = [c for c in header if acts[c]["action"] == "drop"]
+    needs_key = any(acts[c]["action"] in actions.KEYED for c in out_header)
     key = None
     if needs_key and not failures:
         key = tk.load_key(cfg.get("key_env", ""))
         report["key_fingerprint"] = tk.key_fingerprint(key)
     out_rows = []
     if not failures:
-        masked = {c: 0 for c in out_header if c in actions}
+        masked = {c: 0 for c in out_header if acts[c]["action"] != "keep"}
         for row in rows:
             out = []
             for c in out_header:
                 v = row[ix[c]]
-                if c in actions:
-                    label = (classes.get(c) or [c])[0].upper()
-                    nv = apply_action(actions[c], v, label, key)
+                if c in masked:
+                    nv = actions.apply(v, acts[c], key=key, label=labels[c])
                     masked[c] += int(nv != v)
-                    v = nv
+                    v = "" if nv is None else nv
                 out.append(v)
             out_rows.append(out)
         report["masked_cells"] = masked
@@ -379,9 +422,23 @@ def _atomic_write(path: Path, data: bytes):
     os.replace(tmp, path)
 
 
+def _write_manifest_atomic(path: Path, **fields):
+    """column-actions' writer, into a temp file that replaces `path` only when complete."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".safe-extract-")
+    os.close(fd)
+    try:
+        manifest.write_manifest(tmp, **fields)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Make a query result fit to share, or refuse.")
     ap.add_argument("--config", required=True)
+    ap.add_argument("--policy", required=True, help="the client policy (data-classes)")
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--input")
     src.add_argument("--db")
@@ -393,6 +450,8 @@ def main(argv=None) -> int:
     ap.add_argument("--out", required=True)
     ap.add_argument("--manifest")
     ap.add_argument("--by", help="who is producing the extract (default: the OS user)")
+    ap.add_argument("--source-env", help="environment the data comes from, recorded as the manifest's flow")
+    ap.add_argument("--target-env", help="where the extract goes, recorded as the manifest's flow")
     args = ap.parse_args(argv)
     try:
         cfg = load_json(args.config)
@@ -428,18 +487,19 @@ def main(argv=None) -> int:
         else:
             raise ConfigError("no allowlist: give --registry/--report or config allowed_columns")
 
-        classes = dict((k, list(v)) for k, v in (cfg.get("classified") or {}).items())
+        if len(set(header)) != len(header):
+            raise ConfigError("the extract has duplicate column names")
+        policy = load_policy(args.policy)
+        classes = None
         if args.classes:
-            for col, cls in read_classes(args.classes, cfg.get("classes_object")).items():
-                classes.setdefault(col, [])
-                classes[col].extend(c for c in cls if c not in classes[col])
-
-        more, out_header, out_rows, report = build(header, rows, cfg, allow, classes)
-        failures = failures + more
-    except tk.KeyMissing as e:
-        sys.stderr.write(f"safe-extract: {e}\n")
-        return 2
-    except ConfigError as e:
+            obj = cfg.get("classes_object")
+            classes = column_classify.load_classes(args.classes, object=obj)
+            if obj and not classes.rows:
+                raise ConfigError(f"{args.classes} has no row for classes_object {obj}")
+            column_classify.require_policy(classes, policy)
+        plan, labels, classified, gaps = plan_columns(header, cfg, classes, policy)
+        failures, out_header, out_rows, report = build(header, rows, cfg, allow, plan, labels, failures + gaps)
+    except (tk.KeyMissing, ConfigError, ActionError, PolicyError, column_classify.ClassifyError) as e:
         sys.stderr.write(f"safe-extract: {e}\n")
         return 2
 
@@ -455,30 +515,39 @@ def main(argv=None) -> int:
     w.writerows(out_rows)
     data = buf.getvalue().encode("utf-8")
     out = Path(args.out)
-    manifest = {
-        "tool": "safe-extract", "version": VERSION,
-        "when": now(), "who": args.by or getpass.getuser(),
-        "query_sha256": sha256_bytes(sql.encode("utf-8")) if sql is not None else None,
-        "input_sha256": input_sha,
-        "config_sha256": sha256_file(args.config),
-        "classes_sha256": sha256_file(args.classes) if args.classes else None,
-        "allowlist": allow_source,
-        "row_count": len(out_rows),
-        "file": out.name, "file_sha256": sha256_bytes(data),
-        "columns": out_header,
-        "classes": {c: classes[c] for c in header if c in classes},
-        "actions": {c: a for c, a in (cfg.get("column_actions") or {}).items() if c in header},
-        "rules": {
-            "trim": True, "allowlist": True, "classified_masked": True,
-            "max_rows": cfg.get("max_rows"),
-            "min_group_size": cfg.get("min_group_size"),
-            "suppression": cfg.get("suppression"),
-        },
-        "counts": report,
-    }
     _atomic_write(out, data)
     mpath = Path(args.manifest) if args.manifest else out.with_name(out.name + ".manifest.json")
-    _atomic_write(mpath, json.dumps(manifest, indent=2).encode("utf-8"))
+    query_sha = sha256_bytes(sql.encode("utf-8")) if sql is not None else None
+    fingerprint = report.pop("key_fingerprint", None)
+    _write_manifest_atomic(
+        mpath, tool="safe-extract", version=VERSION, destination=DESTINATION,
+        policy=(policy.version, policy.sha256),
+        inputs=[{"path": str(args.input), "sha256": input_sha}] if args.input
+        else [{"query": str(args.query), "sha256": query_sha}],
+        outputs=[{"path": str(args.out), "sha256": sha256_bytes(data)}],
+        counts={k: v for k, v in report.items() if isinstance(v, int)},
+        key_fingerprint=fingerprint,
+        flow={"source_env": args.source_env, "target_env": args.target_env}, now=now(),
+        extra={
+            "who": args.by or getpass.getuser(),
+            "query_sha256": query_sha,
+            "config_sha256": sha256_file(args.config),
+            "classes_sha256": sha256_file(args.classes) if args.classes else None,
+            "allowlist": allow_source,
+            "row_count": len(out_rows),
+            "columns": out_header,
+            "classes": {c: classified[c] for c in header if c in classified},
+            "actions": {c: plan[c].action for c in header},
+            "sources": {c: plan[c].source for c in header},
+            "masked_cells": report.get("masked_cells", {}),
+            "dropped_columns": report.get("dropped_columns", []),
+            "rules": {
+                "trim": True, "allowlist": True, "classified_masked": True,
+                "max_rows": cfg.get("max_rows"),
+                "min_group_size": cfg.get("min_group_size"),
+                "suppression": cfg.get("suppression"),
+            },
+        })
     print(f"PASS  {len(out_rows)} row(s), {len(out_header)} column(s); "
           f"{report.get('suppressed_primary', 0)} small cell(s) + "
           f"{report.get('suppressed_complementary', 0)} complementary suppressed")

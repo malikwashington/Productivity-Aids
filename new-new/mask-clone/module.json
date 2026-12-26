@@ -2,6 +2,8 @@
   "forge": true,
   "name": "mask-clone",
   "version": "0.1.0",
+  "depends_on": ["column-actions", "data-classes", "column-classify"],
+  "optional_depends_on": [],
   "category": "data-segregation",
   "purpose": "Plan, run and verify a masked, tenant-subset copy of a dataset for a lower environment",
   "stacks": ["any"],

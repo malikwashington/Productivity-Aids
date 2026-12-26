@@ -14,6 +14,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from _kitpath import resolve  # noqa: E402
 
+sys.path.insert(0, str(resolve("data-classes", start=HERE)))
+from data_classes.policy import parse_policy  # noqa: E402
+
 MASK = resolve("mask-clone", start=HERE) / "mask_clone.py"
 SEG = resolve("segregation-check", start=HERE) / "segregation_check.py"
 MODEL = resolve("segregation-check", start=HERE) / "segregation.example.json"
@@ -21,10 +24,29 @@ INVENTORY = resolve("segregation-check", start=HERE) / "example" / "inventory.cl
 
 KEY = "0123456789abcdef0123456789abcdef"  # test-only key, obviously fake
 CONFIG = {"key_env": "MASK_CLONE_KEY", "tenant_column": "tenant_id", "reference_tables": [],
-          "tables": ["customer"], "primary_keys": {"customer": "customer_id"},
-          "strategies_by_class": {"person_identifier": "hmac"},
-          "strategies_by_column": {"customer.customer_id": {"strategy": "hmac", "label": "CUSTOMER"},
-                                   "customer.email": {"strategy": "synth", "kind": "email"}}}
+          "tables": ["customer"], "primary_keys": {"customer": "customer_id"}}
+DECISION = {"by": "privacy-officer", "justification": "seam fixture: tokenise ids, fake contacts", "covers": ["seam"]}
+POLICY = {"version": "seam.1", "classes": {
+    "person_identifier": {"severity": "high", "decision": DECISION,
+                          "rules": {"dev_copy": {"action": "hmac", "label": "CUSTOMER"}}},
+    "contact": {"severity": "high", "decision": DECISION,
+                "rules": {"dev_copy": {"action": "fake", "kind": "email"}}}}}
+CLASSES = {"customer_id": "person_identifier", "email": "contact"}
+CSV_FIELDS = ["object", "column", "data_classes", "extends", "overrides", "severity", "matched_on",
+              "gated", "gate", "finding", "definition", "policy_version", "policy_sha256"]
+
+
+def write_classes(path):
+    """column_classes.csv as column-classify writes it, under POLICY."""
+    policy = parse_policy(POLICY)
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=CSV_FIELDS, lineterminator="\n")
+        w.writeheader()
+        for column, cls in CLASSES.items():
+            w.writerow({"object": "crm.customer", "column": column, "data_classes": cls, "extends": "",
+                        "overrides": "", "severity": "high", "matched_on": f"name:{column}", "gated": "false",
+                        "gate": "", "finding": "unmasked", "definition": "",
+                        "policy_version": policy.version, "policy_sha256": policy.sha256})
 
 
 def run(*argv, env=None):
@@ -41,11 +63,8 @@ class MaskCloneToSegregation(unittest.TestCase):
             w.writerow(["customer_id", "email", "tenant_id"])
             w.writerow(["1", "a.person@example.com", "T1"])
             w.writerow(["2", "b.person@example.org", "T1"])
-        with open(self.tmp / "classes.csv", "w", encoding="utf-8", newline="") as fh:
-            w = csv.writer(fh)
-            w.writerow(["table", "column", "data_class"])
-            w.writerow(["customer", "customer_id", "person_identifier"])
-            w.writerow(["customer", "email", "person_identifier"])
+        write_classes(self.tmp / "classes.csv")
+        (self.tmp / "policy.json").write_text(json.dumps(POLICY), encoding="utf-8")
         (self.tmp / "mask.json").write_text(json.dumps(CONFIG), encoding="utf-8")
 
     def tearDown(self):
@@ -54,7 +73,8 @@ class MaskCloneToSegregation(unittest.TestCase):
 
     def clone(self, target_env):
         env = dict(os.environ, MASK_CLONE_KEY=KEY)
-        r = run(MASK, "run", "--classes", self.tmp / "classes.csv", "--config", self.tmp / "mask.json",
+        r = run(MASK, "run", "--classes", self.tmp / "classes.csv", "--policy", self.tmp / "policy.json",
+                "--config", self.tmp / "mask.json",
                 "--source-dir", self.tmp / "src", "--target-dir", self.tmp / "tgt", "--apply",
                 "--manifest", self.tmp / "redaction_manifest.json",
                 "--source-env", "prod", "--target-env", target_env, env=env)

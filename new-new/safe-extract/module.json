@@ -2,6 +2,8 @@
   "forge": true,
   "name": "safe-extract",
   "version": "0.1.0",
+  "depends_on": ["column-actions", "data-classes", "column-classify"],
+  "optional_depends_on": [],
   "category": "data-sanitation",
   "purpose": "Make a query result fit to share (allowlist, masking, small-cell suppression, row cap) or refuse and write nothing",
   "stacks": ["any"],

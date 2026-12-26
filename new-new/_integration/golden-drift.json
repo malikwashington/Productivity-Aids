@@ -4,8 +4,6 @@
       {"name": "hmac-tokenizer", "canonical": "column-actions:column_actions/tokenizer.py",
        "files": [
                  "sanitize:_tokenizer.py",
-                 "mask-clone:_tokenizer.py",
-                 "safe-extract:_tokenizer.py",
                  "column-actions:column_actions/tokenizer.py"]},
       {"name": "service-dockerignore", "canonical": "service-skeleton:python/.dockerignore",
        "files": [
@@ -44,6 +42,7 @@
                  "llm-eval:_kitpath.py",
                  "llmkit:_kitpath.py",
                  "load-patterns:_kitpath.py",
+                 "mask-clone:_kitpath.py",
                  "mcp-stdio:_kitpath.py",
                  "pipeline-lint:_kitpath.py",
                  "rag-lite:_kitpath.py",
@@ -51,6 +50,7 @@
                  "redact:_kitpath.py",
                  "supply-chain-check:_kitpath.py",
                  "report-pin:_kitpath.py",
+                 "safe-extract:_kitpath.py",
                  "segregation-check:_kitpath.py",
                  "sql-migrate:_kitpath.py",
                  "structured-output:_kitpath.py",

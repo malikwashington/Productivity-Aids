@@ -48,6 +48,11 @@ class TestManifest(unittest.TestCase):
             self.write(outputs=[{"path": "o.csv"}])
         self.assertFalse(self.p.exists())
 
+    def test_no_outputs_raises(self):
+        with self.assertRaisesRegex(ActionError, "no outputs"):
+            self.write(outputs=[])
+        self.assertFalse(self.p.exists())
+
     def test_extra_cannot_overwrite_a_core_field(self):
         with self.assertRaisesRegex(ActionError, "extra may not set flow, kind"):
             self.write(extra={"kind": "other", "flow": None})

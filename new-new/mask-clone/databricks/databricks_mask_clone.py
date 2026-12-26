@@ -54,6 +54,12 @@ class Databricks(v.Dialect):
     def to_text(self, x):
         return f"CAST(CAST({x} AS BIGINT) AS STRING)"
 
+    def as_text(self, x):
+        return f"CAST({x} AS STRING)"
+
+    def regex_substr(self, val, pattern):
+        return f"regexp_extract(CAST({val} AS STRING), {v.lit(pattern)}, 0)"
+
 
 def generate(plan, source, target, unmask_group=None, scope="mask", key="salt", tables=None,
              tenants=None, physical=False) -> str:

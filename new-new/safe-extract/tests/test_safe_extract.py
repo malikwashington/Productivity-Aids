@@ -14,8 +14,43 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 import safe_extract as se  # noqa: E402
+from _kitpath import resolve  # noqa: E402
+
+sys.path.insert(0, str(resolve("column-actions", start=HERE)))
+sys.path.insert(0, str(resolve("data-classes", start=HERE)))
+from data_classes.policy import parse_policy  # noqa: E402
 
 KEY_ENV = "SAFE_EXTRACT_TEST_KEY"
+KEY = "0123456789abcdef0123456789abcdef"  # test-only key, the one the column-actions goldens use
+DECISION = {"by": "privacy-officer", "justification": "safe-extract test fixture policy", "covers": ["tests"]}
+RULES = {
+    "person_identifier": {"dev_copy": "null", "release": "hmac"},
+    "person_attribute": {"dev_copy": "null"},               # no release rule: a gap for an extract
+    "member_number": {"release": {"action": "mask", "keep_last": 2}},
+}
+CSV_FIELDS = ["object", "column", "data_classes", "extends", "overrides", "severity", "matched_on",
+              "gated", "gate", "finding", "definition", "policy_version", "policy_sha256"]
+
+
+def policy_doc(rules, version="se.1"):
+    return {"version": version, "classes": {
+        name: {"severity": "high", "decision": DECISION, "rules": r} for name, r in rules.items()}}
+
+
+def write_classes(path, rows, policy):
+    """column_classes.csv as column-classify writes it, under `policy` (a policy document).
+    rows: (object, column, classes, overrides or None)."""
+    p = parse_policy(policy)
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=CSV_FIELDS, lineterminator="\n")
+        w.writeheader()
+        for obj, col, cls, overrides in rows:
+            w.writerow({"object": obj, "column": col, "data_classes": cls, "extends": "",
+                        "overrides": json.dumps(overrides) if overrides else "",
+                        "severity": "high" if cls else "", "matched_on": f"name:{col}" if cls else "",
+                        "gated": "false", "gate": "",
+                        "finding": ("superseded" if overrides else "unmasked") if cls else "",
+                        "definition": "", "policy_version": p.version, "policy_sha256": p.sha256})
 
 ROWS = [
     # region, category, member_count, avg_amount, contact_email, member_ref
@@ -76,7 +111,11 @@ class Base(unittest.TestCase):
         self.cfg_path = self.d / "safe-extract.json"
         self.save()
         self.out = self.d / "share.csv"
-        os.environ[KEY_ENV] = "unit-test-key-not-a-secret-0123"
+        self.rules = json.loads(json.dumps(RULES))
+        self.policy_path = self.d / "policy.json"
+        self.save_policy()
+        self.classes = self.d / "column_classes.csv"
+        os.environ[KEY_ENV] = KEY
 
     def tearDown(self):
         os.environ.pop(KEY_ENV, None)
@@ -91,9 +130,19 @@ class Base(unittest.TestCase):
     def save(self):
         self.cfg_path.write_text(json.dumps(self.cfg), encoding="utf-8")
 
+    def save_policy(self):
+        self.policy_path.write_text(json.dumps(policy_doc(self.rules)), encoding="utf-8")
+
+    def write_classes(self, rows, classified_under=None):
+        write_classes(self.classes, rows, classified_under or policy_doc(self.rules))
+        return ["--classes", str(self.classes)]
+
     def args(self, *extra):
         return ["--config", str(self.cfg_path), "--input", str(self.input), "--out", str(self.out),
-                "--by", "data-owner", *extra]
+                "--policy", str(self.policy_path), "--by", "data-owner", *extra]
+
+    def manifest(self):
+        return json.loads((self.d / "share.csv.manifest.json").read_text(encoding="utf-8"))
 
 
 class PassTests(Base):
@@ -110,8 +159,8 @@ class PassTests(Base):
         self.assertEqual(east_a["avg_amount"], "", "group of 3 < min_group_size 5")
         self.assertEqual(rows[1]["avg_amount"], "11.0")
         self.assertEqual(hidden_once(rows), [])
-        m = json.loads((self.d / "share.csv.manifest.json").read_text(encoding="utf-8"))
-        self.assertEqual(m["file_sha256"], hashlib.sha256(self.out.read_bytes()).hexdigest())
+        m = self.manifest()
+        self.assertEqual(m["outputs"][0]["sha256"], hashlib.sha256(self.out.read_bytes()).hexdigest())
         self.assertEqual(m["query_sha256"], hashlib.sha256(q.read_bytes()).hexdigest())
         self.assertEqual(m["row_count"], 12)
         self.assertEqual(m["who"], "data-owner")
@@ -146,7 +195,7 @@ class PassTests(Base):
         q = self.d / "q.sql"
         q.write_text(f"SELECT {', '.join(HEADER)} FROM v", encoding="utf-8")
         code, text = run(["--config", str(self.cfg_path), "--db", str(db), "--query", str(q),
-                          "--out", str(self.out)])
+                          "--out", str(self.out), "--policy", str(self.policy_path)])
         self.assertEqual(code, 0, text)
         self.assertEqual(len(read(self.out)), 12)
 
@@ -199,12 +248,12 @@ class RefusalTests(Base):
         code, text = run(self.args())
         self.assertRefused(code, text, "column secret_col is not allowed")
 
-    def test_classified_without_action(self):
-        classes = self.d / "column_classes.csv"
-        classes.write_text("object,column,data_classes\nc.s.v,member_ref,person_identifier\n"
-                           "c.s.v,region,person_attribute\n", encoding="utf-8")
-        code, text = run(self.args("--classes", str(classes)))
-        self.assertRefused(code, text, "column region (person_attribute) has no drop/mask action")
+    def test_classified_without_release_rule(self):
+        classes = self.write_classes([("c.s.v", "contact_email", "person_identifier", None),
+                                      ("c.s.v", "region", "person_attribute", None)])
+        code, text = run(self.args(*classes))
+        self.assertRefused(code, text, "column region (person_attribute) has no release rule for class "
+                                       "person_attribute")
 
     def test_row_cap(self):
         self.cfg["max_rows"] = 5
@@ -242,6 +291,129 @@ class RefusalTests(Base):
         self.cfg["column_actions"]["member_ref"] = "scramble"
         self.save()
         self.assertEqual(run(self.args())[0], 2)
+
+
+class PolicyTests(Base):
+    """Classes resolve through the client policy for destination `release`."""
+
+    def test_release_rules_apply(self):
+        classes = self.write_classes([("c.s.v", "contact_email", "person_identifier", None),
+                                      ("c.s.v", "member_ref", "member_number", None),
+                                      ("c.s.v", "region", "", None)])
+        self.cfg["column_actions"].pop("member_ref")
+        self.save()
+        code, text = run(self.args(*classes))
+        self.assertEqual(code, 0, text)
+        rows = read(self.out)
+        self.assertRegex(rows[0]["contact_email"], r"^PERSON_IDENTIFIER_[0-9a-f]{12}$")  # release hmac, not dev_copy null
+        self.assertEqual(rows[0]["member_ref"], "******01")
+        self.assertEqual(rows[0]["region"], "East", "a column nothing classified is kept")
+        m = self.manifest()
+        self.assertEqual(m["actions"]["member_ref"], {"action": "mask", "keep_last": 2})
+        self.assertEqual(m["sources"]["contact_email"], "class:person_identifier")
+
+    def test_superseded_row_applies_its_override(self):
+        keep = {"destination": "release", "action": "keep", "reason": "a shared mailbox, not a person",
+                "decision": DECISION}
+        classes = self.write_classes([("c.s.v", "contact_email", "person_identifier", [keep])])
+        code, text = run(self.args(*classes))
+        self.assertEqual(code, 0, text)
+        self.assertEqual(read(self.out)[0]["contact_email"], "a@example.com")
+        self.assertEqual(self.manifest()["sources"]["contact_email"], "override:privacy-officer")
+        # an override for another destination leaves the release rule in force
+        classes = self.write_classes([("c.s.v", "contact_email", "person_identifier",
+                                       [dict(keep, destination="dev_copy")])])
+        code, text = run(self.args(*classes))
+        self.assertEqual(code, 0, text)
+        self.assertTrue(read(self.out)[0]["contact_email"].startswith("PERSON_IDENTIFIER_"))
+
+    def test_fake_and_date_shift_refused(self):
+        for action in ({"action": "fake", "kind": "email"}, {"action": "date_shift", "key_column": "region"}):
+            with self.subTest(action=action["action"]):
+                self.rules["person_identifier"]["release"] = action
+                self.save_policy()
+                code, text = run(self.args())
+                self.assertEqual(code, 2, text)
+                self.assertIn("column contact_email", text)
+                self.assertIn("person_identifier", text)
+                self.assertIn(f"safe-extract does not support action {action['action']}", text)
+                self.assertFalse(self.out.exists())
+        self.rules = json.loads(json.dumps(RULES))
+        self.save_policy()
+        self.cfg["column_actions"]["member_ref"] = {"action": "fake"}
+        self.save()
+        code, text = run(self.args())
+        self.assertEqual(code, 2, text)
+        self.assertIn("safe-extract does not support action fake", text)
+
+    def test_manifest_records_policy(self):
+        code, text = run(self.args("--source-env", "prod", "--target-env", "partner"))
+        self.assertEqual(code, 0, text)
+        m = self.manifest()
+        self.assertEqual(m["kind"], "redaction-manifest")
+        self.assertEqual(m["tool"], "safe-extract")
+        self.assertEqual(m["destination"], "release")
+        self.assertEqual(m["policy"], {"version": "se.1", "sha256": parse_policy(policy_doc(self.rules)).sha256})
+        self.assertEqual(m["flow"], {"source_env": "prod", "target_env": "partner"})
+        self.assertEqual(len(m["outputs"]), 1)
+        self.assertEqual(m["outputs"][0]["sha256"], hashlib.sha256(self.out.read_bytes()).hexdigest())
+        self.assertEqual(m["inputs"][0]["sha256"], hashlib.sha256(self.input.read_bytes()).hexdigest())
+        self.assertEqual(len(m["key_fingerprint"]), 12)
+
+    def test_classified_under_other_policy_refuses(self):
+        stale = policy_doc(self.rules, version="se.0")
+        classes = self.write_classes([("c.s.v", "contact_email", "person_identifier", None)], classified_under=stale)
+        code, text = run(self.args(*classes))
+        self.assertEqual(code, 2, text)
+        self.assertIn(parse_policy(stale).sha256, text)
+        self.assertIn(parse_policy(policy_doc(self.rules)).sha256, text)
+        self.assertFalse(self.out.exists())
+
+    def test_unknown_class_exits_2(self):
+        classes = self.write_classes([("c.s.v", "region", "unheard_of", None)])
+        code, text = run(self.args(*classes))
+        self.assertEqual(code, 2, text)
+        self.assertIn("unknown class 'unheard_of'", text)
+
+    def test_same_column_under_two_objects_must_agree(self):
+        rows = [("c.s.v", "member_ref", "member_number", None), ("c.s.other", "member_ref", "person_identifier", None)]
+        classes = self.write_classes(rows)
+        self.cfg["column_actions"].pop("member_ref")
+        self.save()
+        code, text = run(self.args(*classes))
+        self.assertEqual(code, 2, text)
+        self.assertIn("c.s.v", text)
+        self.assertIn("c.s.other", text)
+        self.assertIn("classes_object", text)
+        self.cfg["classes_object"] = "v"
+        self.save()
+        code, text = run(self.args(*classes))
+        self.assertEqual(code, 0, text)
+        self.assertEqual(read(self.out)[0]["member_ref"], "******01")
+
+    def test_classified_column_takes_no_config_action(self):
+        classes = self.write_classes([("c.s.v", "member_ref", "member_number", None)])
+        code, text = run(self.args(*classes))     # the example config also gives member_ref an action
+        self.assertEqual(code, 2, text)
+        self.assertIn("column_actions.member_ref", text)
+        self.assertIn("overrides", text)
+
+    def test_old_string_actions_exit_2_naming_the_new_key(self):
+        for old, phrase in (("mask:4", '"keep_last": 4'), ("generalize:year", '"how": "year"'),
+                            ("preserve:4", '"keep_last": 4'), ("generalize:prefix:3", '"n": 3')):
+            with self.subTest(old=old):
+                self.cfg["column_actions"]["member_ref"] = old
+                self.save()
+                code, text = run(self.args())
+                self.assertEqual(code, 2, text)
+                self.assertIn("column_actions.member_ref", text)
+                self.assertIn(phrase, text)
+
+    def test_policy_is_required(self):
+        argv = [a for a in self.args() if a not in ("--policy", str(self.policy_path))]
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+            se.main(argv)
+        self.assertEqual(cm.exception.code, 2)
 
 
 class RegistryTests(Base):

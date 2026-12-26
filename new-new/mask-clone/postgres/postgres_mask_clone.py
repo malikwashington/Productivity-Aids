@@ -12,7 +12,7 @@ Shape, per table:
 Tokens use pgcrypto hmac() over label || chr(31) || value with the key from
 current_setting('mask.key'), which reproduces mask_clone.py's Python tokens exactly, so in-warehouse
 and Python-masked tables join. Set the key in the session (`SET mask.key = ...` typed or piped from a
-vault), never in the file. format_preserving is hashed instead (no faithful SQL form).
+vault), never in the file. preserve is hashed instead (no faithful SQL form).
 
 Usage:
     python postgres/postgres_mask_clone.py --plan plan.json --source-schema prod --target-schema dev
@@ -43,6 +43,13 @@ class Postgres(v.Dialect):
 
     def to_number(self, val):
         return f"NULLIF(({val})::text, '')::numeric"
+
+    def as_text(self, x):
+        return f"({x})::text"
+
+    def regex_substr(self, val, pattern):
+        # substring(... from) returns the first parenthesised group: wrap the whole pattern in one.
+        return f"substring(({val})::text from {v.lit('(' + pattern + ')')})"
 
 
 def generate(plan, source_schema, target_schema, tables=None, tenants=None) -> str:

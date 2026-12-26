@@ -412,7 +412,11 @@
       "path": "utilities/markdown-checks"
     },
     "mask-clone": {
-      "depends_on": [],
+      "depends_on": [
+        "column-actions",
+        "column-classify",
+        "data-classes"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/mask-clone"
@@ -591,7 +595,11 @@
       "path": "reports/root-cause"
     },
     "safe-extract": {
-      "depends_on": [],
+      "depends_on": [
+        "column-actions",
+        "column-classify",
+        "data-classes"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/safe-extract"

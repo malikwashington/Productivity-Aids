@@ -10,7 +10,7 @@ The bottom layer of masking: one action vocabulary, one strictness order, the ke
 | `actions.apply(value, action, key=, label=, row=, scrub=)` | Changes one value. `""` and None come back unchanged. `drop` raises (the caller drops the column), and so does a keyed action without a key or a detector scrub without `scrub`. |
 | `resolve.resolve(parents, destination=, overrides=)` | One override for the destination wins. Otherwise the strictest parent rule wins, and a parent with no rule counts as `drop` and is reported as a gap. A column with no parents is kept. |
 | `resolve.explain(resolution, column=)` | One line: `salary: drop from fail_closed:financial; gaps: financial`. |
-| `manifest.write_manifest(path, ...)` | Writes `kind: redaction-manifest` with `destination`, `policy`, `key_fingerprint`, `outputs[].sha256` and `flow`, the fields segregation-check needs before it accepts a manifest as evidence. |
+| `manifest.write_manifest(path, ...)` | Refuses an empty `outputs` list. Writes `kind: redaction-manifest` with `destination`, `policy`, `key_fingerprint`, `outputs[].sha256` and `flow`, the fields segregation-check needs before it accepts a manifest as evidence. |
 | `tokenizer` | Keyed HMAC-SHA256 tokens (`token`, `preserve`, `shift_days`, `key_fingerprint`, `load_key`). |
 
 `redact` is a constant (`text`, default `[REDACTED]`). `{"action": "redact", "scope": "detected"}` scrubs only what the caller's detectors find, so it ranks just above `keep`.
@@ -21,5 +21,5 @@ Consumers, from folds Tasks 16 to 19: redact, mask-clone, safe-extract, sanitize
 
 Copied files:
 
-- `column_actions/tokenizer.py` is the canonical file of drift group `hmac-tokenizer`; the byte-identical copies left in `sanitize`, `mask-clone` and `safe-extract` are temporary, until those tools switch to this lib. redact's copy is gone (folds Task 16); Task 18 drops the group.
+- `column_actions/tokenizer.py` is the canonical file of drift group `hmac-tokenizer`; the byte-identical copy left in `sanitize` is temporary, until it switches to this lib. The redact, mask-clone and safe-extract copies are gone (folds Tasks 16 and 17); Task 18 drops the group.
 - `tests/_libpath.py` is a copy of `libs/ground-rules/tests/_libpath.py` (drift group `libpath`). It is the registry bootstrap that lets a lib's tests import the lib by name.

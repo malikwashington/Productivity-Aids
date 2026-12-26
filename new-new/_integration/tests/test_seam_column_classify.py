@@ -64,19 +64,30 @@ class ColumnClassifySeam(unittest.TestCase):
         (cls.d / "ddl" / "sales.customer.sql").write_text(DDL, encoding="utf-8")
         # column-classify requires a client policy that defines every class its patterns produce.
         decision = {"by": "privacy-officer", "justification": "fixture policy for the seam test", "covers": ["seam"]}
-        # no `llm` rule: redact columns --destination llm then has a class without a rule (a gap).
-        rules = {"dev_copy": "drop", "release": "drop", "message": "drop"}
-        policy = {"version": "seam.1", "classes": {
-            n: {"severity": "high", "decision": decision, "rules": rules}
-            for n in ("credential", "person_identifier", "person_attribute", "financial", "special_category")}}
-        (cls.d / "policy.json").write_text(json.dumps(policy), encoding="utf-8")
-        (cls.d / "classify.json").write_text(json.dumps({"policy": "policy.json"}), encoding="utf-8")
-        rc, out = run(CLASSIFY, "--columns", "catalog.csv", "--ddl-dir", "ddl", "--out", "column_classes.csv",
-                      "--config", "classify.json", "--fail-on", "never", cwd=cls.d)
-        if rc != 0:
-            raise AssertionError(f"column-classify failed: {out}")
+        # dev_copy rules every copying tool can apply (mask-clone refuses drop). No `llm` rule:
+        # redact columns --destination llm then has a class without a rule (a gap).
+        rules = {"dev_copy": "null", "release": "drop", "message": "drop"}
+        classes = {n: {"severity": "high", "decision": decision, "rules": rules}
+                   for n in ("credential", "person_identifier", "person_attribute", "financial", "special_category")}
+        policy = {"version": "seam.1", "classes": classes}
+        policy["classes"]["person_identifier"] = dict(classes["person_identifier"],
+                                                      rules=dict(rules, dev_copy="hmac"))
+        cls.classify(policy, "policy.json", "column_classes.csv")
+        # the same catalog classified under a policy where person_identifier has no dev_copy rule
+        gap = json.loads(json.dumps(policy))
+        del gap["classes"]["person_identifier"]["rules"]["dev_copy"]
+        cls.classify(gap, "policy-gap.json", "column_classes_gap.csv")
         with open(cls.d / "column_classes.csv", encoding="utf-8", newline="") as fh:
             cls.classes = {r["column"]: r for r in csv.DictReader(fh)}
+
+    @classmethod
+    def classify(cls, policy, policy_name, out):
+        (cls.d / policy_name).write_text(json.dumps(policy), encoding="utf-8")
+        (cls.d / f"classify-{policy_name}").write_text(json.dumps({"policy": policy_name}), encoding="utf-8")
+        rc, text = run(CLASSIFY, "--columns", "catalog.csv", "--ddl-dir", "ddl", "--out", out,
+                       "--config", f"classify-{policy_name}", "--fail-on", "never", cwd=cls.d)
+        if rc != 0:
+            raise AssertionError(f"column-classify failed: {text}")
 
     @classmethod
     def tearDownClass(cls):
@@ -115,37 +126,46 @@ class ColumnClassifySeam(unittest.TestCase):
     def test_mask_clone_plan_run_verify(self):
         cfg = {"key_env": "MASK_CLONE_KEY", "tenant_column": "tenant_id", "require_tenant_filter": False,
                "reference_tables": [], "tables": ["customer"], "primary_keys": {"customer": "customer_id"},
-               "joins": [],
-               "strategies_by_class": {"person_identifier": "hmac", "person_attribute": "null",
-                                       "financial": "null", "credential": "null", "special_category": "null"},
-               "strategies_by_column": {"customer.birth_date": {"strategy": "date_shift"}},
-               "date_shift": {"span_days": 30, "key_columns": {"customer": "customer_id"}}}
+               "joins": []}
         (self.d / "mask-clone.json").write_text(json.dumps(cfg), encoding="utf-8")
-        rc, out = run(MASK, "plan", "--classes", "column_classes.csv", "--config", "mask-clone.json",
-                      "--out", "plan.json", cwd=self.d)
+        rc, out = run(MASK, "plan", "--classes", "column_classes.csv", "--policy", "policy.json",
+                      "--config", "mask-clone.json", "--out", "plan.json", cwd=self.d)
         self.assertEqual(rc, 0, out)
         plan = json.loads((self.d / "plan.json").read_text(encoding="utf-8"))
         self.assertEqual({e["column"] for e in plan["entries"]}, SENSITIVE)
+        self.assertEqual({e["strategy"] for e in plan["entries"]}, {"hmac"})   # the dev_copy rule
         src, tgt = self.d / "src", self.d / "tgt"
         src.mkdir(exist_ok=True)
         (src / "customer.csv").write_text(DATA, encoding="utf-8", newline="\n")
         env = {"MASK_CLONE_KEY": KEY}
-        rc, out = run(MASK, "run", "--classes", "column_classes.csv", "--config", "mask-clone.json",
+        rc, out = run(MASK, "run", "--classes", "column_classes.csv", "--policy", "policy.json",
+                      "--config", "mask-clone.json",
                       "--source-dir", src, "--target-dir", tgt, "--apply", "--source-env", "prod", "--target-env", "dev", "--manifest", "mask-manifest.json",
                       cwd=self.d, env=env)
         self.assertEqual(rc, 0, out)
         text = (tgt / "customer.csv").read_text(encoding="utf-8")
         for v in raw_values():
             self.assertNotIn(v, text)
-        rc, out = run(MASK, "verify", "--classes", "column_classes.csv", "--config", "mask-clone.json",
+        rc, out = run(MASK, "verify", "--classes", "column_classes.csv", "--policy", "policy.json",
+                      "--config", "mask-clone.json",
                       "--source-dir", src, "--target-dir", tgt, cwd=self.d, env=env)
         self.assertEqual(rc, 0, out)
 
     def test_mask_clone_plan_gap_for_unmapped_class(self):
-        cfg = {"key_env": "MASK_CLONE_KEY", "tables": ["customer"], "strategies_by_class": {}}
+        cfg = {"key_env": "MASK_CLONE_KEY", "tables": ["customer"]}
         (self.d / "mask-gap.json").write_text(json.dumps(cfg), encoding="utf-8")
-        rc, out = run(MASK, "plan", "--classes", "column_classes.csv", "--config", "mask-gap.json", cwd=self.d)
+        rc, out = run(MASK, "plan", "--classes", "column_classes_gap.csv", "--policy", "policy-gap.json",
+                      "--config", "mask-gap.json", cwd=self.d)
         self.assertEqual(rc, 1, out)
+        self.assertIn("no dev_copy rule for class person_identifier", out)
+
+    def test_mask_clone_refuses_classes_made_under_another_policy(self):
+        cfg = {"key_env": "MASK_CLONE_KEY", "tables": ["customer"]}
+        (self.d / "mask-stale.json").write_text(json.dumps(cfg), encoding="utf-8")
+        rc, out = run(MASK, "plan", "--classes", "column_classes_gap.csv", "--policy", "policy.json",
+                      "--config", "mask-stale.json", cwd=self.d)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("re-run column-classify with this policy", out)
 
     def test_sanitize_never_quarantines_a_classified_raw_value(self):
         rules = {"global": [{"rule": "trim"}],
