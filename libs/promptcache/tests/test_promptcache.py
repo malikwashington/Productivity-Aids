@@ -1,8 +1,11 @@
+import contextlib
+import io
 import os
 import tempfile
 import unittest
 
-from llmkit import promptcache as pc
+import _libpath  # noqa: F401  (puts the lib on sys.path)
+from promptcache import outcome as pc
 
 
 class ClassifyTest(unittest.TestCase):
@@ -33,6 +36,14 @@ class ClassifyTest(unittest.TestCase):
     def test_prefix_hash(self):
         self.assertEqual(pc.prefix_hash("abc"), pc.prefix_hash("abc"))
         self.assertNotEqual(pc.prefix_hash("abc"), pc.prefix_hash("abd"))
+
+    def test_prefix_hash_is_byte_identical_to_llmkit(self):
+        # Recorded from llmkit/promptcache.py before the move; a changed digest would
+        # orphan every stored ledger's prefix_hash.
+        for text, digest in (("abc", "ba7816bf8f01cfea"), ("", "e3b0c44298fc1c14"),
+                             ("STABLE", "0436ac5f0b422251"),
+                             ("h\u00e9llo\n\n<<<LLMKIT:END-OF-PREFIX>>>\n", "2f827496120dba31")):
+            self.assertEqual(pc.prefix_hash(text), digest)
 
 
 class LedgerTest(unittest.TestCase):
@@ -66,6 +77,25 @@ class LedgerTest(unittest.TestCase):
             fh.write('{"outcome": "HI')
         s = pc.summarize(pc.read(self.path))
         self.assertEqual((s["calls"], s["malformed"]), (1, 1))
+
+    def test_guard_that_raises_blocks_the_write(self):
+        def refuse(path):
+            raise PermissionError("outside the allowlist: " + path)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            pc.append({"outcome": pc.HIT}, path=self.path, guard=refuse)
+        self.assertFalse(os.path.exists(self.path))
+        self.assertIn("cache ledger not written", err.getvalue())
+
+    def test_guard_is_called_with_the_path_and_allows_the_write(self):
+        seen = []
+        pc.append({"outcome": pc.HIT}, path=self.path, guard=seen.append)
+        self.assertEqual(seen, [self.path])
+        self.assertEqual(len(pc.read(self.path)), 1)
+
+    def test_no_guard_means_no_check(self):
+        pc.append({"outcome": pc.HIT}, path=self.path)
+        self.assertEqual(len(pc.read(self.path)), 1)
 
     def test_missing_ledger_is_empty(self):
         self.assertEqual(pc.read(self.path), [])

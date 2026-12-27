@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ._kitpath import resolve
 
-__all__ = ["structured_output", "pricing", "spend"]
+__all__ = ["structured_output", "pricing", "spend", "promptcache"]
 
 _LOADED: dict = {}
 
@@ -47,3 +47,15 @@ def spend():
         from spend import memory
         _LOADED["spend"] = memory
     return _LOADED["spend"]
+
+
+def promptcache():
+    """The promptcache lib's package (`outcome` and `prefix`: the stable-prefix rule and
+    per-call cache outcomes), loaded once. The lib is found by name and put on sys.path."""
+    if "promptcache" not in _LOADED:
+        lib = str(resolve("promptcache", start=Path(__file__)))
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        import promptcache as pkg
+        _LOADED["promptcache"] = pkg
+    return _LOADED["promptcache"]

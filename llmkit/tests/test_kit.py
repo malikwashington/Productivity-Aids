@@ -1,9 +1,11 @@
+import io
+import os
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from llmkit import agentloop, anthropic_http, openai_compat
-from llmkit._kit import pricing, spend
+from llmkit import agentloop, fsio, anthropic_http, openai_compat
+from llmkit._kit import pricing, promptcache, spend
 from llmkit._kitpath import resolve
 
 LIB = resolve("pricing", start=Path(__file__))
@@ -45,6 +47,48 @@ class SpendOwnerTest(unittest.TestCase):
         self.assertIsNotNone(bounded.reserve(call_id="x"))
         self.assertIsNotNone(bounded.reserve(call_id="x"))
         self.assertIsNone(bounded.reserve(call_id="y"))
+
+
+class PromptcacheOwnerTest(unittest.TestCase):
+    def test_the_prefix_rule_comes_from_the_lib(self):
+        prefix = promptcache().prefix
+        self.assertEqual(Path(prefix.__file__).resolve(),
+                         Path(resolve("promptcache", start=Path(__file__)), "promptcache",
+                              "prefix.py").resolve())
+        for name in ("PREFIX_MARKER", "PrefixChanged", "join_prompt", "split_prompt"):
+            self.assertIs(getattr(openai_compat, name), getattr(prefix, name), name)
+
+    def test_the_runner_names_outcomes_through_the_owner(self):
+        # A behaviour check: the runner's outcome is whatever the owner's tracker returns.
+        prefix = promptcache().prefix
+        body = ('{"choices": [{"message": {"content": "ok"}}], "usage": {"prompt_tokens": 10, '
+                '"completion_tokens": 1, "prompt_cache_hit_tokens": 4, "prompt_cache_miss_tokens": 6}}')
+
+        class Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        with mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-test"}):
+            runner = openai_compat.make_runner("deepseek", "m", stop_on_prefix_change=False,
+                                               urlopen=lambda req, timeout=None: Resp(body.encode()),
+                                               sleep=lambda s: None)
+        with mock.patch.object(prefix.PrefixTracker, "observe", return_value="OWNER") as owner:
+            runner(prefix.join_prompt("P", "S"), label="l")
+        self.assertEqual(owner.call_count, 1)
+        sent, usage = owner.call_args[0]
+        self.assertEqual(usage, {"input_tokens": 6, "cache_read": 4})
+        self.assertEqual(owner.call_args[1]["extra"]["label"], "l")
+
+    def test_the_runner_hands_the_owner_the_fsio_guard(self):
+        runner = openai_compat.make_runner("vllm", "m", urlopen=None, sleep=lambda s: None)
+        self.assertIs(runner._cache._guard, fsio.assert_write_allowed)
+
+    def test_prefix_changed_is_still_caught_as_runtime_error(self):
+        # It was a RunnerError (a RuntimeError); RunnerError is not its base any more.
+        self.assertTrue(issubclass(openai_compat.PrefixChanged, RuntimeError))
 
 
 if __name__ == "__main__":

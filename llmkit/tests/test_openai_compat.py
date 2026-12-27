@@ -7,8 +7,10 @@ import urllib.error
 from unittest import mock
 
 from llmkit import openai_compat as oc
-from llmkit import promptcache as pc
+from llmkit._kit import promptcache
 from llmkit.runners import RunnerError
+
+pc = promptcache().outcome
 
 
 class _Resp(io.BytesIO):

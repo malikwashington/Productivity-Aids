@@ -1,0 +1,9 @@
+{
+  "name": "promptcache",
+  "exports": {
+    "outcome": "promptcache/outcome.py",
+    "prefix": "promptcache/prefix.py"
+  },
+  "depends_on": [],
+  "optional_depends_on": []
+}

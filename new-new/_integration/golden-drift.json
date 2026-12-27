@@ -12,6 +12,7 @@
        "files": ["ground-rules:tests/_libpath.py", "sql-text:tests/_libpath.py",
                  "holder-lock:tests/_libpath.py", "column-actions:tests/_libpath.py",
                  "data-classes:tests/_libpath.py", "pricing:tests/_libpath.py",
+                 "promptcache:tests/_libpath.py",
                  "budgets:tests/_libpath.py", "spend:tests/_libpath.py"]},
       {"name": "kitpath", "canonical": "registry:_kitpath.py",
        "files": [

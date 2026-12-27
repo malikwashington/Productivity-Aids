@@ -9,30 +9,30 @@ the network whatever the prompt's untrusted text asks.
 
 Prompts built with `join_prompt(prefix, suffix)` carry `PREFIX_MARKER` between a
 byte-stable prefix (instructions, rubric, shared context) and the per-call suffix. The
-runner hashes the prefix on every call so a cache miss can be attributed; see
-`promptcache`. A prompt without the marker still runs, it just is not attributed.
+runner hashes the prefix on every call so a cache miss can be attributed; the marker,
+`PrefixChanged` and the per-run state belong to the `promptcache` lib. A prompt without
+the marker still runs, it just is not attributed.
 """
 from __future__ import annotations
 
 import json
 import os
-import threading
 import time
 import urllib.error
 import urllib.request
 
-from . import fsio, promptcache
+from . import fsio
 from ._kit import pricing as _pricing
+from ._kit import promptcache as _promptcache
 from .runners import RunnerError
 
 pricing = _pricing()
+_prefix = _promptcache().prefix
+PREFIX_MARKER, PrefixChanged = _prefix.PREFIX_MARKER, _prefix.PrefixChanged
+join_prompt, split_prompt = _prefix.join_prompt, _prefix.split_prompt
 
 __all__ = ["PROVIDERS", "PREFIX_MARKER", "PrefixChanged", "join_prompt", "split_prompt",
            "normalize_usage", "concurrency_cap", "OpenAICompatRunner", "make_runner"]
-
-#: Not prose a document could plausibly contain. It sits inside the cached prefix, so
-#: it costs nothing after the first call.
-PREFIX_MARKER = "\n<<<LLMKIT:END-OF-PREFIX>>>\n"
 
 #: cache_hit_path / cache_miss_path are dotted paths into the response's `usage`.
 #: DeepSeek reports both top-level; the OpenAI shape (Moonshot, vLLM) nests cached
@@ -67,26 +67,6 @@ PROVIDERS = {
         "default_concurrency": 256,
     },
 }
-
-
-class PrefixChanged(RunnerError):
-    """The cacheable prefix differs from the run's first one. Every remaining call
-    would miss, so the runner stops instead of paying full prefill on each."""
-
-
-def join_prompt(prefix: str, suffix: str) -> str:
-    """Build the prefix from raw strings (file contents read as text), not from
-    `json.dumps` of parsed data: a re-serialization that moves one key or one space
-    changes the hash and costs the whole cached prefix."""
-    return prefix + PREFIX_MARKER + suffix
-
-
-def split_prompt(prompt: str) -> tuple:
-    """`(prefix, suffix)`; a prompt with no marker is all suffix."""
-    idx = prompt.find(PREFIX_MARKER)
-    if idx < 0:
-        return "", prompt
-    return prompt[:idx], prompt[idx + len(PREFIX_MARKER):]
 
 
 def _dig(obj, path):
@@ -140,15 +120,28 @@ class OpenAICompatRunner:
         self.ledger_path, self.run_label = ledger_path, run_label
         self.timeout, self.max_retries = timeout, max_retries
         self.temperature, self.response_format = temperature, response_format
-        self.stop_on_prefix_change = stop_on_prefix_change
         self._urlopen, self._sleep = urlopen, sleep
         self.price = _resolve_price(prices, model) if prices is not None else None
-        self._lock = threading.Lock()
-        self.canonical_prefix_hash: str | None = None
-        self.expected_prefix_tokens: int | None = None
-        self._seen_prompts: set = set()
-        self.calls = 0
-        self.records: list = []
+        self._cache = _prefix.PrefixTracker(
+            ledger_path=ledger_path, run_label=run_label,
+            stop_on_prefix_change=stop_on_prefix_change, guard=fsio.assert_write_allowed)
+        self.stop_on_prefix_change = stop_on_prefix_change
+
+    @property
+    def canonical_prefix_hash(self):
+        return self._cache.canonical_prefix_hash
+
+    @property
+    def expected_prefix_tokens(self):
+        return self._cache.expected_prefix_tokens
+
+    @property
+    def calls(self) -> int:
+        return self._cache.calls
+
+    @property
+    def records(self) -> list:
+        return self._cache.records
 
     def _post(self, body: dict) -> tuple:
         data = json.dumps(body).encode("utf-8")
@@ -179,10 +172,6 @@ class OpenAICompatRunner:
         raise AssertionError("unreachable")
 
     def __call__(self, prompt: str, *, label: str = "") -> str:
-        prefix, _ = split_prompt(prompt)
-        observed = promptcache.prefix_hash(prefix) if prefix else None
-        whole = promptcache.prefix_hash(prompt)
-
         body = {"model": self.model,
                 "messages": [{"role": "user", "content": prompt}], "stream": False}
         if self.temperature is not None:
@@ -199,43 +188,20 @@ class OpenAICompatRunner:
             raise RunnerError(f"{label}: {self.name} returned no choices")
         text = (choices[0].get("message") or {}).get("content") or ""
         usage = normalize_usage(payload.get("usage"), self.cfg)
-        hit = usage["cache_hit"]
 
-        with self._lock:
-            self.calls += 1
-            expected, outcome = self.expected_prefix_tokens, None
-            if observed is not None:
-                outcome = promptcache.classify(expected=expected, hit=hit,
-                                               canonical=self.canonical_prefix_hash,
-                                               observed=observed)
-                if self.canonical_prefix_hash is None:
-                    self.canonical_prefix_hash = observed
-                # Calibrate only on prompts not sent before: a retried identical prompt
-                # can be served whole from cache, suffix included, and that is not the
-                # prefix size. The first call's miss count is not used either, because
-                # it covers the suffix too.
-                if (hit and whole not in self._seen_prompts
-                        and observed == self.canonical_prefix_hash):
-                    self.expected_prefix_tokens = max(expected or 0, hit)
-            self._seen_prompts.add(whole)
-            record = {"run": self.run_label, "label": label, "call": self.calls,
-                      "provider": self.name, "model": self.model,
-                      "prefix_hash": observed, "canonical": self.canonical_prefix_hash,
-                      "expected": expected, "hit": hit, "miss": usage["cache_miss"],
-                      "prompt_tokens": usage["prompt"],
-                      "completion_tokens": usage["completion"],
-                      "outcome": outcome, "retries": retries, "seconds": elapsed}
-            if self.price is not None:
-                record["cost_usd"] = pricing.cost(usage, self.price)
-            self.records.append(record)
-        if self.ledger_path:
-            promptcache.append(record, path=self.ledger_path)
-
-        if self.stop_on_prefix_change and promptcache.is_defect(outcome):
-            raise PrefixChanged(
-                f"{label}: the cacheable prefix changed ({self.canonical_prefix_hash} -> "
-                f"{observed}). Something volatile (a path, a count, an id, a "
-                "re-serialized dict) is in the prefix; every remaining call would miss.")
+        # The owner reads llm-client's usage shape: `input_tokens` is what was not read
+        # from cache, and an absent `cache_read` means the provider reported nothing.
+        seen = {}
+        if usage["cache_miss"] is not None:
+            seen["input_tokens"] = usage["cache_miss"]
+        if usage["cache_hit"] is not None:
+            seen["cache_read"] = usage["cache_hit"]
+        extra = {"label": label, "provider": self.name, "model": self.model,
+                 "prompt_tokens": usage["prompt"], "completion_tokens": usage["completion"],
+                 "retries": retries, "seconds": elapsed}
+        if self.price is not None:
+            extra["cost_usd"] = pricing.cost(usage, self.price)
+        self._cache.observe(prompt, seen, extra=extra)
         return text
 
 

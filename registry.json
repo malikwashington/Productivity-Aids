@@ -410,6 +410,7 @@
     "llmkit": {
       "depends_on": [
         "pricing",
+        "promptcache",
         "spend",
         "structured-output"
       ],
@@ -518,6 +519,15 @@
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/prompt-registry"
+    },
+    "promptcache": {
+      "depends_on": [],
+      "exports": {
+        "outcome": "promptcache/outcome.py",
+        "prefix": "promptcache/prefix.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/promptcache"
     },
     "query-profile": {
       "depends_on": [],

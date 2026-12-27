@@ -26,8 +26,6 @@ import os
 import sys
 from decimal import Decimal, InvalidOperation
 
-from . import fsio
-
 __all__ = ["HIT", "MISS_PREFIX_CHANGED", "MISS_EVICTED", "MISS_PARTIAL", "OUTCOMES",
            "HIT_TOLERANCE", "prefix_hash", "classify", "is_defect",
            "append", "read", "summarize"]
@@ -75,13 +73,18 @@ def is_defect(outcome: str | None) -> bool:
     return outcome == MISS_PREFIX_CHANGED
 
 
-def append(entry: dict, *, path: str) -> None:
+def append(entry: dict, *, path: str, guard=None) -> None:
     """Append one call's record. A failed write prints a warning instead of raising:
     the call it describes has already been paid for, and losing its answer over a
-    ledger line is the worse trade. Check the path up front with
-    `fsio.assert_write_allowed` if a mis-aimed ledger should stop the run."""
+    ledger line is the worse trade.
+
+    `guard`, when given, is called with the path before anything is written (llmkit
+    passes `fsio.assert_write_allowed`); an `OSError` from it is a failed write like any
+    other. Without one the path is not checked. Check the path up front with the guard
+    if a mis-aimed ledger should stop the run."""
     try:
-        fsio.assert_write_allowed(path)
+        if guard is not None:
+            guard(path)
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         with open(path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(entry, sort_keys=True) + "\n")

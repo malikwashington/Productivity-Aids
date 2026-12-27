@@ -3,6 +3,7 @@
   "depends_on": [
     "structured-output",
     "pricing",
-    "spend"
+    "spend",
+    "promptcache"
   ]
 }
