@@ -271,6 +271,16 @@ class Columns(unittest.TestCase):
         self.assertTrue(m["key_fingerprint"])
         self.assertNotIn(KEY, json.dumps(m))
 
+    def test_uncatalogued_columns_take_the_unclassified_rule(self):
+        # id and amount have no row in the classes file: kept without the field, dropped with it
+        self.assertEqual(self.run_cols()[0], 0)
+        self.assertEqual((self.rows()[0]["id"], self.rows()[0]["amount"]), ("1", "10"))
+        doc = dict(POLICY, unclassified={"dev_copy": "drop"})
+        self.policy.write_text(json.dumps(doc), encoding="utf-8")
+        write_classes(self.classes, CLASS_ROWS, doc)
+        self.assertEqual(self.run_cols()[0], 0)
+        self.assertEqual(set(self.rows()[0]), {"email", "date_of_birth", "postal_code", "notes"})
+
     def test_manifest_records_destination_and_policy(self):
         self.assertEqual(self.run_cols()[0], 0)
         m = json.loads((self.d / "redaction_manifest.json").read_text(encoding="utf-8"))

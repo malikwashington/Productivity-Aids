@@ -7,6 +7,9 @@ is needed (column_actions.resolve counts None as `drop` and reports a gap).
 The optional top-level `unclassified` maps a destination to the rule for a column with no class.
 It is a default, not a decision about data anyone has looked at, so it needs no decision. Without
 it, or for a destination it leaves out, such a column is kept.
+
+Any other top-level key is refused, so a misspelt `unclassified` fails closed; a key starting with
+`$` (`$comment`) is ignored but, like everything in the file, part of the hash.
 """
 import hashlib
 import json
@@ -22,6 +25,7 @@ __all__ = ["DESTINATIONS", "SEVERITIES", "MIN_JUSTIFICATION", "PolicyError", "Da
 DESTINATIONS = ("dev_copy", "release", "message", "llm")
 SEVERITIES = ("low", "medium", "high")
 MIN_JUSTIFICATION = 20
+TOP_LEVEL = ("version", "classes", "unclassified")
 
 
 class PolicyError(ValueError):
@@ -82,6 +86,10 @@ def _unclassified(doc: Mapping) -> Dict[str, dict]:
 def parse_policy(doc: Mapping) -> Policy:
     if not isinstance(doc, dict):
         raise PolicyError("policy must be a JSON object")
+    for key in doc:
+        if key not in TOP_LEVEL and not (isinstance(key, str) and key.startswith("$")):
+            raise PolicyError(f"policy: unknown key {key!r}; use {', '.join(TOP_LEVEL)} "
+                              f"(a key starting with $, such as $comment, is ignored)")
     version = doc.get("version")
     if not isinstance(version, str) or not version.strip():
         raise PolicyError("policy needs a non-blank version")

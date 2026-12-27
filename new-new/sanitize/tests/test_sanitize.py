@@ -29,6 +29,7 @@ def policy_doc(version="test.1", **rules):
 # financial has no dev_copy rule: a column of that class is a gap, which resolves to drop.
 POLICY = policy_doc(person_identifier={"dev_copy": "hmac", "release": "drop"},
                     financial={"release": "drop"})
+CLASS_KEPT = {"severity": "low", "decision": DECISION, "rules": {"dev_copy": "keep"}}
 CSV_FIELDS = ["object", "column", "data_classes", "extends", "overrides", "severity", "matched_on",
               "gated", "gate", "finding", "definition", "policy_version", "policy_sha256"]
 
@@ -347,7 +348,22 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(self.run_quiet()[0], 0)
         self.assertEqual(self.quarantined("email")[0]["value"], "")
         audit = json.loads((self.d / "sanitize_audit.json").read_text(encoding="utf-8"))
-        self.assertEqual(audit["classified_columns"], ["email"])
+        # the other columns have no row in the file, so the rule withholds them too
+        self.assertEqual(audit["classified_columns"], ["account_id", "amount", "email", "order_date"])
+
+    def test_uncatalogued_column_is_withheld_when_the_policy_masks_unclassified(self):
+        # account_id and order_date have no row in the classes file
+        self.assertEqual(self.run_quiet()[0], 0)
+        audit = json.loads((self.d / "sanitize_audit.json").read_text(encoding="utf-8"))
+        self.assertEqual(audit["classified_columns"], ["email"], "kept without the field")
+        doc = dict(POLICY, unclassified={"dev_copy": "null"}, classes=dict(POLICY["classes"], kept=CLASS_KEPT))
+        self.policy.write_text(json.dumps(doc), encoding="utf-8")
+        write_classes(self.classes, [("email", ["person_identifier"], []), ("amount", ["kept"], [])], doc)
+        self.assertEqual(self.run_quiet()[0], 0)
+        audit = json.loads((self.d / "sanitize_audit.json").read_text(encoding="utf-8"))
+        self.assertEqual(audit["classified_columns"], ["account_id", "email", "order_date"])
+        self.assertTrue(self.quarantined("account_id"))
+        self.assertTrue(all(r["value"] == "" for r in self.quarantined("account_id")))
 
     def test_a_column_classified_under_any_object_is_withheld_whatever_the_row_order(self):
         rows = [("email", ["person_identifier"], [override("dev_copy", "keep")], "s.kept"),

@@ -178,6 +178,19 @@ class TestUnclassified(unittest.TestCase):
         self.assertEqual(policy.parse_policy(doc()).sha256,
                          "sha256:079949cc28df09861355783c355cf653de7300670638695716552acc968b0d1a")
 
+    def test_unknown_top_level_key_refused(self):
+        d = doc()
+        d["unclasified"] = {"release": "drop"}
+        with self.assertRaisesRegex(policy.PolicyError, "unknown key 'unclasified'"):
+            policy.parse_policy(d)
+
+    def test_dollar_keys_are_allowed(self):
+        d = doc()
+        d["$comment"] = "who owns this policy"
+        p = policy.parse_policy(d)
+        self.assertEqual(p.unclassified, {})
+        self.assertNotEqual(p.sha256, policy.parse_policy(doc()).sha256)
+
     def test_example_documents_the_field(self):
         p = policy.load_policy(EXAMPLE)
         self.assertEqual(policy.rule_for_unclassified(p, "release"), {"action": "drop"})

@@ -77,7 +77,7 @@ This module owns the file and is its only reader. Load the module through `_kitp
   no classes and resolves to the policy's optional `unclassified` rule for the destination, or `keep`
   without one (source `unclassified` either way).
 - `resolve_unclassified(policy, destination)` is the same answer for a column with no row in the file;
-  redact and safe-extract use it so every tool treats such a column alike.
+  every privacy tool that acts on columns uses it, so such a column is treated alike everywhere.
 
 ## Copied files
 

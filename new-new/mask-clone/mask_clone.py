@@ -177,6 +177,30 @@ def build_plan(classes, policy):
     return entries, gaps
 
 
+def unclassified_entry(policy):
+    """The plan entry for a column with no row in the classes file, or None when such a column is
+    kept (the policy's `unclassified` dev_copy rule is keep, or unset). An action mask-clone cannot
+    apply raises ActionError."""
+    res = column_classify.resolve_unclassified(policy, DESTINATION)
+    if res.action["action"] == "keep":
+        return None
+    actions.require_supported(res.action, MASK_CLONE_SUPPORTS, tool="mask-clone",
+                              where=f"columns with no row in the classes file ({res.source}, destination {DESTINATION})")
+    return {"classes": [], "strategy": res.action["action"], "label": res.action.get("label"),
+            "params": {k: v for k, v in res.action.items() if k not in ("action", "label")},
+            "source": res.source}
+
+
+def table_entries(idx, table, columns, default) -> dict:
+    """{column: entry} for one table: the plan's entries, and `default` for every other column."""
+    cols = dict(idx.get(table, {}))
+    if default:
+        for c in columns:
+            if c not in cols:
+                cols[c] = dict(default, table=table, column=c, label=default["label"] or c.upper())
+    return cols
+
+
 def plan_index(entries) -> dict:
     """{table: {column: entry}}"""
     idx = {}
@@ -365,6 +389,7 @@ def _load(args):
     classes = column_classify.load_classes(args.classes)
     column_classify.require_policy(classes, policy)
     entries, gaps = build_plan(classes, policy)
+    unclassified_entry(policy)                         # refuse an unclassified rule mask-clone cannot apply
     return cfg, policy, entries, gaps
 
 
@@ -381,6 +406,9 @@ def print_plan(entries, gaps):
 def cmd_plan(args) -> int:
     cfg, policy, entries, gaps = _load(args)
     print_plan(entries, gaps)
+    rest = unclassified_entry(policy)
+    if rest:
+        print(f"REST  columns with no row in the classes file: {rest['strategy']} (the policy's unclassified rule)")
     if args.out:
         doc = {"tool": "mask-clone", "version": VERSION, "created_at": now(),
                "destination": DESTINATION, "policy": {"version": policy.version, "sha256": policy.sha256},
@@ -388,6 +416,8 @@ def cmd_plan(args) -> int:
                "tenant_column": cfg.get("tenant_column", "tenant_id"),
                "reference_tables": cfg.get("reference_tables", []),
                "entries": entries, "gaps": gaps}
+        if rest:                                       # absent when unset: the plan is as before
+            doc["unclassified"] = rest
         Path(args.out).write_text(json.dumps(doc, indent=2), encoding="utf-8")
         print(f"wrote {args.out}")
     return 1 if gaps else 0
@@ -433,14 +463,16 @@ def cmd_run(args) -> int:
                       f"reference_tables; it would be copied with every tenant")
             return 1
         idx = plan_index(entries)
+        default = unclassified_entry(policy)
         masker = Masker(key)
         tcol = cfg.get("tenant_column", "tenant_id")
         report = {}
         for t in tables:
             cols, rows = src.read(t, tcol, tenants)
-            masked = [mask_row(r, idx.get(t, {}), masker) for r in rows]
+            planned = table_entries(idx, t, cols, default)
+            masked = [mask_row(r, planned, masker) for r in rows]
             item = {"rows_read": len(rows), "rows_written": 0,
-                    "columns": {c: idx[t][c]["strategy"] for c in cols if c in idx.get(t, {})}}
+                    "columns": {c: planned[c]["strategy"] for c in cols if c in planned}}
             missing = [c for c in idx.get(t, {}) if c not in cols]
             if missing:
                 item["planned_columns_not_found"] = missing
@@ -482,10 +514,11 @@ def _s(v):
     return None if v is None or v == "" else str(v)
 
 
-def verify(cfg, entries, src, tgt, key, tenants=None, sample=200, seed=7):
+def verify(cfg, entries, src, tgt, key, tenants=None, sample=200, seed=7, unclassified=None):
     """Returns a list of (status, message). Any FAIL means the copy is not fit to use.
 
-    A column the policy keeps is not checked for leaks: its value is meant to survive."""
+    A column the policy keeps is not checked for leaks: its value is meant to survive. `unclassified`
+    is the entry for a column the plan does not name (see unclassified_entry)."""
     out = []
     idx = plan_index(entries)
     masker = Masker(key)
@@ -497,11 +530,11 @@ def verify(cfg, entries, src, tgt, key, tenants=None, sample=200, seed=7):
         if not tgt.exists(t):
             out.append(("FAIL", f"{t}: missing from target"))
             continue
-        _, srows = src.read(t, tcol, tenants)
+        scols, srows = src.read(t, tcol, tenants)
         tcols, trows = tgt.read(t)
         if len(srows) != len(trows):
             out.append(("FAIL", f"{t}: row count {len(trows)} in target, {len(srows)} expected"))
-        planned = idx.get(t, {})
+        planned = table_entries(idx, t, scols, unclassified)
         cols = {c: e for c, e in planned.items() if e["strategy"] != "keep"}
         if tenants is not None and tcol in tcols and tcol not in cols:
             stray = {str(r[tcol]) for r in trows if _s(r.get(tcol)) and str(r[tcol]) not in tenants}
@@ -556,7 +589,7 @@ def verify(cfg, entries, src, tgt, key, tenants=None, sample=200, seed=7):
 
 
 def cmd_verify(args) -> int:
-    cfg, _, entries, gaps = _load(args)
+    cfg, policy, entries, gaps = _load(args)
     if gaps:
         print_plan(entries, gaps)
         print("FAIL  the plan has gaps; a classified column without a dev_copy rule cannot be verified")
@@ -564,7 +597,8 @@ def cmd_verify(args) -> int:
     key = tk.load_key(cfg.get("key_env", ""))
     src, tgt = open_stores(args)
     try:
-        results = verify(cfg, entries, src, tgt, key, _tenants(args), args.sample, args.seed)
+        results = verify(cfg, entries, src, tgt, key, _tenants(args), args.sample, args.seed,
+                         unclassified=unclassified_entry(policy))
     finally:
         src.close()
         tgt.close()

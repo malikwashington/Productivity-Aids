@@ -237,6 +237,8 @@ def derive_masks(spec: dict, classes, policy) -> list:
     table.column must resolve to the same action, or SpecError names them: row order never picks.
     Where the spec already masks the column the stricter action wins and its unmask roles stay;
     two different actions of the same rank raise SpecError (either one would leak what the other hides).
+    A listed column no row names gets the policy's `unclassified` release rule; with such a rule, a
+    table without its `columns` list raises SpecError (its view would expose every column).
     Returns the gap lines (classes without a release rule); with gaps, nothing is changed.
     """
     gaps, found = [], {}
@@ -251,6 +253,15 @@ def derive_masks(spec: dict, classes, policy) -> list:
             found.setdefault((t["name"], row.column), []).append((row, res))
     if gaps:
         return gaps
+    rest = column_classify.resolve_unclassified(policy, DESTINATION)
+    if rest.action["action"] != "keep":                # columns no row names get the policy's rule
+        for t in spec["tables"]:
+            if not t["columns"]:
+                raise SpecError(f"{t['name']}: the policy's unclassified {DESTINATION} rule is "
+                                f"{json.dumps(rest.action, sort_keys=True)}; list the table's full `columns` "
+                                f"so the columns nothing classified can be masked")
+            for col in t["columns"]:
+                found.setdefault((t["name"], col), [(None, rest)])
     for t in spec["tables"]:
         by_col = {m["column"]: m for m in t["masks"]}
         tname = t["name"]

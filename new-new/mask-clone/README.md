@@ -136,8 +136,10 @@ classification made under another policy, an unknown class, or an action mask-cl
   (a source that is already only a year) is reported as a leak. Review it; don't suppress it.
 - An unparseable date under `date_shift` or `generalize` becomes empty rather than passing through.
 - Unclassified columns are copied unchanged, unless the policy's optional `unclassified` sets a
-  `dev_copy` rule: a column no pattern matched then gets it (a rule mask-clone cannot apply, such as
-  `drop`, exits 2 naming it). A column with no row in `column_classes.csv` is still copied unchanged.
+  `dev_copy` rule: a column no pattern matched, and any column with no row in `column_classes.csv`,
+  then gets it in `run` and `verify` (a rule mask-clone cannot apply, such as `drop`, exits 2 naming
+  it). The vendor SQL generators only see the plan's columns and copy the rest as they are, so they
+  refuse such a plan (exit 2); use `run`, or classify every column.
   A sensitive column with an opaque name is only as safe
   as column-classify's coverage. Review `column_classes.csv` before trusting the plan.
 

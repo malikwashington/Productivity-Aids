@@ -21,6 +21,8 @@ unchanged. Where SQL cannot match Python it fails closed or refuses, never diver
     preserve, fake kind digits   format-preserving, no SQL form: refused (exit 2), naming the column
     generalize year/month        a value with any non-ASCII character becomes NULL (Python's word
                                  boundary counts non-ASCII letters and digits; the SQL one cannot)
+    unclassified rule            the SQL copies columns the plan does not name unchanged, so a
+                                 plan whose policy masks unclassified columns is refused (exit 2)
     date_shift                   only a YYYY-MM-DD date (1- or 2-digit month and day, as Python reads
                                  it) is shifted; anything else, timestamps included, becomes NULL
 """
@@ -72,6 +74,11 @@ def load_plan(path: str) -> dict:
         raise GenError(f"{path} has {len(plan['gaps'])} gap(s); resolve them before generating SQL")
     if not isinstance(plan.get("entries"), list):
         raise GenError(f"{path}: no entries; run mask_clone.py plan --out first")
+    rest = plan.get("unclassified")
+    if rest:
+        raise GenError(f"{path}: the policy's unclassified dev_copy rule is {rest['strategy']}, but the SQL copies "
+                       f"every column the plan does not name unchanged (it never sees the table's columns); "
+                       f"use mask_clone.py run, or classify every column so the plan names it")
     return plan
 
 

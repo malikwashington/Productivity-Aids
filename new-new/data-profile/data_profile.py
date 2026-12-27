@@ -153,8 +153,23 @@ def load_config(path) -> dict:
 
 # ---------------------------------------------------------------------------------------------- sensitive
 
-def classified_names(path, policy_path) -> list:
-    """`object.column` for each row of a column_classes.csv whose release action is not keep.
+class Sensitive(list):
+    """The (object_or_None, column) rules, lower-cased. `catalogued` is the (object, column) of every
+    row of a column_classes.csv when the policy's `unclassified` release rule is not keep: a column
+    none of those rows names is then sensitive too. None when there is no such rule."""
+    catalogued = None
+
+
+def _split(name: str):
+    n = name.strip().lower()
+    if "." in n:
+        return tuple(n.rsplit(".", 1))
+    return (None, n) if n else None
+
+
+def classified_names(path, policy_path):
+    """`object.column` for each row of a column_classes.csv whose release action is not keep, and
+    the names of all its rows when the policy's `unclassified` release rule is not keep (else None).
 
     Each row resolves for its own object, so one object's override never loosens another's column.
     A class without a release rule resolves to drop and counts; a class the policy lacks is exit 2.
@@ -165,13 +180,16 @@ def classified_names(path, policy_path) -> list:
     policy = load_policy(policy_path)
     classes = column_classify.load_classes(path)
     column_classify.require_policy(classes, policy)
-    return [f"{row.object}.{row.column}" if row.object else row.column for row in classes.rows
-            if column_classify.resolve_for(row, policy, DESTINATION).action["action"] != "keep"]
+    names = [f"{row.object}.{row.column}" if row.object else row.column for row in classes.rows]
+    sensitive = [n for n, row in zip(names, classes.rows)
+                 if column_classify.resolve_for(row, policy, DESTINATION).action["action"] != "keep"]
+    masks_rest = column_classify.resolve_unclassified(policy, DESTINATION).action["action"] != "keep"
+    return sensitive, (names if masks_rest else None)
 
 
-def load_sensitive(path, extra, policy_path=None) -> list:
-    """List of (object_or_None, column), lower-cased. A column_classes.csv needs `policy_path`."""
-    names = list(extra or [])
+def load_sensitive(path, extra, policy_path=None) -> Sensitive:
+    """Sensitive rules from a name list or a column_classes.csv (which needs `policy_path`)."""
+    names, catalogued = list(extra or []), None
     if path:
         p = Path(path)
         if not p.is_file():
@@ -179,21 +197,17 @@ def load_sensitive(path, extra, policy_path=None) -> list:
         text = p.read_text(encoding="utf-8-sig")
         first = text.splitlines()[0] if text.strip() else ""
         if "data_classes" in first and "column" in first:
-            names += classified_names(p, policy_path)
+            found, catalogued = classified_names(p, policy_path)
+            names += found
         else:
             names += [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
-    out = []
-    for n in names:
-        n = n.strip().lower()
-        if "." in n:
-            obj, col = n.rsplit(".", 1)
-            out.append((obj, col))
-        elif n:
-            out.append((None, n))
+    out = Sensitive(r for r in map(_split, names) if r)
+    if catalogued is not None:
+        out.catalogued = [r for r in map(_split, catalogued) if r]
     return out
 
 
-def is_sensitive(rules, table: str, column: str) -> bool:
+def _matches(rules, table: str, column: str) -> bool:
     t, c = table.lower(), column.lower()
     for obj, col in rules:
         if col != c:
@@ -201,6 +215,14 @@ def is_sensitive(rules, table: str, column: str) -> bool:
         if obj is None or obj == t or obj.split(".")[-1] == t.split(".")[-1]:
             return True
     return False
+
+
+def is_sensitive(rules, table: str, column: str) -> bool:
+    """Named by a rule, or (with an `unclassified` release rule) named by no row of the classes file."""
+    if _matches(rules, table, column):
+        return True
+    catalogued = getattr(rules, "catalogued", None)
+    return catalogued is not None and not _matches(catalogued, table, column)
 
 
 # ---------------------------------------------------------------------------------------------- csv profile

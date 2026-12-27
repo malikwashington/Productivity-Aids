@@ -24,6 +24,8 @@ The optional top-level `unclassified` sets what happens to a column the classifi
 
 Here an unclassified column is dropped from a release, redacted before an LLM, copied as is to dev and (no `message` entry) kept in a message. A privacy tool that cannot apply the configured action refuses with exit 2 and names it (mask-clone cannot `drop`, for example).
 
+Any other top-level key exits 2 naming it, so a misspelt `unclassified` fails closed. A key starting with `$`, such as `$comment`, is allowed and ignored (it is still part of the hash).
+
 `sha256` is over the canonical JSON of the whole file (sorted keys, no spaces, UTF-8), so key order does not change it and any rule change does. A policy without `unclassified` hashes exactly as it did before the field existed; adding the field changes the hash, so classes written under the old policy are refused until column-classify runs again. `data-classes.example.json` is a template with placeholder decisions.
 
 Copied files:

@@ -426,6 +426,15 @@ def clean_row(row: dict, rs: Ruleset, counts):
     return out, rejects, flags
 
 
+def unclassified_columns(header, classes, policy) -> set:
+    """Header columns with no row in `classes`, when the policy's `unclassified` dev_copy rule is not
+    keep: such a column is withheld like a classified one."""
+    if column_classify.resolve_unclassified(policy, DESTINATION).action["action"] == "keep":
+        return set()
+    named = {row.column for row in classes.rows}
+    return {h for h in header if h not in named}
+
+
 def classified_columns(classes, policy) -> set:
     """Column names whose dev_copy action is not keep under `policy`.
 
@@ -456,7 +465,7 @@ ISSUE_FIELDS = ["row", "rule", "column", "value_hash", "value", "reason"]
 
 
 def run(args) -> int:
-    policy = None
+    policy = classes = None
     try:
         cfg = json.loads(Path(args.rules).read_text(encoding="utf-8"))
         classified = set()
@@ -481,6 +490,8 @@ def run(args) -> int:
         sys.stderr.write("sanitize: input has no header row\n")
         return 2
     header = [strip_control(h).strip() for h in rdr.fieldnames]
+    if policy is not None:
+        rs.classified |= unclassified_columns(header, classes, policy)
     if len(set(header)) != len(header):
         sys.stderr.write("sanitize: duplicate column names in the header\n")
         return 2

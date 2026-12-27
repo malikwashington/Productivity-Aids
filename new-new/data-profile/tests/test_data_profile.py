@@ -151,6 +151,23 @@ class ProfileCsv(Base):
         self.assertIn("--policy", err)
         self.assertFalse((self.dir / "p.json").exists())
 
+    def test_uncatalogued_column_is_sensitive_under_an_unclassified_rule(self):
+        # only customers.email has a row; every other column of both files is uncatalogued
+        s, p = self.classes([("sales.customers", "email", ["person_identifier"], [])])
+        doc = self.run_profile("--sensitive", str(s), "--policy", str(p))
+        self.assertFalse(self.col(doc, "customers", "code")["sensitive"], "kept without the field")
+        unclassified = dict(POLICY, unclassified={"release": "drop"})
+        write_classes(s, [("sales.customers", "email", ["person_identifier"], []),
+                          ("sales.customers", "code", ["contact"], [])], unclassified)
+        p.write_text(json.dumps(unclassified), encoding="utf-8")
+        doc = self.run_profile("--sensitive", str(s), "--policy", str(p))
+        self.assertFalse(self.col(doc, "customers", "code")["sensitive"], "a class that keeps it")
+        for table in ("customers", "orders"):
+            for col in next(t for t in doc["tables"] if t["table"] == table)["columns"]:
+                if col["name"] != "code":
+                    self.assertTrue(col["sensitive"], f"{table}.{col['name']}")
+                    self.assertEqual(col["top_values"], "suppressed")
+
     def test_class_without_a_release_rule_is_sensitive(self):
         s, p = self.classes([("sales.customers", "score", ["financial"], [])])
         doc = self.run_profile("--sensitive", str(s), "--policy", str(p))

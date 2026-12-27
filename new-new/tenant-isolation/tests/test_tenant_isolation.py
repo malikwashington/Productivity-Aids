@@ -363,16 +363,50 @@ class DerivedMasks(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("ELSE NULL END AS amount", table_block(sql, "app.orders"))
 
-    def unclassified_policy(self, rule):
+    # the tenant keys carry a class that releases them: a masked tenant key is refused (exit 2)
+    KEYS = [("app.orders", "tenant_id", ["contact"]), ("app.invoices", "tenant_id", ["contact"])]
+
+    def unclassified_policy(self, rule, rows=None):
         doc = dict(POLICY, unclassified={"release": rule})
         self.policy.write_text(json.dumps(doc), encoding="utf-8")
-        write_classes(self.classes, ORDERS_CLASSES, doc)
+        write_classes(self.classes, ORDERS_CLASSES + self.KEYS if rows is None else rows, doc)
 
     def test_unclassified_release_drop_renders_as_null(self):
         self.unclassified_policy("drop")
         code, sql, err = self.generate()
         self.assertEqual(code, 0, err)
         self.assertIn("ELSE NULL END AS order_id", table_block(sql, "app.orders"))
+
+    def test_uncatalogued_column_takes_the_unclassified_rule(self):
+        # created_at and every app.invoices column but its key have no row in the classes file
+        self.unclassified_policy("drop")
+        code, sql, err = self.generate()
+        self.assertEqual(code, 0, err)
+        self.assertIn("ELSE NULL END AS created_at", table_block(sql, "app.orders"))
+        self.assertIn("ELSE NULL END AS total", table_block(sql, "app.invoices"))
+        # without the field they are kept, as before
+        self.policy.write_text(json.dumps(POLICY), encoding="utf-8")
+        write_classes(self.classes, ORDERS_CLASSES + self.KEYS, POLICY)
+        code, sql, err = self.generate()
+        self.assertEqual(code, 0, err)
+        self.assertIn("  created_at\n", table_block(sql, "app.orders"))
+        self.assertNotIn("AS total", table_block(sql, "app.invoices"))
+
+    def test_uncatalogued_tenant_key_under_an_unclassified_rule_is_exit_2(self):
+        self.unclassified_policy("drop", rows=ORDERS_CLASSES)
+        code, out, err = self.generate()
+        self.assertEqual(code, 2, err)
+        self.assertIn("tenant key tenant_id cannot be masked", err)
+
+    def test_table_without_columns_under_an_unclassified_rule_is_exit_2(self):
+        raw = json.loads(self.spec.read_text(encoding="utf-8"))
+        raw["tables"][1].pop("columns")
+        self.spec.write_text(json.dumps(raw), encoding="utf-8")
+        self.unclassified_policy("drop")
+        code, out, err = self.generate()
+        self.assertEqual(code, 2, err)
+        self.assertIn("app.invoices", err)
+        self.assertIn('{"action": "drop"}', err)
 
     def test_unclassified_rule_the_engines_cannot_apply_is_exit_2_naming_it(self):
         for rule, named in (("hmac", "hmac"), ({"action": "mask", "keep_last": 2}, '"keep_last": 2')):

@@ -409,6 +409,42 @@ class RunVerifyCsvTests(Base):
         self.assertEqual(code, 0, text)
         self.assertIn("child row(s) still match", text)
 
+    def save_unclassified(self, rule):
+        doc = dict(policy_doc(self.rules), unclassified={"dev_copy": rule})
+        self.policy_path.write_text(json.dumps(doc), encoding="utf-8")
+        write_classes(self.classes, self.rows, doc)
+
+    def test_uncatalogued_columns_take_the_unclassified_rule(self):
+        # orders.amount, orders.order_id and tenant_id have no row in the classes file; segment has
+        # a row with no class
+        self.save_unclassified("hmac")
+        code, text = run(self.apply_args())
+        self.assertEqual(code, 0, text)
+        orders = read_csv(self.d / "tgt" / "orders.csv")
+        cust = read_csv(self.d / "tgt" / "customer.csv")
+        self.assertTrue(all(r["amount"].startswith("AMOUNT_") for r in orders))
+        self.assertTrue(all(r["tenant_id"].startswith("TENANT_ID_") for r in orders + cust))
+        self.assertTrue(all(r["segment"].startswith("SEGMENT_") for r in cust))
+        manifest = json.loads((self.d / "tgt" / "mask-clone-manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["tables"]["orders"]["columns"]["amount"], "hmac")
+        code, text = run(self.csv_args("verify"))
+        self.assertEqual(code, 0, text)
+        self.assertIn("orders: 4 sampled row(s), 6 masked column(s)", text)
+
+    def test_uncatalogued_columns_are_kept_without_the_field(self):
+        code, text = run(self.apply_args())
+        self.assertEqual(code, 0, text)
+        self.assertEqual([r["amount"] for r in read_csv(self.d / "tgt" / "orders.csv")],
+                         [r["amount"] for r in ORDERS])
+
+    def test_unclassified_rule_mask_clone_cannot_apply_is_exit_2(self):
+        self.rows = [r for r in self.rows if r[2]]      # no row without a class: the rule still binds
+        self.save_unclassified("drop")
+        code, text = run(self.base("plan"))
+        self.assertEqual(code, 2, text)
+        self.assertIn("columns with no row in the classes file", text)
+        self.assertIn("does not support action drop", text)
+
     def test_date_shift_is_consistent_per_entity(self):
         run(self.apply_args())
         orders = read_csv(self.d / "tgt" / "orders.csv")
@@ -626,6 +662,26 @@ class VendorSqlTests(Base):
         self.assertEqual(code, 2)
         self.assertIn("orders.card_number", err.getvalue())
         self.assertIn("preserve", err.getvalue())
+
+    def test_plan_with_an_unclassified_rule_is_refused_in_sql(self):
+        doc = dict(policy_doc(self.rules), unclassified={"dev_copy": "hmac"})
+        self.policy_path.write_text(json.dumps(doc), encoding="utf-8")
+        write_classes(self.classes, self.rows, doc)
+        p = self.d / "plan.json"
+        code, text = run(self.base("plan") + ["--out", str(p)])
+        self.assertEqual(code, 0, text)
+        self.assertIn("REST  columns with no row in the classes file: hmac", text)
+        self.assertEqual(json.loads(p.read_text(encoding="utf-8"))["unclassified"]["strategy"], "hmac")
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = vs.run(pg.main, ["--plan", str(p), "--source-schema", "prod", "--target-schema", "dev"])
+        self.assertEqual(code, 2)
+        self.assertIn("unclassified dev_copy rule is hmac", err.getvalue())
+        self.assertNotIn("unclassified", json.dumps(self.plan_without_field()))
+
+    def plan_without_field(self):
+        self.save_policy()
+        return self.plan()
 
     def test_cli_emits_sql(self):
         p = self.d / "plan.json"
