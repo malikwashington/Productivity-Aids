@@ -315,6 +315,20 @@ class PolicyTests(Base):
         self.assertEqual(m["actions"]["member_ref"], {"action": "mask", "keep_last": 2})
         self.assertEqual(m["sources"]["contact_email"], "class:person_identifier")
 
+    def test_classes_match_columns_whatever_the_case(self):
+        # C1: the classes file and config `classified` name the columns in another case than the input
+        self.cfg["classified"] = {}
+        self.save()
+        classes = self.write_classes([("c.s.v", "CONTACT_EMAIL", "person_identifier", None)])
+        code, text = run(self.args(*classes))
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("a@example.com", self.out.read_text(encoding="utf-8"))
+        self.cfg["classified"] = {"Contact_Email": ["person_identifier"]}
+        self.save()
+        code, text = run(self.args())
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("a@example.com", self.out.read_text(encoding="utf-8"))
+
     def test_superseded_row_applies_its_override(self):
         keep = {"destination": "release", "action": "keep", "reason": "a shared mailbox, not a person",
                 "decision": DECISION}

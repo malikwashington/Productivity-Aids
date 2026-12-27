@@ -271,6 +271,16 @@ class Columns(unittest.TestCase):
         self.assertTrue(m["key_fingerprint"])
         self.assertNotIn(KEY, json.dumps(m))
 
+    def test_mixed_case_header_still_takes_its_class(self):
+        # C1: column_classes.csv says email/password; the input says Email/PASSWORD
+        self.inp.write_text("id,Email,PASSWORD\n1,a.person@example.com,hunter2\n", encoding="utf-8")
+        self.assertEqual(self.run_cols()[0], 0)
+        text = (self.d / "out.csv").read_text(encoding="utf-8")
+        self.assertNotIn("a.person@example.com", text)
+        self.assertNotIn("hunter2", text)
+        self.assertNotIn("PASSWORD", self.rows()[0])
+        self.assertRegex(self.rows()[0]["Email"], r"^EMAIL_[0-9a-f]{12}$")
+
     def test_uncatalogued_columns_take_the_unclassified_rule(self):
         # id and amount have no row in the classes file: kept without the field, dropped with it
         self.assertEqual(self.run_cols()[0], 0)

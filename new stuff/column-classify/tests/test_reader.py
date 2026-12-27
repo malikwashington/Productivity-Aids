@@ -159,5 +159,46 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(res.gaps, ("person_identifier",))
 
 
+class RowsFor(unittest.TestCase):
+    """Classifications.rows_for: the one case-insensitive lookup every privacy tool uses."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.p = Path(self.tmp.name) / "column_classes.csv"
+        self.v1 = make_policy("v1", "drop")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_matches_whatever_the_case_or_quoting(self):
+        write_csv(self.p, self.v1)
+        c = cc.load_classes(self.p)
+        for name in ("customer_email", "Customer_Email", "CUSTOMER_EMAIL", ' "Customer_Email" ', "[CUSTOMER_EMAIL]",
+                     "`customer_email`"):
+            self.assertEqual([r.column for r in c.rows_for(name)], ["customer_email"], name)
+        self.assertEqual(c.rows_for("nope"), ())
+
+    def test_object_matches_on_its_last_part(self):
+        write_csv(self.p, self.v1)
+        c = cc.load_classes(self.p)
+        self.assertEqual({r.object for r in c.rows_for("EMAIL")}, {"crm.contacts"})
+        self.assertEqual(len(c.rows_for("Email", object="CONTACTS")), 1)
+        self.assertEqual(len(c.rows_for("Email", object="other.db.Contacts")), 1)
+        self.assertEqual(c.rows_for("Email", object="orders"), ())
+
+    def test_case_collision_with_different_classes_is_refused(self):
+        rows = [{"object": "s.t", "column": "email", "data_classes": "person_identifier", "severity": "high",
+                 "matched_on": "name:email", "finding": "unmasked"},
+                {"object": "s.T", "column": "Email", "data_classes": "", "severity": "", "matched_on": "",
+                 "finding": ""}]
+        write_csv(self.p, self.v1, rows=rows)
+        c = cc.load_classes(self.p)
+        with self.assertRaisesRegex(cc.ClassifyError, "differ only in case"):
+            c.rows_for("EMAIL")
+        same = [dict(rows[0]), dict(rows[0], object="S.T", column="EMAIL")]
+        write_csv(self.p, self.v1, rows=same)
+        self.assertEqual(len(cc.load_classes(self.p).rows_for("email")), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

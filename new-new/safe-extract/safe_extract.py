@@ -38,7 +38,8 @@ Inputs:
     --query      the SQL behind the extract; its sha256 goes in the manifest
     --registry / --report   take the column allowlist from a report-registry reports.json entry
     --classes    column-classify's column_classes.csv, written under --policy (matched on column
-                 name; config classes_object restricts it to one object)
+                 name, ignoring case and quoting, as is config `classified`; config classes_object
+                 restricts it to one object)
 
 Outputs:
     --out        the shareable CSV - written only when every rule passes
@@ -206,15 +207,16 @@ def plan_columns(header, cfg, classes, policy):
     extra = cfg.get("classified") or {}
     if not isinstance(extra, dict) or not all(isinstance(v, list) for v in extra.values()):
         raise ConfigError("classified must map a column to a list of class names")
-    by_col = {}
-    for r in (classes.rows if classes else ()):
-        by_col.setdefault(r.column, []).append(r)
+    extra_by = {}                          # config `classified`, matched like the classes file
+    for c, v in extra.items():
+        extra_by.setdefault(column_classify.fold(c), []).extend(v)
     plan, labels, classified, failures = {}, {}, {}, []
     for col in header:
-        rows = by_col.get(col) or ([column_classify.Classification("config:classified", col, (), (), "")]
-                                   if col in extra else [])
+        mine = extra_by.get(column_classify.fold(col))
+        rows = list(classes.rows_for(col) if classes else ()) or (
+            [column_classify.Classification("config:classified", col, (), (), "")] if mine is not None else [])
         # config `classified` first: the first class is the token label, as before the move
-        rows = [r._replace(classes=tuple(dict.fromkeys(tuple(extra.get(col, ())) + r.classes))) for r in rows]
+        rows = [r._replace(classes=tuple(dict.fromkeys(tuple(mine or ()) + r.classes))) for r in rows]
         found = [(r, column_classify.resolve_for(r, policy, DESTINATION)) for r in rows]
         cls = list(dict.fromkeys(c for r in rows for c in r.classes))
         if cls:

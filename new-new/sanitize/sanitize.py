@@ -431,19 +431,20 @@ def unclassified_columns(header, classes, policy) -> set:
     keep: such a column is withheld like a classified one."""
     if column_classify.resolve_unclassified(policy, DESTINATION).action["action"] == "keep":
         return set()
-    named = {row.column for row in classes.rows}
-    return {h for h in header if h not in named}
+    return {h for h in header if not classes.rows_for(h)}
 
 
-def classified_columns(classes, policy) -> set:
-    """Column names whose dev_copy action is not keep under `policy`.
+def classified_columns(header, classes, policy) -> set:
+    """Header columns whose dev_copy action is not keep under `policy`, matched to the file's rows
+    case-insensitively (column_classify's rows_for).
 
     Sanitize withholds a raw value whatever the action is, so a name that is classified under any
     object in the file counts, and row order cannot decide. A class without a dev_copy rule
     resolves to drop, so its column counts; a class the policy lacks raises PolicyError.
     """
-    return {row.column for row in classes.rows
-            if column_classify.resolve_for(row, policy, DESTINATION).action["action"] != "keep"}
+    return {h for h in header
+            if any(column_classify.resolve_for(row, policy, DESTINATION).action["action"] != "keep"
+                   for row in classes.rows_for(h))}
 
 
 class Hasher:
@@ -468,15 +469,15 @@ def run(args) -> int:
     policy = classes = None
     try:
         cfg = json.loads(Path(args.rules).read_text(encoding="utf-8"))
-        classified = set()
         if args.classes:
             if not args.policy:
                 raise ConfigError("--classes needs --policy, the client policy column-classify ran under")
             policy = load_policy(args.policy)
             classes = column_classify.load_classes(args.classes)
             column_classify.require_policy(classes, policy)
-            classified = classified_columns(classes, policy)
-        rs = Ruleset(cfg, classified)
+            for row in classes.rows:              # a class the policy lacks is exit 2 before any input is read
+                column_classify.resolve_for(row, policy, DESTINATION)
+        rs = Ruleset(cfg)
         hasher = Hasher(rs.key_env)
         text, encoding = read_text(Path(args.input))
     except tokenizer.KeyMissing as e:
@@ -490,8 +491,15 @@ def run(args) -> int:
         sys.stderr.write("sanitize: input has no header row\n")
         return 2
     header = [strip_control(h).strip() for h in rdr.fieldnames]
-    if policy is not None:
-        rs.classified |= unclassified_columns(header, classes, policy)
+    try:
+        if policy is not None:
+            rs.classified |= classified_columns(header, classes, policy)
+            rs.classified |= unclassified_columns(header, classes, policy)
+    except ValueError as e:                           # ClassifyError: a case-only clash in the file
+        sys.stderr.write(f"sanitize: {e}\n")
+        return 2
+    named = {column_classify.fold(c) for c in rs.classified}   # config classified_columns, in any case
+    rs.classified |= {h for h in header if column_classify.fold(h) in named}
     if len(set(header)) != len(header):
         sys.stderr.write("sanitize: duplicate column names in the header\n")
         return 2

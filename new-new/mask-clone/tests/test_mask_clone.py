@@ -409,6 +409,44 @@ class RunVerifyCsvTests(Base):
         self.assertEqual(code, 0, text)
         self.assertIn("child row(s) still match", text)
 
+    def test_mixed_case_classes_still_mask_the_source_columns(self):
+        # C1: the classes file says CUSTOMER / Email; the source says customer / email
+        self.rows = [(o.replace("customer", "CUSTOMER"), c.title() if c in ("email", "full_name") else c, k, v)
+                     for o, c, k, v in self.rows]
+        self.save_policy()
+        code, text = run(self.apply_args())
+        self.assertEqual(code, 0, text)
+        out = (self.d / "tgt" / "customer.csv").read_text(encoding="utf-8")
+        for r in CUSTOMERS:
+            self.assertNotIn(r["email"], out)
+            self.assertNotIn(r["full_name"], out)
+        code, text = run(self.csv_args("verify"))
+        self.assertEqual(code, 0, text)
+
+    def test_planned_table_or_column_not_in_source_refuses_before_writing(self):
+        for extra, said in ((("c.s.ghost", "email", "contact", None), "ghost"),
+                            (("c.s.customer", "e_mail", "contact", None), "customer.e_mail")):
+            with self.subTest(said=said):
+                self.rows = list(CLASSES) + [extra]
+                self.save_policy()
+                target = "tgt_" + said.replace(".", "_")
+                code, text = run(self.csv_args("run", target) + ["--apply", "--source-env", "prod",
+                                                                "--target-env", "dev"])
+                self.assertEqual(code, 1, text)
+                self.assertIn(said, text)
+                self.assertFalse((self.d / target / "customer.csv").exists(), "nothing is written")
+
+    def test_verify_fails_a_planned_table_or_column_not_in_source(self):
+        code, text = run(self.apply_args())
+        self.assertEqual(code, 0, text)
+        self.rows = list(CLASSES) + [("c.s.ghost", "email", "contact", None),
+                                     ("c.s.customer", "e_mail", "contact", None)]
+        self.save_policy()
+        code, text = run(self.csv_args("verify"))
+        self.assertEqual(code, 1, text)
+        self.assertRegex(text, r"FAIL  .*ghost")
+        self.assertRegex(text, r"FAIL  .*customer\.e_mail")
+
     def save_unclassified(self, rule):
         doc = dict(policy_doc(self.rules), unclassified={"dev_copy": rule})
         self.policy_path.write_text(json.dumps(doc), encoding="utf-8")

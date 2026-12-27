@@ -545,12 +545,10 @@ def plan_columns(header, classes, policy, destination: str):
     the same action under each, or RedactError names them (narrow the file with --object). Gaps are `explain` lines for the columns where a class had no
     rule; such a column resolves to drop.
     """
-    rows = {}
-    for row in (classes.rows if classes else ()):
-        rows.setdefault(row.column, []).append(row)
+    rows = {col: (classes.rows_for(col) if classes else ()) for col in header}
     plan, gaps = {}, []
     for col in header:
-        found = [column_classify.resolve_for(r, policy, destination) for r in rows.get(col, ())]
+        found = [column_classify.resolve_for(r, policy, destination) for r in rows[col]]
         if not found:
             res = column_classify.resolve_unclassified(policy, destination)
         else:

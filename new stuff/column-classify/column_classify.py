@@ -289,10 +289,52 @@ class Classification(NamedTuple):
     finding: str
 
 
+_QUOTES = (('"', '"'), ('`', '`'), ('[', ']'))
+
+
+def fold(name) -> str:
+    """The key a column or object part is matched on: stripped, one layer of quoting removed,
+    casefolded. `Email`, `"EMAIL"` and `[email]` are one column."""
+    s = str(name or "").strip()
+    if len(s) >= 2 and (s[0], s[-1]) in _QUOTES:
+        s = s[1:-1].strip()
+    return s.casefold()
+
+
+def object_key(obj) -> str:
+    """The folded last dotted part of an object: `cat.sales.Orders` and `ORDERS` are one table."""
+    return fold(str(obj or "").strip().split(".")[-1])
+
+
+def _object_fold(obj) -> str:
+    return ".".join(fold(p) for p in str(obj or "").strip().split("."))
+
+
 class Classifications(NamedTuple):
     policy_version: str
     policy_sha256: str
     rows: Tuple[Classification, ...]
+
+    def rows_for(self, column, object=None) -> Tuple[Classification, ...]:
+        """The rows that classify `column`, matched case-insensitively (see fold). With `object`,
+        only rows whose object's last part matches its last part.
+
+        Two rows naming the same object and column in different case, with different classes or
+        overrides, raise ClassifyError: which one applies would otherwise depend on the input's case.
+        """
+        key = fold(column)
+        want = None if object is None else object_key(object)
+        hits = tuple(r for r in self.rows
+                     if fold(r.column) == key and (want is None or object_key(r.object) == want))
+        seen = {}
+        for r in hits:
+            first = seen.setdefault((_object_fold(r.object), key), r)
+            if ((first.object, first.column) != (r.object, r.column)
+                    and (first.classes, first.overrides) != (r.classes, r.overrides)):
+                raise ClassifyError(f"{first.object}.{first.column} and {r.object}.{r.column} differ only in "
+                                    f"case but have different classes or overrides; make them agree or "
+                                    f"remove one.")
+        return hits
 
 
 def _split_classes(row: dict) -> Tuple[str, ...]:

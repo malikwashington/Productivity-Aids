@@ -25,7 +25,8 @@ python dq_assert.py bootstrap --columns out/postgres_dev_catalog/columns.csv \
 python dq_assert.py compile --suite dq/suite.json --dialect snowflake --out dq/compiled
 
 # run: sqlite reference, or any DB-API driver with connect() kwargs held in an env var
-python dq_assert.py run --suite dq/suite.json --sqlite local.db --out dq/results
+python dq_assert.py run --suite dq/suite.json --sqlite local.db --out dq/results \
+    --classified column_classes.csv
 python dq_assert.py run --suite dq/suite.json --dialect postgres --connect pg8000.dbapi --connect-env DQ_CONN_JSON --out dq/results
 
 # the same suite in other frameworks
@@ -55,13 +56,22 @@ The suite is a JSON file; copy `dq-assert.example.json` to start. Every check ha
 | `--sqlite` | the reference adapter. A `REGEXP` function is registered for it. |
 | `--connect` / `--connect-env` | a DB-API module, imported lazily, and the **name** of an env var holding the `connect()` kwargs as JSON. The value is never printed. |
 | `--constraints` | `table_schema, table_name, constraint_type, column_name, ref_table_schema, ref_table_name, ref_column_name`. This is `information_schema.key_column_usage` joined to its constraints. |
-| `--classified` | `column_classes.csv` from `new stuff/column-classify/column_classify.py`, read through its `load_classes` (a file in the old shape exits 2). A classified column's checks become `error` and gain a format check; the classes of every object naming the same table and column are unioned. Classes only steer severity here, so no policy is read and the policy's optional `unclassified` rule does not apply. |
+| `--classified` | `column_classes.csv` from `new stuff/column-classify/column_classify.py`, read through its `load_classes` (a file in the old shape exits 2). For `bootstrap`, a classified column's checks become `error` and gain a format check; the classes of every object naming the same table and column are unioned. Classes only steer severity here, so no policy is read and the policy's optional `unclassified` rule does not apply. For `run`, see the sample modes below. |
+| `--raw-samples` | `run` only: write failing sample rows as read. Not allowed with `--classified`. |
+
+### Sample modes (`run`)
+
+A failing check's sample rows come from `SELECT *`, so they can hold any column of the table. `results.json` records them in one of three ways. It fails closed:
+
+- **Default** (neither flag): `failing_count` and `sample_columns` (the column names) only. `sample` is empty and `sample_values` is `"withheld"`.
+- **`--classified column_classes.csv`**: the rows are written, but each value in a column the file classifies is replaced by `sha256:` and 16 hex digits, so equal values still look equal. Columns are matched to the file's rows through column-classify's `rows_for`: case and quoting are ignored, and a table check matches on the last part of its table name. `sample_values` is `"classified columns tagged"`. A column with no row in the file, or a row with no class, stays raw.
+- **`--raw-samples`**: the rows exactly as read. Use it only where `results.json` stays as private as the data.
 
 ## Output
 
 - **compile**: `<nn>_<check>.sql`, holding the count query and a sampled failing-rows query, plus `manifest.json`.
 - **run**:
-  - `results.json`: per check, the status (`pass` | `fail` | `error`), `failing_count`, the sample rows and the SQL.
+  - `results.json`: per check, the status (`pass` | `fail` | `error`), `failing_count`, the sample (see the sample modes above) and the SQL.
   - `junit.xml`, for CI test reporting.
   - `results.md`.
 - **bootstrap**: a suite JSON.

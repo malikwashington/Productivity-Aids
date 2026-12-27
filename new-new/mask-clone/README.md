@@ -15,12 +15,13 @@ and each step can fail on its own:
 | Step | Fails (exit 1) when |
 |---|---|
 | `plan` | a class of a classified column has no `dev_copy` rule in the client policy. column-classify's `unmasked` finding becomes a checklist |
-| `run` | the plan has gaps, or a tenant filter would copy a table that has no tenant column and isn't declared reference data |
-| `verify` | a sampled classified value equals its source value, rows are missing, a non-approved tenant got through, or a join that matched in the source no longer matches |
+| `run` | the plan has gaps, the plan names a table the source lacks or a column a copied table lacks (refused before anything is written), or a tenant filter would copy a table that has no tenant column and isn't declared reference data |
+| `verify` | the plan names a table or column the source lacks, a sampled classified value equals its source value, rows are missing, a non-approved tenant got through, or a join that matched in the source no longer matches |
 
 Each classified column gets its classes' `dev_copy` rule from the client policy (`--policy`, see
 `libs/data-classes`), or the override column-classify recorded for that column. The strictest class
-wins, and a class with no `dev_copy` rule is a gap. The actions and the keyed tokenizer are
+wins, and a class with no `dev_copy` rule is a gap. Tables and columns are matched to the classes
+file case-insensitively (column-classify's `fold`): `CUSTOMER.Email` there is `customer.email` here. The actions and the keyed tokenizer are
 column-actions' (HMAC-SHA256). The same key and label always give the same token, so
 `orders.customer_id` still joins to `customer.customer_id`. Nobody without the key can reverse a
 token or recompute one.

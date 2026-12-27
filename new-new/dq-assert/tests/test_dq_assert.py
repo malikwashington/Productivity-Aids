@@ -118,10 +118,56 @@ class RunTests(unittest.TestCase):
         conn = make_db(db)
         conn.executemany("INSERT INTO customer VALUES (?, ?)", [(i, "bad") for i in range(3, 30)])
         conn.commit(); conn.close()
-        quiet(dq.main, "run", "--suite", str(self.suite), "--sqlite", str(db), "--out", str(self.tmp / "r"))
+        quiet(dq.main, "run", "--suite", str(self.suite), "--sqlite", str(db), "--out", str(self.tmp / "r"),
+              "--raw-samples")
         res = {r["name"]: r for r in json.loads((self.tmp / "r" / "results.json").read_text())["results"]}
         self.assertEqual(res["customer_email_format"]["failing_count"], 28)
         self.assertEqual(len(res["customer_email_format"]["sample"]), 5)
+
+    def run_with(self, *extra):
+        db = self.tmp / "t.db"
+        make_db(db).close()
+        code, out = quiet(dq.main, "run", "--suite", str(self.suite), "--sqlite", str(db),
+                          "--out", str(self.tmp / "r"), *extra)
+        text = (self.tmp / "r" / "results.json").read_text(encoding="utf-8")
+        return code, {r["name"]: r for r in json.loads(text)["results"]}, text, out
+
+    def test_samples_are_withheld_without_classes(self):
+        # I4: no classes file and no --raw-samples: the count and the column names only
+        code, res, text, out = self.run_with()
+        self.assertEqual(code, 0, out)
+        r = res["customer_email_format"]
+        self.assertEqual(r["failing_count"], 1)
+        self.assertEqual(r["sample"], [])
+        self.assertEqual(r["sample_columns"], ["customer_id", "email"])
+        self.assertEqual(r["sample_values"], "withheld")
+        self.assertNotIn("not-an-email", text)
+
+    def test_raw_samples_flag_writes_the_rows(self):
+        code, res, text, out = self.run_with("--raw-samples")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(res["customer_email_format"]["sample"], [{"customer_id": 2, "email": "not-an-email"}])
+        self.assertNotIn("sample_values", res["customer_email_format"])
+
+    def test_classified_values_are_tagged_whatever_the_case(self):
+        write_classes(self.tmp / "classes.csv", [("s.CUSTOMER", "EMAIL", ["person_identifier"]),
+                                                 ("s.customer", "customer_id", [])])
+        code, res, text, out = self.run_with("--classified", str(self.tmp / "classes.csv"))
+        self.assertEqual(code, 0, out)
+        r = res["customer_email_format"]
+        self.assertEqual(r["sample_values"], "classified columns tagged")
+        self.assertEqual(r["sample"][0]["customer_id"], 2, "an unclassified column stays raw")
+        self.assertRegex(r["sample"][0]["email"], r"^sha256:[0-9a-f]{16}$")
+        self.assertNotIn("not-an-email", text)
+
+    def test_classified_and_raw_samples_together_is_exit_2(self):
+        write_classes(self.tmp / "classes.csv", [("s.customer", "email", ["person_identifier"])])
+        db = self.tmp / "t.db"
+        make_db(db).close()
+        with self.assertRaises(SystemExit) as ctx:      # argparse refuses the pair
+            quiet(dq.main, "run", "--suite", str(self.suite), "--sqlite", str(db), "--out",
+                  str(self.tmp / "r"), "--raw-samples", "--classified", str(self.tmp / "classes.csv"))
+        self.assertEqual(ctx.exception.code, 2)
 
     def test_missing_table_is_error_not_pass(self):
         suite = self.tmp / "s.json"

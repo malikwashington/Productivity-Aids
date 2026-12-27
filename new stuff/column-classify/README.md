@@ -70,6 +70,12 @@ This module owns the file and is its only reader. Load the module through `_kitp
 - `load_classes(path, object=None)` returns every row, superseded ones included; `object` keeps rows
   whose object equals it or ends with `.<object>`. A file without the policy columns raises
   `ClassifyError` naming them: there is no reader for the older shape.
+- `classes.rows_for(column, object=None)` is the one lookup from a column name to its rows. Names
+  are matched on `fold`: stripped, one layer of `"..."`, `` `...` `` or `[...]` quoting removed, and
+  casefolded, so `Email`, `"EMAIL"` and `email` are one column. With `object`, only rows whose
+  object's last dotted part folds to the same name. Two rows for one object and column that differ
+  only in case, with different classes or overrides, raise `ClassifyError` (exit 2 in every tool).
+  redact, safe-extract, mask-clone, sanitize and dq-assert match columns through it.
 - `require_policy(classes, policy)` raises `ClassifyError` naming both hashes when the file was
   written under a different policy.
 - `resolve_for(row, policy, destination)` returns the `column_actions` resolution. A class the policy

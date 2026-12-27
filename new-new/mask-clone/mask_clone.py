@@ -147,16 +147,21 @@ def build_plan(classes, policy):
     and token label, or ConfigError names both (row order never picks the winner). A column whose
     class has no dev_copy rule is a gap. An action mask-clone cannot apply raises ActionError.
     """
-    found = {}
+    found, checked = {}, set()
     for row in classes.rows:
+        key = (column_classify.object_key(row.object), column_classify.fold(row.column))
+        if key not in checked:             # the shared lookup refuses a case-only clash in one object
+            checked.add(key)
+            classes.rows_for(row.column, row.object)
         res = column_classify.resolve_for(row, policy, DESTINATION)
         if res.source == "unclassified" and res.action["action"] == "keep":
             continue                       # the policy's unclassified dev_copy rule is keep (or unset)
         label = res.action.get("label") or (row.classes[0] if row.classes else row.column).upper()
-        found.setdefault((table_of(row.object), row.column), []).append((row, res, label))
+        found.setdefault(key, []).append((row, res, label))
     entries, gaps = [], []
-    for (table, column), hits in found.items():
+    for hits in found.values():
         row, res, label = hits[0]
+        table, column = table_of(row.object), row.column
         classes_ = list(dict.fromkeys(c for r, _, _ in hits for c in r.classes))
         missing = sorted({g for _, r, _ in hits for g in r.gaps})
         if missing:
@@ -192,8 +197,10 @@ def unclassified_entry(policy):
 
 
 def table_entries(idx, table, columns, default) -> dict:
-    """{column: entry} for one table: the plan's entries, and `default` for every other column."""
-    cols = dict(idx.get(table, {}))
+    """{column: entry} for one table, keyed by the source's column names: the plan's entries (matched
+    case-insensitively, as column-classify matches), and `default` for every other column."""
+    by_key = {column_classify.fold(c): c for c in columns}
+    cols = {by_key[k]: e for k, e in idx.get(column_classify.fold(table), {}).items() if k in by_key}
     if default:
         for c in columns:
             if c not in cols:
@@ -202,11 +209,26 @@ def table_entries(idx, table, columns, default) -> dict:
 
 
 def plan_index(entries) -> dict:
-    """{table: {column: entry}}"""
+    """{table: {column: entry}}, both keys folded (column_classify.fold)."""
     idx = {}
     for e in entries:
-        idx.setdefault(e["table"], {})[e["column"]] = e
+        idx.setdefault(column_classify.fold(e["table"]), {})[column_classify.fold(e["column"])] = e
     return idx
+
+
+def plan_not_in_source(idx, src, tables) -> list:
+    """Messages for each planned table the source lacks, and each planned column a copied table
+    lacks. Either means a classified column would not be masked where the copy lands."""
+    have = {column_classify.fold(t) for t in src.tables()}
+    out = [f"plan names table {e['table']}, which is not in the source"
+           for k, cols in idx.items() if k not in have for e in list(cols.values())[:1]]
+    for t in tables:
+        if column_classify.fold(t) not in have:
+            continue
+        present = {column_classify.fold(c) for c in src.columns(t)}
+        out += [f"plan names column {t}.{e['column']}, which is not in the source"
+                for k, e in idx.get(column_classify.fold(t), {}).items() if k not in present]
+    return out
 
 
 # ------------------------------------------------------------------------------------- transform
@@ -463,6 +485,12 @@ def cmd_run(args) -> int:
                       f"reference_tables; it would be copied with every tenant")
             return 1
         idx = plan_index(entries)
+        # an empty source is refused below as a manifest with no outputs (exit 2)
+        absent = plan_not_in_source(idx, src, tables) if tables else []
+        if absent:
+            for msg in absent:
+                print(f"REFUSED  {msg}; fix the classes file or the source, nothing written")
+            return 1
         default = unclassified_entry(policy)
         masker = Masker(key)
         tcol = cfg.get("tenant_column", "tenant_id")
@@ -473,7 +501,8 @@ def cmd_run(args) -> int:
             masked = [mask_row(r, planned, masker) for r in rows]
             item = {"rows_read": len(rows), "rows_written": 0,
                     "columns": {c: planned[c]["strategy"] for c in cols if c in planned}}
-            missing = [c for c in idx.get(t, {}) if c not in cols]
+            have = {column_classify.fold(c) for c in cols}
+            missing = [e["column"] for k, e in idx.get(column_classify.fold(t), {}).items() if k not in have]
             if missing:
                 item["planned_columns_not_found"] = missing
             if args.apply:
@@ -483,9 +512,10 @@ def cmd_run(args) -> int:
             n_masked = sum(1 for a in item["columns"].values() if a != "keep")
             print(f"{'COPY ' if args.apply else 'WOULD'} {t:<24} {len(rows):>7} row(s)  "
                   f"{n_masked} masked column(s)")
-        orphans = sorted(set(idx) - set(tables))
+        chosen = {column_classify.fold(t) for t in tables}
+        orphans = sorted(next(iter(cols.values()))["table"] for k, cols in idx.items() if k not in chosen)
         for t in orphans:
-            print(f"WARN  plan names table {t} which is not in the source")
+            print(f"WARN  plan names table {t}, which this run does not copy (config tables)")
         if not args.apply:
             print("preview only; pass --apply to write the target")
             return 0
@@ -526,6 +556,7 @@ def verify(cfg, entries, src, tgt, key, tenants=None, sample=200, seed=7, unclas
     pks = cfg.get("primary_keys") or {}
     rng = random.Random(seed)
     tables = _tables(cfg, src)
+    out += [("FAIL", msg) for msg in plan_not_in_source(idx, src, tables)]
     for t in tables:
         if not tgt.exists(t):
             out.append(("FAIL", f"{t}: missing from target"))

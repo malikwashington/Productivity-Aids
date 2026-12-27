@@ -14,6 +14,7 @@ Usage:
     python dq_assert.py compile   --suite suite.json --out <dir> [--dialect D]
     python dq_assert.py run       --suite suite.json --out <dir> (--sqlite <db> | --connect <module>
                                   --connect-env <ENV_VAR>) [--dialect D]
+                                  [--classified column_classes.csv | --raw-samples]
     python dq_assert.py bootstrap --columns <catalog>/columns.csv [--constraints constraints.csv]
                                   [--classified column_classes.csv] --out suite.json
 
@@ -31,6 +32,10 @@ Inputs:
                     column_classes.csv, read with its `load_classes`: a classified column's checks
                     become error severity and gain a format check. Classes only steer severity here
                     (no action, no destination), so no policy is needed.
+    run --classified  the same file: in failing sample rows, each value of a classified column is
+                    replaced by a short sha256 tag (columns matched case-insensitively).
+    run --raw-samples write the sample rows as read. With neither flag, results.json keeps only
+                    the failing count and the sample's column names.
 
 Outputs (compile): <out>/<nn>_<check>.sql and <out>/manifest.json
 Outputs (run):     <out>/results.json, <out>/junit.xml, <out>/results.md
@@ -45,6 +50,7 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime as dt
+import hashlib
 import importlib
 import importlib.util
 import json
@@ -339,7 +345,16 @@ def write_compiled(compiled: list, out: Path, dialect_name: str) -> None:
     (out / "manifest.json").write_text(json.dumps({"dialect": dialect_name, "checks": manifest}, indent=2), encoding="utf-8")
 
 
-def run_suite(compiled: list, conn) -> list:
+def tag(value) -> str:
+    """A classified value in a sample: a short sha256, so equal values still look equal."""
+    return "sha256:" + hashlib.sha256(str(value).encode("utf-8")).hexdigest()[:16]
+
+
+def run_suite(compiled: list, conn, classes=None, raw_samples=False) -> list:
+    """Run each check. A failing check's sample rows are written only as far as the caller allows:
+    with `classes` (column-classify's Classifications) every column that a row classifies is
+    replaced by its tag; with `raw_samples` the rows go out as read; with neither, only the
+    sample's column names are kept."""
     results = []
     for item in compiled:
         chk, sql = item["check"], item["sql"]
@@ -352,8 +367,19 @@ def run_suite(compiled: list, conn) -> list:
             if res["failing_count"]:
                 cur.execute(sql["sample"])
                 cols = [d[0] for d in cur.description]
-                res["sample"] = [dict(zip(cols, [v if isinstance(v, (int, float, str, type(None))) else str(v) for v in r]))
-                                 for r in cur.fetchall()]
+                rows = [dict(zip(cols, [v if isinstance(v, (int, float, str, type(None))) else str(v) for v in r]))
+                        for r in cur.fetchall()]
+                if classes is not None:
+                    obj = chk.get("table") or None
+                    hidden = {c for c in cols if any(r.classes for r in classes.rows_for(c, obj))}
+                    res["sample"] = [{c: (tag(v) if c in hidden and v is not None else v) for c, v in row.items()}
+                                     for row in rows]
+                    res["sample_values"] = "classified columns tagged"
+                elif raw_samples:
+                    res["sample"] = rows
+                else:
+                    res["sample_columns"] = cols
+                    res["sample_values"] = "withheld"
             res["status"] = "pass" if res["failing_count"] == 0 else "fail"
         except Exception as e:  # a check that cannot run is reported, not hidden
             res["status"] = "error"
@@ -475,6 +501,11 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--sqlite", type=Path)
             p.add_argument("--connect")
             p.add_argument("--connect-env")
+            g = p.add_mutually_exclusive_group()
+            g.add_argument("--classified", type=Path,
+                           help="column-classify's column_classes.csv: classified values in samples are tagged")
+            g.add_argument("--raw-samples", action="store_true",
+                           help="write failing sample rows as read (default without --classified: column names only)")
     p = sub.add_parser("bootstrap")
     p.add_argument("--columns", type=Path, required=True)
     p.add_argument("--constraints", type=Path)
@@ -501,12 +532,21 @@ def main(argv=None) -> int:
             return 0
         if a.sqlite and not a.sqlite.is_file():
             raise SystemExit(f"sqlite database {a.sqlite} not found")
+        classes = None
+        if a.classified:
+            cc = column_classify()
+            try:
+                classes = cc.load_classes(a.classified)
+                for r in classes.rows:              # a case-only clash is refused now, not mid-run
+                    classes.rows_for(r.column, r.object)
+            except cc.ClassifyError as e:
+                raise SystemExit(str(e))
         conn = connect(a.sqlite, a.connect, a.connect_env)
     except SystemExit as e:
         print(f"[ERROR] {e}", file=sys.stderr)
         return 2
     try:
-        results = run_suite(compiled, conn)
+        results = run_suite(compiled, conn, classes, a.raw_samples)
     finally:
         conn.close()
     write_results(results, a.out, suite.get("name", a.suite.stem))
