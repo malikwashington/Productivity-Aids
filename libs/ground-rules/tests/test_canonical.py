@@ -201,5 +201,35 @@ class TestIntegralFloats(unittest.TestCase):
                 cj.encode_parts([part])
 
 
+class TestFileDigest(unittest.TestCase):
+    def test_file_digest_matches_bytes_digest(self):
+        """A file longer than several chunks, so the loop runs more than once."""
+        import os
+        import tempfile
+        data = bytes(range(256)) * 1000
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "big.bin")
+            with open(path, "wb") as handle:
+                handle.write(data)
+            self.assertEqual(cj.file_digest(path, chunk=1000), cj.bytes_digest(data))
+            self.assertEqual(cj.file_digest(path), cj.bytes_digest(data))
+            self.assertEqual(cj.file_digest(path, algorithm="md5", chunk=7), cj.bytes_digest(data, algorithm="md5"))
+
+    def test_an_empty_file_digests_like_empty_bytes(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "e")
+            open(path, "wb").close()
+            self.assertEqual(cj.file_digest(path), cj.bytes_digest(b""))
+
+    def test_a_bad_path_or_chunk_is_input_error(self):
+        for args, kwargs in ((("/nonexistent/x",), {}), ((None,), {}), (("/",), {}), (("x",), {"chunk": 0}),
+                             (("x",), {"chunk": True})):
+            with self.subTest(args=args, kwargs=kwargs):
+                with self.assertRaises(cj.InputError):
+                    cj.file_digest(*args, **kwargs)
+
+
 if __name__ == "__main__":
     unittest.main()

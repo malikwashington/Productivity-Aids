@@ -103,6 +103,7 @@ class Report(NamedTuple):
 
     @property
     def verdict(self) -> str:
+        # R74: count=0 steps with nothing observed pass; a declared count of zero is an explicit assertion.
         return from_counts(checked=self.steps, failed=len(self.defects))
 
     @property

@@ -47,7 +47,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
-from ground_rules.canonical import bytes_digest
+from ground_rules.canonical import file_digest
 from ground_rules.errors import InputError, Unsatisfied
 from ground_rules.require import require_nonempty
 
@@ -77,16 +77,12 @@ def _path(value: object, what: str) -> Path:
 def digest(path: Path) -> str:
     """sha256 of a file as bare hex, the form a record stores.
 
-    The bytes are read whole and hashed by `ground_rules.bytes_digest`, the one hashing rule, whose
-    `sha256:` prefix is dropped so a record sealed before the move still verifies. A file is an
-    artifact, not a stream; one too large to hold in memory is out of scope here.
+    Streamed by `ground_rules.canonical.file_digest`, which gives the value `bytes_digest` gives for
+    the whole content; its `sha256:` prefix is dropped so a record sealed before the move still
+    verifies.
     """
     target = _path(path, "path")
-    try:
-        data = target.read_bytes()
-    except OSError as exc:
-        raise InputError("cannot read %s: %s" % (target.name, exc.strerror or exc))
-    return bytes_digest(data).split(":", 1)[1]
+    return file_digest(target).split(":", 1)[1]
 
 
 def _relative(path: Path, root: Path) -> str:

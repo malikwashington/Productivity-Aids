@@ -365,6 +365,7 @@ EXEMPT = {
     "verdict.exit_code": "one verdict in, one exit code out; pinned by test_exit_code_only_pass_is_zero",
     "verdict.check_vocabulary": "it is property P10; test_property_P10_catches_broken_fake proves it fails",
     "verdict.check_permissive": "it is property P10's decision half; pinned in test_verdict",
+    "canonical.file_digest": "reads a path; test_file_digest_matches_bytes_digest pins it against bytes_digest",
     "contract.contract_tests": "the harness itself; the broken fakes above prove each property can fail",
     "contract.seed_digests": "P6's engine; pinned by test_seed_digests_differ_is_caught",
     "contract.main": "the cross-interpreter CLI; pinned by test_missing_interpreter_fails",

@@ -39,6 +39,7 @@ Shape:
     encode(value, *, defaults=None, drop=(), unify_numbers=False) -> bytes
     digest(value, *, defaults=None, drop=(), algorithm="sha256", unify_numbers=False) -> "sha256:<hex>"
     bytes_digest(data, *, algorithm="sha256") -> "sha256:<hex>"
+    file_digest(path, *, algorithm="sha256", chunk=65536) -> "sha256:<hex>"   same value as bytes_digest of the file, in constant memory
     encode_parts(parts) -> bytes                  one unambiguous encoding of a tuple of scalars (no floats)
     parts_digest(parts, *, algorithm="sha256", length=None) -> "sha256:<hex>"
     escape_join(parts, *, sep, escape="\\") -> str  for a format SQL has to reproduce
@@ -78,7 +79,7 @@ from typing import Any, Iterable, Optional, Sequence
 from .errors import InputError, NotCanonical
 from .require import require_count, require_nonempty, require_sequence_not_str
 
-__all__ = ["NotCanonical", "canonical", "encode", "digest", "bytes_digest", "encode_parts", "parts_digest",
+__all__ = ["NotCanonical", "canonical", "encode", "digest", "bytes_digest", "file_digest", "encode_parts", "parts_digest",
            "escape_join"]
 
 
@@ -210,6 +211,26 @@ def bytes_digest(data: bytes, *, algorithm: str = "sha256") -> str:
         raise InputError("bytes_digest takes bytes, not %s" % type(data).__name__)
     hasher = _hasher(algorithm)
     hasher.update(data)
+    return "%s:%s" % (algorithm, hasher.hexdigest())
+
+
+def file_digest(path: Any, *, algorithm: str = "sha256", chunk: int = 65536) -> str:
+    """`<algorithm>:<hex>` of a file, read `chunk` bytes at a time.
+
+    The value is the one `bytes_digest` gives for the file's whole content, so a large artifact costs
+    constant memory and the two forms agree. An unreadable path is an InputError.
+    """
+    size = require_count(chunk, what="chunk", minimum=1)
+    hasher = _hasher(algorithm)
+    try:
+        with open(path, "rb") as handle:
+            while True:
+                block = handle.read(size)
+                if not block:
+                    break
+                hasher.update(block)
+    except (OSError, TypeError, ValueError) as exc:
+        raise InputError("cannot read %r: %s" % (path, getattr(exc, "strerror", None) or exc))
     return "%s:%s" % (algorithm, hasher.hexdigest())
 
 

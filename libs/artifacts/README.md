@@ -22,7 +22,7 @@ The bytes that shipped: built reproducibly, never republished, sealed to the evi
 
 A digest is `ground_rules.bytes_digest`. Two stored forms are bare hex and stay so, so records written before the move still verify: the `sha256` of each artifact in an `artifact_evidence` record, and `SetRecord.set_digest`. The tests pin both against literals recorded from the old code.
 
-`artifact_evidence.digest` reads a file whole. The old version streamed it in chunks.
+`artifact_evidence.digest` streams the file through `ground_rules.canonical.file_digest`, so its memory does not grow with the artifact.
 
 ## Defects fixed in the move
 
