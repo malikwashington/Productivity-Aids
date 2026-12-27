@@ -818,7 +818,7 @@ class RunnerParity(unittest.TestCase):
 
     def client(self, t, **cfg):
         base = {"mode": "live", "provider": "openai-compatible", "preset": "deepseek", "api_key_env": None,
-                "privacy": OPT_OUT, "pricing": {}}
+                "privacy": OPT_OUT}
         base.update(cfg)
         return lc.Client(base, base_dir=Path(self.tmp.name), transport=t, sleep=lambda s: None)
 
@@ -896,6 +896,26 @@ class RunnerParity(unittest.TestCase):
         with self.assertRaisesRegex(lc.ConfigError, "input"):
             self.client(t, pricing=bad)
         self.assertEqual(t.calls, [])
+
+    def test_a_missing_named_price_file_is_a_config_error(self):
+        with self.assertRaisesRegex(lc.ConfigError, "does not exist"):
+            self.client(self.provider(), pricing="no-such-prices.json")
+
+    def test_an_empty_named_table_fails_the_runner_build(self):
+        t = self.provider()
+        cl = self.client(t, pricing={})
+        with self.assertRaisesRegex(lc.ConfigError, "no price for model"):
+            cl.runner("deepseek-v4-flash")
+        self.assertEqual(t.calls, [])
+
+    def test_no_pricing_key_builds_and_records_no_cost(self):
+        t = self.provider()
+        run = self.client(t).runner("deepseek-v4-flash", cache_ledger=self.ledger)   # the default table is not a check
+        self.assertEqual(run("p"), "reply")
+        self.assertNotIn("cost_usd", self.rows()[0])
+        mock_client = lc.Client({"mode": "mock"}, base_dir=Path(self.tmp.name),
+                                mock_responder=lambda r, s: {"text": "ok"})
+        self.assertEqual(mock_client.runner("whatever")("hi"), "ok")
 
     def test_response_over_8_mib_is_refused(self):
         class Big(FakeConnection):

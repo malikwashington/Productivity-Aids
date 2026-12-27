@@ -350,9 +350,10 @@ def _refuse_old_price_table(table: Any, where: str):
                               f"needs cached_input and the source/read of its prices: {PRICE_TABLE_SHAPE}")
 
 
-def load_price_table(spec: Any, base: Path) -> dict:
+def load_price_table(spec: Any, base: Path, required: bool = False) -> dict:
     """The pricing-lib table named by the config's `pricing`: a path (relative to the config's
-    folder) or the table itself. A missing file is an empty table: every model unpriced."""
+    folder) or the table itself. A missing file is an empty table (every model unpriced), unless
+    `required`, which is when the caller's own config named it: then it is a ConfigError."""
     pricing = _lib("pricing").cost
     if spec is None:
         return {}
@@ -366,6 +367,8 @@ def load_price_table(spec: Any, base: Path) -> dict:
         raise ConfigError(f"pricing must be a path or a price table, got {spec!r}")
     path = Path(spec) if Path(spec).is_absolute() else base / spec
     if not path.is_file():
+        if required:
+            raise ConfigError(f"pricing: price table {path} does not exist (named by the config)")
         return {}
     try:
         _refuse_old_price_table(json.loads(path.read_text(encoding="utf-8")), str(path))
@@ -471,10 +474,10 @@ class Client:
         self.pre_send = pre_send or load_hook(cfg.get("pre_send"), self.base)
         self.cassette_redact = load_hook(cfg.get("cassette_redact"), self.base)
         self.audit = audit if audit is not None else self._load_audit(cfg.get("audit"))
-        self.prices = load_price_table(cfg["pricing"], self.base)
-        # A price table the caller named (not only the default one) and that holds prices: runners then
-        # must be able to price their model.
-        self.prices_configured = (config or {}).get("pricing") is not None and bool(self.prices)
+        # A table the caller's config names is enforced: a missing file is an error, and runners must be
+        # able to price their model (an empty table prices nothing). No `pricing` key means no check.
+        self.prices_configured = (config or {}).get("pricing") is not None
+        self.prices = load_price_table(cfg["pricing"], self.base, required=self.prices_configured)
         self.spend = self._load_budget(cfg.get("budget_usd"))
 
     @classmethod
