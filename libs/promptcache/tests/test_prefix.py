@@ -117,6 +117,29 @@ class TrackerTest(unittest.TestCase):
         self.assertEqual((rows[0]["run"], rows[0]["call"], rows[0]["label"], rows[0]["model"]),
                          ("run", 1, "x", "m"))
 
+    def test_extra_cannot_overwrite_the_trackers_fields(self):
+        t = self.tracker()
+        for key in ("run", "call", "prefix_hash", "canonical", "expected", "hit", "miss", "outcome"):
+            with self.assertRaisesRegex(ValueError, key):
+                t.observe(px.join_prompt("S", "a"), usage(10, 0), extra={key: "x"})
+        # Rejected before anything is counted or written.
+        self.assertEqual((t.calls, t.records), (0, []))
+        self.assertFalse(os.path.exists(self.ledger))
+
+    def test_extra_may_override_prompt_tokens(self):
+        t = self.tracker()
+        t.observe(px.join_prompt("S", "a"), usage(10, 5), extra={"prompt_tokens": 99, "label": "x"})
+        self.assertEqual(t.records[0]["prompt_tokens"], 99)
+
+    def test_negative_counts_are_not_reported(self):
+        t = self.tracker()
+        t.observe(px.join_prompt("S", "a"), usage(10, 0))
+        self.assertIsNone(t.observe(px.join_prompt("S", "b"), usage(10, -5)))
+        self.assertIsNone(t.records[1]["hit"])
+        t.observe(px.join_prompt("S", "c"), usage(-1, 5))
+        self.assertIsNone(t.records[2]["miss"])
+        self.assertIsNone(t.records[2]["prompt_tokens"])
+
     def test_no_ledger_path_writes_nothing(self):
         t = px.PrefixTracker()
         t.observe(px.join_prompt("S", "a"), usage(10, 0))

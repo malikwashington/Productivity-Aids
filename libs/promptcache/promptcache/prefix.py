@@ -19,6 +19,12 @@ __all__ = ["PREFIX_MARKER", "PrefixChanged", "PrefixTracker", "join_prompt", "sp
 #: it costs nothing after the first call.
 PREFIX_MARKER = "\n<<<LLMKIT:END-OF-PREFIX>>>\n"
 
+#: Record fields the tracker owns. `extra` may not set them, so the ledger cannot
+#: contradict the outcome `observe` returns. `prompt_tokens` is the one a caller may
+#: override (a provider's own prompt total).
+_CORE_KEYS = frozenset({"run", "call", "prefix_hash", "canonical", "expected", "hit",
+                        "miss", "outcome"})
+
 
 class PrefixChanged(RuntimeError):
     """The cacheable prefix differs from the run's first one. Every remaining call
@@ -72,7 +78,11 @@ class PrefixTracker:
         One record is appended per call when `ledger_path` is set; `extra` fields are
         merged into it (a label, a model, a cost). On a defect outcome, with
         `stop_on_prefix_change`, the record is written first and then `PrefixChanged`
-        is raised."""
+        is raised. An `extra` key that is one of the tracker's own fields (anything but
+        `prompt_tokens`) raises `ValueError` before anything is recorded."""
+        clash = sorted(_CORE_KEYS.intersection(extra or ()))
+        if clash:
+            raise ValueError("extra may not set the tracker's own fields: " + ", ".join(clash))
         prefix, _ = split_prompt(prompt)
         observed = _outcome.prefix_hash(prefix) if prefix else None
         whole = _outcome.prefix_hash(prompt)
@@ -118,4 +128,4 @@ class PrefixTracker:
 
 
 def _count(value) -> Optional[int]:
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
