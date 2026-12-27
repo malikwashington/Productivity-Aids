@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -307,6 +308,126 @@ class HeldLockTests(unittest.TestCase):
         self.assertIn("ledger.jsonl.lock", out)
         self.assertNotIn("Traceback", out)
         self.assertFalse(ledger.exists())
+
+def _chain_verify_lib():
+    from _kitpath import resolve
+    lib = str(resolve("content-pins", start=HERE))
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    from content_pins import chain_verify
+    return chain_verify
+
+
+GOLDEN = json.loads("[" + ",".join((HERE / "golden_ledger.jsonl").read_text(encoding="utf-8").splitlines()) + "]")
+
+
+def _mut(entries, index, **changes):
+    out = json.loads(json.dumps(entries))
+    for key, value in changes.items():
+        if value is DROP:
+            del out[index][key]
+        else:
+            out[index][key] = value
+    return out
+
+
+DROP = object()
+
+
+class ChainVerifyTests(unittest.TestCase):
+    """The golden ledger was written by the pre-chain_verify code (ce8613f); the expected problem lists
+    are what that code printed for the same tampered copies."""
+
+    def cases(self):
+        g = GOLDEN
+        return {
+            "clean": (g, []),
+            "empty": ([], []),
+            "edited": (_mut(g, 1, env="dev"),
+                       ["line 2: break - entry content does not match its sha256 (edited)"]),
+            "gap": ([g[0], g[2], g[3]],
+                    ["line 2: gap - seq 3, expected 2",
+                     "line 2: break - prev_sha256 does not match the previous entry"]),
+            "swap": ([g[0], g[2], g[1], g[3]],
+                     ["line 2: gap - seq 3, expected 2",
+                      "line 2: break - prev_sha256 does not match the previous entry",
+                      "line 3: reorder - seq 2, expected 4",
+                      "line 3: break - prev_sha256 does not match the previous entry",
+                      "line 4: gap - seq 4, expected 3",
+                      "line 4: break - prev_sha256 does not match the previous entry"]),
+            "bad link": (_mut(g, 2, prev_sha256="f" * 64),
+                         ["line 3: break - prev_sha256 does not match the previous entry",
+                          "line 3: break - entry content does not match its sha256 (edited)"]),
+            "bad genesis": (_mut(g, 0, prev_sha256="f" * 64),
+                            ["line 1: break - prev_sha256 does not match the previous entry",
+                             "line 1: break - entry content does not match its sha256 (edited)"]),
+            "head cut": (g[1:],
+                         ["line 1: gap - seq 2, expected 1",
+                          "line 1: break - prev_sha256 does not match the previous entry"]),
+            "duplicate": ([g[0], g[1], g[1], g[2]],
+                          ["line 3: reorder - seq 2, expected 3",
+                           "line 3: break - prev_sha256 does not match the previous entry"]),
+            "string seq": (_mut(g, 3, seq="x"),
+                           ["line 4: gap - seq x, expected 4",
+                            "line 4: break - entry content does not match its sha256 (edited)"]),
+            "sha dropped, next link dropped": (
+                _mut(_mut(g, 1, sha256=DROP), 2, prev_sha256=DROP),
+                ["line 2: break - entry content does not match its sha256 (edited)",
+                 "line 3: break - entry content does not match its sha256 (edited)"]),
+        }
+
+    def test_existing_chain_still_verifies(self):
+        self.assertEqual(de.chain_problems(GOLDEN), [])
+        self.assertEqual([e["sha256"] for e in GOLDEN], [de.entry_hash(e) for e in GOLDEN])
+        self.assertEqual(GOLDEN[0]["sha256"],
+                         "52a96b077fbb31800d255da27ca0bab5e33d9e6d1e2ae24d5b8382aa03723e0b")
+
+    def test_golden_ledger_verifies_through_the_cli(self):
+        ledger = Path(tempfile.mkdtemp()) / "ledger.jsonl"
+        self.addCleanup(shutil.rmtree, ledger.parent, ignore_errors=True)
+        shutil.copy(HERE / "golden_ledger.jsonl", ledger)
+        code, out = run("verify", "--ledger", str(ledger))
+        self.assertEqual(code, 0, out)
+        self.assertIn("ok - 4 entries, head 7cd54927", out)
+
+    def test_edited_entry_is_reported_as_before(self):
+        for name, (entries, expected) in self.cases().items():
+            with self.subTest(name):
+                self.assertEqual(de.chain_problems(entries), expected)
+
+    def test_empty_ledger_verifies_clean_as_before(self):
+        self.assertEqual(de.chain_problems([]), [])
+        ledger = Path(tempfile.mkdtemp()) / "none.jsonl"
+        self.addCleanup(shutil.rmtree, ledger.parent, ignore_errors=True)
+        code, out = run("verify", "--ledger", str(ledger))
+        self.assertEqual(code, 0, out)
+        self.assertIn("ok - 0 entries", out)
+
+    def test_uses_content_pins(self):
+        cv = _chain_verify_lib()
+        seen = []
+        real = cv.verify
+
+        def spy(records, **kw):
+            seen.append([r.index for r in records])
+            return real(records, **kw)
+
+        with mock.patch.object(cv, "verify", spy):
+            self.assertEqual(de.chain_problems(GOLDEN), [])
+        self.assertEqual(seen, [[0, 1, 2, 3]])
+
+    def test_a_break_the_library_reports_is_reported(self):
+        cv = _chain_verify_lib()
+        stub = cv.Report(cv.BROKEN, (cv.Break(2, "stubbed"),), 0, 3)
+        with mock.patch.object(cv, "verify", return_value=stub):
+            self.assertEqual(de.chain_problems(GOLDEN),
+                             ["line 3: break - prev_sha256 does not match the previous entry"])
+
+    def test_the_module_keeps_no_walk_of_its_own(self):
+        source = (HERE.parent / "deploy_evidence.py").read_text(encoding="utf-8")
+        self.assertNotIn("entry_hash(e) != ", source)
+        self.assertNotIn('e.get("prev_sha256") != prev', source)
+
 
 if __name__ == "__main__":
     unittest.main()

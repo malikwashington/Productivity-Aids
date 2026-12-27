@@ -160,18 +160,46 @@ def entry_hash(entry: dict) -> str:
     return sha256_text(canonical({k: v for k, v in entry.items() if k != "sha256"}))
 
 
+_MISSING = "\x00missing"   # a stored digest or link that is absent compares equal to another absent one
+
+
+def _chain_verify():
+    lib = str(resolve("content-pins", start=HERE))
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    from content_pins import chain_verify
+    return chain_verify
+
+
 def chain_problems(entries: list) -> list:
-    problems, prev, expect = [], GENESIS, 1
+    """The ledger's problems, one string per finding. The seq and genesis checks are the ledger's own;
+    which entries were edited or do not link to the one before comes from content-pins `chain_verify`
+    (line position as the index, the recomputed entry hash as the payload digest)."""
+    if not entries:
+        return []
+    cv = _chain_verify()
+    records, edited = [], []
+    for n, e in enumerate(entries):
+        recomputed = entry_hash(e)
+        stored = e.get("sha256")
+        link = e.get("prev_sha256")
+        records.append(cv.Record(n, recomputed, None if n == 0 else (_MISSING if link is None else link),
+                                 _MISSING if stored is None else stored))
+        edited.append(stored != recomputed)
+    report = cv.verify(records, digest_of=lambda index, payload, previous: payload)
+    broken = {}
+    for b in report.breaks:
+        broken[b.index] = broken.get(b.index, 0) + 1
+    problems, expect = [], 1
     for i, e in enumerate(entries, 1):
         seq = e.get("seq")
         if seq != expect:
             kind = "reorder" if isinstance(seq, int) and seq < expect else "gap"
             problems.append(f"line {i}: {kind} - seq {seq}, expected {expect}")
-        if e.get("prev_sha256") != prev:
+        if (i == 1 and e.get("prev_sha256") != GENESIS) or broken.get(i - 1, 0) > edited[i - 1]:
             problems.append(f"line {i}: break - prev_sha256 does not match the previous entry")
-        if e.get("sha256") != entry_hash(e):
+        if edited[i - 1]:
             problems.append(f"line {i}: break - entry content does not match its sha256 (edited)")
-        prev = e.get("sha256")
         expect = (seq + 1) if isinstance(seq, int) else expect + 1
     return problems
 

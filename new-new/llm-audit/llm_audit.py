@@ -223,19 +223,68 @@ def _restrict(p: Path):
 
 
 # --------------------------------------------------------------------------------------- verify
+def _chain_verify():
+    lib = str(resolve("content-pins", start=HERE))
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    from content_pins import chain_verify
+    return chain_verify
+
+
+def _link_and_edit_flags(rows) -> tuple:
+    """Which rows were edited and which do not link to the row before, from content-pins `chain_verify`.
+
+    The row position is the index and the recomputed record hash is the payload digest. A row that
+    follows an unreadable row, or one with no sha256, starts a new run: there is nothing to link it to,
+    so each run is verified from its own first index (`from_checkpoint`).
+    """
+    cv = _chain_verify()
+    edited, unlinked = set(), set()
+    runs, run = [], []
+    for idx, (_f, _line, rec, _raw) in enumerate(rows):
+        if rec is None or (run and rows[idx - 1][2].get("sha256") is None):
+            if run:
+                runs.append(run)
+            run = []
+        if rec is not None:
+            run.append(idx)
+    if run:
+        runs.append(run)
+    for run in runs:
+        records = []
+        for idx in run:
+            rec = rows[idx][2]
+            stored = rec.get("sha256")
+            records.append(cv.Record(idx, record_hash(rec), None if idx == run[0] else rec.get("prev_sha256"),
+                                     "" if stored is None else stored))
+        report = cv.verify(records, digest_of=lambda index, payload, previous: payload,
+                           from_checkpoint=run[0])
+        by_index = {}
+        for b in report.breaks:
+            by_index[b.index] = by_index.get(b.index, 0) + 1
+        for r in records:
+            wrong = r.digest != r.payload_digest
+            if wrong:
+                edited.add(r.index)
+            if by_index.get(r.index, 0) > wrong:
+                unlinked.add(r.index)
+    return edited, unlinked
+
+
 def verify(path, allow_truncated_head: bool = False) -> List[str]:
     problems: List[str] = []
     rows = read_records(path)
     if not rows:
         return [f"no records found at {path}"]
-    prev_seq, prev_sha = None, None
+    edited, unlinked = _link_and_edit_flags(rows)
+    prev_seq = None
     for idx, (f, line, rec, _raw) in enumerate(rows):
         where = f"{f.name}:{line}"
         if rec is None:
             problems.append(f"{where}: not valid JSON")
-            prev_seq, prev_sha = None, None
+            prev_seq = None
             continue
-        if rec.get("sha256") != record_hash(rec):
+        if idx in edited:
             problems.append(f"{where}: seq {rec.get('seq')} edited (sha256 does not match its content)")
         seq = rec.get("seq")
         if idx == 0:
@@ -247,10 +296,9 @@ def verify(path, allow_truncated_head: bool = False) -> List[str]:
                     problems.append(f"{where}: seq {seq} after {prev_seq} (reordered or duplicated)")
                 elif seq > prev_seq + 1:
                     problems.append(f"{where}: gap, seq {prev_seq + 1}..{seq - 1} missing")
-            if prev_sha is not None and rec.get("prev_sha256") != prev_sha:
+            if idx in unlinked:
                 problems.append(f"{where}: seq {seq} prev_sha256 does not link to the record before it")
         prev_seq = seq if isinstance(seq, int) else None
-        prev_sha = rec.get("sha256")
     return problems
 
 

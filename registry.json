@@ -225,6 +225,7 @@
     },
     "deploy-evidence": {
       "depends_on": [
+        "content-pins",
         "holder-lock"
       ],
       "exports": {},
@@ -394,6 +395,7 @@
     },
     "llm-audit": {
       "depends_on": [
+        "content-pins",
         "holder-lock"
       ],
       "exports": {},

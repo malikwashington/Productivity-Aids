@@ -21,7 +21,9 @@ except ImportError:  # imported as a package from outside the lib folder
 
 _dep = str(_resolve("ground-rules", start=Path(__file__)))
 if _dep not in sys.path:
-    sys.path.insert(0, _dep)
+    # Appended, not first: ground-rules has a `tests` package, and a module with its own `tests`
+    # (deploy-evidence, llm-audit) must keep finding its own.
+    sys.path.append(_dep)
 
 from ground_rules.errors import InputError, Unsatisfied  # noqa: E402
 
