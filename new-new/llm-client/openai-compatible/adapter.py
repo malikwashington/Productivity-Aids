@@ -127,9 +127,11 @@ def parse_response(js, provider="openai-compatible"):
             parsed = {"_unparsed_arguments": args}
         calls.append({"id": tc.get("id"), "name": fn.get("name"), "input": parsed})
     u = js.get("usage") or {}
-    cached = (u.get("prompt_tokens_details") or {}).get("cached_tokens", 0) or 0
-    usage = {"input_tokens": max(0, (u.get("prompt_tokens") or 0) - cached),
-             "output_tokens": u.get("completion_tokens", 0), "cache_read": cached, "cache_write": 0}
+    # cached_tokens only when the provider reports it: absent means "not reported", not a miss.
+    # Chat Completions reports no cache writes.
+    cached = (u.get("prompt_tokens_details") or {}).get("cached_tokens")
+    usage = {"input_tokens": max(0, (u.get("prompt_tokens") or 0) - (cached or 0)),
+             "output_tokens": u.get("completion_tokens", 0), "cache_read": cached}
     fr = choice.get("finish_reason")
     return Response(text=msg.get("content") or "", tool_calls=calls,  # noqa: F821
                     stop_reason=STOP_MAP.get(fr, fr), usage=norm_usage(usage),  # noqa: F821

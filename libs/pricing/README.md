@@ -9,7 +9,7 @@ Exact dollar cost of model calls, from token counts and a dated price table. Pac
 | `cost.estimate_max(price, prompt_bytes=, max_tokens=, cache=)` | An upper bound before the call, rounded up to the micro-dollar. |
 | `cost.embedding_cost`, `sum_costs`, `rollup`, `token_counts`, `validate_price`, `validate_table`, `price_for` | As their docstrings say. |
 
-Usage shapes `cost` reads: llm-client's normalised `{input_tokens, output_tokens, cache_read, cache_write}` (`input_tokens` excludes cache reads; recognised by its `cache_read`/`cache_write` keys, before the others), Anthropic Messages, OpenAI Responses, and llmkit's `prompt`/`completion`/`cache_hit`/`cache_miss`.
+Usage shapes `cost` reads: llm-client's normalised `{input_tokens, output_tokens, cache_read, cache_write, cache_write_1h}` (`input_tokens` excludes cache reads; `cache_write_1h`, when reported, is the 1-hour part of `cache_write` and bills at `cache_write_1h`; recognised by its cache keys, before the others), Anthropic Messages, OpenAI Responses, and llmkit's `prompt`/`completion`/`cache_hit`/`cache_miss`.
 
 `prices.example.json` shows the table shape with placeholder models; it holds no real prices. Copy real prices from the provider's page and record the date.
 

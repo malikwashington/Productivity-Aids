@@ -122,10 +122,12 @@ def _breakdown(usage) -> tuple | None:
     """(uncached input, cached input, 5-minute writes, 1-hour writes, output)."""
     if not isinstance(usage, dict):
         return None
-    if "cache_read" in usage or "cache_write" in usage:
+    if "cache_read" in usage or "cache_write" in usage or "cache_write_1h" in usage:
         # llm-client's normalised usage: input_tokens already excludes cache reads, which
         # are reported beside it. Checked first: without it this shape reads as the
         # Responses one below, where cache reads are never found and bill at nothing.
+        # cache_write counts every write; cache_write_1h, when reported, is the 1-hour
+        # part of it.
         fresh = _count(usage.get("input_tokens"))
         output = _count(usage.get("output_tokens"))
         if fresh is None or output is None:
@@ -134,9 +136,11 @@ def _breakdown(usage) -> tuple | None:
         # undershoot, so the usage is left unpriced.
         read = _count(usage["cache_read"]) if "cache_read" in usage else 0
         written = _count(usage["cache_write"]) if "cache_write" in usage else 0
-        if read is None or written is None:
+        hour = _count(usage["cache_write_1h"]) if "cache_write_1h" in usage else 0
+        if read is None or written is None or hour is None:
             return None
-        return fresh, read, written, 0, output
+        hour = min(hour, written)
+        return fresh, read, written - hour, hour, output
     if "cache_read_input_tokens" in usage or "cache_creation_input_tokens" in usage:
         # Anthropic: input_tokens is only the uncached remainder; reads and writes are
         # reported beside it, not inside it.
@@ -177,7 +181,8 @@ def token_counts(usage) -> tuple | None:
     (`prompt`, `completion`, `cache_hit`, `cache_miss`); the OpenAI Responses API
     `usage` (`input_tokens`, `input_tokens_details.cached_tokens`, `output_tokens`); and
     llm-client's normalised usage (`input_tokens` without the cache reads, `cache_read`,
-    `cache_write`, `output_tokens`), recognised by its `cache_read`/`cache_write` keys;
+    `cache_write`, `output_tokens`, and `cache_write_1h`, the 1-hour part of `cache_write`),
+    recognised by its cache keys;
     the Anthropic Messages `usage` (`input_tokens`, `cache_read_input_tokens`,
     `cache_creation_input_tokens`, `output_tokens`), recognised by its cache fields.
     For Anthropic and llm-client, `input` is the sum of all the input counts, so cache

@@ -3,6 +3,7 @@
   "name": "redact",
   "version": "0.1.0",
   "category": "data-sanitation",
+  "exports": {"redact": "redact.py"},
   "depends_on": ["column-actions", "data-classes", "column-classify"],
   "optional_depends_on": [],
   "purpose": "The one PII engine: scan files (labels and counts, never values), redact text (mask, HMAC token, reversible placeholder with a local TTL vault), per-column CSV actions for a destination from the client policy, built-in precision/recall selftest, and a redaction manifest",

@@ -58,9 +58,12 @@ def parse_response(js):
             calls.append({"id": block.get("id"), "name": block.get("name"),
                           "input": block.get("input") or {}})
     u = js.get("usage") or {}
+    # Cache counts only when reported: an absent cache_read is "not reported", not a miss.
+    # cache_write is every write; the 1-hour part (usage.cache_creation) bills at its own rate.
     usage = {"input_tokens": u.get("input_tokens", 0), "output_tokens": u.get("output_tokens", 0),
-             "cache_read": u.get("cache_read_input_tokens", 0),
-             "cache_write": u.get("cache_creation_input_tokens", 0)}
+             "cache_read": u.get("cache_read_input_tokens"),
+             "cache_write": u.get("cache_creation_input_tokens"),
+             "cache_write_1h": (u.get("cache_creation") or {}).get("ephemeral_1h_input_tokens")}
     return Response(text="".join(texts), tool_calls=calls, stop_reason=js.get("stop_reason"),  # noqa: F821
                     usage=norm_usage(usage), provider="anthropic", model=js.get("model", ""),  # noqa: F821
                     raw=js)

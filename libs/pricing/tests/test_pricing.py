@@ -281,6 +281,18 @@ class LlmClientUsageTest(unittest.TestCase):
                 self.assertIsNone(pricing.cost(usage, dict(LLM_PRICE, cache_write="3.75")),
                                   (key, bad))
 
+    def test_llm_client_1h_writes_bill_at_their_rate(self):
+        # cache_write counts every write; cache_write_1h is the 1-hour part of it
+        usage = {"input_tokens": 1000, "output_tokens": 500, "cache_write": 100,
+                 "cache_write_1h": 40}
+        price = dict(LLM_PRICE, cache_write="3.75", cache_write_1h="6.00")
+        # 1000*3 + 500*15 + 60*3.75 + 40*6 = 10965 micro-dollars
+        self.assertEqual(pricing.cost(usage, price), "0.010965")
+        no_1h_rate = dict(LLM_PRICE, cache_write="3.75")
+        self.assertIsNone(pricing.cost(usage, no_1h_rate))
+        for bad in ("x", -1, None, 1.5):
+            self.assertIsNone(pricing.cost(dict(usage, cache_write_1h=bad), price), bad)
+
     def test_other_shapes_still_read_as_before(self):
         # no cache_read/cache_write key: the Responses reading, cached inside the total
         usage = {"input_tokens": 3000, "output_tokens": 500,

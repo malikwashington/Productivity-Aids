@@ -389,11 +389,14 @@
     },
     "llm-client": {
       "depends_on": [
-        "holder-lock"
+        "pricing",
+        "promptcache",
+        "spend"
       ],
       "exports": {},
       "optional_depends_on": [
-        "llm-audit"
+        "llm-audit",
+        "redact"
       ],
       "path": "new-new/llm-client"
     },
@@ -568,7 +571,9 @@
         "column-classify",
         "data-classes"
       ],
-      "exports": {},
+      "exports": {
+        "redact": "redact.py"
+      },
       "optional_depends_on": [],
       "path": "new-new/redact"
     },

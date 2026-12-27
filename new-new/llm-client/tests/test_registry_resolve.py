@@ -48,7 +48,7 @@ class RegistryResolveTests(unittest.TestCase):
         self.tmp = Path(tmp.name)
 
     def test_audit_sibling_is_found_through_the_registry(self):
-        near = relocated(self.tmp, ["llm-audit", "holder-lock"])
+        near = relocated(self.tmp, ["llm-audit", "pricing", "spend", "promptcache", "budgets", "holder-lock", "ground-rules"])
         lc = load(near, "llm_client.py", "lc_reloc")
         audit = lc.Client({"mode": "mock", "audit": {"path": str(self.tmp / "a.jsonl")}}).audit
         self.assertTrue(hasattr(audit, "append"))

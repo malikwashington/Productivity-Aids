@@ -3,9 +3,9 @@
   "name": "llm-client",
   "version": "0.1.0",
   "category": "ai",
-  "depends_on": ["holder-lock"],
-  "optional_depends_on": ["llm-audit"],
-  "purpose": "One provider-neutral LLM call: stdlib HTTP, jittered retries, local cost and budget, mock/record/replay modes, redact and audit hooks.",
+  "depends_on": ["pricing", "spend", "promptcache"],
+  "optional_depends_on": ["llm-audit", "redact"],
+  "purpose": "One provider-neutral LLM call, the wire only: stdlib HTTP, jittered retries, mock/record/replay modes, a privacy pre-send step (redact for destination llm, or an approved opt-out) and audit hook, and runner(model) for prompt-to-text callers. Cost, the budget ledger and prompt-cache outcomes come from the pricing, spend and promptcache libs.",
   "stacks": ["any", "python"],
   "entrypoints": {
     "ask": "python llm_client.py ask \"prompt\" --config llm-client.json",
@@ -25,7 +25,8 @@
     {"from": "pricing.example.json", "to": "tools/llm-client/pricing.json", "stacks": ["any"]}
   ],
   "vars": {},
-  "post_steps": ["Fill in tools/llm-client/pricing.json with verified prices", "python tools/llm-client/llm_client.py ask \"hello\" --mode mock"],
+  "post_steps": ["Add verified prices to tools/llm-client/pricing.json (pricing's table format, with source and read); hosted models are unpriced until then",
+                 "Before switching mode to live or record, set privacy in tools/llm-client/llm-client.json", "python tools/llm-client/llm_client.py ask \"hello\" --mode mock"],
   "tests": "python -m unittest discover -s tests",
   "vendors": ["anthropic", "aws", "azure", "gcp", "openai-compatible", "ollama"]
 }

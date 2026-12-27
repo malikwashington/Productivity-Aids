@@ -8,6 +8,9 @@ One Request shape in, one Response shape out. Provider specifics live in vendor 
 (anthropic/, bedrock/, azure-openai/, vertex/, openai-compatible/, ollama/), each a file with
 build_request(Request, cfg) -> (url, headers, body) and parse_response(json) -> Response.
 
+This module keeps the wire. Prices and cost come from the pricing lib, the budget ledger from
+spend, and prompt-cache outcomes (Client.runner) from promptcache, all found by name.
+
 Modes
     live     real HTTP call
     mock     serve fixtures/<request_sha256>.json (or a mock_responder callable); never the network
@@ -25,7 +28,9 @@ Usage:
 
 Inputs:
     --config   llm-client.example.json shape. Holds env-var NAMES for secrets, never values.
-    pricing    pricing.example.json: per-million-token prices you must fill in. Unpriced = cost unknown.
+               live and record modes need a "privacy" key: a redaction policy, or an explicit
+               opt-out with an approval_ref.
+    pricing    a pricing-lib price table (pricing.example.json); a model absent from it is unpriced.
 
 Outputs:
     stdout     the response text (or the Response as JSON with --json)
@@ -33,15 +38,19 @@ Outputs:
                it. With a budget, reserve/release lines hold the budget for calls in flight.
     cassettes  record mode only; request/response pairs with no credentials
 
-Exit codes: 0 ok, 1 call failed / budget refused / replay or mock miss, 2 bad input or config.
+Exit codes: 0 ok, 1 call failed / budget refused / replay or mock miss, 2 bad input or config
+            (including a missing required module).
 """
 from __future__ import annotations
 
 import argparse
+import copy
+import dataclasses
 import datetime as dt
 import email.utils
 import hashlib
 import http.client
+import importlib
 import importlib.util
 import json
 import os
@@ -50,9 +59,8 @@ import re
 import sys
 import time
 import urllib.parse
-import uuid
 from dataclasses import asdict, dataclass, field
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -87,7 +95,9 @@ DEFAULTS = {
     "cassette_redact": None,
     "audit": None,
     "mock_default": None,
+    "privacy": None,
 }
+SENDING_MODES = ("live", "record")
 
 
 class LLMError(Exception):
@@ -133,8 +143,7 @@ class Response:
     text: str = ""
     tool_calls: List[Dict[str, Any]] = field(default_factory=list)
     stop_reason: Optional[str] = None
-    usage: Dict[str, int] = field(default_factory=lambda: {"input_tokens": 0, "output_tokens": 0,
-                                                           "cache_read": 0, "cache_write": 0})
+    usage: Dict[str, int] = field(default_factory=lambda: {"input_tokens": 0, "output_tokens": 0})
     cost_usd: Optional[float] = None       # float for callers; the ledger keeps the exact decimal
     latency_ms: int = 0
     request_sha256: str = ""
@@ -166,9 +175,17 @@ def response_sha256(resp: Response) -> str:
     return sha256_text(canonical({"text": resp.text, "tool_calls": resp.tool_calls}))
 
 
+CACHE_USAGE = ("cache_read", "cache_write", "cache_write_1h")
+
+
 def norm_usage(u: Optional[dict]) -> Dict[str, int]:
+    """Token counts as ints. A cache count is kept only when the provider reported it: an absent
+    `cache_read` means "not reported", which promptcache must not read as a miss. `cache_write`
+    counts every cache write; `cache_write_1h` is the 1-hour part of it."""
     u = u or {}
-    return {k: int(u.get(k) or 0) for k in ("input_tokens", "output_tokens", "cache_read", "cache_write")}
+    out = {k: int(u.get(k) or 0) for k in ("input_tokens", "output_tokens")}
+    out.update({k: int(u[k]) for k in CACHE_USAGE if u.get(k) is not None})
+    return out
 
 
 def response_from_dict(d: dict) -> Response:
@@ -222,81 +239,61 @@ def load_hook(spec: Any, base: Path) -> Optional[Callable]:
     return fn
 
 
-def load_pricing(path: Optional[Path]) -> dict:
-    if path is None or not path.is_file():
+_LIBS: Dict[str, Any] = {}
+
+
+def _lib(name: str):
+    """A required lib (pricing, spend, promptcache), found by name and imported on first use.
+    A missing one raises LookupError, which `main` reports as exit 2."""
+    if name not in _LIBS:
+        folder = str(resolve(name, start=HERE))
+        if folder not in sys.path:
+            sys.path.insert(0, folder)
+        _LIBS[name] = importlib.import_module(name)
+    return _LIBS[name]
+
+
+# Keys of the price table llm-client read before the pricing lib owned it. No reader is kept.
+OLD_PRICE_TABLE = {
+    "per_million_tokens": 'the table is now pricing\'s format: top-level "<provider>/<model>" entries',
+    "cache_read": 'the cache-read rate is now "cached_input"',
+}
+PRICE_TABLE_SHAPE = ('{"<provider>/<model>": {"input": "2.00", "cached_input": "0.20", "output": "10.00", '
+                     '"cache_write": "2.50", "source": "<pricing page URL>", "read": "YYYY-MM-DD"}}')
+
+
+def _refuse_old_price_table(table: Any, where: str):
+    if not isinstance(table, dict):
+        raise ConfigError(f"{where}: a price table is a JSON object; expected {PRICE_TABLE_SHAPE}")
+    entries = [v for k, v in table.items() if not str(k).startswith("_") and isinstance(v, dict)]
+    for key, now in OLD_PRICE_TABLE.items():
+        if key in table or any(key in e for e in entries):
+            raise ConfigError(f"{where}: {key!r} is llm-client's old price table shape; {now}. Each entry "
+                              f"needs cached_input and the source/read of its prices: {PRICE_TABLE_SHAPE}")
+
+
+def load_price_table(spec: Any, base: Path) -> dict:
+    """The pricing-lib table named by the config's `pricing`: a path (relative to the config's
+    folder) or the table itself. A missing file is an empty table: every model unpriced."""
+    pricing = _lib("pricing").cost
+    if spec is None:
         return {}
-    data = json.loads(path.read_text(encoding="utf-8"))
-    return data.get("per_million_tokens", {})
-
-
-MILLION = Decimal(1_000_000)
-USAGE_PRICE = {"input_tokens": "input", "output_tokens": "output",
-               "cache_read": "cache_read", "cache_write": "cache_write"}
-
-
-def _price(v) -> Optional[Decimal]:
-    """A price as an exact Decimal: a number, or a numeric string such as "3.00". Placeholders
-    ("<usd>"), booleans, negatives and non-finite values are not prices."""
-    if isinstance(v, bool) or not isinstance(v, (int, float, str)):
-        return None
+    if isinstance(spec, dict):
+        _refuse_old_price_table(spec, "pricing")
+        errors = pricing.validate_table(spec)
+        if errors:
+            raise ConfigError("pricing: " + "; ".join(errors))
+        return {k: v for k, v in spec.items() if not str(k).startswith("_")}
+    if not isinstance(spec, str) or not spec:
+        raise ConfigError(f"pricing must be a path or a price table, got {spec!r}")
+    path = Path(spec) if Path(spec).is_absolute() else base / spec
+    if not path.is_file():
+        return {}
     try:
-        d = Decimal(str(v).strip())
-    except InvalidOperation:
-        return None
-    return d if d.is_finite() and d >= 0 else None
-
-
-def _row(pricing: dict, provider: str, model: str) -> Optional[dict]:
-    row = pricing.get(f"{provider}/{model}") or pricing.get(model)
-    return row if isinstance(row, dict) else None
-
-
-def compute_cost(pricing: dict, provider: str, model: str, usage: Dict[str, int]) -> Optional[Decimal]:
-    """Exact local cost in USD from per-million-token prices. None when the model is unpriced:
-    no input or output price, or tokens of a kind (cache_read, cache_write) the row has no price
-    for. Those are never billed at another kind's price."""
-    row = _row(pricing, provider, model)
-    if row is None or _price(row.get("input")) is None or _price(row.get("output")) is None:
-        return None
-    total = Decimal(0)
-    for kind, key in USAGE_PRICE.items():
-        n = int(usage.get(kind) or 0)
-        if n:
-            price = _price(row.get(key))
-            if price is None:
-                return None
-            total += n * price
-    return total / MILLION
-
-
-def _wants_cache(req: "Request") -> bool:
-    return "cache_control" in canonical([req.system, req.messages, req.tools, req.extra])
-
-
-def estimate_max_cost(pricing: dict, provider: str, req: "Request") -> Optional[Decimal]:
-    """The most this request can cost: its input tokens at the input price plus max_tokens at the
-    output price. Input tokens are taken as the UTF-8 byte length of the prompt, an upper bound for
-    byte-level tokenizers. None when the model is unpriced, or the request asks for prompt caching
-    and the row has no cache price."""
-    row = _row(pricing, provider, req.model)
-    probe = {"input_tokens": 1, "output_tokens": 1}
-    if _wants_cache(req):
-        probe.update(cache_read=1, cache_write=1)
-    if row is None or compute_cost(pricing, provider, req.model, probe) is None:
-        return None
-    prompt = len(canonical({"system": req.system, "messages": req.messages, "tools": req.tools}).encode("utf-8"))
-    return (prompt * _price(row["input"]) + int(req.max_tokens) * _price(row["output"])) / MILLION
-
-
-def _usd(v) -> Optional[Decimal]:
-    """A ledger amount (decimal string, or a number from older ledgers) as a Decimal."""
-    if isinstance(v, bool) or not isinstance(v, (int, float, str)):
-        return None
-    try:
-        d = Decimal(str(v))
-    except InvalidOperation:
-        return None
-    return d if d.is_finite() else None
+        _refuse_old_price_table(json.loads(path.read_text(encoding="utf-8")), str(path))
+        return pricing.load_prices(str(path))
+    except (OSError, ValueError) as e:
+        raise ConfigError(f"cannot use price table {path}: {e}")
 
 
 # --------------------------------------------------------------------------------------- transport
@@ -367,7 +364,10 @@ class Client:
                  transport: Optional[Callable] = None, mock_responder: Optional[Callable] = None,
                  pre_send: Optional[Callable] = None, audit: Any = None,
                  sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
-                 rng: Optional[random.Random] = None):
+                 rng: Optional[random.Random] = None, write_guard: Optional[Callable[[str], object]] = None):
+        """`write_guard`, when given, is called with each path llm-client is about to write (ledger,
+        cassettes, exact cache, a runner's cache ledger) and raises to refuse it; llmkit passes
+        `fsio.assert_write_allowed`."""
         cfg = json.loads(json.dumps(DEFAULTS))
         for k, v in (config or {}).items():
             if isinstance(v, dict) and isinstance(cfg.get(k), dict):
@@ -386,13 +386,13 @@ class Client:
         self.mock_responder = mock_responder
         self.sleep, self.clock = sleep, clock
         self.rng = rng or random.Random()
+        self.write_guard = write_guard
+        self.privacy = self._load_privacy(cfg.get("privacy"))
         self.pre_send = pre_send or load_hook(cfg.get("pre_send"), self.base)
         self.cassette_redact = load_hook(cfg.get("cassette_redact"), self.base)
         self.audit = audit if audit is not None else self._load_audit(cfg.get("audit"))
-        self.pricing = cfg["pricing"] if isinstance(cfg["pricing"], dict) else \
-            load_pricing(self._path(cfg["pricing"]))
-        if isinstance(self.pricing, dict) and "per_million_tokens" in self.pricing:
-            self.pricing = self.pricing["per_million_tokens"]
+        self.prices = load_price_table(cfg["pricing"], self.base)
+        self.spend = self._load_budget(cfg.get("budget_usd"))
 
     @classmethod
     def from_config(cls, path_or_dict: Any, **kw) -> "Client":
@@ -430,61 +430,104 @@ class Client:
             return mod.AuditLog(str(self._path(spec["path"])), **opts)
         raise ConfigError(f"audit must be a callable or {{\"path\": ...}}, got {spec!r}")
 
-    def ledger_total(self) -> Decimal:
-        p = self._path(self.cfg.get("ledger"))
-        return ledger_total(p) if p else Decimal(0)
-
-    def _ledger_lock(self, p: Path):
-        return ledger_lock(p)
-
-    @staticmethod
-    def _write_line(p: Path, row: dict):
-        _write_line(p, row)
-
-    def _ledger_append(self, resp: Response, cost: Optional[Decimal], reserve_id: Optional[str] = None):
-        p = self._path(self.cfg.get("ledger"))
-        if not p:
-            return
-        row = {"ts": _now(), "request_sha256": resp.request_sha256, "provider": resp.provider,
-               "model": resp.model, "usage": resp.usage, "cost_usd": None if cost is None else str(cost)}
-        if reserve_id is None:
-            self._write_line(p, row)
-            return
-        row["reserve_id"] = reserve_id
-        with self._ledger_lock(p):
-            self._write_line(p, row)
-
-    def _reserve(self, req: Request, sha: str) -> Optional[str]:
-        """With a budget, hold the request's estimated maximum cost in the ledger before sending.
-        Returns the reserve id to settle or release, or None when no budget applies."""
-        budget = self.cfg.get("budget_usd")
-        if budget is None or self.mode in ("mock", "replay"):
+    def _load_privacy(self, spec) -> Optional[dict]:
+        """The privacy decision a sending mode needs: a redaction policy for destination "llm", or
+        an explicit opt-out ({"policy": null}). Either way an approval_ref, recorded on every audit
+        event. mock and replay send nothing, so they need none."""
+        if spec is None:
+            if self.mode in SENDING_MODES:
+                raise ConfigError(
+                    f'mode {self.mode} sends prompts to a provider, but "privacy" is not set. Set '
+                    '"privacy": {"policy": "<client policy file>", "approval_ref": "<decision id>"} to redact '
+                    'for destination llm, or opt out explicitly with {"policy": null, "approval_ref": '
+                    '"<decision id>"} (fail closed)')
             return None
-        limit = _usd(budget)
-        if limit is None:
-            raise ConfigError(f"budget_usd must be a number, got {budget!r}")
+        if not isinstance(spec, dict) or "policy" not in spec or set(spec) - {"policy", "approval_ref"}:
+            raise ConfigError(f'privacy must be {{"policy": <path or null>, "approval_ref": "<decision id>"}}, '
+                              f"got {spec!r}")
+        ref = spec.get("approval_ref")
+        if not isinstance(ref, str) or not ref.strip():
+            raise ConfigError("privacy.approval_ref must name the decision (an id, or who decided); it is "
+                              "recorded on every audit event")
+        if spec["policy"] is None:
+            return {"approval_ref": ref, "policy": None, "redact": None}
+        if not isinstance(spec["policy"], str) or not spec["policy"]:
+            raise ConfigError(f"privacy.policy must be a policy file path or null, got {spec['policy']!r}")
+        redact_path = resolve("redact", "redact", start=HERE)     # required once a policy is set
+        redact = load_file_module(redact_path, "llm_client_redact")
+        try:
+            policy = redact.load_policy(self._path(spec["policy"]))   # data-classes' load_policy
+            redact.redact_for("", policy=policy, destination="llm")   # every detector's class has a rule
+        except (redact.PolicyError, redact.RedactError) as e:
+            raise ConfigError(f"privacy.policy: {e}")
+        return {"approval_ref": ref, "policy": policy, "redact": redact}
+
+    def _load_budget(self, budget):
+        """spend's ledger budget when `budget_usd` is set and the mode bills; None otherwise."""
+        if budget is None or self.mode not in SENDING_MODES:
+            return None
         p = self._path(self.cfg.get("ledger"))
         if not p:
             raise ConfigError("budget_usd is set but no ledger is configured; the budget is kept in "
                               "the ledger, so refusing (set \"ledger\")")
-        est = estimate_max_cost(self.pricing, self.provider, req)
-        if est is None:
-            raise BudgetExceeded(f"a budget is set but {self.provider}/{req.model} has no price in the "
-                                 "pricing file for this request; refusing (fill in pricing first)")
-        with self._ledger_lock(p):
-            committed = ledger_committed(p)
-            if committed + est > limit:
-                raise BudgetExceeded(f"budget ${limit:.4f}: spent or reserved ${committed:.6f}, this call "
-                                     f"may cost up to ${est:.6f}; refusing the call")
-            rid = uuid.uuid4().hex
-            self._write_line(p, {"ts": _now(), "kind": "reserve", "id": rid, "request_sha256": sha,
-                                 "reserve_usd": str(est)})
-        return rid
+        try:
+            return _lib("spend").ledger.LedgerSpend(p, str(budget))
+        except (TypeError, ValueError, ArithmeticError):
+            raise ConfigError(f"budget_usd must be a non-negative number, got {budget!r}")
 
-    def _release(self, rid: str):
-        p = self._path(self.cfg["ledger"])
-        with self._ledger_lock(p):
-            self._write_line(p, {"ts": _now(), "kind": "release", "id": rid})
+    def _check_writes(self, sha: str):
+        """Put every path a billed call will write past `write_guard` before anything is sent, so a
+        refused path stops the call rather than losing a paid response."""
+        if self.write_guard is None:
+            return
+        paths = [self._path(self.cfg.get("ledger")), self._path(self.cfg.get("cache_dir"))]
+        if paths[1]:
+            paths[1] = paths[1] / f"{sha}.json"
+        if self.mode == "record":
+            paths.append(self._path(self.cfg["cassettes_dir"]) / f"{sha}.json")
+        for p in paths:
+            if p:
+                self.write_guard(str(p))
+
+    def _price(self, model: str) -> Optional[dict]:
+        return self.prices.get(f"{self.provider}/{model}") or self.prices.get(model)
+
+    def _cost(self, model: str, usage: Dict[str, int]) -> Optional[str]:
+        """pricing's decimal string for one call, or None when the model or a token kind is unpriced."""
+        price = self._price(model)
+        return None if price is None else _lib("pricing").cost.cost(usage, price)
+
+    def _reserve(self, req: Request, sha: str) -> Optional[str]:
+        """With a budget, hold the request's estimated maximum cost in spend's ledger before sending.
+        Returns the reserve id to settle or release, or None when no budget applies."""
+        if self.spend is None:
+            return None
+        ledger = _lib("spend").ledger
+        prompt = len(canonical({"system": req.system, "messages": req.messages, "tools": req.tools}).encode("utf-8"))
+        wants_cache = "cache_control" in canonical([req.system, req.messages, req.tools, req.extra])
+        try:
+            est = ledger.budget_estimate(self._price(req.model), prompt_bytes=prompt,
+                                         max_tokens=int(req.max_tokens), cache=wants_cache)
+            return self.spend.reserve(est, request_sha256=sha)
+        except ledger.BudgetRefused as e:
+            raise BudgetExceeded(f"{self.provider}/{req.model}: {e}") from e
+        except ledger.UnreadableLedger as e:
+            raise BudgetExceeded(f"budget ledger {self.spend.path}: {e}") from e
+
+    def _ledger_append(self, resp: Response, cost: Optional[str], rid: Optional[str]):
+        p = self._path(self.cfg.get("ledger"))
+        if not p:
+            return
+        row = {"ts": _now(), "request_sha256": resp.request_sha256, "provider": resp.provider,
+               "model": resp.model, "usage": resp.usage, "cost_usd": cost}
+        if rid is not None:
+            self.spend.settle(rid, row)
+            return
+        ledger = _lib("spend").ledger
+        with ledger.ledger_lock(p):
+            p.parent.mkdir(parents=True, exist_ok=True)
+            with p.open("a", encoding="utf-8") as fh:
+                fh.write(canonical(row) + "\n")
 
     def _fixture(self, folder_key: str, sha: str) -> Path:
         return self._path(self.cfg[folder_key]) / f"{sha}.json"
@@ -493,6 +536,8 @@ class Client:
     def call(self, req: Request) -> Response:
         if not req.model:
             req.model = self.cfg["model"]
+        if self.privacy:
+            req = self._privacy_pre_send(req)
         if self.pre_send:
             out = self.pre_send(req)
             req = out if out is not None else req
@@ -505,19 +550,20 @@ class Client:
         else:
             resp = self._cache_get(sha)
             if resp is None:
+                self._check_writes(sha)
                 rid = self._reserve(req, sha)
                 try:
                     resp = self._live(req, sha)
                 except BaseException:
                     if rid:
                         try:
-                            self._release(rid)
+                            self.spend.release(rid)
                         except Exception:
                             pass    # the reserve stays open and counts as spent; keep the real error
                     raise
                 resp.request_sha256, resp.usage = sha, norm_usage(resp.usage)
                 resp.provider, resp.model = resp.provider or self.provider, resp.model or req.model
-                cost = compute_cost(self.pricing, self.provider, req.model, resp.usage)
+                cost = self._cost(req.model, resp.usage)
                 resp.cost_usd = None if cost is None else float(cost)
                 try:
                     self._ledger_append(resp, cost, rid)
@@ -536,12 +582,77 @@ class Client:
         resp.model = resp.model or req.model
         resp.usage = norm_usage(resp.usage)
         if resp.cost_usd is None:
-            cost = compute_cost(self.pricing, self.provider, req.model, resp.usage)
+            cost = self._cost(req.model, resp.usage)
             resp.cost_usd = None if cost is None else float(cost)
         if not resp.latency_ms:
             resp.latency_ms = int((self.clock() - t0) * 1000)
         self._audit(req, resp)
         return resp
+
+    def _privacy_pre_send(self, req: Request) -> Request:
+        """The built-in pre-send step, before any user hook: every text block of `system` and
+        `messages` rewritten with redact's rule for destination llm (unless the config opted out),
+        and the approval_ref and per-label counts put in the metadata for the audit event. The
+        caller's Request is not changed."""
+        md = dict(req.metadata or {}, approval_ref=self.privacy["approval_ref"])
+        if self.privacy["policy"] is None:
+            return dataclasses.replace(req, metadata=md)
+        counts: Dict[str, int] = {}
+
+        def clean(text):
+            if not isinstance(text, str):
+                return text
+            out, found = self.privacy["redact"].redact_for(text, policy=self.privacy["policy"],
+                                                           destination="llm")
+            for label, n in found.items():
+                counts[label] = counts.get(label, 0) + n
+            return out
+
+        def blocks(content):
+            if isinstance(content, str):
+                return clean(content)
+            if not isinstance(content, list):
+                return content
+            for b in content:
+                if not isinstance(b, dict):
+                    continue
+                if b.get("type") == "text":
+                    b["text"] = clean(b.get("text"))
+                elif b.get("type") == "tool_result":
+                    b["content"] = blocks(b.get("content"))
+            return content
+
+        system = blocks(copy.deepcopy(req.system))
+        messages = copy.deepcopy(req.messages)
+        for m in messages:
+            if isinstance(m, dict):
+                m["content"] = blocks(m.get("content"))
+        md["redaction_counts"] = counts
+        md.setdefault("redaction_profile", f"policy {self.privacy['policy'].version} "
+                                           f"{self.privacy['policy'].sha256}")
+        return dataclasses.replace(req, system=system, messages=messages, metadata=md)
+
+    def runner(self, model: Optional[str] = None, *, system: Any = None, max_tokens: int = 1024,
+               cache_ledger: Optional[str] = None, stop_on_prefix_change: bool = False) -> Callable[..., str]:
+        """A prompt -> reply-text callable for llmkit-style callers: `runner(prompt, label="")`.
+        Each runner owns one promptcache PrefixTracker, which names every call's cache outcome and,
+        with `cache_ledger`, appends it there. Errors are LLMError, including a changed prefix
+        when `stop_on_prefix_change` is set."""
+        prefix = _lib("promptcache").prefix
+        ledger = self._path(cache_ledger) if cache_ledger else None
+        tracker = prefix.PrefixTracker(ledger_path=str(ledger) if ledger else None,
+                                       stop_on_prefix_change=stop_on_prefix_change, guard=self.write_guard)
+
+        def run(prompt: str, *, label: str = "") -> str:
+            resp = self.call(Request(model, [{"role": "user", "content": prompt}], system,
+                                     max_tokens=max_tokens, metadata={"label": label}))
+            try:
+                tracker.observe(prompt, resp.usage, extra={"label": label, "model": resp.model})
+            except prefix.PrefixChanged as e:
+                raise LLMError(str(e)) from e
+            return resp.text
+        run.tracker = tracker
+        return run
 
     def _serve_mock(self, req: Request, sha: str) -> Response:
         if self.mock_responder:
@@ -673,107 +784,13 @@ class Client:
                  "tokens": resp.usage, "cost": resp.cost_usd,
                  "tool_calls": [c.get("name") for c in resp.tool_calls],
                  "approval_ref": md.get("approval_ref"),
+                 "redaction_counts": md.get("redaction_counts"),
                  "prompt": canonical({"system": req.system, "messages": req.messages}),
                  "response": resp.text}
         if hasattr(self.audit, "append"):
             self.audit.append(event)
         else:
             self.audit(event)
-
-
-def _ledger_rows(path: Path) -> List[dict]:
-    if not path or not Path(path).is_file():
-        return []
-    return [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
-
-
-def ledger_total(path: Path) -> Decimal:
-    """Exact sum of the known cost of every call in the ledger. Reserves are not spend."""
-    total = Decimal(0)
-    for row in _ledger_rows(path):
-        if "kind" not in row:
-            c = _usd(row.get("cost_usd"))
-            if c is not None:
-                total += c
-    return total
-
-
-def _reserve_state(rows: List[dict]):
-    """({id: reserve row}, settled ids, released ids)."""
-    reserves = {r.get("id"): r for r in rows if r.get("kind") == "reserve"}
-    settled = {r.get("reserve_id") for r in rows if "kind" not in r and r.get("reserve_id") in reserves}
-    released = {r.get("id") for r in rows if r.get("kind") == "release"}
-    return reserves, settled, released
-
-
-def open_reserves(path: Path) -> List[dict]:
-    """Reserves neither settled nor released: calls in flight, or left by a process that died."""
-    reserves, settled, released = _reserve_state(_ledger_rows(path))
-    return [r for k, r in reserves.items() if k not in settled and k not in released]
-
-
-def ledger_committed(path: Path) -> Decimal:
-    """What the budget counts: the cost of every finished call plus every reserve still open.
-    A budgeted call whose cost came back unknown keeps its reserve as its cost (fail closed);
-    so does a reserve whose process died before settling or releasing it (see `release`)."""
-    rows = _ledger_rows(path)
-    reserves, settled, released = _reserve_state(rows)
-    held = {k: _usd(r.get("reserve_usd")) or Decimal(0) for k, r in reserves.items()}
-    spent = Decimal(0)
-    for row in rows:
-        if "kind" in row:
-            continue
-        rid, c = row.get("reserve_id"), _usd(row.get("cost_usd"))
-        if c is not None:
-            spent += c
-        elif rid in held and rid not in released:
-            spent += held[rid]
-    return spent + sum((v for k, v in held.items() if k not in settled and k not in released), Decimal(0))
-
-
-def ledger_lock(p: Path):
-    """The holder lock that serialises budget reserves and settles on one ledger."""
-    # Siblings load this file by path, so its folder may not be on sys.path yet.
-    lib = str(resolve("holder-lock", start=HERE))
-    if lib not in sys.path:
-        sys.path.insert(0, lib)
-    from holder_lock.lock import HolderLock
-    return HolderLock(Path(p).with_name(Path(p).name + ".lock"))
-
-
-def _write_line(p: Path, row: dict):
-    p.parent.mkdir(parents=True, exist_ok=True)
-    with p.open("a", encoding="utf-8") as fh:
-        fh.write(canonical(row) + "\n")
-
-
-def _age(ts: Any) -> str:
-    try:
-        t = dt.datetime.strptime(str(ts), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
-    except ValueError:
-        return "age unknown"
-    return f"age {int((dt.datetime.now(dt.timezone.utc) - t).total_seconds())}s"
-
-
-def release_reserve(path: Path, rid: str, apply: bool) -> str:
-    """Close an open reserve. Raises ConfigError for an unknown, settled or released id."""
-    def check():
-        reserves, settled, released = _reserve_state(_ledger_rows(path))
-        if rid not in reserves:
-            raise ConfigError(f"no reserve {rid!r} in {path}")
-        if rid in settled:
-            raise ConfigError(f"reserve {rid} is already settled; nothing to release")
-        if rid in released:
-            raise ConfigError(f"reserve {rid} is already released")
-        return reserves[rid]
-    r = check()
-    line = f"reserve {rid} ${_usd(r.get('reserve_usd')) or 0} ({_age(r.get('ts'))})"
-    if not apply:
-        return f"would release {line} (preview; add --apply)"
-    with ledger_lock(path):
-        check()                                   # re-check under the lock
-        _write_line(Path(path), {"ts": _now(), "kind": "release", "id": rid})
-    return f"released {line}"
 
 
 # --------------------------------------------------------------------------------------- CLI
@@ -821,27 +838,39 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     try:
         if a.cmd == "cost":
-            ledger = Path(a.ledger)
-            print(f"ledger total: ${ledger_total(ledger):.6f}")
-            held = open_reserves(ledger)
-            total = sum((_usd(x.get("reserve_usd")) or Decimal(0) for x in held), Decimal(0))
-            print(f"open reserves: ${total:.6f} ({len(held)})")
-            for x in held:
-                print(f"  {x.get('id')}  ${_usd(x.get('reserve_usd')) or 0}  {_age(x.get('ts'))}")
+            ledger, spend = Path(a.ledger), _lib("spend").ledger
+            try:
+                committed = spend.ledger_committed(ledger)
+            except spend.UnreadableLedger as e:      # spend that cannot be counted is not zero
+                print(f"unreadable ledger: {e}", file=sys.stderr)
+                return 1
+            print(f"ledger total: ${spend.ledger_total(ledger):.6f}")
+            print(f"budget counts: ${committed:.6f} (spent, plus reserves still open)")
+            held = spend.open_reserves(ledger)
+            amounts = [Decimal(str(x.get("reserve_usd"))) for x in held]
+            print(f"open reserves: ${sum(amounts, Decimal(0)):.6f} ({len(held)})")
+            for x, amount in zip(held, amounts):
+                print(f"  {x.get('id')}  ${amount}  opened {x.get('ts')}")
             return 0
         if a.cmd == "release":
-            print(release_reserve(Path(a.ledger), a.reserve_id, a.apply))
+            try:
+                print(_lib("spend").ledger.release_reserve(Path(a.ledger), a.reserve_id, a.apply))
+            except json.JSONDecodeError:
+                raise
+            except ValueError as e:            # an unknown, settled or released reserve id
+                print(f"cannot release: {e}", file=sys.stderr)
+                return 2
             return 0
         if a.cmd == "models":
             cfg = {}
             if a.config:
                 cfg = json.loads(Path(a.config).read_text(encoding="utf-8"))
-            pr = load_pricing(Path(a.pricing) if a.pricing else HERE / "pricing.example.json")
+            table = load_price_table(a.pricing or "pricing.example.json", Path.cwd() if a.pricing else HERE)
             print(f"default: {cfg.get('provider', DEFAULTS['provider'])}/{cfg.get('model', DEFAULTS['model'])}")
             print(f"providers: {', '.join(sorted(PROVIDERS))}")
-            for k, row in sorted(pr.items()):
-                priced = _price(row.get("input")) is not None and _price(row.get("output")) is not None
-                print(f"  {k:<45} {'priced' if priced else 'UNPRICED (placeholder)'}")
+            print("priced (a model not listed is unpriced; a budget refuses it):")
+            for k, row in sorted(table.items()):
+                print(f"  {k:<45} read {row['read']}  {row['source']}")
             return 0
         client = _client_from_args(a)
         req = Request(model=a.model or client.cfg["model"],
@@ -864,6 +893,9 @@ def main(argv=None) -> int:
         return 0
     except ConfigError as e:
         print(f"config error: {e}", file=sys.stderr)
+        return 2
+    except LookupError as e:
+        print(f"config error: a required module was not found: {e}", file=sys.stderr)
         return 2
     except LLMError as e:
         print(f"error: {e}", file=sys.stderr)

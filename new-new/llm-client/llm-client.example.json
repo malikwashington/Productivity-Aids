@@ -16,8 +16,11 @@
   "pre_send": null,
   "cassette_redact": null,
   "audit": null,
+  "privacy": null,
   "_examples": {
-    "pre_send": "../redact/redact.py:redact_request",
+    "privacy": {"policy": "client-policy.json", "approval_ref": "<decision id or who decided>"},
+    "privacy_opt_out": {"policy": null, "approval_ref": "<decision id: why these prompts may go unredacted>"},
+    "pre_send": "hooks.py:tag_request",
     "audit": {"path": "out/llm-audit.jsonl", "content": "hash"},
     "bedrock": {"provider": "bedrock", "region": "us-east-1", "model_map": {"claude-sonnet-5-5": "<bedrock-model-or-inference-profile-id>"}},
     "vertex": {"provider": "vertex", "project_id": "<project-id>", "region": "global", "token_command": ["gcloud", "auth", "print-access-token"]},
