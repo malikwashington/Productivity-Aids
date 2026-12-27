@@ -7,12 +7,14 @@ The rules every kit lib shares, so no lib re-derives them. Package `ground_rules
 | `errors` | `InputError` (a ValueError: bad input, exit 2) and its subclasses `EmptyInput`, `NonFinite`, `DuplicateName` (`.names`), `LoneString`, `NotCanonical`; `Unsatisfied` (not a ValueError: a requirement failed, exit 1), carrying `verdict` and `result` |
 | `require` | `require_nonempty`, `require_finite`, `require_finite_or_none`, `require_count`, `require_sequence_not_str`, `require_unique_names`, `require_names`, `time_fault` |
 | `verdict` | `PASS`, `INCONCLUSIVE`, `UNREADABLE`, `FAIL` (in `VERDICTS`, ascending severity); `worst`, `from_counts`, `exit_code`, `check_vocabulary`, `check_permissive` |
-| `canonical` | `canonical`, `encode`, `digest` (`"sha256:<hex>"`), `bytes_digest`, `encode_parts`, `parts_digest`, `escape_join` |
+| `canonical` | `canonical`, `encode`, `digest` (`"sha256:<hex>"`; each takes `unify_numbers=False`), `bytes_digest`, `encode_parts`, `parts_digest`, `escape_join` |
 | `contract` | the property harness (`Subject`, `Param`, `ROLES`, `contract_tests`, `seed_digests`) and the cross-interpreter CLI. Test support: `ground_rules/__init__.py` does not import it |
 
 A lib never prints, logs or exits. It raises `InputError` when the caller can fix the problem by changing the input, and `Unsatisfied` when the world is not as required. Nothing defaults to PASS: empty, non-finite, repeated, lone-string or unreadable input never gives PASS or a permissive action.
 
 `canonical` was new-v3's `canonical_json`. The module docstring lists what changed: key collisions raise, defaults compare type, sets sort by encoded bytes, non-scalar keys are refused, `drop`, and algorithm-prefixed digests. Those changes alter its old digests, which had no consumers.
+
+An integral float keeps its type: `1.0` encodes as `1.0` and `1` as `1`, so they digest differently. A contract value's type is part of the value, so a contract that changes `1` to `1.0` has changed (Malik's decision, 2026-12-26). A float's text is `float.__repr__`, the shortest repr that round trips, which every supported Python gives alike. Pass `unify_numbers=True` to `canonical`, `encode` or `digest` to read an integral float as the int instead, in values and mapping keys at every depth; use it where numbers are quantities, not declared values. Without an integral float in the input, the flag changes no byte. `encode_parts` refuses floats altogether, so it has no flag. Bools stay distinct from ints and non-finite values are refused either way.
 
 ## The contract suite
 

@@ -280,9 +280,13 @@ def _usable(fault):
 
 # Made by hand from the encoding rules, not by ground_rules.canonical (test_canonical has the same).
 GOLDEN_DIGEST = [
-    ({"name": "José", "a": [1, {"b": 2.0}]}, "sha256:c55178f2fc1f35377a361213b429a635c9298bf25376bc80459e2b6bed4d0054"),
+    ({"name": "José", "a": [1, {"b": 2.0}]}, "sha256:2c5ca0300ab743069b7c5bcbea3e91892753a699abad149a4e56b86fa207a8ef"),
     ({1: "x", "tags": {"b", "a"}}, "sha256:8df293449807527c1c29efaaafa21fe1328fefbdb1999d181772c5404dfd6be7"),
     ([], "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
+]
+# unify_numbers=True: the integral float reads as the int, the literal recorded before X1.
+GOLDEN_DIGEST_UNIFIED = [
+    ({"name": "José", "a": [1, {"b": 2.0}]}, "sha256:c55178f2fc1f35377a361213b429a635c9298bf25376bc80459e2b6bed4d0054"),
 ]
 GOLDEN_PARTS = [
     (["a|b", None, 7, True, "é"], "sha256:c80a6dfca930bae2492f4733fbcac5d5e2b5a0e843ec071c699b1d921c71b741"),
@@ -296,6 +300,8 @@ SUBJECTS = [
     Subject("canonical.encode", call=cn.encode, valid=dict(value={"a": 1}), params={"value": Param("parts")}),
     Subject("canonical.digest", call=cn.digest, valid=dict(value={"a": 1}), params={"value": Param("parts")},
             golden=GOLDEN_DIGEST),
+    Subject("canonical.digest", call=lambda value: cn.digest(value, unify_numbers=True), valid=dict(value={"a": 1}),
+            params={"value": Param("parts")}, golden=GOLDEN_DIGEST_UNIFIED),
     Subject("canonical.bytes_digest", call=cn.bytes_digest, valid=dict(data=b"abc"), params={"data": Param("parts")},
             golden=GOLDEN_BYTES),
     Subject("canonical.encode_parts", call=cn.encode_parts, valid=dict(parts=["a", 1]),

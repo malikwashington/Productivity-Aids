@@ -66,7 +66,9 @@ SUBJECTS = [
             valid=dict(length=16), params={"length": Param("number")}),
     Subject("config_cache_key.key", call=lambda contract: ck.key(contract),
             valid=dict(contract={"query": "monthly", "threshold": 30}), params={"contract": Param("parts")},
+            # {"a": 1.0}: the old v3 config_cache_key (658508a) kept the float, and so does X1.
             golden=[({"a": 1}, "c22fea5d7428e5cf47ef6354c97c9223"),
+                    ({"a": 1.0}, "9d10a8c067aedbf750ae6d89cc36c1ab"),
                     ({"set": {"pear", "fig", "apple"}, "n": 1}, "f53b5751471d8eb086582f993b9c0320")]),
     Subject("config_cache_key.explain", call=lambda contract: ck.explain(contract, identifying=["account"]),
             valid=dict(contract=CONTRACT), params={"contract": Param("population")}),
@@ -90,8 +92,11 @@ SUBJECTS = [
             judge=lambda report: report.verdict),
     Subject("descriptor_identity.digest", call=lambda document: di.digest(document, secret_keys=["token"]),
             valid=dict(document={"token": "a", "n": 1}), params={"document": Param("parts")},
+            # n=1.0: the old v3 descriptor_identity (658508a) kept the float, and so does X1.
             golden=[({"token": "a", "n": 1},
                      "sha256:6b1b008213d7a3dff961b62efc1f5a8a2181281633d3cefaf11c43157c092549"),
+                    ({"token": "a", "n": 1.0},
+                     "sha256:0faaf38a521ad35dc831abc55cb0cf61b1c23a058c1312a719d42a584ecd8cc2"),
                     ({"n": 1, "s": {"x", "y"}},
                      "sha256:85534c2628edd4e5e8c31376dfee9806008c2872ada1978e672f92ef074d2e25")]),
     # intent_pin

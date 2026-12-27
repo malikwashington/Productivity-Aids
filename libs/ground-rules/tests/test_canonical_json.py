@@ -1,7 +1,7 @@
 """Tests for canonical_json.
 
 The defining behaviour: `sort_keys=True` is not a fingerprint, so every ambiguity it leaves open is
-resolved here — separators, ASCII escaping, integral floats, mixed key types, sets, and non-finite
+resolved here — separators, ASCII escaping, integral floats (kept distinct unless asked), mixed key types, sets, and non-finite
 values. A suite that hashed one tidy dict would pass against `json.dumps(obj, sort_keys=True)`.
 
     python3 -B -m unittest discover -s libs/ground-rules/tests -t libs/ground-rules
@@ -25,7 +25,8 @@ class TestTheDefaultsThatBreakIt(unittest.TestCase):
         self.assertEqual(cj.encode({"name": "José"}), '{"name":"José"}'.encode("utf-8"))
 
     def test_an_integral_float_equals_the_integer(self):
-        self.assertEqual(cj.digest({"n": 1.0}), cj.digest({"n": 1}))
+        """Only when asked: by default 1.0 and 1 differ (X1, Malik 2026-12-26)."""
+        self.assertEqual(cj.digest({"n": 1.0}, unify_numbers=True), cj.digest({"n": 1}))
 
     def test_a_non_integral_float_is_kept(self):
         self.assertNotEqual(cj.digest({"n": 1.5}), cj.digest({"n": 1}))

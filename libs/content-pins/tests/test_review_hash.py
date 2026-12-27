@@ -169,10 +169,9 @@ class TestCanonicalForm(unittest.TestCase):
         digests = {rh.review_digest({"n": value}, scope="s") for value in (1, "1", 1.5, True, None, "", "x")}
         self.assertEqual(len(digests), 7)
 
-    def test_int_and_float_are_unified(self):
-        """b3 9: the canonical form is ground_rules.canonical, which reads an integral float as the
-        int, so 1 and 1.0 digest alike. A contract that must tell them apart declares the type."""
-        self.assertEqual(
+    def test_int_and_float_are_not_unified(self):
+        """For a contract, the declared type is part of the meaning."""
+        self.assertNotEqual(
             rh.review_digest({"v": 1}, scope="s"), rh.review_digest({"v": 1.0}, scope="s")
         )
 

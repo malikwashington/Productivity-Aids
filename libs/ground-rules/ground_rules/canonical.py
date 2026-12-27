@@ -10,9 +10,10 @@ Design problem:
       same object hashes differently in two places.
     - **Non-ASCII.** `ensure_ascii` defaults to True, so a name with an accent becomes `\\u00e9` in one
       path and the literal byte in another the moment somebody passes `ensure_ascii=False`.
-    - **Floats.** `repr` of a float is platform- and version-sensitive at the edges, and `1.0` versus `1`
-      is a different digest for an arithmetically identical value. Worse, `float("nan")` serializes to the
-      literal `NaN`, which is not JSON and which no two readers agree about.
+    - **Floats.** `1.0` versus `1` is a different digest for an arithmetically identical value, and
+      whether that is right depends on the caller: for a contract the type is part of the value, for a
+      measured quantity it is not. Worse, `float("nan")` serializes to the literal `NaN`, which is not
+      JSON and which no two readers agree about.
     - **Sort order with mixed key types.** `sort_keys=True` raises on a dict with both an int and a str
       key, so the fingerprint function crashes on data the rest of the system handles.
     - **Set and tuple.** Not JSON types. A set serializes in iteration order if coerced to a list, which
@@ -20,17 +21,25 @@ Design problem:
     - **Defaults.** A field explicitly set to its default and a field absent are different bytes and the
       same meaning, so adding a defaulted field to a schema invalidates every stored digest.
 
-    So canonicalisation has to be explicit about all of it: fixed separators, no ASCII escaping, integral
-    floats normalised to ints, non-finite values refused at the boundary, keys stringified before
-    sorting, sets sorted, and -- optionally -- fields equal to a declared default omitted, so that adding
-    a defaulted field keeps existing digests valid.
+    So canonicalisation has to be explicit about all of it: fixed separators, no ASCII escaping, an
+    integral float kept apart from the int unless the caller asks otherwise, non-finite values refused
+    at the boundary, keys stringified before sorting, sets sorted, and -- optionally -- fields equal to a
+    declared default omitted, so that adding a defaulted field keeps existing digests valid.
+
+    Integral floats: by default `1.0` encodes as `1.0` and `1` as `1`, so they digest differently,
+    because a contract value's type is part of the value (Malik, 2026-12-26; new-v3's review_hash kept
+    them apart for the same reason). A float's text is `float.__repr__`, the shortest repr that round
+    trips, which is the same on every supported Python. `unify_numbers=True` reads an integral float
+    as the int instead -- values and mapping keys, at every depth -- for a caller whose numbers are
+    quantities rather than declared values. Without an integral float in the input, the flag changes
+    no byte.
 
 Shape:
-    canonical(value, *, defaults=None, drop=()) -> plain JSON-safe structure
-    encode(value, *, defaults=None, drop=()) -> bytes
-    digest(value, *, defaults=None, drop=(), algorithm="sha256") -> "sha256:<hex>"
+    canonical(value, *, defaults=None, drop=(), unify_numbers=False) -> plain JSON-safe structure
+    encode(value, *, defaults=None, drop=(), unify_numbers=False) -> bytes
+    digest(value, *, defaults=None, drop=(), algorithm="sha256", unify_numbers=False) -> "sha256:<hex>"
     bytes_digest(data, *, algorithm="sha256") -> "sha256:<hex>"
-    encode_parts(parts) -> bytes                  one unambiguous encoding of a tuple of scalars
+    encode_parts(parts) -> bytes                  one unambiguous encoding of a tuple of scalars (no floats)
     parts_digest(parts, *, algorithm="sha256", length=None) -> "sha256:<hex>"
     escape_join(parts, *, sep, escape="\\") -> str  for a format SQL has to reproduce
     NotCanonical (ground_rules.errors)
@@ -42,6 +51,7 @@ Changes from new-v3's canonical_json (they change its digests; it had no consume
     - A mapping key must be a str, int, finite float, bool or None; str() of anything else can follow
       the hash seed.
     - `drop` removes cosmetic keys at any depth.
+    - An integral float stays a float unless `unify_numbers=True` (X1); canonical_json always unified.
     - Every input problem is an InputError (b2 D28), including ints too long to print.
 
 Deliberately not:
@@ -72,12 +82,15 @@ __all__ = ["NotCanonical", "canonical", "encode", "digest", "bytes_digest", "enc
            "escape_join"]
 
 
-def canonical(value: Any, *, defaults: Optional[Mapping] = None, drop: Iterable[str] = ()) -> Any:
+def canonical(value: Any, *, defaults: Optional[Mapping] = None, drop: Iterable[str] = (),
+              unify_numbers: bool = False) -> Any:
     """A JSON-safe structure with every ambiguity resolved one way.
 
     - Mapping keys are stringified and sorted, so mixed key types do not raise; two keys that
       stringify alike raise, because keeping either would be a choice.
-    - A float equal to an integer becomes that integer, so `1.0` and `1` agree.
+    - A float stays a float, so `1.0` and `1` differ: a contract value's type is part of the value.
+      With `unify_numbers=True` a float equal to an integer becomes that integer, in values and in
+      mapping keys, so `1.0` and `1` agree.
     - NaN and the infinities raise: they are not JSON, and no two readers agree about them.
     - A set or frozenset becomes a list sorted by each element's encoded bytes.
     - Bytes raise. Bytes in a structure meant to be hashed need a declared encoding, and guessing one
@@ -85,15 +98,17 @@ def canonical(value: Any, *, defaults: Optional[Mapping] = None, drop: Iterable[
     - Keys named in `drop` are removed at any depth.
 
     `defaults` omits top-level keys whose value equals the given default and has its type, so adding
-    a defaulted field to a schema keeps existing digests valid. It applies to the top level only,
+    a defaulted field to a schema keeps existing digests valid (so a default of 1 omits 1.0 only under
+    `unify_numbers=True`). It applies to the top level only,
     deliberately: a nested default table is a schema, and a schema belongs in the caller.
     """
     dropped = frozenset(str(key) for key in require_sequence_not_str(drop, what="drop"))
-    result = _canonical(value, dropped)
+    unify = _flag(unify_numbers)
+    result = _canonical(value, dropped, unify)
     if defaults is not None and not isinstance(defaults, Mapping):
         raise InputError("defaults must be a mapping, not %s" % type(defaults).__name__)
     if defaults and isinstance(result, dict):
-        canonical_defaults = _canonical(defaults, dropped)
+        canonical_defaults = _canonical(defaults, dropped, unify)
         result = {
             key: item
             for key, item in result.items()
@@ -103,9 +118,18 @@ def canonical(value: Any, *, defaults: Optional[Mapping] = None, drop: Iterable[
     return result
 
 
-def _key(key: Any) -> str:
-    if isinstance(key, float) and not math.isfinite(key):
-        raise NotCanonical("mapping key %r is not representable in JSON" % key)
+def _flag(unify_numbers: Any) -> bool:
+    if not isinstance(unify_numbers, bool):
+        raise InputError("unify_numbers must be True or False, not %r" % (unify_numbers,))
+    return unify_numbers
+
+
+def _key(key: Any, unify: bool) -> str:
+    if isinstance(key, float):
+        if not math.isfinite(key):
+            raise NotCanonical("mapping key %r is not representable in JSON" % key)
+        if unify and key == int(key):
+            return str(int(key))
     if key is None or isinstance(key, (str, int, float)):
         return str(key)
     raise NotCanonical(
@@ -113,7 +137,7 @@ def _key(key: Any) -> str:
         % type(key).__name__)
 
 
-def _canonical(value: Any, dropped: frozenset) -> Any:
+def _canonical(value: Any, dropped: frozenset, unify: bool) -> Any:
     if value is None or isinstance(value, (str, bool)):
         return value
     if isinstance(value, int):
@@ -124,7 +148,7 @@ def _canonical(value: Any, dropped: frozenset) -> Any:
                 f"{value!r} is not representable in JSON; refuse it at the boundary rather than "
                 "emitting a token no two readers agree about"
             )
-        return int(value) if value == int(value) else value
+        return int(value) if unify and value == int(value) else value
     if isinstance(value, (bytes, bytearray)):
         raise NotCanonical(
             "bytes in a structure to be hashed need a declared encoding; decode before canonicalising"
@@ -132,17 +156,17 @@ def _canonical(value: Any, dropped: frozenset) -> Any:
     if isinstance(value, Mapping):
         out = {}
         for key, item in value.items():
-            name = _key(key)
+            name = _key(key, unify)
             if name in dropped:
                 continue
             if name in out:
                 raise NotCanonical("two keys stringify to %r; keeping either one would be a choice" % name)
-            out[name] = _canonical(item, dropped)
+            out[name] = _canonical(item, dropped, unify)
         return {name: out[name] for name in sorted(out)}
     if isinstance(value, (set, frozenset)):
-        return sorted((_canonical(item, dropped) for item in value), key=_dump)
+        return sorted((_canonical(item, dropped, unify) for item in value), key=_dump)
     if isinstance(value, (list, tuple)):
-        return [_canonical(item, dropped) for item in value]
+        return [_canonical(item, dropped, unify) for item in value]
     raise NotCanonical(f"{type(value).__name__} is not JSON data; convert it in the caller")
 
 
@@ -160,13 +184,15 @@ def _dump(plain: Any) -> bytes:
         raise NotCanonical("no canonical bytes: %s" % exc)
 
 
-def encode(value: Any, *, defaults: Optional[Mapping] = None, drop: Iterable[str] = ()) -> bytes:
-    """The canonical bytes: compact separators, no ASCII escaping, UTF-8.
+def encode(value: Any, *, defaults: Optional[Mapping] = None, drop: Iterable[str] = (),
+           unify_numbers: bool = False) -> bytes:
+    """The canonical bytes: compact separators, no ASCII escaping, UTF-8, a float as its shortest
+    round-trip repr (`1.0` stays `1.0` unless `unify_numbers=True`).
 
     Every option that has a default is set explicitly here, because the defaults are the problem -- a
     caller that forgets one produces different bytes for the same data.
     """
-    return _dump(canonical(value, defaults=defaults, drop=drop))
+    return _dump(canonical(value, defaults=defaults, drop=drop, unify_numbers=unify_numbers))
 
 
 def _hasher(algorithm: str):
@@ -188,20 +214,23 @@ def bytes_digest(data: bytes, *, algorithm: str = "sha256") -> str:
 
 
 def digest(value: Any, *, defaults: Optional[Mapping] = None, drop: Iterable[str] = (),
-           algorithm: str = "sha256") -> str:
+           algorithm: str = "sha256", unify_numbers: bool = False) -> str:
     """`<algorithm>:<hex>` over the canonical bytes.
 
     The algorithm travels with the value so a stored digest stays interpretable when the default
     changes -- a bare hex string is a digest whose algorithm is a convention somebody has to remember.
+    `1.0` and `1` digest differently unless `unify_numbers=True`.
     """
-    return bytes_digest(encode(value, defaults=defaults, drop=drop), algorithm=algorithm)
+    return bytes_digest(encode(value, defaults=defaults, drop=drop, unify_numbers=unify_numbers),
+                        algorithm=algorithm)
 
 
 def encode_parts(parts: Sequence[object]) -> bytes:
     """Each part as a type tag (n, b, i, s), its byte length, ":" and its UTF-8 bytes.
 
     Only None, bool, int and str are allowed. The tag keeps None from "" and True from 1, and the
-    length means no separator character inside a part can be mistaken for a boundary.
+    length means no separator character inside a part can be mistaken for a boundary. A float is
+    refused, integral or not, so there is no number to unify and no `unify_numbers` flag here.
     """
     out = []
     for index, part in enumerate(require_sequence_not_str(parts, what="parts")):

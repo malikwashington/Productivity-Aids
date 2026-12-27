@@ -29,6 +29,14 @@ def _split(joined, sep, escape="\\"):
 # module, so a change in the module's bytes cannot also change the expectation.
 GOLDEN_DIGESTS = [
     ({"name": "José", "a": [1, {"b": 2.0}]},
+     "sha256:2c5ca0300ab743069b7c5bcbea3e91892753a699abad149a4e56b86fa207a8ef"),
+    ({1: "x", "tags": {"b", "a"}}, "sha256:8df293449807527c1c29efaaafa21fe1328fefbdb1999d181772c5404dfd6be7"),
+    ([], "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
+]
+# The same inputs under unify_numbers=True: an integral float reads as the int, which was the only
+# behaviour before X1, so these are the literals recorded then.
+GOLDEN_DIGESTS_UNIFIED = [
+    ({"name": "José", "a": [1, {"b": 2.0}]},
      "sha256:c55178f2fc1f35377a361213b429a635c9298bf25376bc80459e2b6bed4d0054"),
     ({1: "x", "tags": {"b", "a"}}, "sha256:8df293449807527c1c29efaaafa21fe1328fefbdb1999d181772c5404dfd6be7"),
     ([], "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
@@ -53,7 +61,9 @@ class TestGroundRulesChanges(unittest.TestCase):
         """True == 1 in Python, so an int default used to swallow an explicit bool."""
         self.assertEqual(cj.canonical({"k": True}, defaults={"k": 1}), {"k": True})
         self.assertEqual(cj.canonical({"k": 1}, defaults={"k": 1}), {})
-        self.assertEqual(cj.canonical({"k": 1.0}, defaults={"k": 1}), {})
+        self.assertEqual(cj.canonical({"k": 1.0}, defaults={"k": 1}), {"k": 1.0})
+        self.assertEqual(cj.canonical({"k": 1.0}, defaults={"k": 1}, unify_numbers=True), {})
+        self.assertEqual(cj.canonical({"k": 1}, defaults={"k": 1.0}, unify_numbers=True), {})
 
     def test_sets_sort_by_encoded_bytes(self):
         """repr order is interpreter-defined; the order of the encoded bytes is not."""
@@ -114,6 +124,9 @@ class TestGroundRulesChanges(unittest.TestCase):
         for value, expected in GOLDEN_DIGESTS:
             with self.subTest(value=value):
                 self.assertEqual(cj.digest(value), expected)
+        for value, expected in GOLDEN_DIGESTS_UNIFIED:
+            with self.subTest(value=value, unify_numbers=True):
+                self.assertEqual(cj.digest(value, unify_numbers=True), expected)
         for parts, expected in GOLDEN_PARTS:
             with self.subTest(parts=parts):
                 self.assertEqual(cj.parts_digest(parts), expected)
@@ -125,6 +138,67 @@ class TestGroundRulesChanges(unittest.TestCase):
                      lambda: cj.canonical({"a": 1}, drop="a"), lambda: cj.canonical({"a": 1}, defaults=[1])):
             with self.assertRaises(cj.InputError):
                 call()
+
+
+
+class TestIntegralFloats(unittest.TestCase):
+    """X1 (Malik, 2026-12-26): a contract value's type is part of the value, so 1.0 is not 1 unless the
+    caller passes unify_numbers=True."""
+
+    def test_an_integral_float_keeps_its_type_by_default(self):
+        self.assertEqual(cj.encode({"n": 1.0}), b'{"n":1.0}')
+        self.assertEqual(cj.encode({"n": 1}), b'{"n":1}')
+        self.assertNotEqual(cj.digest({"n": 1.0}), cj.digest({"n": 1}))
+        self.assertIs(type(cj.canonical(1.0)), float)
+        self.assertEqual(cj.encode([-0.0, 1e20, 2.5]), b'[-0.0,1e+20,2.5]')
+
+    def test_unify_numbers_reads_an_integral_float_as_the_int(self):
+        self.assertEqual(cj.encode({"n": 1.0}, unify_numbers=True), b'{"n":1}')
+        self.assertIs(type(cj.canonical(1.0, unify_numbers=True)), int)
+        self.assertEqual(cj.digest({"n": 1.0}, unify_numbers=True), cj.digest({"n": 1}))
+        self.assertEqual(cj.encode([-0.0, 1e20, 2.5], unify_numbers=True), b'[0,100000000000000000000,2.5]')
+
+    def test_the_flag_reaches_every_depth(self):
+        value = {"list": [1.0, {"inner": (2.0,)}], "set": {3.0, "a"}}
+        self.assertEqual(cj.encode(value), b'{"list":[1.0,{"inner":[2.0]}],"set":["a",3.0]}')
+        self.assertEqual(cj.encode(value, unify_numbers=True), b'{"list":[1,{"inner":[2]}],"set":["a",3]}')
+
+    def test_mapping_keys_follow_the_flag(self):
+        self.assertEqual(cj.encode({1.0: "x"}), b'{"1.0":"x"}')
+        self.assertEqual(cj.encode({1.0: "x"}, unify_numbers=True), b'{"1":"x"}')
+        self.assertEqual(cj.encode({"1": "a", 1.0: "b"}), b'{"1":"a","1.0":"b"}')
+        with self.assertRaises(cj.NotCanonical):
+            cj.encode({"1": "a", 1.0: "b"}, unify_numbers=True)
+
+    def test_bool_and_non_finite_are_unchanged_by_the_flag(self):
+        for unify in (False, True):
+            with self.subTest(unify_numbers=unify):
+                self.assertNotEqual(cj.digest({"n": True}, unify_numbers=unify), cj.digest({"n": 1}))
+                for bad in (float("nan"), float("inf")):
+                    with self.assertRaises(cj.NotCanonical):
+                        cj.encode({"n": bad}, unify_numbers=unify)
+
+    def test_without_an_integral_float_the_flag_changes_nothing(self):
+        """Byte identity: only an integral float's bytes moved in X1."""
+        for value in ({"a": 1, "b": [1.5, -2.25, None, True, "x"], 3: {"s": {"q", 7}}}, [0.1, 1e-07, 10 ** 30],
+                      "José", 7, {"k": 1}):
+            with self.subTest(value=value):
+                self.assertEqual(cj.encode(value), cj.encode(value, unify_numbers=True))
+                self.assertEqual(cj.digest(value, algorithm="sha512"),
+                                 cj.digest(value, algorithm="sha512", unify_numbers=True))
+
+    def test_the_flag_is_keyword_only_and_a_bool(self):
+        with self.assertRaises(TypeError):
+            cj.encode({"n": 1.0}, None, (), True)
+        for bad in (1, "yes", None):
+            with self.subTest(unify_numbers=bad), self.assertRaises(cj.InputError):
+                cj.digest({"n": 1.0}, unify_numbers=bad)
+
+    def test_encode_parts_refuses_any_float(self):
+        """Parts take no floats at all, so there is nothing to unify and no flag to pass."""
+        for part in (1.0, 1.5):
+            with self.subTest(part=part), self.assertRaises(cj.NotCanonical):
+                cj.encode_parts([part])
 
 
 if __name__ == "__main__":
