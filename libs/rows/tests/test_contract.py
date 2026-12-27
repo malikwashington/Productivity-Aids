@@ -47,7 +47,7 @@ SUBJECTS = [
     Subject("rowset_fingerprint.row_digest",
             call=lambda parts: _typed(parts), valid=dict(parts=("a", "b")), params={"parts": Param("parts")},
             golden=[(("a", "b"), "9404f90d9dc21d3ed88021585260765f"),
-                    (("~",), "a3b8106dfe4f6426c6eb59482623ceac"),
+                    (("~",), "0d689c6864e34cd17419d04ccb169329"),
                     ((None, ""), "87b0543f7d03bec5de3bf9441eb7c774"),
                     (("a|b", "c"), "72d4306f6c0a18b759cd1fe25504efa1"),
                     (("\\|",), "3d90090359eb4fc53079384e02b69475"),

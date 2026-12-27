@@ -48,17 +48,16 @@ Shape:
     fingerprint(rows, *, metric=None, width=2, places=6, digest=md5_hex) -> Fingerprint
     differing_buckets(left, right) -> list[str]
 
-The text rule (pinned; recon's SQL mirrors it character for character):
+The text rule (pinned, Ruling R66; recon's SQL mirrors it character for character):
     1. A value that is None or "" renders as ~ (SENTINEL). Nothing else is the sentinel.
     2. Any other value becomes text: a bool is "true" or "false", the rest go through `str`.
-    3. In that text, each ~ becomes \~        (a literal tilde is escaped first).
-    4. Then each \ becomes \\                 (this also doubles the backslash step 3 added).
-    5. Then each | becomes \|                 (the separator is escaped last).
+    3. In that text, each \ becomes \\ (backslash first, so nothing is escaped twice).
+    4. Then each ~ becomes \~.
+    5. Then each | becomes \|.
     6. The fields are joined with | and the result is hashed: MD5, lower-case hex, of the UTF-8 bytes.
-    The order matters and is easy to get wrong in SQL. The tilde replacement runs first, so the
-    literal value "~" ends up as \\~ (two backslashes and a tilde), not \~. Steps 4 and 5 are
-    `ground_rules.canonical.escape_join(sep="|", escape="\\")`; steps 1 to 3 are `normalise`. In SQL:
-        REPLACE(REPLACE(REPLACE(v, '~', '\~'), '\', '\\'), '|', '\|')
+    The literal value "~" therefore renders as \~, and the sentinel ~ is never escaped. The order
+    is the one thing to copy exactly. In SQL:
+        REPLACE(REPLACE(REPLACE(v, '\', '\\'), '~', '\~'), '|', '\|')
     inside COALESCE(NULLIF(v, ''), '~') for the sentinel (engines that treat backslash as an escape
     in string literals need each one written twice).
 
@@ -87,7 +86,6 @@ import math
 from decimal import Decimal
 from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Sequence
 
-from ground_rules.canonical import escape_join
 from ground_rules.errors import EmptyInput, InputError, NonFinite
 from ground_rules.require import require_count, require_sequence_not_str
 
@@ -140,13 +138,13 @@ def md5_hex(text: str) -> str:
 
 
 def normalise(value: Any) -> str:
-    r"""Render one value as the text both engines must agree on (rules 1 to 3 of the text rule).
+    r"""Render one value as the text both engines must agree on (rules 1 to 5 of the text rule).
 
     None and the empty string both become SENTINEL, which is the single most important rule here: it
     is what stops every row with a blank field from differing purely because the two engines disagree
-    about whether `''` is NULL. Any other value that contains a tilde has it escaped as `\~`, so
-    the text "~" is never the sentinel. Backslash and the separator are escaped later, by
-    `row_digest`, once the fields are joined.
+    about whether `''` is NULL. In any other value, backslash is escaped first (`\` becomes `\\`),
+    then the tilde (`~` becomes `\~`), then the separator (`|` becomes `\|`), so the text "~" is
+    never the sentinel and a field can never contain an unescaped separator.
 
     A bool renders as "true"/"false" rather than Python's "True"/"False", because that is what SQL
     engines emit. Everything else goes through `str`.
@@ -164,7 +162,8 @@ def normalise(value: Any) -> str:
     text = str(value)
     if text == "":
         return SENTINEL
-    return text.replace(SENTINEL, ESCAPE + SENTINEL)
+    return (text.replace(ESCAPE, ESCAPE + ESCAPE).replace(SENTINEL, ESCAPE + SENTINEL)
+            .replace(SEPARATOR, ESCAPE + SEPARATOR))
 
 
 def fixed(value: Any, places: int) -> str:
@@ -202,14 +201,16 @@ def fixed(value: Any, places: int) -> str:
 def row_digest(values: Iterable[Any], *, digest: Callable[[str], str] = md5_hex) -> str:
     r"""The digest of one row: its values normalised, escaped, joined with "|", hashed.
 
-    The join is `escape_join(sep="|", escape="\\")` over `normalise(value)`, so a `|` or `\` inside a
+    The fields are `normalise(value)`, already escaped, joined with "|", so a `|` or `\` inside a
     value cannot move a field boundary (b3 4). A row with no values is refused.
 
     Column order is the caller's and must be identical on both sides. It is not sorted here, because
     two different columns holding the same value would then make two different rows identical.
     """
     fields = [normalise(value) for value in require_sequence_not_str(values, what="values")]
-    return digest(escape_join(fields, sep=SEPARATOR, escape=ESCAPE))
+    if not fields:
+        raise EmptyInput("a row needs at least one value")
+    return digest(SEPARATOR.join(fields))
 
 
 class Bucket(NamedTuple):

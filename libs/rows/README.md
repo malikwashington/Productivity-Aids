@@ -16,19 +16,19 @@ Row identity, keys, fingerprints, batches and units for data movement. Package `
 
 1. A value that is `None` or `""` renders as `~`. Nothing else is the sentinel.
 2. Any other value becomes text: a bool is `true` or `false`, the rest go through `str` (numbers should go through `fixed(value, places)` first).
-3. In that text, each `~` becomes `\~`.
-4. Then each `\` becomes `\\` (this also doubles the backslash added in step 3).
+3. In that text, each `\` becomes `\\` (backslash first, so nothing is escaped twice).
+4. Then each `~` becomes `\~`.
 5. Then each `|` becomes `\|`.
 6. Join the fields with `|` and take the MD5, lower-case hex, of the UTF-8 bytes.
 
-Steps 1 to 3 are `normalise`; steps 4 and 5 are `ground_rules.canonical.escape_join(sep="|", escape="\\")`. The order of 3 and 4 is what a mirror gets wrong: the literal value `~` becomes `\\~` (two backslashes and a tilde), not `\~`. In SQL this is `REPLACE(REPLACE(REPLACE(v, '~', '\~'), '\', '\\'), '|', '\|')` inside `COALESCE(NULLIF(v, ''), '~')`.
+Steps 1 to 5 are `normalise`. The literal value `~` renders as `\~` and the sentinel is never escaped (Ruling R66). In SQL: `REPLACE(REPLACE(REPLACE(v, '\', '\\'), '~', '\~'), '|', '\|')` inside `COALESCE(NULLIF(v, ''), '~')`.
 
 Pinned by literal goldens in `tests/test_rowset_fingerprint.py` (`test_row_digest_goldens` and `test_normalise_goldens`), which include values with `~`, `\`, `|`, an empty string and `None`.
 
 ```
 ["a", "b"]       joined  a|b          md5  d0726241020676b14aa6298ce6a18b21
 [None] or [""]   joined  ~            md5  4c761f170e016836ff84498202b99827
-["~"]            joined  \\~          md5  467a63d4eb0f1e03f3011fb2570ff7f5
+["~"]            joined  \~           md5  4346c02e1163028122177b9e2e632a19
 ["a|b", "c"]     joined  a\|b|c       md5  2f4cdcb48b071961205bf7924603ac7d
 ```
 

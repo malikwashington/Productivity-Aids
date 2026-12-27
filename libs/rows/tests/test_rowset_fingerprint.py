@@ -197,9 +197,9 @@ class TestTextRuleIsPinned(unittest.TestCase):
     """Folds Task 28 mirrors this text rule in SQL: every literal here is a contract with it."""
 
     def test_normalise_goldens(self):
-        # (value, text): None and "" are the sentinel; a literal tilde is escaped as backslash-tilde.
-        for value, text in [(None, "~"), ("", "~"), ("~", "\\~"), ("a~b", "a\\~b"), ("~~", "\\~\\~"),
-                            ("\\", "\\"), ("a|b", "a|b"), ("0", "0"), (0, "0"), (True, "true"),
+        # (value, text): None and "" are the sentinel; backslash is escaped first, then tilde, then pipe.
+        for value, text in [(None, "~"), ("", "~"), ("~", "\\~"), ("a~b", "a\\~b"), ("~~", "\\~\\~"), ("\\~", "\\\\\\~"),
+                            ("\\", "\\\\"), ("a|b", "a\\|b"), ("0", "0"), (0, "0"), (True, "true"),
                             (False, "false"), (1.5, "1.5")]:
             with self.subTest(value=value):
                 self.assertEqual(rf.normalise(value), text)
@@ -210,11 +210,11 @@ class TestTextRuleIsPinned(unittest.TestCase):
             (["a", "b"], "a|b", "d0726241020676b14aa6298ce6a18b21"),
             ([None], "~", "4c761f170e016836ff84498202b99827"),
             ([""], "~", "4c761f170e016836ff84498202b99827"),
-            (["~"], "\\\\~", "467a63d4eb0f1e03f3011fb2570ff7f5"),
+            (["~"], "\\~", "4346c02e1163028122177b9e2e632a19"),
             (["a|b", "c"], "a\\|b|c", "2f4cdcb48b071961205bf7924603ac7d"),
             (["\\"], "\\\\", "7f8137798425a7fed2b8c5703b70d078"),
             (["\\|"], "\\\\\\|", "dbd9108b2282dd53c09b6be5db5ac5a0"),
-            (["\\~"], "\\\\\\\\~", "d344a0fba98d4feae2f028b48c082afb"),
+            (["\\~"], "\\\\\\~", "ffd4eaf04488c6607e3f3a29352dca5f"),
             (["x", None, ""], "x|~|~", "e5a89615d6d6a2798d0252da71cb65cc"),
         ]:
             with self.subTest(values=values):
@@ -225,10 +225,30 @@ class TestTextRuleIsPinned(unittest.TestCase):
         self.assertNotEqual(rf.row_digest(["~"]), rf.row_digest([None]))
         self.assertNotEqual(rf.row_digest(["~"]), rf.row_digest([""]))
 
-    def test_tilde_is_escaped_before_backslash(self):
-        """The order is part of the contract: "~" gives two backslashes and a tilde, not one."""
-        self.assertEqual(rf.md5_hex("\\\\~"), rf.row_digest(["~"]))
-        self.assertNotEqual(rf.md5_hex("\\~"), rf.row_digest(["~"]))
+    def test_backslash_is_escaped_first_so_a_tilde_renders_with_one_backslash(self):
+        """Ruling R66: the literal value "~" is \\~ (one backslash), and nothing is escaped twice."""
+        self.assertEqual(rf.md5_hex("\\~"), rf.row_digest(["~"]))
+        self.assertNotEqual(rf.md5_hex("\\\\~"), rf.row_digest(["~"]))
+
+    def test_values_that_look_alike_render_distinctly_and_join_distinctly(self):
+        values = ["~", "\\", "|", "", None, "\\~", "a|b", "a", "b", "~|", "\\|", "|~", "\\\\", "~~"]
+        # "" and None are the same on purpose (rule 1); every other value is its own text.
+        texts = {}
+        for value in values:
+            texts.setdefault(rf.normalise(value), []).append(value)
+        self.assertEqual(sorted(map(len, texts.values())), [1] * (len(texts) - 1) + [2])
+        self.assertEqual(texts[rf.SENTINEL], ["", None])
+        distinct = [v for v in values if v is not None]
+        rows = {}
+        for left in distinct:
+            for right in distinct + [None]:
+                row = (rf.normalise(left), rf.normalise(right))
+                rows.setdefault(rf.row_digest([left, right]), set()).add(row)
+        # One cell holding "a|b" against two cells "a", "b" must not collide.
+        self.assertNotEqual(rf.row_digest(["a|b"]), rf.row_digest(["a", "b"]))
+        # Each digest stands for exactly one pair of rendered cells ("" and None share one rendering).
+        self.assertTrue(all(len(pairs) == 1 for pairs in rows.values()))
+        self.assertEqual(len(rows), len({(rf.normalise(l), rf.normalise(r)) for l in distinct for r in distinct + [None]}))
 
     def test_the_default_digest_is_md5_hex(self):
         self.assertEqual(rf.md5_hex("a|b"), "d0726241020676b14aa6298ce6a18b21")
