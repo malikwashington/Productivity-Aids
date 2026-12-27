@@ -110,6 +110,7 @@ overrides the file, so the same image runs in every environment.
   registry. Each HEALTHCHECK calls `/healthz` with an in-image tool (python, node, bash
   `/dev/tcp`, PowerShell), so no curl is added. The entrypoints use exec form, so SIGTERM reaches
   the process.
+- The five `.dockerignore` files are identical on purpose: each stack folder is built as its own Docker context, so a file outside the folder is not visible to the build. They are the drift group `service-dockerignore` in `new-new/_integration/golden-drift.json`.
 - The Java variant carries a deliberately tiny JSON parser, because there is none in the JDK. It
   handles flat objects only, so swap in an approved library for real payloads.
 - The PowerShell variant runs single-threaded, one request at a time. That is fine for a health

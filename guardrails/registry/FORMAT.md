@@ -42,3 +42,7 @@ Other manifest fields are ignored by the registry. A dependency must name a regi
 ## Folders that are skipped
 
 `.git`, `out`, `node_modules`, `__pycache__`, and any folder holding a `.registry-ignore` file (the folder and everything under it).
+
+## Copies of `_kitpath.py`
+
+`_kitpath.py` is the bootstrap that finds the registry and resolves a module by name, so a module cannot resolve anything before it has one. Each module that needs it keeps a byte-identical copy at its root. The copies are the drift group `kitpath` in `new-new/_integration/golden-drift.json`, with this copy as the canonical one.

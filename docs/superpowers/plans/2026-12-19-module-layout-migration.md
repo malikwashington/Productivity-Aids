@@ -36,7 +36,7 @@ Each part leaves the repo green and is mergeable on its own.
 - The flatpack is an output: it is never edited and never committed, and it records the source commit it came from.
 - Never run a real vendor CLI (`aws`, `az`, `gcloud`, `gh`, `terraform`, `kubectl`) in tests.
 - Pattern-library updates go through a librarian agent, never by hand.
-- No code fixes beyond the ones listed here. The defects in "Known defects" and the folds (report-contract into report-registry, masking-engine consolidation, llm-client under llmkit) get their own plans.
+- No code fixes beyond the ones listed here. The defects in "Known defects" and the folds (report-contract into report-registry, masking-engine consolidation, llm-client under llmkit) are in `2026-12-25-folds.md`.
 
 ## Review Focus
 
@@ -80,7 +80,7 @@ The registry is the single place a module's location lives. This task fixes its 
   - claude-project-bootstrap → claude-hooks
 
   Then grep for the rest: `HERE.parent`, `parents[`, `"../`.
-- Create: `new stuff/sql-scope-guard/.registry-ignore`. That module is superseded and deleted in Task 8; until then it must not register a duplicate.
+- Create: `new stuff/sql-scope-guard/.registry-ignore`. That module is superseded and deleted by folds Task 12, not Task 8; until then it must not register a duplicate.
 - Create: `registry.json` at the repo root.
 
 **Interfaces:**
@@ -220,6 +220,7 @@ Tasks 0 and 1 only added files, so a baseline taken now still describes the code
   - `config-contract/config_contract.py`
   - in `new stuff/`: `column-classify`, `sql-scope-guard`
 - Modify: `new-new/_integration/golden-drift.json`. Add group `kitpath` with canonical `guardrails/registry/_kitpath.py`, listing every copy.
+- Note: the `read-classified` drift group is removed again by folds Task 5. Add `llmkit/_kitpath.py` and the fold libs' `_kitpath.py` copies to the `kitpath` group as they appear.
 - Modify: `new-new/_integration/golden-drift.json`. Add the deferred group `read-classified`: `read_classified` in `new-new/recon/recon.py` duplicates the one in `reports/reference-compare/reference_compare.py`; register both (function-level, so either extract it to a shared copied file or add a function-scoped check).
 - Modify: `new-new/golden-run/golden_run.py`'s drift check so that group paths can be registry names (`<module>:<relative file>`), not just `../` paths. Then convert the three existing groups.
 
@@ -299,6 +300,7 @@ Destinations follow the spec's "Placement" list. Each task below names only its 
 ### Task 8: guardrails/
 
 - Move `claude-hooks/` to `guardrails/claude/`.
+- Note: the `sql-scope-guard-tenant` move, its three-level exception and its `settings.example.json` step are done by folds Task 12, as `sql_scope_guard.py` inside sql-and-write-gates. The delete of `new stuff/sql-scope-guard/` is also done.
 - Move `new-new/sql-scope-guard-tenant/` to `guardrails/claude/kit/sql-and-write-gates/sql-scope-guard-tenant/`.
   - That is three levels deep. It is allowed because it nests inside a moved module, but record the exception in `standards/` as part of this task.
   - Also add its entry to `guardrails/claude/kit/settings.example.json`, next to the `sql_guardrail.py` entry.
@@ -327,7 +329,7 @@ Moves:
   - everything in `reports/`
   - `new stuff/report-pin`
   - handover-pack
-  - `new stuff/report-contract` and `new stuff/param-template`, as siblings of report-registry; the fold is a later plan.
+  - `new stuff/report-contract` and `new stuff/param-template`, as siblings of report-registry; the fold is a later plan. Note: they no longer exist (folds Task 11), nor does `new-new/sql-scope-guard-tenant`; `column-actions`, `data-classes`, `pricing`, `spend`, `promptcache`, `sql-text` and `holder-lock` are already in `libs/`.
 - `tools/lineage/`: the contents of `lineage graph/`. Its name becomes `lineage`.
 - `tools/ops/`: notify (renamed to msg-team in Task 15), webhook-intake, workflow-runner, env-doctor, `utilities/github-issues`, `utilities/markdown-checks`, `utilities/mdtable`, `utilities/swatch`.
 
@@ -336,18 +338,20 @@ Commit one commit per subfolder, with the message `move <group> into tools/<grou
 ### Task 11: scaffolding/ and standards/
 
 - Move `project-forge`, `_integration`, repo-bootstrap, claude-project-bootstrap, service-skeleton, container-kit, tf-bootstrap, ci-oidc-federation, config-contract, feature-flags, secret-adapter, log-kit and adr-log to `scaffolding/<name>/`. `_integration` becomes `scaffolding/integration/`.
+- Note: `devtools/templates/pull_request_template.md` and `CONTRIBUTING.md` are gone (folds Task 7), so only `test-map`, `seam-tests`, `missing-tests`, `README.md` and `ci/` move to `scaffolding/templates/`.
 - Move `devtools/templates/` to `scaffolding/templates/`, and `devtools/skills/` to `scaffolding/claude/skills/`.
 - Move `utilities/glue-job-scaffold/` to `scaffolding/glue-job-scaffold/`.
 - Move `new-new/CONVENTIONS.md` to `standards/CONVENTIONS.md`, rewritten to cover the whole repo, with the module.json fields from Task 0 added.
 - Create these standards documents:
   - `standards/PLACEMENT.md`: the tie-break rule and the two-level rule with its one exception.
-  - `standards/ACTION-PINNING.md`: one `actions/checkout` version, and an owner allowlist that includes `astral-sh`. Update the kit workflows and the devtools templates to match, and run `pipeline-lint` over them in this task.
+  - `standards/ACTION-PINNING.md`: one `actions/checkout` version, and an owner allowlist that includes `astral-sh`. Update the kit workflows and the devtools templates to match, and run `pipeline-lint` over them in this task. Note: `standards/ACTION-PINNING.md` exists and the pins are already unified (folds Task 6); drop that update step.
 - Commit with the message `move scaffolding and standards`.
 
 ### Task 12: libs/, and removing the old top-level folders
 
 **Files:**
 - Move `llmkit/`, `finkit/`, `xlkit/` and `devtools/` (what remains of it) to `libs/<name>/`.
+- Note: llmkit no longer holds `pricing.py`, `promptcache.py`, `jsonschema_lite.py`, `anthropic_http.py` or `openai_compat.py`, and `libs/` already holds the fold libs.
 - `libs/ground-rules` and the 25 mechanism libs from the capability consolidation are already in `libs/`; nothing of `new-v3/` is left to move.
 - Modify:
   - the `requirements.txt` comments;
@@ -367,6 +371,8 @@ Commit one commit per subfolder, with the message `move <group> into tools/<grou
 ## Part D: The exported flatpack and contribution tests
 
 ### Task 13: `forge pack`
+
+Note: `packs/privacy.json` and `packs/ai.json` exist. `pack` reuses `forge.closure` from folds Task 1.
 
 **Files:**
 - Modify: `scaffolding/project-forge/forge.py`. Add the subcommand `pack --out DIR [--recipe NAME ...]`.
@@ -390,6 +396,8 @@ Commit one commit per subfolder, with the message `move <group> into tools/<grou
 - [ ] **Step 3:** Commit with the message `forge pack: export scaffolding as a standalone flatpack`.
 
 ### Task 14: Per-module contribution tests
+
+Note: the contribution test compares rendered files with `artifacts.generated_artifact.compare` (spec §5.3 F5).
 
 **Files:**
 - Modify: `scaffolding/integration/run_all.py`. Add a `contributions` phase.

@@ -136,6 +136,12 @@ class ManifestTests(unittest.TestCase):
                         self.assertFalse(used - declared,
                                          f"{sorted(used - declared)} are not in vars; declare them or add render:false")
 
+    def test_only_reasoned_drift_groups(self):
+        """Each remaining byte-identical copy group has a reason in its owner's README or FORMAT.md."""
+        cfg = json.loads((HERE.parent / "golden-drift.json").read_text(encoding="utf-8"))
+        names = {g["name"] for g in cfg["drift"]["groups"]}
+        self.assertEqual(names, {"kitpath", "libpath", "service-dockerignore"})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -51,7 +51,7 @@ The plan follows the spec's recommendation on each. Malik confirmed all seven on
 | 2 | tool_schema: delete or fix | Fix: the fetch reports the version it served | Task 25 |
 | 3 | check_executed: is any success enough? | Add `started_at: float` to `Run`. The latest run per name decides, and an in-progress rerun gives not-completed. | Task 24 |
 | 4 | fixture_provenance with `synthetic=False` | Requires `vouched_by` | Task 16 |
-| 5 | Does `spend` build on `budgets`? | Yes, for the identity-counted cap. The folds plan decides the rest. | none here |
+| 5 | Does `spend` build on `budgets`? | Yes, for the identity-counted cap. The folds plan decides the rest. Implemented by folds Task 21: `spend.memory.Spend` counts calls through `budgets.run_budget`. | none here |
 | 6 | Packs | `privacy` += disclosure, untrusted-input; `scaffolding` += testgate; new `delivery` and `review` packs | Task 26 |
 | 7 | peer_guard WAIT | Add `WAIT`, not permissive | Task 7 |
 
@@ -217,7 +217,7 @@ The order puts security and state-destroying defects first. After Task 1 the lib
   - b2 D12: the digest comes from a version-independent normalised token stream, not `ast.dump`. It gets a P7 golden.
   - b2 D14: aliases and `from sys import ...` are tracked.
   - b3 16: `assertIsInstance` and `pytest.raises` count as assertions, and a syntax error is a finding.
-- Later home: `merge_lint` moves to sql-lint, as a fold (§6).
+- Later home: `merge_lint` moves to sql-lint, as a fold (§6). Done in folds Task 31: static-scan now has 6 members. The closed ledger TSV gets a note row for each moved test file, with no status change, saying where the tests went.
 
 ### Task 6: `decisions` (§2.10)
 - Members: `decision_merge`, `gap_register`, `decide_number`, `carry_forward`. 74 tests.
@@ -258,6 +258,7 @@ The order puts security and state-destroying defects first. After Task 1 the lib
   - b1 D19: evidence is collapsed by source.
   - b2 D19: zero positives is undersampled.
   - b3 13 (`verdict_tripwire`): zero cases is inconclusive.
+- Later home: `engine_attestation` moves into llm-eval (§6). Done in folds Task 32: evidence now has 6 members. The closed ledger TSV gets a note row for each moved test file, with no status change, saying where the tests went.
 
 ### Task 11: `remote-truth` (§2.3)
 - Members: `absence_verdict`, `endpoint_proof`, `stable_paging`, `freshness_window`, `vouched_freshness`, `decay_pin`, `hook_liveness`. 122 tests.
@@ -383,7 +384,7 @@ The order puts security and state-destroying defects first. After Task 1 the lib
 - [ ] **Step 2:** Move the contract text from `new-v3/capabilities/README.md` into `libs/ground-rules/README.md`, as "The capability contract", updated for libs. Remove the README's paste-in framing, because libs are imported and packs export them. If migration Part C has already created `standards/`, write it as `standards/CAPABILITY-CONTRACT.md` instead and link it from the README.
 - [ ] **Step 3:** Run `git rm -r new-v3/capabilities new-v3/v3_ledger.py`. Keep `docs/superpowers/plans/v3-test-ledger.tsv` as the record.
 - [ ] **Step 4:** Edit `NEW-MODULES-ANALYSIS.md`, section "new-v3/capabilities": "Done at <commit>: 26 libs, 70 defects fixed, ledger 2,735 accounted for", with the Step 1 summary pasted in.
-- [ ] **Step 5:** Add packs per Ruling 6: edit `packs/privacy.json` and `packs/scaffolding.json`, and create `packs/delivery.json` and `packs/review.json`. If Part D has not yet created `packs/`, create the files in its format (`{"name", "modules": [...]}`) and note in Part D's Task 13 that they exist.
+- [ ] **Step 5:** Add packs per Ruling 6: edit `packs/privacy.json` and `packs/scaffolding.json`, and create `packs/delivery.json` and `packs/review.json`. `packs/privacy.json` may already exist from folds Task 19; edit it rather than create it. `packs/ai.json` is the folds plan's. If Part D has not yet created `packs/`, create the files in its format (`{"name", "modules": [...]}`) and note in Part D's Task 13 that they exist.
 - [ ] **Step 6:** Run, in order:
   - `python3 -B guardrails/registry/build_registry.py --write`
   - `python3 -B check_all.py --fail-on-skip`. Expected: exit 0.
