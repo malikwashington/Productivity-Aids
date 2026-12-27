@@ -84,6 +84,8 @@ Every file starts with a generator marker and `<!-- last_updated: YYYY-MM-DD -->
 
 Exit codes: 0 clean, 1 drift or manifest errors, 2 bad input (nothing is written).
 
+`verify` finds runbooks whose component has left the manifest through `generated_artifact` in the `artifacts` lib, found by name through `_kitpath.py`; a missing lib exits 2. `_kitpath.py` is a copy of the registry's, because this folder is vendored on its own and has to find the registry from where it sits (drift group `kitpath`).
+
 ## Notes
 
 - Mermaid is shown as source in the HTML, because the page carries no JavaScript, so it prints

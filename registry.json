@@ -363,7 +363,9 @@
       "path": "libs/ground-rules"
     },
     "handover-pack": {
-      "depends_on": [],
+      "depends_on": [
+        "artifacts"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/handover-pack"
@@ -397,7 +399,9 @@
       "path": "new stuff/kb-id"
     },
     "knowledge-pack": {
-      "depends_on": [],
+      "depends_on": [
+        "artifacts"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new stuff/knowledge-pack"

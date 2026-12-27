@@ -1,3 +1,5 @@
 {
-  "name": "knowledge-pack"
+  "name": "knowledge-pack",
+  "depends_on": ["artifacts"],
+  "tests": "python -m unittest discover -s tests"
 }

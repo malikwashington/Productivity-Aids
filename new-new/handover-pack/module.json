@@ -3,6 +3,7 @@
   "name": "handover-pack",
   "version": "0.1.0",
   "category": "workflow",
+  "depends_on": ["artifacts"],
   "purpose": "Generate the day-one / day-90 handover set (architecture with Mermaid, components, environments, RACI by role, runbooks, on-call, SLOs, risks, printable HTML) from one manifest, with drift verification",
   "stacks": ["any"],
   "entrypoints": {

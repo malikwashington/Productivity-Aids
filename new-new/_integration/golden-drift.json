@@ -68,7 +68,9 @@
                  "sql-migrate:_kitpath.py",
                  "structured-output:_kitpath.py",
                  "webhook-intake:_kitpath.py",
-                 "workflow-runner:_kitpath.py"]}
+                 "workflow-runner:_kitpath.py",
+                 "knowledge-pack:_kitpath.py",
+                 "handover-pack:_kitpath.py"]}
     ]
   }
 }
