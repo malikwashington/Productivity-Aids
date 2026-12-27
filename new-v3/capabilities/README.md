@@ -178,7 +178,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`deploy_certify.py`](deploy_certify.py) | A settle window plus a changed-since clock, where any transition restarts the clock and unreadable never certifies | 3, 6 |
 | [`check_executed.py`](../../libs/testgate/testgate/check_executed.py) | Each required check completed, non-skipped and non-cancelled, on this exact commit. Moved to testgate as `testgate.check_executed` (consolidation Task 24) | 1, 3 |
 | [`shrink_gate.py`](shrink_gate.py) | Refuse, prove-each or proceed on a vanished share — and an empty live population returned as blind | 1, 4 |
-| [`merge_lint.py`](../../libs/static-scan/static_scan/merge_lint.py) | A merge with no by-source arm and an overwrite with no column list, over comment- and literal-stripped text. Moved to static-scan as `static_scan.merge_lint` (consolidation Task 5) | 1 |
+| [`merge_lint.py`](../../new-new/sql-lint/databricks/rules.py) | A merge with no by-source arm and an overwrite with no column list, over comment- and literal-stripped text. Moved to static-scan (consolidation Task 5), then into sql-lint as three Databricks rules (folds Task 31) | 1 |
 | [`key_fitness.py`](../../libs/rows/rows/key_fitness.py) | The declared write key asserted unique on the input, bound to the statement, naming the duplicate values. Moved to rows as `rows.key_fitness` (consolidation Task 20) | 1 |
 | [`watermark_advance.py`](watermark_advance.py) | Advance by maximum with four named outcomes; opaque cursors are replaced, and holds carry their reason | 1 |
 | [`peer_guard.py`](peer_guard.py) | Skip / proceed / refuse on a peer's activity, failing closed on unreadable, with an asymmetric wait | 6 |

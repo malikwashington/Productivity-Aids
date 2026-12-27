@@ -38,7 +38,7 @@ Vendor packs (`--pack`):
 |---|---|
 | `redshift/` | `truncate-in-transaction` (TRUNCATE commits implicitly), `is-distinct-from` (unsupported) |
 | `snowflake/` | `ddl-in-transaction` (DDL commits implicitly), `create-or-replace-table`, `copy-on-error-continue` |
-| `databricks/` | `insert-overwrite-all`, `vacuum-short-retention`, `transaction-statement`; backslash string escapes |
+| `databricks/` | `insert-overwrite-all`, `vacuum-short-retention`, `transaction-statement`, `missing-by-source-arm`, `merge-authority-without-by-source`, `overwrite-without-column-list`; backslash string escapes |
 | `postgres/` | `create-index-blocking` (no CONCURRENTLY), `alter-column-type` (table rewrite) |
 
 ## Usage

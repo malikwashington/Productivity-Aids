@@ -17,7 +17,6 @@ from ground_rules.verdict import FAIL, PASS, from_counts
 from static_scan import effect_adjudication as ea
 from static_scan import experiment_quarantine as eq
 from static_scan import gate_command as gc
-from static_scan import merge_lint as ml
 from static_scan import monolith_pin as mp
 from static_scan import oracle_independence as oi
 from static_scan import unfalsifiable_test as ut
@@ -32,7 +31,6 @@ PRODUCT = {"src/app.py": "import json\nfrom pathlib import Path\n"}
 TESTS = {"tests/test_a.py": "import unittest\nclass T(unittest.TestCase):\n    def test_one(self):\n        self.assertEqual(1, 1)\n"}
 EFFECTS = {"load.py": "write", "drop.py": "irreversible"}
 GATES = {"pre-commit": '/usr/bin/python3 "/opt/check.py"'}
-CLEAN_MERGE = "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET v = s.v WHEN NOT MATCHED BY SOURCE THEN DELETE"
 SOURCE = '"""Doc."""\nTHRESHOLD = 30\n\ndef compute(value):\n    return value * 2\n'
 
 GOLDEN_SOURCES = [
@@ -101,13 +99,6 @@ SUBJECTS = [
             valid=dict(root=ROOT), params={"root": Param("population")}, judge=lambda report: report.verdict),
     Subject("gate_command.assert_live", call=lambda entries: gc.assert_live(entries),
             valid=dict(entries=GATES), params={"entries": Param("population")}),
-    # merge_lint
-    Subject("merge_lint.strip_noise", call=lambda sql: ml.strip_noise(sql), valid=dict(sql="select 1 -- one"),
-            params={"sql": Param("population")}),
-    Subject("merge_lint.lint", call=lambda statements: ml.lint(statements),
-            valid=dict(statements={"load": CLEAN_MERGE}), params={"statements": Param("population")}, judge=_clean),
-    Subject("merge_lint.assert_clean", call=lambda statements: ml.assert_clean(statements),
-            valid=dict(statements={"load": CLEAN_MERGE}), params={"statements": Param("population")}),
 ]
 
 load_tests = contract_tests(SUBJECTS, package=static_scan)

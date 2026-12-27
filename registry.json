@@ -814,7 +814,6 @@
         "effect_adjudication": "static_scan/effect_adjudication.py",
         "experiment_quarantine": "static_scan/experiment_quarantine.py",
         "gate_command": "static_scan/gate_command.py",
-        "merge_lint": "static_scan/merge_lint.py",
         "monolith_pin": "static_scan/monolith_pin.py",
         "oracle_independence": "static_scan/oracle_independence.py",
         "unfalsifiable_test": "static_scan/unfalsifiable_test.py"

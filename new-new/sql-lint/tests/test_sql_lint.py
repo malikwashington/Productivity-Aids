@@ -140,8 +140,11 @@ class PackTest(unittest.TestCase):
         self.assertEqual(rules("COPY INTO t FROM @s ON_ERROR = 'CONTINUE'", packs=["snowflake"]), ["copy-on-error-continue"])
 
     def test_databricks(self):
-        self.assertEqual(rules("INSERT OVERWRITE t SELECT a FROM s", packs=["databricks"]), ["insert-overwrite-all"])
-        self.assertEqual(rules("INSERT OVERWRITE t PARTITION (d = '2026-01-01') SELECT a FROM s", packs=["databricks"]), [])
+        # overwrite-without-column-list also fires on both overwrites (no column list); see test_databricks_merge_rules.
+        self.assertEqual(rules("INSERT OVERWRITE t SELECT a FROM s", packs=["databricks"]),
+                         ["insert-overwrite-all", "overwrite-without-column-list"])
+        self.assertEqual(rules("INSERT OVERWRITE t PARTITION (d = '2026-01-01') SELECT a FROM s", packs=["databricks"]),
+                         ["overwrite-without-column-list"])
         self.assertEqual(rules("VACUUM t RETAIN 0 HOURS", packs=["databricks"]), ["vacuum-short-retention"])
         self.assertEqual(rules("BEGIN", packs=["databricks"]), ["transaction-statement"])
 

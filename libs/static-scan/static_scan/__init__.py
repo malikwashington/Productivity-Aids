@@ -2,11 +2,11 @@
 be read is a finding, never a skip, and scanning nothing is never clean.
 
 Depends on ground-rules, found by name through `_kitpath`. Submodules: experiment_quarantine,
-oracle_independence, monolith_pin, unfalsifiable_test, effect_adjudication, gate_command, merge_lint.
+oracle_independence, monolith_pin, unfalsifiable_test, effect_adjudication, gate_command.
 
 Scanners return a report whose `.verdict` is FAIL for a finding, UNREADABLE for a file that did not
 parse or read, and INCONCLUSIVE when nothing was scanned (experiment_quarantine, unfalsifiable_test,
-gate_command's tree walk). oracle_independence, monolith_pin and merge_lint map their finding kinds in
+gate_command's tree walk). oracle_independence and monolith_pin map their finding kinds in
 `VERDICT_OF`: every kind is FAIL, and they raise EmptyInput on an empty input rather than report clean.
 effect_adjudication is a decision: `PERMISSIVE` is `allow`.
 """
@@ -29,14 +29,14 @@ if _dep not in sys.path:
 
 from ground_rules.errors import InputError, Unsatisfied  # noqa: E402
 
-from . import (effect_adjudication, experiment_quarantine, gate_command, merge_lint,  # noqa: E402
+from . import (effect_adjudication, experiment_quarantine, gate_command,  # noqa: E402
                monolith_pin, oracle_independence, unfalsifiable_test)
 from ._parse import Unparseable  # noqa: E402
 
 __all__ = ["experiment_quarantine", "oracle_independence", "monolith_pin", "unfalsifiable_test",
-           "effect_adjudication", "gate_command", "merge_lint"]
+           "effect_adjudication", "gate_command"]
 
 # Read by the contract suite's test_exception_bases.
 VERDICT_EXCEPTIONS = (Unsatisfied, experiment_quarantine.Breached, unfalsifiable_test.Unfalsifiable,
-                      monolith_pin.Changed, gate_command.GateMayNotRun, merge_lint.StatementDefects)
+                      monolith_pin.Changed, gate_command.GateMayNotRun)
 INPUT_EXCEPTIONS = (InputError, Unparseable, gate_command.Malformed)

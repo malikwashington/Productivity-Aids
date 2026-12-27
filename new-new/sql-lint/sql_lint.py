@@ -149,10 +149,15 @@ def tokenize(text: str, backslash_escapes=False) -> list:
 
 
 class Stmt:
-    """One statement (comments removed) with paren depth, enclosing block and block kinds."""
+    """One statement with paren depth, enclosing block and block kinds.
 
-    def __init__(self, toks):
+    `t` holds the code tokens only; the statement's comment tokens are kept apart on `comments`, so a
+    rule about SQL text never sees a comment and a rule about comments never sees code.
+    """
+
+    def __init__(self, toks, comments=()):
         self.t = toks
+        self.comments = tuple(comments)
         self.depth, self.block = [], []
         self.kind = {-1: "top"}       # block id (index of its '(') -> top | sub | other
         self.opener_prev = {-1: None}  # token before the '('
@@ -207,18 +212,25 @@ class Stmt:
 
 
 def split_statements(toks):
-    stmts, cur = [], []
+    """Split on `;`. A comment goes to the statement it precedes or sits inside, except one on the same
+    line as the previous statement's `;`, which belongs to that statement."""
+    stmts, cur, notes, end_line = [], [], [], None
     for tk in toks:
         if tk.kind == "comment":
-            continue
-        if tk.value == ";":
+            if not cur and not notes and stmts and tk.line == end_line:
+                stmts[-1].comments += (tk,)
+            else:
+                notes.append(tk)
+        elif tk.value == ";":
             if cur:
-                stmts.append(Stmt(cur))
+                stmts.append(Stmt(cur, notes))
+                notes = []
+            end_line = tk.line
             cur = []
         else:
             cur.append(tk)
     if cur:
-        stmts.append(Stmt(cur))
+        stmts.append(Stmt(cur, notes))
     return stmts
 
 

@@ -8,7 +8,26 @@ vacuum-short-retention    VACUUM ... RETAIN n HOURS below 168 (7 days) removes f
                           and time travel still need.
 transaction-statement     BEGIN / COMMIT / ROLLBACK: no multi-statement transactions here; each statement
                           is atomic on its own, so the script is not the unit you think it is.
+missing-by-source-arm     a top-level MERGE with no WHEN NOT MATCHED BY SOURCE arm. Target-only rows are left
+                          as they were, so the target becomes the union of every version it has held.
+merge-authority-without-by-source
+                          the same omission, when a comment in the statement claims authority over the
+                          target ("full refresh", "mirror", "replace", "authoritative", "source of truth",
+                          as whole words): the omission contradicts the stated intent. It replaces
+                          missing-by-source-arm for that statement (one finding, never both), and is
+                          suppressed or disabled under its own id.
+overwrite-without-column-list
+                          INSERT OVERWRITE [TABLE] <target> (or OVERWRITE INTO <target>) not followed by a
+                          column list, so the insert depends on positional correspondence with the select.
+                          One PARTITION (...) clause may sit before the list.
+
+The three rules read tokens, not text. Code tokens (`s.t`) decide the merge, the arm and the column list, so a
+keyword in a comment, a string literal or a quoted identifier never satisfies them. Comment tokens
+(`s.comments`) decide the authority claim, so a word in code or a literal never raises it. A statement is
+the text up to `;`: a comment before it, or inside it, belongs to it.
 """
+
+import re
 
 TOKENIZER = {"backslash_escapes": True}
 
@@ -40,8 +59,92 @@ def txn(ctx, s):
                f"{s.up(0)}: no multi-statement transactions; make each statement idempotent on its own")
 
 
+_AUTHORITY_CLAIMS = ("full refresh", "mirror", "replace", "authoritative", "source of truth")
+# Whole words: "mirrored", "replacement" and "unauthoritative" claim nothing about the target.
+_AUTHORITY = re.compile(
+    r"\b(?:%s)\b" % "|".join(r"\s+".join(map(re.escape, claim.split())) for claim in _AUTHORITY_CLAIMS),
+    re.IGNORECASE)
+_QUERY_START = ("SELECT", "WITH", "VALUES", "TABLE", "FROM")
+
+
+def _words(s, i, *words):
+    return all(s.up(i + k) == w for k, w in enumerate(words))
+
+
+def _has_arm(s):
+    return any(_words(s, i, "NOT", "MATCHED", "BY", "SOURCE") for i in range(len(s.t)))
+
+
+def _claims_authority(s):
+    return any(_AUTHORITY.search(c.value) for c in s.comments)
+
+
+def merge_by_source(ctx, s):
+    heads = [i for i in range(len(s.t)) if s.depth[i] == 0 and _words(s, i, "MERGE", "INTO")]
+    if not heads or _has_arm(s):
+        return
+    at = heads[0]
+    if _claims_authority(s):
+        yield ("merge-authority-without-by-source", s.t[at],
+               "MERGE with no WHEN NOT MATCHED BY SOURCE arm, in a statement whose own comment claims "
+               "authority over the target; the omission contradicts that claim")
+    else:
+        yield ("missing-by-source-arm", s.t[at],
+               "MERGE with no WHEN NOT MATCHED BY SOURCE arm leaves target-only rows untouched; nothing fails "
+               "and the target becomes a union of every version it has ever held")
+
+
+def _close(s, i):
+    """The index after the parenthesis that opens at `i`, counting operator tokens only; None if it never closes."""
+    depth = 0
+    for k in range(i, len(s.t)):
+        if s.t[k].kind != "op":
+            continue
+        depth += (s.t[k].value == "(") - (s.t[k].value == ")")
+        if depth == 0:
+            return k + 1
+    return None
+
+
+def _column_list_follows(s, j):
+    """Whether a column list follows at `j`; one PARTITION (...) clause may come first."""
+    if s.up(j) == "PARTITION" and j + 1 < len(s.t) and s.t[j + 1].value == "(" and s.t[j + 1].kind == "op":
+        j = _close(s, j + 1)
+        if j is None:
+            return False
+    if j is None or j >= len(s.t) or s.t[j].value != "(" or s.t[j].kind != "op":
+        return False
+    end = _close(s, j)
+    # A parenthesis holding a query is the select, not a column list.
+    return end is not None and not (j + 1 < len(s.t) and s.up(j + 1) in _QUERY_START)
+
+
+def overwrite_columns(ctx, s):
+    for i in range(len(s.t)):
+        if _words(s, i, "INSERT", "OVERWRITE"):
+            j = i + 2
+        elif _words(s, i, "OVERWRITE", "INTO") and s.up(i - 1) != "INSERT":
+            j = i + 2
+        else:
+            continue
+        if s.up(j) == "INTO" and s.up(i) == "INSERT":
+            j += 1
+        if s.up(j) == "TABLE" and s.t[j + 1:j + 2] and s.t[j + 1].kind in ("word", "qident"):
+            j += 1
+        name, after = s.name_at(j)
+        if name is None or _column_list_follows(s, after):
+            continue
+        yield ("overwrite-without-column-list", s.t[i],
+               f"the overwrite into {name} names no column list, so it depends on positional correspondence "
+               "with the select; inserting a column upstream shifts every value one place, and the types "
+               "usually still match")
+
+
 RULES = {
     "insert-overwrite-all": ("INSERT OVERWRITE without PARTITION / REPLACE WHERE", insert_overwrite),
     "vacuum-short-retention": ("VACUUM RETAIN under 168 hours", vacuum_retain),
     "transaction-statement": ("BEGIN/COMMIT/ROLLBACK (not supported)", txn),
+    "missing-by-source-arm": ("MERGE without WHEN NOT MATCHED BY SOURCE", merge_by_source),
+    "merge-authority-without-by-source": ("MERGE without a by-source arm, though a comment claims authority", None),
+    "overwrite-without-column-list": ("INSERT OVERWRITE target with no column list", overwrite_columns),
 }

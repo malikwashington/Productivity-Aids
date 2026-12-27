@@ -15,6 +15,11 @@ update_preimage rows).
 """
 
 
+# These MERGEs upsert on purpose; sql-lint's databricks pack asks for a by-source arm otherwise.
+UPSERT_OK = ('-- sql-lint: disable=missing-by-source-arm '
+             'reason="upsert: rows present only in the target are history and stay"\n')
+
+
 def build(Ansi, Sqlite, lit, bare, sibling, FULL_TABLE_OK=None):
     class Databricks(Ansi):
         name = "databricks"
@@ -42,6 +47,12 @@ def build(Ansi, Sqlite, lit, bare, sibling, FULL_TABLE_OK=None):
         def drop_stage(self, name):
             return [f"DROP VIEW IF EXISTS {name};"]
 
+        def merge(self, *args, **kwargs):
+            return [UPSERT_OK + stmt for stmt in Ansi.merge(self, *args, **kwargs)]
+
+        def close_current(self, *args, **kwargs):
+            return [UPSERT_OK + stmt for stmt in Ansi.close_current(self, *args, **kwargs)]
+
         @classmethod
         def pk(cls, cols):
             return ""  # constraints are informational only; MERGE keeps the keys unique
@@ -65,7 +76,7 @@ def build(Ansi, Sqlite, lit, bare, sibling, FULL_TABLE_OK=None):
             on = " AND ".join(f"t.{k} = u.mk__{k}" for k in s.keys)
             cols = s.columns + [s.hash_col, s.valid_from, s.valid_to, s.is_current]
             vals = [f"u.{c}" for c in s.columns] + ["u.row_hash__", f"u.{s.effective}", self.ts_lit(s.end_of_time), "TRUE"]
-            return [f"MERGE INTO {tgt} t\nUSING (\n  SELECT {mk}, s.* FROM {stage} s\n  UNION ALL\n"
+            return [UPSERT_OK + f"MERGE INTO {tgt} t\nUSING (\n  SELECT {mk}, s.* FROM {stage} s\n  UNION ALL\n"
                     f"  SELECT {nk}, s.* FROM {stage} s\n  JOIN {tgt} c ON {self.km('c', 's')} AND c.{s.is_current} = TRUE\n"
                     f"   WHERE c.{s.hash_col} <> s.row_hash__ AND s.{s.effective} > c.{s.valid_from}\n) u\n"
                     f"  ON {on} AND t.{s.is_current} = TRUE\n"

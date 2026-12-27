@@ -6,8 +6,7 @@
     "monolith_pin": "static_scan/monolith_pin.py",
     "unfalsifiable_test": "static_scan/unfalsifiable_test.py",
     "effect_adjudication": "static_scan/effect_adjudication.py",
-    "gate_command": "static_scan/gate_command.py",
-    "merge_lint": "static_scan/merge_lint.py"
+    "gate_command": "static_scan/gate_command.py"
   },
   "depends_on": ["ground-rules"],
   "optional_depends_on": []
