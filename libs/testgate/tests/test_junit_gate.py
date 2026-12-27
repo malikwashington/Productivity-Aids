@@ -8,6 +8,7 @@ from ground_rules.errors import InputError, LoneString, NonFinite, Unsatisfied
 from ground_rules.verdict import FAIL as V_FAIL
 from ground_rules.verdict import INCONCLUSIVE, UNREADABLE
 from testgate.junit import (
+    Contradictory,
     CONTRADICTORY,
     FAIL,
     NOTHING_RAN,
@@ -306,6 +307,89 @@ class ReadingReports(unittest.TestCase):
         (self.root / "bad.xml").write_bytes(b"\xff\xfe\x00")
         with self.assertRaises(InputError):
             read_reports(self.root)
+
+
+CLEAN_CHILD = '<testsuite name="c" tests="2"><testcase name="a"/><testcase name="b"/></testsuite>'
+
+
+class EverySuiteIsReconciled(unittest.TestCase):
+    """R77: a suite is checked against every case beneath it, nested suites included."""
+
+    def test_r77_a_parent_suite_declaring_failures_its_children_do_not_show(self):
+        document = '<testsuites><testsuite name="p" tests="2" failures="2">%s</testsuite></testsuites>' % CLEAN_CHILD
+        self.assertEqual(audit({"a.xml": document}).status, CONTRADICTORY)
+
+    def test_r77_the_same_shape_with_a_root_testsuite(self):
+        document = '<testsuite name="p" tests="2" failures="2">%s</testsuite>' % CLEAN_CHILD
+        self.assertEqual(audit({"a.xml": document}).status, CONTRADICTORY)
+
+    def test_r77_declared_failures_on_the_root_testsuites(self):
+        document = '<testsuites tests="2" failures="2">%s</testsuites>' % CLEAN_CHILD
+        self.assertEqual(audit({"a.xml": document}).status, CONTRADICTORY)
+
+    def test_r77_a_mixed_suite_is_reconciled_against_direct_and_nested_cases(self):
+        document = ('<testsuite name="p" tests="3" failures="0"><testcase name="x"><failure/></testcase>%s</testsuite>'
+                    % CLEAN_CHILD)
+        result = audit({"a.xml": document})
+        self.assertEqual(result.status, CONTRADICTORY)
+        self.assertEqual(result.failures, 1)
+
+    def test_r77_a_parent_that_adds_up_its_children_is_clean(self):
+        document = '<testsuites><testsuite name="p" tests="2" failures="0">%s</testsuite></testsuites>' % CLEAN_CHILD
+        self.assertEqual(audit({"a.xml": document}).status, PASS)
+
+
+class DeclarationsAreRefusedByTheParser(unittest.TestCase):
+    def test_r78_an_html_doctype_inside_cdata_system_out_is_just_text(self):
+        document = ('<testsuite name="s" tests="1"><testcase name="a"><system-out><![CDATA[<!DOCTYPE html>'
+                    '<!ENTITY x "y">]]></system-out></testcase></testsuite>')
+        self.assertEqual(audit({"a.xml": document}).status, PASS)
+
+    def test_r78_a_text_node_or_comment_that_says_doctype_is_not_a_declaration(self):
+        document = '<testsuite><!-- <!DOCTYPE x> --><testcase name="a"/></testsuite>'
+        self.assertEqual(counts_of({"a.xml": document}).collected, 1)
+
+    def test_r78_a_real_doctype_or_entity_in_the_prolog_is_refused(self):
+        for prolog in ('<!DOCTYPE testsuite>', '<!DOCTYPE t [<!ENTITY a "b">]>', '<!DOCTYPE t SYSTEM "x.dtd">'):
+            with self.subTest(prolog=prolog):
+                with self.assertRaises(InputError) as caught:
+                    audit({"a.xml": '<?xml version="1.0"?>%s<testsuite><testcase name="a"/></testsuite>' % prolog})
+                self.assertIn("DOCTYPE or an ENTITY", str(caught.exception))
+
+
+class DeclaredTotalsPolicy(unittest.TestCase):
+    CONTRADICTION = '<testsuite name="s" tests="3" failures="3" errors="1">%s</testsuite>' % cases("", "", "")
+
+    def test_r79_counts_of_raises_on_a_contradiction_by_default(self):
+        with self.assertRaises(Contradictory) as caught:
+            counts_of({"a.xml": self.CONTRADICTION})
+        self.assertIsInstance(caught.exception, InputError)
+        self.assertIn("failures=3", str(caught.exception))
+
+    def test_r79_worst_takes_the_larger_of_declared_and_counted_failures_and_errors(self):
+        counts = counts_of({"a.xml": self.CONTRADICTION}, declared_totals="worst")
+        self.assertEqual((counts.failed, counts.errors), (3, 1))
+        result = audit({"a.xml": self.CONTRADICTION}, declared_totals="worst")
+        self.assertEqual((result.status, result.failures, result.errors), (FAIL, 3, 1))
+
+    def test_r79_worst_never_turns_a_declared_failure_into_a_pass(self):
+        document = '<testsuites tests="2" failures="2">%s</testsuites>' % CLEAN_CHILD
+        self.assertFalse(audit({"a.xml": document}, declared_totals="worst").ok)
+        self.assertEqual(counts_of({"a.xml": document}, declared_totals="worst").failed, 2)
+
+    def test_r79_worst_keeps_a_counted_failure_the_suite_did_not_declare(self):
+        document = '<testsuite tests="2" failures="0">%s</testsuite>' % cases("<failure/>", "")
+        self.assertEqual(counts_of({"a.xml": document}, declared_totals="worst").failed, 1)
+
+    def test_r79_the_default_audit_counts_are_worst_of_too(self):
+        result = audit({"a.xml": self.CONTRADICTION})
+        self.assertEqual((result.status, result.failures), (CONTRADICTORY, 3))
+
+    def test_r79_there_is_no_ignore_mode(self):
+        with self.assertRaises(InputError):
+            counts_of({"a.xml": self.CONTRADICTION}, declared_totals="ignore")
+        with self.assertRaises(InputError):
+            audit({}, declared_totals="ignore")
 
 
 if __name__ == "__main__":

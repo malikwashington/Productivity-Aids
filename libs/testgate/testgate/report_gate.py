@@ -27,7 +27,7 @@ Design problem:
 
 Shape:
     Counts(passed, failed, errors, skipped, collected)
-    Gate(minimum=1, allow_skipped=0, allow_skip_ratio=0.0, require_declared_skips=False)
+    Gate(minimum=1, allow_skipped=None, allow_skip_ratio=None, require_declared_skips=False)
       .judge(counts) -> Verdict(ok, reasons, state), with .verdict one of the four ground-rules verdicts
     parse_summary(text) -> Counts
 
@@ -133,10 +133,10 @@ class Gate:
     """A policy for accepting a test run.
 
     `minimum` is the fewest tests that must have run. `allow_skipped` is the skip budget as a count
-    and `allow_skip_ratio` the same budget as a share of the tests reported; both are zero by default,
-    so a skip has to be argued for rather than inherited, and a skip is admitted when it is inside
-    either one. `require_declared_skips` additionally fails a run with *fewer* skips than the count
-    budget, which catches a declared skip that has silently started running (or been deleted) --
+    and `allow_skip_ratio` the same budget as a share of the tests reported. Each is optional; a skip
+    must fit EVERY budget that was given, and when neither is given no skip is allowed, so a skip has
+    to be argued for rather than inherited. `require_declared_skips` additionally fails a run with
+    *fewer* skips than the count budget (zero when none was given), which catches a declared skip that has silently started running (or been deleted) --
     useful when the budget encodes a known, tracked exclusion.
     """
 
@@ -144,8 +144,8 @@ class Gate:
         self,
         *,
         minimum: int = 1,
-        allow_skipped: int = 0,
-        allow_skip_ratio: float = 0.0,
+        allow_skipped: Optional[int] = None,
+        allow_skip_ratio: Optional[float] = None,
         require_declared_skips: bool = False,
     ) -> None:
         if require_count(minimum, what="minimum") < 1:
@@ -153,13 +153,15 @@ class Gate:
                 f"minimum must be at least 1, got {minimum}; a gate that accepts zero tests "
                 "accepts a suite that no longer exists"
             )
-        ratio = require_finite(allow_skip_ratio, what="allow_skip_ratio")
-        if not 0.0 <= ratio <= 1.0:
-            raise InputError(f"allow_skip_ratio must be between 0 and 1, got {allow_skip_ratio!r}")
+        ratio = None
+        if allow_skip_ratio is not None:
+            ratio = require_finite(allow_skip_ratio, what="allow_skip_ratio")
+            if not 0.0 <= ratio <= 1.0:
+                raise InputError(f"allow_skip_ratio must be between 0 and 1, got {allow_skip_ratio!r}")
         if not isinstance(require_declared_skips, bool):
             raise InputError("require_declared_skips must be True or False, got %r" % (require_declared_skips,))
         self.minimum = minimum
-        self.allow_skipped = require_count(allow_skipped, what="allow_skipped")
+        self.allow_skipped = None if allow_skipped is None else require_count(allow_skipped, what="allow_skipped")
         self.allow_skip_ratio = ratio
         self.require_declared_skips = require_declared_skips
 
@@ -188,13 +190,23 @@ class Gate:
                                 "for: some tests neither ran, errored nor were skipped")
         total = max(counts.collected or 0, accounted)
         ratio = counts.skipped / total if total else 0.0
-        if counts.skipped > self.allow_skipped and ratio > self.allow_skip_ratio:
+        count_budget = 0 if self.allow_skipped is None else self.allow_skipped
+        budgets = []
+        if self.allow_skipped is not None:
+            budgets.append(f"{self.allow_skipped} test(s)")
+        if self.allow_skip_ratio is not None:
+            budgets.append(f"{self.allow_skip_ratio * 100:.1f}%")
+        over = counts.skipped > count_budget if self.allow_skipped is not None else False
+        if self.allow_skip_ratio is not None and ratio > self.allow_skip_ratio:
+            over = True
+        if not budgets and counts.skipped:
+            over = True
+        if over:
             refuse(OVER_SKIP_BUDGET,
                    f"{counts.skipped} test(s) skipped ({ratio * 100:.1f}% of {total}), budget is "
-                   f"{self.allow_skipped} test(s) or {self.allow_skip_ratio * 100:.1f}%: "
-                   "a skipped test is a test that is not running")
-        if self.require_declared_skips and counts.skipped < self.allow_skipped:
-            refuse(SKIPS_CHANGED, f"{counts.skipped} test(s) skipped but {self.allow_skipped} were declared: "
+                   f"{' and '.join(budgets) or 'none'}: a skipped test is a test that is not running")
+        if self.require_declared_skips and counts.skipped < count_budget:
+            refuse(SKIPS_CHANGED, f"{counts.skipped} test(s) skipped but {count_budget} were declared: "
                                   "a tracked exclusion has changed or been deleted")
         if not reasons:
             return Verdict(ok=True, reasons=[], state=ACCEPTED)

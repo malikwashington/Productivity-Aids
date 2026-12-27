@@ -36,4 +36,4 @@ __all__ = ["report_gate", "junit", "suite_floor", "check_executed", "gate_harnes
 # Read by the contract suite's test_exception_bases.
 VERDICT_EXCEPTIONS = (Unsatisfied, blind_scanner.Blind, blind_scanner.Present,
                       refusal_registry.UnconsumedRefusals)
-INPUT_EXCEPTIONS = (InputError,)
+INPUT_EXCEPTIONS = (InputError, junit.Contradictory)

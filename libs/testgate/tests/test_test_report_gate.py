@@ -186,17 +186,24 @@ class TestSkipRatio(unittest.TestCase):
         self.assertTrue(gate.judge(tg.Counts(passed=9, skipped=1)).ok)
         self.assertFalse(gate.judge(tg.Counts(passed=8, skipped=2)).ok)
 
-    def test_a_skip_inside_either_allowance_is_admitted(self):
+    def test_a_skip_must_fit_every_budget_that_was_given(self):
         gate = tg.Gate(allow_skipped=1, allow_skip_ratio=0.1)
-        self.assertTrue(gate.judge(tg.Counts(passed=3, skipped=1)).ok)   # 25%, but inside the count
-        self.assertTrue(gate.judge(tg.Counts(passed=90, skipped=10)).ok)  # 10 skips, but inside the ratio
+        self.assertFalse(gate.judge(tg.Counts(passed=3, skipped=1)).ok)    # 25%: over the ratio
+        self.assertFalse(gate.judge(tg.Counts(passed=90, skipped=10)).ok)  # 10 skips: over the count
         self.assertFalse(gate.judge(tg.Counts(passed=8, skipped=2)).ok)
+        self.assertTrue(gate.judge(tg.Counts(passed=19, skipped=1)).ok)    # 5% and one skip
+
+    def test_a_budget_not_given_does_not_bind_and_none_given_allows_no_skip(self):
+        self.assertTrue(tg.Gate(allow_skipped=5).judge(tg.Counts(passed=6, skipped=5)).ok)
+        self.assertTrue(tg.Gate(allow_skip_ratio=0.5).judge(tg.Counts(passed=1, skipped=1)).ok)
+        self.assertFalse(tg.Gate().judge(tg.Counts(passed=10, skipped=1)).ok)
+        self.assertTrue(tg.Gate().judge(tg.Counts(passed=10)).ok)
 
     def test_the_ratio_is_taken_over_the_collected_when_that_is_larger(self):
         self.assertFalse(tg.Gate(allow_skip_ratio=0.1).judge(tg.Counts(passed=8, skipped=1, collected=10)).ok)
 
     def test_a_ratio_outside_zero_to_one_or_not_finite_is_refused(self):
-        for bad in (1.5, -0.1, float("nan"), float("inf"), "0.1", True, None):
+        for bad in (1.5, -0.1, float("nan"), float("inf"), "0.1", True):
             with self.subTest(bad=bad):
                 with self.assertRaises(InputError):
                     tg.Gate(allow_skip_ratio=bad)

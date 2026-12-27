@@ -65,6 +65,7 @@ from __future__ import annotations
 import math
 import re
 import xml.etree.ElementTree as ElementTree
+from xml.parsers import expat
 from pathlib import Path
 from typing import Callable, List, Mapping, NamedTuple, Optional, Tuple
 
@@ -76,7 +77,7 @@ from . import report_gate
 from .report_gate import Counts, Gate
 
 __all__ = ["PASS", "FAIL", "NOTHING_RAN", "OVER_SKIP_BUDGET", "CONTRADICTORY", "UNACCOUNTED", "SKIPS_CHANGED",
-           "VERDICT_OF", "Result", "read_reports", "counts_of", "audit", "require_pass"]
+           "VERDICT_OF", "Contradictory", "Result", "read_reports", "counts_of", "audit", "require_pass"]
 
 PASS = "pass"
 FAIL = "fail"
@@ -97,10 +98,12 @@ VERDICT_OF = {
 }
 
 _STATUS_OF_STATE = {report_gate.ACCEPTED: PASS, report_gate.FAILED: FAIL}
-# A report of any size that declares one of these is refused unread, whatever the case of the keyword.
-_DECLARATION = re.compile(r"<!\s*(DOCTYPE|ENTITY)", re.IGNORECASE)
 _NUMBER = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?")
 _NOT_FINITE = re.compile(r"[+-]?(inf|infinity|nan)", re.IGNORECASE)
+
+
+class Contradictory(InputError):
+    """A suite's declared totals do not match the cases it holds; the report cannot be read as evidence."""
 
 
 class Result(NamedTuple):
@@ -186,49 +189,99 @@ def _outcome(case) -> str:
     return "passed"
 
 
-def _tally(cases) -> dict:
-    found = {"passed": 0, "failed": 0, "errors": 0, "skipped": 0}
-    for case in cases:
-        found[_outcome(case)] += 1
-    return found
+class _Refused(Exception):
+    """Raised from an expat handler; turned into InputError once the parser has stopped."""
+
+
+def _refuse_declaration(*_args):
+    raise _Refused()
 
 
 def _parse(label: str, text: object):
     if not isinstance(text, str):
         raise InputError("report %s is %s, not text" % (label, type(text).__name__))
-    if _DECLARATION.search(text):
-        raise InputError("report %s declares a DOCTYPE or an ENTITY, which a test report never needs and "
-                         "which can be made to expand without bound; it was not parsed" % label)
+    # Refused where the parser meets it, so a `<!DOCTYPE` inside a CDATA system-out is just text.
+    parser = expat.ParserCreate()
+    stack: List[ElementTree.Element] = []
+    roots: List[ElementTree.Element] = []
+
+    def start(name, attributes):
+        element = ElementTree.Element(name, attributes)
+        if stack:
+            stack[-1].append(element)
+        else:
+            roots.append(element)
+        stack.append(element)
+
+    parser.StartElementHandler = start
+    parser.EndElementHandler = lambda name: stack.pop()
+    parser.StartDoctypeDeclHandler = _refuse_declaration
+    parser.EntityDeclHandler = _refuse_declaration
     try:
-        return ElementTree.fromstring(text)
-    except ElementTree.ParseError as exc:
+        parser.Parse(text, True)
+    except _Refused:
+        raise InputError("report %s declares a DOCTYPE or an ENTITY, which a test report never needs and "
+                         "which can be made to expand without bound; it was not parsed" % label) from None
+    except expat.ExpatError as exc:
         raise InputError(
             "unparseable report %s: %s -- unparseable evidence is not clean evidence" % (label, exc)
         ) from exc
+    return roots[0]
 
 
-def _read(report_texts: object) -> Tuple[Counts, List[str]]:
-    """The counts of every case once, and each place a suite's declared totals disagree with its cases."""
+_KEYS = (("tests", "tests"), ("failed", "failures"), ("errors", "errors"), ("skipped", "skipped"))
+
+
+def _add(left: dict, right: dict) -> dict:
+    return {name: left[name] + right[name] for name in left}
+
+
+def _walk(element, label: str, contradictions: List[str]):
+    """(counted, worst) outcome totals under `element`, each case once.
+
+    `counted` is what the cases show. `worst` raises failed and errors to what a suite or the root
+    declares, as extra cases, so declared failures are never lost. Every suite (and the root
+    `testsuites`) is reconciled against all the cases beneath it, nested suites included.
+    """
+    counted = {"passed": 0, "failed": 0, "errors": 0, "skipped": 0}
+    worst = dict(counted)
+    for child in element:
+        if child.tag == "testcase":
+            counted[_outcome(child)] += 1
+            worst[_outcome(child)] += 1
+        else:
+            c, w = _walk(child, label, contradictions)
+            counted, worst = _add(counted, c), _add(worst, w)
+    if element.tag in ("testsuite", "testsuites"):
+        shown = dict(counted, tests=sum(counted.values()))
+        for key, attr in _KEYS:
+            value = _declared(element, attr)
+            if value is None:
+                continue
+            if value != shown[key]:
+                contradictions.append("%s: %s %r declares %s=%d and holds %d" % (
+                    label, element.tag, element.get("name", ""), attr, value, shown[key]))
+            if key in ("failed", "errors") and value > worst[key]:
+                worst[key] = value
+    return counted, worst
+
+
+def _read(report_texts: object, declared_totals: str) -> Tuple[Counts, List[str]]:
+    """The counts of every case once, and each place a declared total disagrees with its cases."""
+    if declared_totals not in ("reconcile", "worst"):
+        raise InputError("declared_totals is 'reconcile' or 'worst', not %r" % (declared_totals,))
     if not isinstance(report_texts, Mapping):
         raise InputError("report_texts maps a label to report text, not %s" % type(report_texts).__name__)
     totals = {"passed": 0, "failed": 0, "errors": 0, "skipped": 0}
     contradictions: List[str] = []
     for label in sorted(report_texts, key=str):
         root = _parse(str(label), report_texts[label])
-        for name, value in _tally(root.iter("testcase")).items():
-            totals[name] += value
-        for suite in root.iter("testsuite"):
-            declared = [(key, attr, _declared(suite, attr)) for key, attr in
-                        (("tests", "tests"), ("failed", "failures"), ("errors", "errors"),
-                         ("skipped", "skipped"))]
-            if suite.find(".//testsuite") is not None:
-                continue  # a parent's totals add up its children, which are checked themselves
-            own = _tally(suite.iter("testcase"))
-            own["tests"] = sum(own.values())
-            for key, attr, value in declared:
-                if value is not None and value != own[key]:
-                    contradictions.append("%s: suite %r declares %s=%d and holds %d" % (
-                        label, suite.get("name", ""), attr, value, own[key]))
+        holder = ElementTree.Element("report")
+        holder.append(root)
+        _, worst = _walk(holder, str(label), contradictions)
+        totals = _add(totals, worst)
+    if declared_totals == "worst":
+        contradictions = []
     collected = sum(totals.values())
     return Counts(totals["passed"], totals["failed"], totals["errors"], totals["skipped"], collected), contradictions
 
@@ -265,22 +318,30 @@ def read_reports(
     return found
 
 
-def counts_of(report_texts: Mapping[str, str]) -> Counts:
+def counts_of(report_texts: Mapping[str, str], *, declared_totals: str = "reconcile") -> Counts:
     """The totals of every case in every report, once: a nested suite's cases are not counted twice.
 
     `collected` is the number of cases; the others split it by outcome. An empty mapping gives all
     zeros, which `Gate.judge` reads as nothing having run. Raises InputError on a report that will
     not parse, declares a DOCTYPE or an ENTITY, or declares a total that is not a finite whole
-    number (NonFinite for "inf"). Disagreement between a suite's declared totals and its cases is
-    not raised here; `audit` reports it as CONTRADICTORY.
+    number (NonFinite for "inf").
+
+    `declared_totals` says what a suite's declared tests/failures/errors/skipped mean against its
+    cases. "reconcile" (the default) raises `Contradictory` when they disagree; `audit` reports the
+    same as CONTRADICTORY. "worst" does not raise, and takes failures and errors as the larger of the
+    declared and the counted, so a declared failure is never turned into a pass.
     """
-    return _read(report_texts)[0]
+    counts, contradictions = _read(report_texts, declared_totals)
+    if contradictions:
+        raise Contradictory("the report's own totals do not reconcile: %s" % "; ".join(contradictions))
+    return counts
 
 
 def audit(
     report_texts: Mapping[str, str],
     *,
     gate: Gate = Gate(),
+    declared_totals: str = "reconcile",
 ) -> Result:
     """Total the reports and return the verdict `gate` gives them.
 
@@ -288,7 +349,7 @@ def audit(
     """
     if not isinstance(gate, Gate):
         raise InputError("gate must be a report_gate.Gate, not %s" % type(gate).__name__)
-    counts, contradictions = _read(report_texts)
+    counts, contradictions = _read(report_texts, declared_totals)
     tests = counts.collected
     executed = tests - counts.skipped
 
