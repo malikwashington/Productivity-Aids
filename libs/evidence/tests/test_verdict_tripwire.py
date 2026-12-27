@@ -168,7 +168,7 @@ class Defects(unittest.TestCase):
         self.assertEqual(caught.exception.verdict, INCONCLUSIVE)
         self.assertIn("no case compared", str(caught.exception))
 
-    def test_b3_13_one_agreeing_case_is_safe_and_passes(self):
+    def test_guard_one_agreeing_case_is_safe_and_passes(self):
         report = compare(["benign"], reference=reference, candidate=reference, order=ORDER)
         self.assertEqual((report.verdict, report.safe, report.identical), (PASS, True, True))
 

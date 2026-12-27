@@ -33,12 +33,12 @@ Weigh independent sources, judges and records. Package `evidence`; depends on `g
 
 - Exceptions rebased: `witness_quorum.require_settled`, `provenance_origin.resolve(require=)`, `prefilter_parity.assert_superset`, `verdict_tripwire.assert_no_loosening` and `Counter.assert_at_most` raised ValueError or AssertionError and now raise an `Unsatisfied` subclass; `provenance_origin.Conflict` is an `InputError`. A bad input of any kind is an `InputError`: a lone string where a list belongs, a duplicate name, NaN, a record of the wrong type.
 - Values are compared by canonical bytes, so `1`, `1.0` and `True` are three values (`evidence_rollup`, `provenance_origin`). A value with no canonical form (NaN, bytes) is an `InputError`.
-- `engine_attestation` reads its lines one at a time, from a file or a generator, and never holds them. A served engine matches the wanted one exactly or followed by `-` and a version, so `engine-a` no longer matches `engine-ab`. `plugins` that is not a list means no plugin was loaded.
+- `engine_attestation` reads its lines one at a time, from a file or a generator, and never holds them. A served engine matches the wanted one exactly, or followed by one of `- @ : . _ [` (a date, tag or variant), so `engine-a` no longer matches `engine-ab`. An init record whose `plugins` is not a list is a finding (malformed record).
 - `evidence_rollup` refuses a NaN `contest_above` and NaN bands (a NaN threshold would never contest), and matches `declared_keys` by value instead of splitting a lone string into characters.
 - `witness_quorum.exit_code_witness` refuses a code that is not a whole number; NaN used to read as a failure.
 
 ## Not covered
 
-- `witness_quorum.settle` reports UNWITNESSED when a required kind is missing even if a witness present reports a failure; the failure is in the witnesses, not the status.
-- A weight of 0 is still refused (weights satisfy `0 < w <= 1`).
+- `witness_quorum.settle`: a witness naming another subject or reporting failure is DISPUTED even when a kind is missing; an unknown or unrecognised outcome with a kind missing is still UNWITNESSED.
+- A weight of 0 is accepted (weights satisfy `0 <= w <= 1`, spec 2.2) and adds nothing, so a lone zero-weight source is INCONCLUSIVE.
 - `engine_attestation` moves to llm-eval in folds Task 32; its vocabulary (`init` and `result` records) belongs to one runner.

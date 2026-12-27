@@ -155,16 +155,6 @@ def settle(
             raise InputError("witnesses must hold Witness records with a str kind, not %.60r" % (witness,))
     kinds_present = tuple(sorted({w.kind for w in collected}))
 
-    missing = [kind for kind in required_kinds if kind not in kinds_present]
-    if missing:
-        return Settlement(
-            UNWITNESSED,
-            subject,
-            kinds_present,
-            "no witness of kind(s) %s; %d witness(es) of %d kind(s) is not a quorum"
-            % (", ".join(missing), len(collected), len(kinds_present)),
-        )
-
     wrong_subject = [w for w in collected if w.subject != subject]
     if wrong_subject:
         names = ", ".join("%s names %r" % (w.kind, w.subject) for w in wrong_subject)
@@ -184,6 +174,18 @@ def settle(
             kinds_present,
             "%s reports failure (%s); one failure outranks any number of successes"
             % (failures[0].kind, failures[0].detail or "no detail"),
+        )
+
+    # A known failure or a wrong subject is reported before a missing kind: the quorum is
+    # incomplete either way, but a failure must not be read as merely unwitnessed.
+    missing = [kind for kind in required_kinds if kind not in kinds_present]
+    if missing:
+        return Settlement(
+            UNWITNESSED,
+            subject,
+            kinds_present,
+            "no witness of kind(s) %s; %d witness(es) of %d kind(s) is not a quorum"
+            % (", ".join(missing), len(collected), len(kinds_present)),
         )
 
     unknowns = [w for w in collected if w.outcome == UNKNOWN]

@@ -138,6 +138,26 @@ class RequireSettled(unittest.TestCase):
         self.assertTrue(require_settled(full_set(), subject=SUBJECT).ok)
 
 
+class FailuresOutrankMissingKinds(unittest.TestCase):
+    def test_R90_a_failure_with_a_missing_kind_is_disputed_not_unwitnessed(self):
+        witnesses = [Witness(SELF_REPORTED, SUBJECT, SUCCESS), Witness(EXIT_CODE, SUBJECT, FAILURE, "exit 2")]
+        settlement = settle(witnesses, subject=SUBJECT)
+        self.assertEqual(settlement.status, DISPUTED)
+        self.assertEqual(settlement.verdict, FAIL)
+        self.assertIn("outranks", settlement.reason)
+
+    def test_R90_a_witness_naming_another_subject_with_a_missing_kind_is_disputed(self):
+        witnesses = [Witness(SELF_REPORTED, "other", SUCCESS), Witness(EXIT_CODE, SUBJECT, SUCCESS)]
+        self.assertEqual(settle(witnesses, subject=SUBJECT).status, DISPUTED)
+
+    def test_R90_a_missing_kind_with_only_successes_is_still_unwitnessed(self):
+        witnesses = [Witness(SELF_REPORTED, SUBJECT, SUCCESS), Witness(EXIT_CODE, SUBJECT, SUCCESS)]
+        self.assertEqual(settle(witnesses, subject=SUBJECT).status, UNWITNESSED)
+
+    def test_R90_a_lone_failure_is_disputed(self):
+        self.assertEqual(settle([Witness(EXIT_CODE, SUBJECT, FAILURE)], subject=SUBJECT).status, DISPUTED)
+
+
 class InputsAndVerdicts(unittest.TestCase):
     def test_the_status_maps_to_a_verdict(self):
         self.assertEqual(settle(full_set(), subject=SUBJECT).verdict, PASS)

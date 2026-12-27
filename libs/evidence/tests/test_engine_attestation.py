@@ -164,7 +164,7 @@ class Defects(unittest.TestCase):
         code, _ = audit_engine(lines({"type": "init", "model": "engine-a"}))
         self.assertEqual(code, FINDING)
 
-    def test_b1_D16_a_result_record_with_everything_matching_is_proven(self):
+    def test_guard_a_result_record_with_everything_matching_is_proven(self):
         raw = lines({"type": "init", "model": "engine-a"}, RESULT_A)
         code, problems = audit_engine(raw, want_model="engine-a")
         self.assertEqual((code, problems), (PROVEN, []))
@@ -226,13 +226,36 @@ class Inputs(unittest.TestCase):
         raw = [deep] + lines({"type": "init", "model": "engine-a"}, RESULT_A)
         self.assertEqual(audit_engine(raw, want_model="engine-a")[0], PROVEN)
 
-    def test_plugins_that_are_not_a_list_are_no_plugins_loaded(self):
+    def test_R93_plugins_that_are_not_a_list_are_a_malformed_record_finding(self):
         for plugins in ("alpha", 5, {"name": "alpha"}):
             with self.subTest(plugins=plugins):
-                code, problems = audit_engine(lines({"type": "init", "plugins": plugins}, RESULT_A),
-                                              want_plugins=("alpha",))
+                # Even when nothing about plugins was asked for, a malformed record is a finding.
+                code, problems = audit_engine(lines({"type": "init", "model": "engine-a", "plugins": plugins},
+                                                    RESULT_A))
                 self.assertEqual(code, FINDING)
-                self.assertIn("alpha", problems[0])
+                self.assertTrue(any("malformed" in p and "plugins" in p for p in problems))
+                self.assertEqual(verdict(code, problems), FAIL)
+
+    def test_R93_a_missing_or_null_plugins_field_is_not_malformed(self):
+        for init in ({"type": "init", "model": "engine-a"}, {"type": "init", "model": "engine-a", "plugins": None}):
+            with self.subTest(init=init):
+                self.assertEqual(audit_engine(lines(init, RESULT_A))[0], PROVEN)
+
+    def test_R92_a_version_or_variant_suffix_after_a_separator_matches(self):
+        pairs = [("claude-sonnet-4-5", "claude-sonnet-4-5@20250929"), ("claude-sonnet-4-5", "claude-sonnet-4-5[1m]"),
+                 ("claude-sonnet-4-5", "claude-sonnet-4-5_20250929"), ("gpt-4", "gpt-4:0613"),
+                 ("llama3", "llama3.1:8b"), ("engine-a", "engine-a-20260501"), ("engine-a", "engine-a")]
+        for wanted, served in pairs:
+            with self.subTest(wanted=wanted, served=served):
+                code, problems = audit_engine(lines({"type": "init", "model": served}, {"type": "result"}),
+                                              want_model=wanted)
+                self.assertEqual((code, problems), (PROVEN, []))
+
+    def test_R92_a_longer_name_without_a_separator_is_a_different_engine(self):
+        for wanted, served in (("engine-a", "engine-ab"), ("gpt-4", "gpt-4o"), ("claude-sonnet-4", "claude-sonnet-45")):
+            with self.subTest(served=served):
+                code, _ = audit_engine(lines({"type": "init", "model": served}, {"type": "result"}), want_model=wanted)
+                self.assertEqual(code, FINDING)
 
     def test_a_longer_engine_name_sharing_a_prefix_is_a_different_engine(self):
         for served in ("engine-ab", "engine-a2", "enginex"):

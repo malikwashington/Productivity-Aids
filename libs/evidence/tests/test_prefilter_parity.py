@@ -135,7 +135,7 @@ class Defects(unittest.TestCase):
         report = check_parity(ITEMS, prefilter=lambda item: True, gate=lambda item: False, min_sample=2)
         self.assertEqual(report.status, UNDERSAMPLED)
 
-    def test_b2_D19_one_positive_in_a_sample_with_no_minimum_proves(self):
+    def test_guard_one_positive_in_a_sample_with_no_minimum_proves(self):
         report = check_parity(["a.py"], prefilter=prefilter_py_only, gate=gate_flags_py_and_cfg)
         self.assertEqual((report.status, report.verdict), (PROVEN, PASS))
 

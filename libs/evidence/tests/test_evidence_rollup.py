@@ -126,7 +126,8 @@ class NoEvidence(unittest.TestCase):
 
 class Validation(unittest.TestCase):
     def test_a_weight_outside_zero_to_one_is_refused(self):
-        for weight in (0.0, 1.5, -0.2):
+        # Spec 2.2: 0 <= w <= 1, so only values below 0 and above 1 are refused.
+        for weight in (1.5, -0.2, 1.0000001, -1e-9):
             with self.subTest(weight=weight):
                 with self.assertRaises(ValueError):
                     rollup([Evidence("a", "x", weight)])
@@ -159,7 +160,7 @@ class Defects(unittest.TestCase):
         self.assertAlmostEqual(got.score, 0.75)
         self.assertIn("2 source(s)", got.reason)
 
-    def test_b1_D19_a_source_naming_two_values_counts_once_for_each(self):
+    def test_guard_a_source_naming_two_values_counts_once_for_each(self):
         got = rollup([Evidence("a", "x", 0.9), Evidence("a", "y", 0.9)])
         self.assertTrue(got.disputed)
 
@@ -201,6 +202,21 @@ class Defects(unittest.TestCase):
             with self.subTest(item=item):
                 with self.assertRaises(InputError):
                     rollup([item])
+
+
+class ZeroWeight(unittest.TestCase):
+    def test_a_zero_weight_is_accepted_and_is_inconclusive(self):
+        got = rollup([Evidence("a", "x", 0.0)])
+        self.assertEqual(got.score, 0.0)
+        self.assertEqual(got.band, WEAK)
+        self.assertEqual(got.verdict, INCONCLUSIVE)
+
+    def test_a_zero_weight_adds_nothing_to_agreement(self):
+        got = rollup([Evidence("a", "x", 0.6), Evidence("b", "x", 0.0)])
+        self.assertAlmostEqual(got.score, 0.6)
+
+    def test_a_zero_weight_dissenter_does_not_contest(self):
+        self.assertFalse(rollup([Evidence("a", "x", 1.0), Evidence("b", "y", 0.0)]).disputed)
 
 
 class Verdicts(unittest.TestCase):

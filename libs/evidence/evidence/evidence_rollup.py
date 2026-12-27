@@ -124,9 +124,9 @@ def _item(item: Any) -> Evidence:
     if not isinstance(found.source, str) or not found.source:
         raise InputError("evidence source must be a non-empty str, not %.60r" % (found.source,))
     weight = require_finite(found.weight, what="the weight of source %r" % found.source)
-    if not 0 < weight <= 1:
+    if not 0 <= weight <= 1:
         raise InputError(
-            "source %r declares weight %r; weights must satisfy 0 < weight <= 1" % (found.source, found.weight)
+            "source %r declares weight %r; weights must satisfy 0 <= weight <= 1" % (found.source, found.weight)
         )
     return Evidence(found.source, found.value, weight)
 

@@ -111,7 +111,7 @@ def _records(event_lines: Iterable[str]) -> Tuple[Optional[Mapping], Optional[Ma
 def _loaded_plugin_names(init: Mapping) -> frozenset:
     names = set()
     listed = init.get("plugins")
-    # Anything but a list is no plugins loaded: the finding is then "not loaded", never a crash.
+    # A malformed value is reported by audit_engine; here it yields no names, so it never crashes.
     for entry in listed if isinstance(listed, (list, tuple)) else ():
         if isinstance(entry, Mapping):
             name = entry.get("name")
@@ -147,6 +147,12 @@ def audit_engine(
         ]
 
     problems: List[str] = []
+
+    if init.get("plugins") is not None and not isinstance(init.get("plugins"), (list, tuple)):
+        problems.append(
+            "malformed init record: plugins is %s, not a list; what loaded cannot be read"
+            % type(init.get("plugins")).__name__
+        )
 
     loaded = _loaded_plugin_names(init)
     for name in plugins:
@@ -196,11 +202,13 @@ def audit_engine(
 
 
 def _same_engine(wanted: str, served: str) -> bool:
-    """The served name is the wanted one, or the wanted one followed by a version suffix after a dash.
+    """The served name is the wanted one, or the wanted one followed by one of ``- @ : . _ [``.
 
-    A bare prefix would match a different engine (``engine-a`` against ``engine-ab``).
+    That admits a dated or tagged form (``name-20260501``, ``name@20250929``, ``name:0613``,
+    ``name.1:8b``, ``name_2025``, ``name[1m]``). A bare prefix would match a different engine
+    (``engine-a`` against ``engine-ab``), so any other next character is a different engine.
     """
-    return served == wanted or served.startswith(wanted + "-")
+    return served == wanted or (served.startswith(wanted) and served[len(wanted)] in "-@:._[")
 
 
 def verdict(exit_code: int, problems: Sequence[str]) -> str:
