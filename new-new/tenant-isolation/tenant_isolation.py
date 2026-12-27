@@ -70,17 +70,23 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from _kitpath import resolve  # noqa: E402
 
-sys.path.insert(0, str(resolve("column-actions", start=HERE)))
-sys.path.insert(0, str(resolve("data-classes", start=HERE)))
-from column_actions import actions  # noqa: E402
-from column_actions.actions import ActionError  # noqa: E402
-from column_actions.resolve import explain  # noqa: E402
-from data_classes.policy import PolicyError, load_policy, parse_policy  # noqa: E402,F401
+try:
+    sys.path.insert(0, str(resolve("column-actions", start=HERE)))
+    sys.path.insert(0, str(resolve("data-classes", start=HERE)))
+    from column_actions import actions  # noqa: E402
+    from column_actions.actions import ActionError  # noqa: E402
+    from column_actions.resolve import explain  # noqa: E402
+    from data_classes.policy import PolicyError, load_policy, parse_policy  # noqa: E402,F401
 
-_spec = importlib.util.spec_from_file_location("column_classify",
-                                               str(resolve("column-classify", "column_classify", start=HERE)))
-column_classify = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(column_classify)
+    _spec = importlib.util.spec_from_file_location("column_classify",
+                                                   str(resolve("column-classify", "column_classify", start=HERE)))
+    column_classify = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(column_classify)
+except LookupError as exc:  # a required module is not in the registry: bad input, exit 2
+    if __name__ != "__main__":
+        raise
+    print(f"tenant-isolation: required module missing: {exc}", file=sys.stderr)
+    sys.exit(2)
 
 VENDORS = ("postgres", "snowflake", "databricks", "redshift", "sqlserver")
 IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")

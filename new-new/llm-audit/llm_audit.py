@@ -50,8 +50,14 @@ from typing import Callable, Dict, List, Optional
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from _kitpath import resolve  # noqa: E402
-sys.path.insert(0, str(resolve("holder-lock", start=HERE)))
-from holder_lock.lock import HolderLock as _Lock  # noqa: E402
+try:
+    sys.path.insert(0, str(resolve("holder-lock", start=HERE)))
+    from holder_lock.lock import HolderLock as _Lock  # noqa: E402
+except LookupError as exc:  # a required module is not in the registry: bad input, exit 2
+    if __name__ != "__main__":
+        raise
+    print(f"llm-audit: required module missing: {exc}", file=sys.stderr)
+    sys.exit(2)
 
 GENESIS = "0" * 64
 FIELDS = ["seq", "ts", "actor", "purpose", "provider", "model", "params", "prompt_sha256",

@@ -57,8 +57,14 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 from _kitpath import resolve  # noqa: E402
 
-sys.path.insert(0, str(resolve("llmkit", start=HERE).parent))
-from llmkit import untrusted  # noqa: E402
+try:
+    sys.path.insert(0, str(resolve("llmkit", start=HERE).parent))
+    from llmkit import untrusted  # noqa: E402
+except LookupError as exc:  # a required module is not in the registry: bad input, exit 2
+    if __name__ != "__main__":
+        raise
+    print(f"agent-loop: required module missing: {exc}", file=sys.stderr)
+    sys.exit(2)
 
 EFFECTS = ("read", "write", "irreversible")
 DEFAULTS = {"budgets": {"max_steps": 12, "max_tokens": 200_000, "max_cost_usd": None, "max_wall_s": 600},
@@ -92,7 +98,10 @@ def load_path_module(path: Path, name: str):
     spec = importlib.util.spec_from_file_location(name, str(path))
     mod = importlib.util.module_from_spec(spec)
     sys.modules[name] = mod
-    spec.loader.exec_module(mod)
+    try:
+        spec.loader.exec_module(mod)
+    except LookupError as e:       # the tool needs a module the registry does not have
+        raise ConfigError(f"{path}: required module missing: {e}")
     return mod
 
 

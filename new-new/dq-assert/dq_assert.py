@@ -65,24 +65,30 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 from _kitpath import resolve  # noqa: E402
-sys.path.insert(0, str(resolve("sql-text", start=HERE)))
-from sql_text import strip  # noqa: E402
+try:
+    sys.path.insert(0, str(resolve("sql-text", start=HERE)))
+    from sql_text import strip  # noqa: E402
+except LookupError as exc:  # a required module is not in the registry: bad input, exit 2
+    if __name__ != "__main__":
+        raise
+    print(f"dq-assert: required module missing: {exc}", file=sys.stderr)
+    sys.exit(2)
 
 
 _CLASSIFY = {}
 
 
 def column_classify():
-    """column-classify's exported module, loaded on first use: only bootstrap --classified reads it.
+    """column-classify's exported module, loaded on first use: only --classified (bootstrap and run) reads it.
     A missing module (LookupError) is bad input, so exit 2."""
     if "mod" not in _CLASSIFY:
-        try:
+        try:     # column_classify resolves its own dependencies as it loads: a LookupError there too
             path = resolve("column-classify", "column_classify", start=HERE)
+            spec = importlib.util.spec_from_file_location("column_classify", str(path))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
         except LookupError as e:
-            raise SystemExit(str(e))
-        spec = importlib.util.spec_from_file_location("column_classify", str(path))
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
+            raise SystemExit(f"required module missing: {e}")
         _CLASSIFY["mod"] = mod
     return _CLASSIFY["mod"]
 

@@ -56,7 +56,13 @@ def _load_tfjson():
     return mod
 
 
-_tfjson = _load_tfjson()
+try:
+    _tfjson = _load_tfjson()
+except LookupError as exc:  # a required module is not in the registry: bad input, exit 2
+    if __name__ != "__main__":
+        raise
+    print(f"drift-watch: required module missing: {exc}", file=sys.stderr)
+    sys.exit(2)
 
 DEFAULTS = {
     "security": {

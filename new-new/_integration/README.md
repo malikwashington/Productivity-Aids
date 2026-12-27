@@ -47,6 +47,7 @@ The tests in `tests/`:
 | `test_seam_access_review_segregation.py` | An access-review entitlements CSV is checked by segregation-check. |
 | `test_seam_service_smoke_contract.py` | A live service-skeleton on 127.0.0.1 passes smoke-probe and `contract-check validate --live`. |
 | `test_seam_sql_pipeline.py` | Rendered load-patterns SQL is sql-lint clean, and a catalog-diff draft migration passes `sql-migrate verify`. |
+| `test_missing_dependency_exit.py` | A CLI copied into a kit without a required module exits 2 with `required module missing`, not 1 with a traceback (dq-assert's lazy column-classify loader included). |
 
 ## Output
 

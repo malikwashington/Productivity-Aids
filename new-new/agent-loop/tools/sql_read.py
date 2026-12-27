@@ -24,8 +24,14 @@ HERE = Path(__file__).resolve().parent
 if str(HERE.parent) not in sys.path:
     sys.path.insert(0, str(HERE.parent))     # the module's own _kitpath.py
 from _kitpath import resolve  # noqa: E402
-sys.path.insert(0, str(resolve("sql-text", start=HERE)))
-from sql_text import strip  # noqa: E402
+try:
+    sys.path.insert(0, str(resolve("sql-text", start=HERE)))
+    from sql_text import strip  # noqa: E402
+except LookupError as exc:  # a required module is not in the registry: bad input, exit 2
+    if __name__ != "__main__":
+        raise
+    print(f"sql_read: required module missing: {exc}", file=sys.stderr)
+    sys.exit(2)
 FORBIDDEN = re.compile(r"\b(insert|update|delete|drop|alter|create|attach|detach|pragma|replace|vacuum|"
                        r"reindex|analyze|begin|commit|rollback|savepoint|release|grant|revoke|truncate|"
                        r"merge|upsert|load_extension|writefile|readfile)\b", re.I)

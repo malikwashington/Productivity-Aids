@@ -65,9 +65,15 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 from _kitpath import resolve  # noqa: E402
 
-sys.path.insert(0, str(resolve("llmkit", start=HERE).parent))
-from llmkit.embed import HashingEmbedder  # noqa: E402
-from llmkit.retrieval import rrf_scores  # noqa: E402
+try:
+    sys.path.insert(0, str(resolve("llmkit", start=HERE).parent))
+    from llmkit.embed import HashingEmbedder  # noqa: E402
+    from llmkit.retrieval import rrf_scores  # noqa: E402
+except LookupError as exc:  # a required module is not in the registry: bad input, exit 2
+    if __name__ != "__main__":
+        raise
+    print(f"rag-lite: required module missing: {exc}", file=sys.stderr)
+    sys.exit(2)
 
 MD_EXT = {".md", ".markdown", ".mdx"}
 CSV_EXT = {".csv"}

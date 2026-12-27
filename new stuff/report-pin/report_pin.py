@@ -57,8 +57,14 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 from _kitpath import resolve  # noqa: E402
-sys.path.insert(0, str(resolve("sql-text", start=HERE)))
-from sql_text import strip  # noqa: E402
+try:
+    sys.path.insert(0, str(resolve("sql-text", start=HERE)))
+    from sql_text import strip  # noqa: E402
+except LookupError as exc:  # a required module is not in the registry: bad input, exit 2
+    if __name__ != "__main__":
+        raise
+    print(f"report-pin: required module missing: {exc}", file=sys.stderr)
+    sys.exit(2)
 
 PINS_VERSION = "0.1.0"
 WS = re.compile(r"\s+")

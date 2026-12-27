@@ -64,10 +64,6 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 from _kitpath import resolve  # noqa: E402
-sys.path.insert(0, str(resolve("sql-text", start=HERE)))
-from sql_text import strip  # noqa: E402
-sys.path.insert(0, str(resolve("rows", start=HERE)))
-from rows.rowset_fingerprint import SENTINEL, SEPARATOR, normalise  # noqa: E402
 
 
 def _load_reference_compare():
@@ -79,7 +75,17 @@ def _load_reference_compare():
     return mod
 
 
-_reference_compare = _load_reference_compare()
+try:
+    sys.path.insert(0, str(resolve("sql-text", start=HERE)))
+    from sql_text import strip  # noqa: E402
+    sys.path.insert(0, str(resolve("rows", start=HERE)))
+    from rows.rowset_fingerprint import SENTINEL, SEPARATOR, normalise  # noqa: E402
+    _reference_compare = _load_reference_compare()
+except LookupError as exc:  # a required module is not in the registry: bad input, exit 2
+    if __name__ != "__main__":
+        raise
+    print(f"recon: required module missing: {exc}", file=sys.stderr)
+    sys.exit(2)
 InputError = _reference_compare.InputError
 read_classified = _reference_compare.read_classified
 
