@@ -12,9 +12,6 @@ import structured_output as so  # noqa: E402
 from _kitpath import resolve  # noqa: E402
 
 SCHEMA = json.loads((HERE.parent / "schema.example.json").read_text(encoding="utf-8"))
-# The example schema with its $ref inlined: Anthropic's endpoint refuses $ref and $defs.
-FLAT = json.loads(json.dumps(SCHEMA))
-FLAT["properties"]["items"]["items"] = FLAT.pop("$defs")["item"]
 GOOD = {"summary": "s", "severity": "low", "items": [{"id": "AB-1", "note": "n"}]}
 
 
@@ -180,11 +177,11 @@ class CallStructured(unittest.TestCase):
         bad = dict(GOOD, severity="huge")
         c = Scripted([Resp(tool_calls=[{"id": "t1", "name": "emit_result", "input": bad}]),
                       Resp(tool_calls=[{"id": "t2", "name": "emit_result", "input": GOOD}])])
-        r = so.call_structured(c, self.req("claude-haiku-5-5"), FLAT, strategy="anthropic-tool")
+        r = so.call_structured(c, self.req("claude-haiku-5-5"), SCHEMA, strategy="anthropic-tool")
         self.assertEqual(r.value, GOOD)
         first = c.requests[0]
         self.assertEqual(first.extra["tool_choice"], {"type": "tool", "name": "emit_result"})
-        self.assertEqual(first.tools[0]["input_schema"], FLAT)
+        self.assertEqual(first.tools[0]["input_schema"], SCHEMA)
         tr = c.requests[1].messages[-1]["content"][0]
         self.assertEqual(tr["type"], "tool_result")
         self.assertTrue(tr["is_error"])
@@ -192,7 +189,7 @@ class CallStructured(unittest.TestCase):
 
     def test_anthropic_tool_auto_on_models_rejecting_forced_choice(self):
         c = Scripted([Resp(text=json.dumps(GOOD))])          # model answered in text: still accepted
-        r = so.call_structured(c, self.req("claude-opus-5-5"), FLAT, strategy="anthropic-tool")
+        r = so.call_structured(c, self.req("claude-opus-5-5"), SCHEMA, strategy="anthropic-tool")
         self.assertEqual(r.value, GOOD)
         first = c.requests[0]
         self.assertEqual(first.extra["tool_choice"], {"type": "auto"})
@@ -212,8 +209,9 @@ class CallStructured(unittest.TestCase):
     def test_check_provider_schema_walks_subschemas_not_data(self):
         self.assertEqual(so.PROVIDER_UNSUPPORTED["anthropic"],
                          frozenset({"oneOf", "allOf", "not", "$ref", "$defs", "prefixItems", "if", "then", "else"}))
-        self.assertEqual(so.check_provider_schema(FLAT, "anthropic"), [])
-        self.assertEqual(len(so.check_provider_schema(SCHEMA, "anthropic")), 2)   # $defs and $ref
+        self.assertEqual(so.check_provider_schema(SCHEMA, "anthropic"), [])    # the shipped example is clean
+        refd = {"properties": {"a": {"$ref": "#/$defs/x"}}, "$defs": {"x": {"type": "string"}}}
+        self.assertEqual(len(so.check_provider_schema(refd, "anthropic")), 2)   # $defs and $ref
         # "not" as a property name and inside enum/required is data, not a keyword.
         ok = {"type": "object", "required": ["not"], "properties": {"not": {"enum": ["oneOf"]}}}
         self.assertEqual(so.check_provider_schema(ok, "anthropic"), [])

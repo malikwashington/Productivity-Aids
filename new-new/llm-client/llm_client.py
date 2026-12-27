@@ -77,6 +77,7 @@ PROVIDERS = {
     "openai-compatible": "openai-compatible/adapter.py",
     "ollama": "ollama/adapter.py",
 }
+MAX_BODY = 8 * 1024 * 1024        # a larger response is refused, not buffered
 RETRY_STATUS = {408, 409, 429, 529}
 SECRET_HEADER = re.compile(r"auth|key|token|secret|cookie|signature|credential|x-amz-", re.I)
 DEFAULTS = {
@@ -152,6 +153,7 @@ class Request:
     temperature: Optional[float] = None
     metadata: Optional[Dict[str, Any]] = None
     extra: Optional[Dict[str, Any]] = None
+    retry: Optional[Dict[str, Any]] = None   # per-call overrides of the config: max_attempts, read_s. Not hashed.
 
 
 @dataclass
@@ -162,6 +164,7 @@ class Response:
     usage: Dict[str, int] = field(default_factory=lambda: {"input_tokens": 0, "output_tokens": 0})
     cost_usd: Optional[float] = None       # float for callers; the ledger keeps the exact decimal
     latency_ms: int = 0
+    retries: int = 0                       # attempts beyond the first that this call needed
     request_sha256: str = ""
     provider: str = ""
     model: str = ""
@@ -392,7 +395,9 @@ def http_transport(method: str, url: str, headers: dict, body: bytes,
         try:
             conn.request(method, path, body=body, headers=headers)
             r = conn.getresponse()
-            data = r.read()
+            data = r.read(MAX_BODY + 1)
+            if len(data) > MAX_BODY:      # one byte over tells a full-size body from an oversized one
+                raise LLMError(f"response too large (over {MAX_BODY} bytes)")
         except OSError as e:   # includes socket.timeout
             raise LLMError(f"read failed: {e.__class__.__name__}", retryable=True)
         return r.status, {k.lower(): v for k, v in r.getheaders()}, data
@@ -467,6 +472,9 @@ class Client:
         self.cassette_redact = load_hook(cfg.get("cassette_redact"), self.base)
         self.audit = audit if audit is not None else self._load_audit(cfg.get("audit"))
         self.prices = load_price_table(cfg["pricing"], self.base)
+        # A price table the caller named (not only the default one) and that holds prices: runners then
+        # must be able to price their model.
+        self.prices_configured = (config or {}).get("pricing") is not None and bool(self.prices)
         self.spend = self._load_budget(cfg.get("budget_usd"))
 
     @classmethod
@@ -815,11 +823,33 @@ class Client:
         return dataclasses.replace(req, system=system, messages=messages, tools=tools, extra=extra, metadata=md)
 
     def runner(self, model: Optional[str] = None, *, system: Any = None, max_tokens: int = 1024,
-               cache_ledger: Optional[str] = None, stop_on_prefix_change: bool = False) -> Callable[..., str]:
+               cache_ledger: Optional[str] = None, stop_on_prefix_change: bool = True,
+               temperature: Optional[float] = None, response_format: Optional[dict] = None,
+               extra: Optional[dict] = None, timeout: Optional[float] = None,
+               max_retries: Optional[int] = None) -> Callable[..., str]:
         """A prompt -> reply-text callable for llmkit-style callers: `runner(prompt, label="")`.
         Each runner owns one promptcache PrefixTracker, which names every call's cache outcome and,
-        with `cache_ledger`, appends it there. Errors are LLMError, including a changed prefix
-        when `stop_on_prefix_change` is set."""
+        with `cache_ledger`, appends it there with the call's label, provider, model, token counts,
+        retries, seconds and, when the model is priced, `cost_usd`. Errors are LLMError, including a
+        changed prefix, which stops the run unless `stop_on_prefix_change=False`: use one runner per
+        stable prefix.
+
+        `temperature`, `response_format` and `extra` go into every request body; `timeout` is the read
+        timeout in seconds and `max_retries` the retries after the first attempt, each replacing the
+        config's value for this runner. When the config names a price table and `model` is not in
+        it, this raises ConfigError now, before any request is paid for."""
+        model = model or self.cfg["model"]
+        if self.prices_configured and self._price(model) is None:
+            raise ConfigError(f"no price for model {model!r} in the price table; add it, or the runner "
+                              "cannot record cost")
+        merged = dict(extra or {})
+        if response_format is not None:
+            merged["response_format"] = response_format
+        retry = {}
+        if max_retries is not None:
+            retry["max_attempts"] = int(max_retries) + 1
+        if timeout is not None:
+            retry["read_s"] = float(timeout)
         prefix = _lib("promptcache").prefix
         ledger = self._path(cache_ledger) if cache_ledger else None
         tracker = prefix.PrefixTracker(ledger_path=str(ledger) if ledger else None,
@@ -827,9 +857,18 @@ class Client:
 
         def run(prompt: str, *, label: str = "") -> str:
             resp = self.call(Request(model, [{"role": "user", "content": prompt}], system,
-                                     max_tokens=max_tokens, metadata={"label": label}))
+                                     max_tokens=max_tokens, temperature=temperature,
+                                     metadata={"label": label}, extra=dict(merged) or None,
+                                     retry=dict(retry) or None))
+            seen = {"label": label, "provider": resp.provider or self.provider, "model": resp.model or model,
+                    "prompt_tokens": resp.usage.get("input_tokens", 0) + resp.usage.get("cache_read", 0),
+                    "completion_tokens": resp.usage.get("output_tokens", 0),
+                    "retries": resp.retries, "seconds": round(resp.latency_ms / 1000, 2)}
+            cost = self._cost(model, resp.usage) if self.prices_configured else None
+            if cost is not None:
+                seen["cost_usd"] = cost
             try:
-                tracker.observe(prompt, resp.usage, extra={"label": label, "model": resp.model})
+                tracker.observe(prompt, resp.usage, extra=seen)
             except prefix.PrefixChanged as e:
                 raise LLMError(str(e)) from e
             return resp.text
@@ -893,7 +932,9 @@ class Client:
         payload = body if isinstance(body, (bytes, bytearray)) else canonical(body).encode("utf-8")
         if hasattr(adapter, "sign"):        # bedrock signs over the exact bytes sent
             headers = adapter.sign(url, headers, payload, self.cfg)
-        rc, to = self.cfg["retry"], self.cfg["timeouts"]
+        rc, to = dict(self.cfg["retry"]), dict(self.cfg["timeouts"])
+        rc["max_attempts"] = (req.retry or {}).get("max_attempts", rc["max_attempts"])
+        to["read_s"] = (req.retry or {}).get("read_s", to["read_s"])
         start = self.clock()
         attempts = int(rc["max_attempts"])
         last: Optional[LLMError] = None
@@ -915,6 +956,7 @@ class Client:
                         raise LLMError(f"{self.provider}: response was not JSON", status=status)
                     resp = parse_reply(self.provider, js, self.cfg)
                     resp.latency_ms = int((self.clock() - t0) * 1000)
+                    resp.retries = attempt
                     if self.mode == "record":
                         self._save_cassette(sha, url, headers, body, status, js, resp.latency_ms)
                     return resp

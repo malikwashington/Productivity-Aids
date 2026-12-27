@@ -779,6 +779,136 @@ class Runner(unittest.TestCase):
         self.assertIn("prefix changed", str(cm.exception))
 
 
+class RunnerParity(unittest.TestCase):
+    """What llmkit's make_runner did that Client.runner must still do."""
+
+    PRICE = dict(SRC, input="0.28", cached_input="0.028", output="0.42")
+
+    def setUp(self):
+        self.env = mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-test"})
+        self.env.start()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.ledger = str(Path(self.tmp.name) / "cache.jsonl")
+        self.seen = set()
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def provider(self, *failures):
+        """Answers like DeepSeek: a 1000-token prefix is cached once seen; the 300-token suffix never is."""
+        pc = lc._lib("promptcache")
+        outer = self
+
+        class T(FakeTransport):
+            def __call__(self, method, url, headers, body, connect_s, read_s):
+                if failures and len(self.calls) < len(failures):
+                    self.answers.insert(0, (failures[len(self.calls)], {}, {"error": "busy"}))
+                    return super().__call__(method, url, headers, body, connect_s, read_s)
+                prompt = json.loads(body)["messages"][0]["content"]
+                prefix, _ = pc.prefix.split_prompt(prompt)
+                hit = 1000 if prefix in outer.seen else 0
+                outer.seen.add(prefix)
+                self.answers.insert(0, (200, {}, {"choices": [{"message": {"content": "reply"}}],
+                                                  "usage": {"prompt_tokens": 1300, "completion_tokens": 5,
+                                                            "prompt_cache_hit_tokens": hit,
+                                                            "prompt_cache_miss_tokens": 1300 - hit}}))
+                return super().__call__(method, url, headers, body, connect_s, read_s)
+        return T([])
+
+    def client(self, t, **cfg):
+        base = {"mode": "live", "provider": "openai-compatible", "preset": "deepseek", "api_key_env": None,
+                "privacy": OPT_OUT, "pricing": {}}
+        base.update(cfg)
+        return lc.Client(base, base_dir=Path(self.tmp.name), transport=t, sleep=lambda s: None)
+
+    def rows(self):
+        return lc._lib("promptcache").outcome.read(self.ledger)
+
+    def test_a_changed_prefix_stops_the_run_by_default(self):
+        pc = lc._lib("promptcache")
+        run = self.client(self.provider()).runner("deepseek-v4-flash", cache_ledger=self.ledger)
+        run(pc.prefix.join_prompt("STABLE", "a"))
+        with self.assertRaises(lc.LLMError):
+            run(pc.prefix.join_prompt("STABLE but batch 2", "b"))
+        self.assertEqual(self.rows()[-1]["outcome"], pc.outcome.MISS_PREFIX_CHANGED)
+        free = self.client(self.provider()).runner("m", stop_on_prefix_change=False)
+        free(pc.prefix.join_prompt("A", "a"))
+        free(pc.prefix.join_prompt("B", "b"))                     # opting out still works
+
+    def test_request_settings_reach_the_body_and_the_wire(self):
+        t = self.provider()
+        run = self.client(t).runner("deepseek-v4-flash", temperature=0, response_format={"type": "json_object"},
+                                    extra={"top_p": 0.5}, timeout=12.5)
+        run("hello", label="t")
+        body = json.loads(t.calls[0]["body"])
+        self.assertEqual((body["temperature"], body["response_format"], body["top_p"], body["stream"]),
+                         (0, {"type": "json_object"}, 0.5, False))
+        self.assertEqual(body["messages"], [{"role": "user", "content": "hello"}])
+        self.assertNotIn("tools", body)
+        self.assertEqual(t.calls[0]["timeouts"][1], 12.5)
+
+    def test_max_retries_bounds_the_attempts_and_is_recorded(self):
+        t = self.provider(429, 503)
+        run = self.client(t).runner("m", cache_ledger=self.ledger, max_retries=2)
+        self.assertEqual(run("p"), "reply")
+        self.assertEqual(self.rows()[0]["retries"], 2)
+        t = self.provider(503, 503, 503)
+        with self.assertRaises(lc.LLMError):
+            self.client(t).runner("m", max_retries=1)("p")
+        self.assertEqual(len(t.calls), 2)                          # the first attempt and one retry
+
+    def test_cache_ledger_rows_carry_the_call_details(self):
+        run = self.client(self.provider()).runner("deepseek-v4-flash", cache_ledger=self.ledger)
+        run("plain", label="lab")
+        row = self.rows()[0]
+        for key, want in (("label", "lab"), ("provider", "openai-compatible"), ("model", "deepseek-v4-flash"),
+                          ("prompt_tokens", 1300), ("completion_tokens", 5), ("retries", 0)):
+            self.assertEqual(row[key], want, key)
+        self.assertIn("seconds", row)
+        self.assertNotIn("cost_usd", row)                          # no price table named: no cost
+
+    def test_prices_add_cost_to_records_and_ledger(self):
+        pc = lc._lib("promptcache")
+        run = self.client(self.provider(), pricing={"openai-compatible/deepseek-v4-flash": self.PRICE}) \
+            .runner("deepseek-v4-flash", cache_ledger=self.ledger)
+        run(pc.prefix.join_prompt("STABLE", "a"))
+        run(pc.prefix.join_prompt("STABLE", "b"))
+        # Miss: 1300 * 0.28 + 5 * 0.42 = 366.1 micro-dollars, rounded to 366.
+        # Hit: 300 * 0.28 + 1000 * 0.028 + 5 * 0.42 = 114.1, rounded to 114.
+        self.assertEqual([r["cost_usd"] for r in run.tracker.records], ["0.000366", "0.000114"])
+        self.assertEqual([r["cost_usd"] for r in self.rows()], ["0.000366", "0.000114"])
+        self.assertEqual(pc.outcome.summarize(self.rows())["cost_usd"], "0.000480")
+
+    def test_without_prices_records_have_no_cost(self):
+        run = self.client(self.provider()).runner("m", cache_ledger=self.ledger)
+        run("p")
+        self.assertNotIn("cost_usd", run.tracker.records[0])
+        self.assertNotIn("cost_usd", lc._lib("promptcache").outcome.summarize(self.rows()))
+
+    def test_unpriced_model_fails_before_any_request(self):
+        t = self.provider()
+        cl = self.client(t, pricing={"openai-compatible/other-model": self.PRICE})
+        with self.assertRaisesRegex(lc.ConfigError, "no price for model 'deepseek-v4-flash'"):
+            cl.runner("deepseek-v4-flash")
+        self.assertEqual(t.calls, [])
+        bad = {"openai-compatible/deepseek-v4-flash": dict(self.PRICE, input="-1")}
+        with self.assertRaisesRegex(lc.ConfigError, "input"):
+            self.client(t, pricing=bad)
+        self.assertEqual(t.calls, [])
+
+    def test_response_over_8_mib_is_refused(self):
+        class Big(FakeConnection):
+            def getresponse(self):
+                resp = mock.Mock(status=200)
+                resp.getheaders.return_value = []
+                resp.read.side_effect = lambda n=-1: b"x" * (n if n >= 0 else 9 * 1024 * 1024)
+                return resp
+        with mock.patch.object(lc.http.client, "HTTPSConnection", Big):
+            with self.assertRaisesRegex(lc.LLMError, "too large"):
+                lc.http_transport("POST", "https://api.example.com/v1", {}, b"{}", 1, 1)
+
+
 class UsageReporting(unittest.TestCase):
     def test_unreported_cache_counts_stay_absent(self):
         a = lc.load_adapter("anthropic")

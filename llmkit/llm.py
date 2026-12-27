@@ -7,9 +7,16 @@ against `fsio.set_write_roots` before anything is sent. Build clients here, not 
 those paths are unchecked.
 
     from llmkit import llm
-    client = llm.client({"provider": "openai-compatible", "preset": "deepseek", "mode": "live", ...})
+    client = llm.client({"provider": "openai-compatible", "preset": "deepseek", "mode": "live",
+                         "privacy": {"policy": "client-policy.json", "approval_ref": "<decision id>"},
+                         "pricing": "pricing.json", "ledger": "out/ledger.jsonl"})
     ask = client.runner("deepseek-v4-pro", cache_ledger="out/cache.jsonl")
     text = ask(llm.join_prompt(rubric, case), label="case-7")
+
+A sending mode (`live`, `record`) needs a `privacy` decision or llm-client refuses to start (exit 2): a
+redaction policy, or an explicit opt-out `{"policy": None, "approval_ref": "<decision id>"}`. Either way
+`approval_ref` names who decided; there is no default. `mock` and `replay` send nothing and need none.
+`ledger`, `cache_ledger` and the other written paths must sit under `fsio.set_write_roots`.
 
 `join_prompt`, `split_prompt`, `PREFIX_MARKER` and `PrefixChanged` are the promptcache lib's stable-prefix
 rule, re-exported for callers that build prompts. A runner built from `llm.client` hands that lib's

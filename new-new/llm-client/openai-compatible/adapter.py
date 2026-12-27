@@ -143,7 +143,8 @@ def to_tools(tools):
 
 
 def build_body(req, cfg, include_model=True):
-    body = {"messages": to_messages(req), cfg.get("max_tokens_field", "max_tokens"): int(req.max_tokens)}
+    body = {"messages": to_messages(req), cfg.get("max_tokens_field", "max_tokens"): int(req.max_tokens),
+            "stream": False}
     if include_model:
         body["model"] = req.model
     tools = to_tools(req.tools)
