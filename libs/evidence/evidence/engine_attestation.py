@@ -23,12 +23,18 @@ Design problem
 Shape
     audit_engine(event_lines, *, want_plugins=(), want_command=None,
                  want_model=None) -> (exit_code, problems)
+    verdict(exit_code, problems) -> PASS | INCONCLUSIVE | FAIL
 
-    ``event_lines`` is an iterable of JSON-per-line records.  Exit code 0 means
-    proven, 1 means a finding, 2 means there was no usable metadata at all.  The
-    first ``init`` record wins and the last ``result`` record wins, so a truncated
-    or garbage tail cannot mask a good init record, and an undecodable line is
-    skipped rather than fatal.
+    ``event_lines`` is an iterable of JSON-per-line records, read once and never
+    held.  Exit code 0 means proven, 1 means a finding, 2 means there was no usable
+    metadata at all.  The first ``init`` record wins and the last ``result`` record
+    wins, so a truncated or garbage tail cannot mask a good init record, and an
+    undecodable line is skipped rather than fatal.
+
+    A stream with an ``init`` record and no ``result`` record gives the finding
+    NO_RESULT: a run that never recorded finishing is unverified, not proven
+    (b1 D16).  ``verdict`` reads it as INCONCLUSIVE when it is the only finding;
+    any other finding is FAIL, and no metadata at all is INCONCLUSIVE.
 
 Deliberately not
     Does not read the model's reply.  Does not call anything, resolve a version,
@@ -50,6 +56,13 @@ from __future__ import annotations
 import json
 from typing import Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from ground_rules.errors import InputError, LoneString
+from ground_rules.require import require_names, require_sequence_not_str
+from ground_rules.verdict import FAIL, INCONCLUSIVE, PASS
+
+__all__ = ["PROVEN", "FINDING", "NO_METADATA", "INIT", "RESULT", "NO_RESULT", "STATES", "VERDICT_OF",
+           "audit_engine", "served_engine", "verdict"]
+
 PROVEN = 0
 FINDING = 1
 NO_METADATA = 2
@@ -57,18 +70,31 @@ NO_METADATA = 2
 INIT = "init"
 RESULT = "result"
 
+# Every problem that is the missing result record starts with this code.
+NO_RESULT = "no-result"
+
+# The exit codes are the states; INIT and RESULT name record types.
+STATES = (PROVEN, FINDING, NO_METADATA)
+VERDICT_OF = {PROVEN: PASS, FINDING: FAIL, NO_METADATA: INCONCLUSIVE}
+
 
 def _records(event_lines: Iterable[str]) -> Tuple[Optional[Mapping], Optional[Mapping]]:
     """Return (first init, last result).  Undecodable lines are skipped, not fatal."""
+    if isinstance(event_lines, (str, bytes, bytearray)):
+        raise LoneString("event_lines must be an iterable of lines, not a lone %s" % type(event_lines).__name__)
+    if isinstance(event_lines, Mapping) or not hasattr(event_lines, "__iter__"):
+        raise InputError("event_lines must be an iterable of lines, not %s" % type(event_lines).__name__)
     init: Optional[Mapping] = None
     result: Optional[Mapping] = None
     for raw in event_lines:
+        if raw is not None and not isinstance(raw, str):
+            raise InputError("an event line must be a str, not %s" % type(raw).__name__)
         line = (raw or "").strip()
         if not line:
             continue
         try:
             event = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             # A truncated tail is normal when a run is killed.  It must not erase
             # a good init record that was written before the kill.
             continue
@@ -84,7 +110,9 @@ def _records(event_lines: Iterable[str]) -> Tuple[Optional[Mapping], Optional[Ma
 
 def _loaded_plugin_names(init: Mapping) -> frozenset:
     names = set()
-    for entry in init.get("plugins") or ():
+    listed = init.get("plugins")
+    # Anything but a list is no plugins loaded: the finding is then "not loaded", never a crash.
+    for entry in listed if isinstance(listed, (list, tuple)) else ():
         if isinstance(entry, Mapping):
             name = entry.get("name")
         else:
@@ -107,6 +135,10 @@ def audit_engine(
     no init record: a run that never recorded starting is unverified, and
     unverified is not clean.
     """
+    plugins = require_names(want_plugins, what="want_plugins", allow_empty=True)
+    for label, wanted in (("want_command", want_command), ("want_model", want_model)):
+        if wanted is not None and (not isinstance(wanted, str) or not wanted.strip()):
+            raise InputError("%s must be a non-blank str or None, not %.60r" % (label, wanted))
     init, result = _records(event_lines)
     if init is None:
         return NO_METADATA, [
@@ -117,7 +149,7 @@ def audit_engine(
     problems: List[str] = []
 
     loaded = _loaded_plugin_names(init)
-    for name in want_plugins:
+    for name in plugins:
         if name not in loaded:
             problems.append(
                 "plugin not loaded: %s -- a run without its guidance is not the run asked for"
@@ -139,12 +171,18 @@ def audit_engine(
     if not served:
         served = init.get("model")
 
+    if result is None:
+        problems.append(
+            "%s: no result record; the run never recorded finishing, so it is unverified -- "
+            "a finding, not a pass" % NO_RESULT
+        )
+
     if want_model is not None:
         if not served:
             problems.append(
                 "engine not reported -- unverified, which is a finding and not a pass"
             )
-        elif want_model != served and not str(served).startswith(str(want_model)):
+        elif not _same_engine(want_model, str(served)):
             problems.append(
                 "engine differs: asked for %s, records say %s" % (want_model, served)
             )
@@ -155,6 +193,25 @@ def audit_engine(
         )
 
     return (FINDING if problems else PROVEN), problems
+
+
+def _same_engine(wanted: str, served: str) -> bool:
+    """The served name is the wanted one, or the wanted one followed by a version suffix after a dash.
+
+    A bare prefix would match a different engine (``engine-a`` against ``engine-ab``).
+    """
+    return served == wanted or served.startswith(wanted + "-")
+
+
+def verdict(exit_code: int, problems: Sequence[str]) -> str:
+    """PASS when proven; INCONCLUSIVE when there was no metadata or the only finding is NO_RESULT;
+    FAIL for any other finding. An exit code that is not one of the three is InputError."""
+    if isinstance(exit_code, bool) or not isinstance(exit_code, int) or exit_code not in VERDICT_OF:
+        raise InputError("exit_code must be one of %s, not %.40r" % (", ".join(map(str, STATES)), exit_code))
+    found = require_sequence_not_str(problems, what="problems")
+    if exit_code == FINDING and found and all(str(p).startswith(NO_RESULT + ":") for p in found):
+        return INCONCLUSIVE
+    return VERDICT_OF[exit_code]
 
 
 def served_engine(event_lines: Iterable[str]) -> Optional[str]:

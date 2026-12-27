@@ -1,6 +1,9 @@
 import unittest
 
-from evidence_rollup import (
+import _libpath  # noqa: F401
+from ground_rules.errors import InputError, LoneString, NonFinite
+from ground_rules.verdict import INCONCLUSIVE, PASS
+from evidence.evidence_rollup import (
     CONFIDENT,
     NONE,
     PROBABLE,
@@ -135,6 +138,86 @@ class Validation(unittest.TestCase):
     def test_bands_above_one_are_refused(self):
         with self.assertRaises(ValueError):
             rollup([Evidence("a", "x", 0.5)], bands=(1.2, 0.5))
+
+
+class Defects(unittest.TestCase):
+    def test_b1_D19_one_source_repeating_a_value_is_one_source(self):
+        # Ten copies of one reading are not ten sources: noisy-OR would call them confident.
+        repeated = [Evidence("a", "x", 0.4)] * 10
+        single = rollup([Evidence("a", "x", 0.4)])
+        got = rollup(repeated)
+        self.assertEqual(got.score, single.score)
+        self.assertEqual(got.band, WEAK)
+        self.assertIn("1 source(s)", got.reason)
+
+    def test_b1_D19_the_heaviest_weight_of_a_repeating_source_is_the_one_kept(self):
+        got = rollup([Evidence("a", "x", 0.2), Evidence("a", "x", 0.6), Evidence("a", "x", 0.3)])
+        self.assertAlmostEqual(got.score, 0.6)
+
+    def test_b1_D19_a_second_source_still_corroborates(self):
+        got = rollup([Evidence("a", "x", 0.5), Evidence("a", "x", 0.5), Evidence("b", "x", 0.5)])
+        self.assertAlmostEqual(got.score, 0.75)
+        self.assertIn("2 source(s)", got.reason)
+
+    def test_b1_D19_a_source_naming_two_values_counts_once_for_each(self):
+        got = rollup([Evidence("a", "x", 0.9), Evidence("a", "y", 0.9)])
+        self.assertTrue(got.disputed)
+
+    def test_a_weight_that_is_not_a_finite_number_is_refused(self):
+        for weight in (float("nan"), float("inf"), True, "0.5", None):
+            with self.subTest(weight=weight):
+                with self.assertRaises(NonFinite):
+                    rollup([Evidence("a", "x", weight)])
+
+    def test_a_nan_contest_threshold_is_refused_rather_than_never_contesting(self):
+        evidence = [Evidence("a", "x", 1.0), Evidence("b", "y", 1.0)]
+        with self.assertRaises(NonFinite):
+            rollup(evidence, contest_above=float("nan"))
+
+    def test_nan_bands_are_refused(self):
+        with self.assertRaises(NonFinite):
+            rollup([Evidence("a", "x", 0.5)], bands=(float("nan"), 0.5))
+
+    def test_a_lone_string_of_declared_keys_is_not_a_set_of_characters(self):
+        with self.assertRaises(LoneString):
+            rollup([Evidence("a", "x", 1.0)], declared_keys="k-1", subject_key="k")
+
+    def test_a_declared_key_is_matched_by_value_and_type(self):
+        evidence = [Evidence("a", "x", 1.0)]
+        self.assertFalse(rollup(evidence, declared_keys=(1,), subject_key=True).needs_review)
+        self.assertTrue(rollup(evidence, declared_keys=(1,), subject_key=1).needs_review)
+
+    def test_values_one_and_one_point_zero_and_true_are_three_values(self):
+        got = rollup([Evidence("a", 1, 1.0), Evidence("b", 1.0, 1.0), Evidence("c", True, 1.0)])
+        self.assertEqual(len(got.contested_by), 2)
+
+    def test_unhashable_values_group_by_content(self):
+        got = rollup([Evidence("a", ["x"], 0.6), Evidence("b", ["x"], 0.6)])
+        self.assertEqual(got.value, ["x"])
+        self.assertAlmostEqual(got.score, 0.84)
+
+    def test_a_malformed_item_is_input_error_not_an_attribute_error(self):
+        for item in (None, "abc", ("a", "x"), 5):
+            with self.subTest(item=item):
+                with self.assertRaises(InputError):
+                    rollup([item])
+
+
+class Verdicts(unittest.TestCase):
+    def test_only_a_confident_uncontested_undeclared_result_passes(self):
+        self.assertEqual(rollup([Evidence("a", "x", 1.0)]).verdict, PASS)
+
+    def test_every_other_result_is_inconclusive(self):
+        cases = {
+            "probable": rollup([Evidence("a", "x", 0.6)]),
+            "weak": rollup([Evidence("a", "x", 0.2)]),
+            "none": rollup([]),
+            "contested": rollup([Evidence("a", "x", 1.0), Evidence("b", "y", 1.0)]),
+            "declared": rollup([Evidence("a", "x", 1.0)], declared_keys=("k",), subject_key="k"),
+        }
+        for name, got in cases.items():
+            with self.subTest(name):
+                self.assertEqual(got.verdict, INCONCLUSIVE)
 
 
 if __name__ == "__main__":

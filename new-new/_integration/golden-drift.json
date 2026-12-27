@@ -19,7 +19,8 @@
                  "rows:tests/_libpath.py",
                  "artifacts:tests/_libpath.py",
                  "testgate:tests/_libpath.py",
-                 "static-scan:tests/_libpath.py"]},
+                 "static-scan:tests/_libpath.py",
+                 "evidence:tests/_libpath.py"]},
       {"name": "kitpath", "canonical": "registry:_kitpath.py",
        "files": [
                  "registry:_kitpath.py",
@@ -32,6 +33,7 @@
                  "artifacts:_kitpath.py",
                  "testgate:_kitpath.py",
                  "static-scan:_kitpath.py",
+                 "evidence:_kitpath.py",
                  "column-classify:_kitpath.py",
                  "integration:_kitpath.py",
                  "agent-loop:_kitpath.py",

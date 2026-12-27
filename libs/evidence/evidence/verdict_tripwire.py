@@ -36,6 +36,11 @@ Shape
     tightenings, the case count, and the per-case verdict pair for each
     disagreement.
 
+    A Report's ``.verdict`` is FAIL when a hole was found, UNREADABLE when a gate
+    crashed, INCONCLUSIVE when there were no cases, and PASS otherwise -- a
+    tightening is reported and does not fail.  ``safe`` is False for zero cases:
+    a replacement proven against nothing is not proven (b3 13).
+
 Deliberately not
     Does not time anything -- the speed is not the claim in question.  Does not
     sample: the corpus is the corpus, and a sampled equivalence proof is not one.
@@ -52,9 +57,27 @@ from __future__ import annotations
 
 from typing import Any, Callable, List, NamedTuple, Sequence, Tuple
 
+from ground_rules.errors import InputError, Unsatisfied
+from ground_rules.require import require_count, require_sequence_not_str, require_unique_names
+from ground_rules.verdict import FAIL, INCONCLUSIVE, PASS, UNREADABLE, worst
+
+__all__ = ["HOLE", "TIGHTENING", "ERRORED", "VERDICT_OF", "Disagreement", "Report", "Loosened", "TooExpensive", "Counter",
+           "compare", "assert_no_loosening"]
+
 HOLE = "hole"
 TIGHTENING = "tightening"
 ERRORED = "errored"
+
+# A tightening is reported, and does not fail the comparison.
+VERDICT_OF = {HOLE: FAIL, TIGHTENING: PASS, ERRORED: UNREADABLE}
+
+
+class Loosened(Unsatisfied):
+    """The candidate loosened a verdict, crashed, or was compared on no case. `.result` is the Report."""
+
+
+class TooExpensive(Unsatisfied):
+    """A fast path performed more of the expensive operation than its limit."""
 
 
 class Disagreement(NamedTuple):
@@ -84,12 +107,24 @@ class Report(NamedTuple):
 
     @property
     def safe(self) -> bool:
-        """True when nothing was loosened and nothing crashed.
+        """True when cases were compared, nothing was loosened and nothing crashed.
 
         A tightening does not make a replacement unsafe -- it makes it noisy, and
-        that is a judgement for the caller rather than a verdict here.
+        that is a judgement for the caller rather than a verdict here.  Zero cases
+        compared nothing, so they are not safe.
         """
-        return not self.holes and not self.errors
+        return self.cases > 0 and not self.holes and not self.errors
+
+    @property
+    def verdict(self) -> str:
+        found = [PASS]
+        if self.holes:
+            found.append(FAIL)
+        if self.errors:
+            found.append(UNREADABLE)
+        if self.cases == 0:
+            found.append(INCONCLUSIVE)
+        return worst(found)
 
     @property
     def identical(self) -> bool:
@@ -101,6 +136,13 @@ def _call(gate: Callable[[Any], Any], case: Any):
         return gate(case), None
     except Exception as exc:  # noqa: BLE001 -- a crash is not a verdict
         return None, "%s: %s" % (type(exc).__name__, exc)
+
+
+def _ranked(verdict: Any, rank: dict) -> bool:
+    try:
+        return verdict in rank
+    except TypeError:  # an unhashable verdict is in no order
+        return False
 
 
 def compare(
@@ -116,19 +158,26 @@ def compare(
     further toward the permissive end than the reference is a hole; further
     toward the restrictive end is a tightening.
     """
-    if len(order) < 2:
-        raise ValueError(
+    corpus = require_sequence_not_str(cases, what="cases")
+    if not callable(reference) or not callable(candidate):
+        raise InputError("reference and candidate must be callables")
+    ranking = require_unique_names(require_sequence_not_str(order, what="order"), what="order", name_of=repr)
+    if len(ranking) < 2:
+        raise InputError(
             "the verdict order needs at least two values; with one verdict no "
             "disagreement has a direction"
         )
-    rank = {verdict: index for index, verdict in enumerate(order)}
-    if len(rank) != len(order):
-        raise ValueError("the verdict order repeats a value")
+    try:
+        rank = {verdict: index for index, verdict in enumerate(ranking)}
+    except TypeError as exc:
+        raise InputError("the verdict order must hold hashable verdicts: %s" % exc)
+    if len(rank) != len(ranking):
+        raise InputError("the verdict order repeats a value")
 
     disagreements: List[Disagreement] = []
     agreed = 0
 
-    for case in cases:
+    for case in corpus:
         reference_verdict, reference_error = _call(reference, case)
         candidate_verdict, candidate_error = _call(candidate, case)
 
@@ -150,8 +199,8 @@ def compare(
             continue
 
         for verdict in (reference_verdict, candidate_verdict):
-            if verdict not in rank:
-                raise ValueError(
+            if not _ranked(verdict, rank):
+                raise InputError(
                     "verdict %r is not in the declared order; a verdict with no rank "
                     "has no direction" % (verdict,)
                 )
@@ -179,7 +228,7 @@ def compare(
                 )
             )
 
-    return Report(tuple(disagreements), len(cases), agreed)
+    return Report(tuple(disagreements), len(corpus), agreed)
 
 
 class Counter:
@@ -196,8 +245,9 @@ class Counter:
         self.count += 1
 
     def assert_at_most(self, limit: int, *, what: str = "expensive operation") -> None:
+        limit = require_count(limit, what="limit", minimum=0)
         if self.count > limit:
-            raise AssertionError(
+            raise TooExpensive(
                 "%d %s(s) performed against a limit of %d; the fast path entered the "
                 "machinery it exists to avoid" % (self.count, what, limit)
             )
@@ -210,15 +260,18 @@ def assert_no_loosening(
     candidate: Callable[[Any], Any],
     order: Sequence[Any],
 ) -> Report:
-    """Raise when the candidate loosened any verdict or either side crashed."""
+    """Raise Loosened when the candidate loosened any verdict, either side crashed, or no case was run."""
     report = compare(cases, reference=reference, candidate=candidate, order=order)
     if not report.safe:
         lines = "\n".join(
             "  [%s] %r: %s" % (d.kind, d.case, d.detail)
             for d in report.holes + report.errors
         )
-        raise ValueError(
-            "%d hole(s) and %d error(s) across %d case(s):\n%s"
-            % (len(report.holes), len(report.errors), report.cases, lines)
+        raise Loosened(
+            "%d hole(s) and %d error(s) across %d case(s)%s"
+            % (len(report.holes), len(report.errors), report.cases,
+               ":\n" + lines if lines else "; with no case compared, nothing is proven"),
+            verdict=report.verdict,
+            result=report,
         )
     return report

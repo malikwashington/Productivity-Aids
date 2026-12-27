@@ -4,17 +4,15 @@ The defining behaviours: a DEFAULT is not a claim, and an ABSENT value never win
 one that was actually recorded. The second is the dangerous one — absent authority read as highest
 authority turns "no restriction recorded" into "no restriction".
 
-    python3 -m unittest discover -s new-v3/capabilities/tests -t .
+    python3 -B -m unittest discover -s libs/evidence/tests -t libs/evidence
 """
 from __future__ import annotations
 
-import sys
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-import provenance_origin as po  # noqa: E402
+import _libpath  # noqa: F401
+from ground_rules.errors import InputError, LoneString, Unsatisfied
+from evidence import provenance_origin as po
 
 S = po.Sourced
 
@@ -35,7 +33,7 @@ class TestADefaultIsNotAClaim(unittest.TestCase):
         self.assertFalse(S(None, po.ABSENT).is_claim)
 
     def test_require_rejects_a_default(self):
-        with self.assertRaises(ValueError) as caught:
+        with self.assertRaises(po.BelowRequired) as caught:
             po.resolve([S("public", po.DEFAULT)], require=po.DECLARED)
         self.assertIn("must not be read as a claim", str(caught.exception))
 
@@ -134,6 +132,44 @@ class TestDescribe(unittest.TestCase):
 
     def test_it_omits_an_empty_source(self):
         self.assertEqual(S("public", po.DEFAULT).describe(), "'public' (default)")
+
+
+class TestRebasedExceptions(unittest.TestCase):
+    def test_a_conflict_is_a_caller_input_error(self):
+        self.assertTrue(issubclass(po.Conflict, InputError))
+        self.assertFalse(issubclass(po.Conflict, Unsatisfied))
+
+    def test_a_value_below_the_required_authority_is_unsatisfied_and_carries_the_winner(self):
+        with self.assertRaises(po.BelowRequired) as caught:
+            po.resolve([S("public", po.DEFAULT, "code")], require=po.ATTESTED)
+        self.assertIsInstance(caught.exception, Unsatisfied)
+        self.assertNotIsInstance(caught.exception, ValueError)
+        self.assertEqual(caught.exception.result.by, "code")
+
+    def test_the_same_number_as_an_int_a_float_and_a_bool_is_three_values(self):
+        for other in (1.0, True, "1"):
+            with self.subTest(other=other):
+                with self.assertRaises(po.Conflict):
+                    po.most_authoritative([S(1, po.DECLARED, "a"), S(other, po.DECLARED, "b")])
+
+    def test_a_value_with_no_canonical_form_is_input_error(self):
+        with self.assertRaises(InputError):
+            po.most_authoritative([S(float("nan"), po.DECLARED, "a"), S(1, po.DECLARED, "b")])
+
+    def test_candidates_that_are_not_sourced_are_input_error(self):
+        for bad in (["x"], [None], [("v", po.DECLARED)]):
+            with self.subTest(bad=bad):
+                with self.assertRaises(InputError):
+                    po.most_authoritative(bad)
+
+    def test_a_lone_string_of_candidates_is_refused(self):
+        with self.assertRaises(LoneString):
+            po.most_authoritative("abc")
+
+    def test_an_unhashable_origin_is_input_error_not_a_type_error(self):
+        with self.assertRaises(InputError):
+            po.most_authoritative([S("v", ["declared"])])
+        self.assertFalse(S("v", ["declared"]).is_claim)
 
 
 if __name__ == "__main__":

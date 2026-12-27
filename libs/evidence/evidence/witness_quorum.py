@@ -51,6 +51,14 @@ from __future__ import annotations
 
 from typing import Iterable, NamedTuple, Sequence, Tuple
 
+from ground_rules.errors import InputError, Unsatisfied
+from ground_rules.require import require_finite, require_names, require_sequence_not_str
+from ground_rules.verdict import FAIL, INCONCLUSIVE, PASS
+
+__all__ = ["SUCCESS", "FAILURE", "UNKNOWN", "SETTLED", "DISPUTED", "UNWITNESSED", "SELF_REPORTED", "EXIT_CODE",
+           "ARTIFACT", "DEFAULT_REQUIRED_KINDS", "STATES", "VERDICT_OF", "Witness", "Settlement", "NotSettled",
+           "exit_code_witness", "settle", "require_settled"]
+
 SUCCESS = "success"
 FAILURE = "failure"
 UNKNOWN = "unknown"
@@ -66,6 +74,14 @@ EXIT_CODE = "exit-code"
 ARTIFACT = "artifact"
 
 DEFAULT_REQUIRED_KINDS: Tuple[str, ...] = (SELF_REPORTED, EXIT_CODE, ARTIFACT)
+
+# The settlement statuses are the states; outcomes and kinds are witness vocabulary.
+STATES = (SETTLED, DISPUTED, UNWITNESSED)
+VERDICT_OF = {SETTLED: PASS, DISPUTED: FAIL, UNWITNESSED: INCONCLUSIVE}
+
+
+class NotSettled(Unsatisfied):
+    """The witnesses do not settle the subject. `.result` is the Settlement."""
 
 
 class Witness(NamedTuple):
@@ -85,6 +101,10 @@ class Settlement(NamedTuple):
     def ok(self) -> bool:
         return self.status == SETTLED
 
+    @property
+    def verdict(self) -> str:
+        return VERDICT_OF[self.status]
+
 
 def exit_code_witness(code: int, *, subject: str) -> Witness:
     """Turn a process exit code into a witness, keeping a crash distinguishable.
@@ -92,6 +112,12 @@ def exit_code_witness(code: int, *, subject: str) -> Witness:
     A negative code on POSIX means the process was signalled, which is not a
     verdict about the work -- it is the absence of one.
     """
+    number = require_finite(code, what="exit code")
+    if number != int(number):
+        raise InputError("an exit code is a whole number, not %r" % (code,))
+    code = int(number)
+    if not isinstance(subject, str):
+        raise InputError("subject must be a str, not %s" % type(subject).__name__)
     if code == 0:
         return Witness(EXIT_CODE, subject, SUCCESS, "exit 0")
     if code < 0:
@@ -116,15 +142,17 @@ def settle(
     Every required kind must be present exactly in kind -- duplicates of one kind
     do not stand in for a missing one.
     """
-    if not subject:
-        raise ValueError(
+    if not isinstance(subject, str) or not subject:
+        raise InputError(
             "a settlement needs a subject; witnesses agreeing that 'something "
             "succeeded' is the stale-artifact failure wearing a quorum's clothes"
         )
-    if not required_kinds:
-        raise ValueError("no witness kinds were required; a quorum of none settles nothing")
+    required_kinds = require_names(required_kinds, what="required_kinds")
 
-    collected = tuple(witnesses)
+    collected = require_sequence_not_str(witnesses, what="witnesses")
+    for witness in collected:
+        if not isinstance(witness, Witness) or not isinstance(witness.kind, str):
+            raise InputError("witnesses must hold Witness records with a str kind, not %.60r" % (witness,))
     kinds_present = tuple(sorted({w.kind for w in collected}))
 
     missing = [kind for kind in required_kinds if kind not in kinds_present]
@@ -195,5 +223,6 @@ def require_settled(
     """Raise unless the outcome settles."""
     settlement = settle(witnesses, subject=subject, required_kinds=required_kinds)
     if not settlement.ok:
-        raise ValueError("%s: %s" % (settlement.status, settlement.reason))
+        raise NotSettled("%s: %s" % (settlement.status, settlement.reason), verdict=settlement.verdict,
+                         result=settlement)
     return settlement

@@ -1,10 +1,14 @@
 import unittest
 
-from witness_quorum import (
+import _libpath  # noqa: F401
+from ground_rules.errors import DuplicateName, EmptyInput, InputError, LoneString
+from ground_rules.verdict import FAIL, INCONCLUSIVE, PASS
+from evidence.witness_quorum import (
     ARTIFACT,
     DISPUTED,
     EXIT_CODE,
     FAILURE,
+    NotSettled,
     SELF_REPORTED,
     SETTLED,
     SUCCESS,
@@ -125,12 +129,52 @@ class ExitCodeWitness(unittest.TestCase):
 
 class RequireSettled(unittest.TestCase):
     def test_raises_with_the_status_and_the_reason(self):
-        with self.assertRaises(ValueError) as caught:
+        with self.assertRaises(NotSettled) as caught:
             require_settled(full_set()[:2], subject=SUBJECT)
         self.assertIn(UNWITNESSED, str(caught.exception))
+        self.assertEqual(caught.exception.result.status, UNWITNESSED)
 
     def test_returns_the_settlement_when_settled(self):
         self.assertTrue(require_settled(full_set(), subject=SUBJECT).ok)
+
+
+class InputsAndVerdicts(unittest.TestCase):
+    def test_the_status_maps_to_a_verdict(self):
+        self.assertEqual(settle(full_set(), subject=SUBJECT).verdict, PASS)
+        self.assertEqual(settle(full_set("other"), subject=SUBJECT).verdict, FAIL)
+        self.assertEqual(settle([], subject=SUBJECT).verdict, INCONCLUSIVE)
+
+    def test_a_lone_string_of_witnesses_is_refused(self):
+        with self.assertRaises(LoneString):
+            settle("abc", subject=SUBJECT)
+
+    def test_a_witness_that_is_not_a_witness_is_input_error(self):
+        for item in (None, "abc", ("a", "b", "c", "d"), 5):
+            with self.subTest(item=item):
+                with self.assertRaises(InputError):
+                    settle([item], subject=SUBJECT)
+
+    def test_repeated_required_kinds_are_refused(self):
+        with self.assertRaises(DuplicateName):
+            settle(full_set(), subject=SUBJECT, required_kinds=(EXIT_CODE, EXIT_CODE))
+
+    def test_no_required_kinds_is_empty_input(self):
+        with self.assertRaises(EmptyInput):
+            settle(full_set(), subject=SUBJECT, required_kinds=())
+
+    def test_a_lone_string_of_required_kinds_is_refused(self):
+        with self.assertRaises(LoneString):
+            settle(full_set(), subject=SUBJECT, required_kinds="exit-code")
+
+    def test_an_exit_code_that_is_not_a_whole_number_is_refused(self):
+        for code in (float("nan"), float("inf"), True, "0", None, 1.5):
+            with self.subTest(code=code):
+                with self.assertRaises(InputError):
+                    exit_code_witness(code, subject=SUBJECT)
+
+    def test_a_whole_float_exit_code_is_read_as_that_integer(self):
+        self.assertEqual(exit_code_witness(0.0, subject=SUBJECT).outcome, SUCCESS)
+        self.assertEqual(exit_code_witness(3.0, subject=SUBJECT).outcome, FAILURE)
 
 
 if __name__ == "__main__":

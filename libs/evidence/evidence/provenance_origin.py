@@ -50,7 +50,11 @@ Evidence:
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence
+from typing import Any, Dict, Iterable, NamedTuple, Optional, Sequence
+
+from ground_rules import canonical
+from ground_rules.errors import InputError, Unsatisfied
+from ground_rules.require import require_sequence_not_str
 
 __all__ = [
     "ABSENT",
@@ -61,6 +65,7 @@ __all__ = [
     "ORIGINS",
     "Sourced",
     "Conflict",
+    "BelowRequired",
     "resolve",
     "most_authoritative",
 ]
@@ -86,8 +91,15 @@ _RANK: Dict[str, int] = {origin: index for index, origin in enumerate(ORIGINS)}
 #: one of these.
 _CLAIMS = frozenset({INFERRED, DECLARED, ATTESTED})
 
+# The origin names are ranks of authority, not verdict states.
+STATES = ()
 
-class Conflict(ValueError):
+
+class BelowRequired(Unsatisfied):
+    """The best available value is below the authority the caller required. `.result` is that Sourced."""
+
+
+class Conflict(InputError):
     """Two sources of equal authority disagree.
 
     Raised rather than resolved by order. Silently picking one is how two owners of one fact persist --
@@ -100,7 +112,7 @@ class Conflict(ValueError):
         self.by = list(by)
         super().__init__(
             f"{len(self.values)} sources at authority {origin!r} disagree "
-            f"({', '.join(sorted(by))}); this is a conflict, not a tie to break by order"
+            f"({', '.join(sorted(str(name) for name in by))}); this is a conflict, not a tie to break by order"
         )
 
 
@@ -119,7 +131,7 @@ class Sourced(NamedTuple):
     @property
     def is_claim(self) -> bool:
         """Whether this is an assertion about the world rather than a fallback or an absence."""
-        return self.origin in _CLAIMS
+        return isinstance(self.origin, str) and self.origin in _CLAIMS
 
     def at_least(self, origin: str) -> bool:
         """Whether this value's authority meets or exceeds `origin`."""
@@ -139,15 +151,18 @@ def most_authoritative(candidates: Iterable[Sourced]) -> Sourced:
     answer and the caller may legitimately be fine with it -- what it must not do is read as a claim,
     which `is_claim` prevents.
     """
-    pool = list(candidates)
+    pool = list(require_sequence_not_str(candidates, what="candidates"))
     for candidate in pool:
+        if not isinstance(candidate, Sourced):
+            raise InputError(f"candidates must be Sourced values, not {candidate!r:.60}")
         _check(candidate.origin)
     if not pool:
         return Sourced(value=None, origin=ABSENT, by="")
 
     top = max(_RANK[candidate.origin] for candidate in pool)
     at_top = [candidate for candidate in pool if _RANK[candidate.origin] == top]
-    distinct = {_hashable(candidate.value) for candidate in at_top}
+    # Canonical bytes: equal means the same value and type, so 1, 1.0 and True disagree.
+    distinct = {canonical.encode(candidate.value) for candidate in at_top}
     if len(distinct) > 1:
         raise Conflict(
             at_top[0].origin,
@@ -164,30 +179,23 @@ def resolve(candidates: Iterable[Sourced], *, require: Optional[str] = None) -> 
     unless something actually declared the value. Without it, a DEFAULT or an ABSENT can win -- which is
     correct when the caller genuinely wants whatever is available, and is the failure when it does not.
 
-    Raises ValueError when the winner is below `require`, naming what was available so the caller can see
-    whether the gap is a missing source or a misconfigured one.
+    Raises BelowRequired (an Unsatisfied) when the winner is below `require`, naming what was available so
+    the caller can see whether the gap is a missing source or a misconfigured one.
     """
     winner = most_authoritative(candidates)
     if require is not None:
         _check(require)
         if not winner.at_least(require):
-            raise ValueError(
+            raise BelowRequired(
                 f"the best available value is {winner.describe()}, below the required authority "
-                f"{require!r}; a fallback must not be read as a claim"
+                f"{require!r}; a fallback must not be read as a claim",
+                result=winner,
             )
     return winner
 
 
 def _check(origin: str) -> None:
-    if origin not in _RANK:
-        raise ValueError(
+    if not isinstance(origin, str) or origin not in _RANK:
+        raise InputError(
             f"unknown origin {origin!r}; expected one of {', '.join(ORIGINS)}"
         )
-
-
-def _hashable(value: Any) -> Any:
-    if isinstance(value, dict):
-        return tuple(sorted((key, _hashable(item)) for key, item in value.items()))
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return tuple(sorted((_hashable(item) for item in value), key=repr))
-    return value

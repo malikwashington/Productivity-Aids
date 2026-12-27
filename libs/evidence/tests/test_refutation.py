@@ -1,6 +1,9 @@
 import unittest
 
-from refutation import (
+import _libpath  # noqa: F401
+from ground_rules.errors import DuplicateName, InputError, LoneString
+from ground_rules.verdict import FAIL, INCONCLUSIVE, PASS
+from evidence.refutation import (
     DEFAULTED,
     FALLS,
     REFUTED,
@@ -115,6 +118,48 @@ class Batch(unittest.TestCase):
     def test_an_empty_batch_is_not_fully_tested(self):
         _, summary = adjudicate_all([], refute=lambda c: not_refuted("x"))
         self.assertFalse(summary.fully_tested)
+
+
+class Judgements(unittest.TestCase):
+    def test_a_fallen_claim_fails_and_a_survivor_passes(self):
+        self.assertEqual(adjudicate(HOLDS, refute=lambda c: refuted("broken")).judgement, FAIL)
+        self.assertEqual(adjudicate(HOLDS, refute=lambda c: not_refuted("held")).judgement, PASS)
+
+    def test_a_claim_that_stands_only_by_its_default_is_not_a_pass(self):
+        got = adjudicate(GENEROUS, refute=lambda c: unable("no evidence"))
+        self.assertEqual((got.verdict, got.basis), (STANDS, DEFAULTED))
+        self.assertEqual(got.judgement, INCONCLUSIVE)
+
+    def test_a_defaulted_fall_fails(self):
+        self.assertEqual(adjudicate(HOLDS, refute=lambda c: unable("no evidence")).judgement, FAIL)
+
+    def test_a_summary_fails_on_any_fall_and_passes_only_when_fully_tested(self):
+        survive = lambda c: not_refuted("held")  # noqa: E731
+        self.assertEqual(adjudicate_all([HOLDS], refute=survive)[1].judgement, PASS)
+        self.assertEqual(adjudicate_all([GENEROUS], refute=lambda c: unable("x"))[1].judgement, INCONCLUSIVE)
+        self.assertEqual(adjudicate_all([HOLDS], refute=lambda c: refuted("x"))[1].judgement, FAIL)
+        self.assertEqual(adjudicate_all([], refute=survive)[1].judgement, INCONCLUSIVE)
+
+
+class Inputs(unittest.TestCase):
+    def test_a_lone_string_of_claims_is_refused(self):
+        with self.assertRaises(LoneString):
+            adjudicate_all("abc", refute=lambda c: not_refuted("x"))
+
+    def test_two_claims_with_one_id_are_refused(self):
+        twin = Claim(id=HOLDS.id, statement="another", default=FALLS)
+        with self.assertRaises(DuplicateName):
+            adjudicate_all([HOLDS, twin], refute=lambda c: not_refuted("x"))
+
+    def test_a_value_that_is_not_a_claim_is_input_error(self):
+        for item in (None, "c-1", ("c-1", "s", FALLS)):
+            with self.subTest(item=item):
+                with self.assertRaises(InputError):
+                    adjudicate_all([item], refute=lambda c: not_refuted("x"))
+
+    def test_a_refuter_that_is_not_callable_is_input_error(self):
+        with self.assertRaises(InputError):
+            adjudicate(HOLDS, refute=None)
 
 
 if __name__ == "__main__":

@@ -34,7 +34,14 @@ Shape
     rollup(evidence, *, declared_keys=(), subject_key=None,
            bands=(0.85, 0.50), contest_above=0.50) -> Verdict
 
-    Bands: CONFIDENT above the upper, PROBABLE between, WEAK below.
+    Bands: CONFIDENT above the upper, PROBABLE between, WEAK below.  A Verdict's
+    ``.verdict`` is PASS only when nothing needs review: a probable, weak, absent,
+    contested or declared result is INCONCLUSIVE, so a score never reads as a pass
+    on its own.
+
+    One source repeating a value is one source: the evidence is collapsed to the
+    heaviest weight per (source, value) before the noisy-OR, so ten copies of one
+    reading do not corroborate themselves (b1 D19).
 
 Deliberately not
     Does not store a review state -- it is derived on every call, so it cannot go
@@ -49,12 +56,23 @@ Evidence
 
 from __future__ import annotations
 
-from typing import Any, Iterable, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
+
+from ground_rules import canonical
+from ground_rules.errors import InputError
+from ground_rules.require import require_finite, require_sequence_not_str
+from ground_rules.verdict import INCONCLUSIVE, PASS
+
+__all__ = ["CONFIDENT", "PROBABLE", "WEAK", "NONE", "WEIGHT_OBSERVED", "WEIGHT_DERIVED", "WEIGHT_ASSERTED",
+           "VERDICT_OF", "Evidence", "Verdict", "rollup"]
 
 CONFIDENT = "confident"
 PROBABLE = "probable"
 WEAK = "weak"
 NONE = "no-evidence"
+
+# A band alone never passes: only a confident, uncontested, undeclared result does (Verdict.verdict).
+VERDICT_OF = {CONFIDENT: PASS, PROBABLE: INCONCLUSIVE, WEAK: INCONCLUSIVE, NONE: INCONCLUSIVE}
 
 # Suggested weights: an observed value is worth more than an existing assertion
 # nobody has re-checked.
@@ -82,6 +100,11 @@ class Verdict(NamedTuple):
         """Two answers, one of which is wrong -- distinct from being uncertain."""
         return bool(self.contested_by)
 
+    @property
+    def verdict(self) -> str:
+        """PASS only when the result needs no review; everything else is INCONCLUSIVE."""
+        return INCONCLUSIVE if self.needs_review else VERDICT_OF[self.band]
+
 
 def _noisy_or(weights: Iterable[float]) -> float:
     """Each source reduces the remaining doubt by its weight."""
@@ -89,6 +112,23 @@ def _noisy_or(weights: Iterable[float]) -> float:
     for weight in weights:
         doubt *= 1.0 - weight
     return 1.0 - doubt
+
+
+def _item(item: Any) -> Evidence:
+    if isinstance(item, Evidence):
+        found = item
+    elif isinstance(item, (tuple, list)) and len(item) == 3:
+        found = Evidence(*item)
+    else:
+        raise InputError("evidence must hold Evidence(source, value, weight), not %.60r" % (item,))
+    if not isinstance(found.source, str) or not found.source:
+        raise InputError("evidence source must be a non-empty str, not %.60r" % (found.source,))
+    weight = require_finite(found.weight, what="the weight of source %r" % found.source)
+    if not 0 < weight <= 1:
+        raise InputError(
+            "source %r declares weight %r; weights must satisfy 0 < weight <= 1" % (found.source, found.weight)
+        )
+    return Evidence(found.source, found.value, weight)
 
 
 def rollup(
@@ -104,21 +144,20 @@ def rollup(
     ``declared_keys`` names subjects that must be reviewed whatever the score --
     typically those with a consequence the score cannot express.
     """
-    upper, lower = bands
+    pair = require_sequence_not_str(bands, what="bands")
+    if len(pair) != 2:
+        raise InputError("bands must be (upper, lower), got %r" % (bands,))
+    upper = require_finite(pair[0], what="the upper band")
+    lower = require_finite(pair[1], what="the lower band")
     if not 0 < lower < upper <= 1:
-        raise ValueError(
-            "bands must satisfy 0 < lower < upper <= 1, got %r" % (bands,)
-        )
-    for item in evidence:
-        if not 0 < item.weight <= 1:
-            raise ValueError(
-                "source %r declares weight %r; weights must satisfy 0 < weight <= 1"
-                % (item.source, item.weight)
-            )
+        raise InputError("bands must satisfy 0 < lower < upper <= 1, got %r" % (bands,))
+    contest = require_finite(contest_above, what="contest_above")
+    declared_set = {canonical.encode(key) for key in require_sequence_not_str(declared_keys, what="declared_keys")}
+    items = [_item(item) for item in require_sequence_not_str(evidence, what="evidence")]
 
-    declared = subject_key is not None and subject_key in set(declared_keys)
+    declared = subject_key is not None and canonical.encode(subject_key) in declared_set
 
-    if not evidence:
+    if not items:
         return Verdict(
             None,
             0.0,
@@ -128,21 +167,28 @@ def rollup(
             "no evidence was supplied; an absent conclusion needs a person, not a band",
         )
 
-    by_value: Mapping[Any, list] = {}
-    for item in evidence:
-        by_value.setdefault(item.value, []).append(item)
+    # One weight per (source, value): the heaviest. A source repeating itself adds nothing.
+    heaviest: Dict[Tuple[str, bytes], Evidence] = {}
+    for item in items:
+        # Canonical bytes, so 1, 1.0 and True stay different values.
+        key = (item.source, canonical.encode(item.value))
+        if key not in heaviest or item.weight > heaviest[key].weight:
+            heaviest[key] = item
+    by_value: Dict[bytes, List[Evidence]] = {}
+    for (source, identity), item in heaviest.items():
+        by_value.setdefault(identity, []).append(item)
 
     scored = sorted(
-        ((value, _noisy_or(i.weight for i in items), items) for value, items in by_value.items()),
+        ((group[0].value, _noisy_or(i.weight for i in group), group) for group in by_value.values()),
         key=lambda triple: -triple[1],
     )
 
     winner, score, supporting = scored[0]
     contested = tuple(
         source
-        for value, other_score, items in scored[1:]
-        if other_score > contest_above
-        for source in sorted(i.source for i in items)
+        for value, other_score, group in scored[1:]
+        if other_score > contest
+        for source in sorted(i.source for i in group)
     )
 
     if score >= upper:
@@ -161,7 +207,7 @@ def rollup(
     if contested:
         reasons.append(
             "contested by %s above the %.2f threshold; this is two answers, not one "
-            "uncertain answer" % (", ".join(contested), contest_above)
+            "uncertain answer" % (", ".join(contested), contest)
         )
     if declared:
         reasons.append("the subject is a declared key and is reviewed whatever the score")

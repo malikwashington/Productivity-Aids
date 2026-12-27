@@ -1,7 +1,11 @@
 import unittest
 
-from prefilter_parity import (
+import _libpath  # noqa: F401
+from ground_rules.errors import EmptyInput, InputError, LoneString, NonFinite
+from ground_rules.verdict import FAIL, INCONCLUSIVE, PASS
+from evidence.prefilter_parity import (
     LEAKING,
+    NotProven,
     PROVEN,
     UNDERSAMPLED,
     assert_superset,
@@ -77,11 +81,10 @@ class SampleSizeIsPartOfTheClaim(unittest.TestCase):
         self.assertEqual(report.sample_size, 6)
         self.assertIn("sample of 6", report.reason)
 
-    def test_no_minimum_means_any_sample_can_prove(self):
-        self.assertEqual(
-            check_parity([], prefilter=prefilter_py_only, gate=gate_flags_py_and_cfg).status,
-            PROVEN,
-        )
+    def test_an_empty_sample_is_refused_rather_than_proven(self):
+        # b2 D19: nothing was sampled, so nothing was proven; the old code answered PROVEN.
+        with self.assertRaises(EmptyInput):
+            check_parity([], prefilter=prefilter_py_only, gate=gate_flags_py_and_cfg)
 
 
 class BothSidesAreRun(unittest.TestCase):
@@ -98,12 +101,13 @@ class BothSidesAreRun(unittest.TestCase):
 
 class AssertSuperset(unittest.TestCase):
     def test_raises_on_a_leak(self):
-        with self.assertRaises(ValueError) as caught:
+        with self.assertRaises(NotProven) as caught:
             assert_superset(ITEMS, prefilter=prefilter_py_only, gate=gate_flags_py_and_cfg)
         self.assertIn("parity not proven", str(caught.exception))
+        self.assertEqual(caught.exception.result.status, LEAKING)
 
     def test_raises_on_an_undersized_sample(self):
-        with self.assertRaises(ValueError):
+        with self.assertRaises(NotProven):
             assert_superset(
                 ["a.py"],
                 prefilter=prefilter_py_and_cfg,
@@ -116,6 +120,60 @@ class AssertSuperset(unittest.TestCase):
             ITEMS, prefilter=prefilter_py_and_cfg, gate=gate_flags_py_and_cfg, min_sample=5
         )
         self.assertTrue(report.ok)
+
+
+class Defects(unittest.TestCase):
+    def test_b2_D19_zero_gate_positives_is_undersampled(self):
+        # No positive means no leak was possible; "no leak found" is then not a proof.
+        report = check_parity(ITEMS, prefilter=prefilter_py_only, gate=lambda item: False)
+        self.assertEqual(report.status, UNDERSAMPLED)
+        self.assertEqual(report.gate_positives, 0)
+        self.assertFalse(report.ok)
+        self.assertEqual(report.verdict, INCONCLUSIVE)
+
+    def test_b2_D19_zero_positives_is_undersampled_even_with_a_minimum_met(self):
+        report = check_parity(ITEMS, prefilter=lambda item: True, gate=lambda item: False, min_sample=2)
+        self.assertEqual(report.status, UNDERSAMPLED)
+
+    def test_b2_D19_one_positive_in_a_sample_with_no_minimum_proves(self):
+        report = check_parity(["a.py"], prefilter=prefilter_py_only, gate=gate_flags_py_and_cfg)
+        self.assertEqual((report.status, report.verdict), (PROVEN, PASS))
+
+    def test_b2_D19_assert_superset_refuses_a_sample_with_no_positive(self):
+        with self.assertRaises(NotProven) as caught:
+            assert_superset(ITEMS, prefilter=prefilter_py_only, gate=lambda item: False)
+        self.assertEqual(caught.exception.verdict, INCONCLUSIVE)
+
+    def test_b2_D19_an_empty_sample_is_empty_input_even_through_assert_superset(self):
+        with self.assertRaises(EmptyInput):
+            assert_superset([], prefilter=prefilter_py_only, gate=gate_flags_py_and_cfg)
+
+
+class Verdicts(unittest.TestCase):
+    def test_a_leak_fails_and_a_proof_passes(self):
+        leak = check_parity(ITEMS, prefilter=prefilter_py_only, gate=gate_flags_py_and_cfg)
+        self.assertEqual(leak.verdict, FAIL)
+        proof = check_parity(ITEMS, prefilter=prefilter_py_and_cfg, gate=gate_flags_py_and_cfg)
+        self.assertEqual(proof.verdict, PASS)
+
+    def test_a_lone_string_of_items_is_refused(self):
+        with self.assertRaises(LoneString):
+            check_parity("a.py", prefilter=prefilter_py_only, gate=gate_flags_py_and_cfg)
+
+    def test_a_minimum_that_is_not_a_whole_number_is_refused(self):
+        for bad in (float("nan"), float("inf"), True, "5", -1):
+            with self.subTest(bad=bad):
+                with self.assertRaises(InputError):
+                    check_parity(ITEMS, prefilter=prefilter_py_only, gate=gate_flags_py_and_cfg, min_sample=bad)
+
+    def test_a_filter_that_is_not_callable_is_input_error(self):
+        with self.assertRaises(InputError):
+            check_parity(ITEMS, prefilter=None, gate=gate_flags_py_and_cfg)
+
+    def test_a_nan_minimum_is_refused_even_when_a_leak_would_be_found(self):
+        with self.assertRaises(NonFinite):
+            check_parity(["f.cfg"], prefilter=prefilter_py_only, gate=gate_flags_py_and_cfg,
+                         min_sample=float("nan"))
 
 
 if __name__ == "__main__":

@@ -107,7 +107,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`oracle_independence.py`](../../libs/static-scan/static_scan/oracle_independence.py) | Prove an answer key was not computed by the thing it judges. Moved to static-scan as `static_scan.oracle_independence` (consolidation Task 5) | 5 |
 | [`deferral_markers.py`](../../libs/temporaries/temporaries/deferral_markers.py) | Every parked thing cites an open row, in both directions, with a parse floor. Moved to temporaries as `temporaries.deferral_markers` (consolidation Task 17) | 5 |
 | [`blind_scanner.py`](../../libs/testgate/testgate/blind_scanner.py) | A negative assertion must plant a canary and find it, or it proves nothing. Moved to testgate as `testgate.blind_scanner` (consolidation Task 24) | 1, 5 |
-| [`provenance_origin.py`](provenance_origin.py) | A default that cannot impersonate a claim; absent authority is the lowest, not the highest | 5 |
+| [`provenance_origin.py`](../../libs/evidence/evidence/provenance_origin.py) | A default that cannot impersonate a claim; absent authority is the lowest, not the highest. Moved to evidence as `evidence.provenance_origin` (consolidation Task 10) | 5 |
 | [`issue_catalogue.py`](issue_catalogue.py) | A closed code registry that is the only constructor; literal wording; three-way reconciliation | 1, 4 |
 | [`coverage_denominator.py`](coverage_denominator.py) | A coverage figure that states its denominator and counts what it never observed | 5 |
 | [`hook_liveness.py`](hook_liveness.py) | A guard's health signal independent of what it guards, so a guard that stopped cannot report clean | 1 |
@@ -120,29 +120,29 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`destructive_plan.py`](destructive_plan.py) | Account assertion, typed phrase, ordered phases, and an unrecognised match left alone and reported | 4 |
 | [`result_envelope.py`](result_envelope.py) | A result that states what it could not do, separating failed from never-attempted | 1 |
 | [`decay_pin.py`](decay_pin.py) | Knowledge that reports its own age; a stale fact is readable but not assertable | 2, 5 |
-| [`engine_attestation.py`](engine_attestation.py) | Prove a run was served by the engine asked for, from the runner's records — never from the reply, since a denial contains the sentinel | 3, 5 |
+| [`engine_attestation.py`](../../libs/evidence/evidence/engine_attestation.py) | Prove a run was served by the engine asked for, from the runner's records — never from the reply, since a denial contains the sentinel. Moved to evidence as `evidence.engine_attestation` (consolidation Task 10); it moves on to llm-eval in folds Task 32 | 3, 5 |
 | [`gate_command.py`](../../libs/static-scan/static_scan/gate_command.py) | Lint the command string that registers a gate: unquoted interpolation, bare interpreter, tolerant tail, unbalanced quoting. Moved to static-scan as `static_scan.gate_command` (consolidation Task 5) | 2, 1 |
 | [`effect_adjudication.py`](../../libs/static-scan/static_scan/effect_adjudication.py) | Adjudicate by the effect an executable produces, not by a wrapper's name; indirected payloads deny. Moved to static-scan as `static_scan.effect_adjudication` (consolidation Task 5) | 2 |
 | [`enumeration_anchor.py`](enumeration_anchor.py) | Recount an artifact's own members from a declared anchor; an unrecognised anchor skips, and columns are declared apart from rows | 3 |
 | [`reciprocity.py`](reciprocity.py) | Edges whose target exists and does not answer back, as a class distinct from dangling | 1, 5 |
 | [`clause_sync.py`](clause_sync.py) | Keep N copies of one instruction in step by clause rather than by bytes, so wording may differ | 2, 6 |
 | [`supersession_sweep.py`](supersession_sweep.py) | Stop retired terminology spreading without flagging the dated records that must keep it | 2, 3 |
-| [`prefilter_parity.py`](prefilter_parity.py) | Prove a cheap pre-filter admits every positive the expensive gate would find, on a declared sample | 2, 3 |
+| [`prefilter_parity.py`](../../libs/evidence/evidence/prefilter_parity.py) | Prove a cheap pre-filter admits every positive the expensive gate would find, on a declared sample. Moved to evidence as `evidence.prefilter_parity` (consolidation Task 10) | 2, 3 |
 | [`headroom.py`](../../libs/budgets/budgets/headroom.py) | Banded distance to a ceiling on every observation, with projected exhaustion from a supplied previous reading. Moved to budgets as `budgets.headroom` (consolidation Task 13) | 2, 1 |
-| [`refutation.py`](refutation.py) | A claim stands only if a refutation ran and failed; the default for "could not test" is declared in advance | 5, 1 |
+| [`refutation.py`](../../libs/evidence/evidence/refutation.py) | A claim stands only if a refutation ran and failed; the default for "could not test" is declared in advance. Moved to evidence as `evidence.refutation` (consolidation Task 10) | 5, 1 |
 | [`attested_verdict.py`](attested_verdict.py) | A verdict carrying the population it was reached over; empty, incomplete and inconsistent are their own statuses | 1, 3 |
 | [`suite_floor.py`](../../libs/testgate/testgate/suite_floor.py) | Per-group floors on executed cases, so a suite cannot shrink behind a flat total; a raise is proposed, not applied. Moved to testgate as `testgate.suite_floor` (consolidation Task 24) | 1, 2 |
 | [`gap_register.py`](gap_register.py) | Monotonic never-reused identifiers and an answer against a closed id that writes nothing | 4, 1 |
 | [`catalog_parity.py`](catalog_parity.py) | Join a manifest against its catalog row in both directions, counting the rows that cannot be checked | 3 |
 | [`intent_pin.py`](../../libs/content-pins/content_pins/intent_pin.py) | Structural equality with placeholder masking, so a redacted record proves identical to its filled copy. Moved to content-pins as `content_pins.intent_pin` (consolidation Task 8) | 3, 6 |
 | [`unfilled_slot.py`](unfilled_slot.py) | Whole-tree placeholder sweep with no extension exemption; a leftover template is itself a finding | 1, 3 |
-| [`witness_quorum.py`](witness_quorum.py) | Independent witnesses of different kinds agreeing about one named subject; one failure outranks any number of successes | 6, 3 |
+| [`witness_quorum.py`](../../libs/evidence/evidence/witness_quorum.py) | Independent witnesses of different kinds agreeing about one named subject; one failure outranks any number of successes. Moved to evidence as `evidence.witness_quorum` (consolidation Task 10) | 6, 3 |
 | [`set_manifest.py`](../../libs/artifacts/artifacts/set_manifest.py) | A set-level record beside N archives, so a missing or extra member is visible though each verifies. Moved to artifacts as `artifacts.set_manifest` (consolidation Task 4) | 3 |
 | [`router_reachability.py`](router_reachability.py) | Every routing entry resolves or carries a status from a closed set; prose is not a status | 2, 6 |
 | [`propagation_diff.py`](propagation_diff.py) | From a diff alone: content changed with a stalled currency date, a new file absent from its index, an unanswered reference | 3, 1 |
 | [`doc_claims.py`](doc_claims.py) | Resolve a document's path references and recompute the counts it declares, now | 3 |
 | [`plan_status.py`](../../libs/temporaries/temporaries/plan_status.py) | A machine-readable status per plan item, and a deferral whose own closure condition now holds. Moved to temporaries as `temporaries.plan_status` (consolidation Task 17) | 3 |
-| [`verdict_tripwire.py`](verdict_tripwire.py) | Prove an optimisation changed no verdict, with loosening and tightening as separate classes | 2 |
+| [`verdict_tripwire.py`](../../libs/evidence/evidence/verdict_tripwire.py) | Prove an optimisation changed no verdict, with loosening and tightening as separate classes. Moved to evidence as `evidence.verdict_tripwire` (consolidation Task 10) | 2 |
 | [`hand_count.py`](hand_count.py) | Byte-identical duplicates under two roots (high confidence) and prose numbers near a recomputable population (low, and said so) | 3 |
 | [`fidelity_ledger.py`](fidelity_ledger.py) | Kept, dropped and altered per unit with a reason from a closed vocabulary, recounted against the output | 3, 1 |
 | [`junit_gate.py`](../../libs/testgate/testgate/junit.py) | A vendor runner's report gated on executed cases and a skip budget; an unparseable report raises. Moved to testgate as `testgate.junit` (consolidation Task 24) | 1, 3 |
@@ -185,7 +185,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`subject_claim.py`](subject_claim.py) | An expiring lease per subject, holder-conditional release, a reserve-respecting retry, and a stamp minted inside the claim | 6, 4 |
 | [`one_way_verb.py`](one_way_verb.py) | A larger quorum for a one-way step, withheld by name on a shortfall, with gates re-checked after a cooling window | 4, 3 |
 | [`destructive_replace.py`](destructive_replace.py) | Four barriers before a replace: every unit reported, weights equal, scope equal in both directions, written equals reported | 4, 1 |
-| [`evidence_rollup.py`](evidence_rollup.py) | Weighted noisy-OR with contest detection, declared keys forced to review, and review state derived rather than stored | 5 |
+| [`evidence_rollup.py`](../../libs/evidence/evidence/evidence_rollup.py) | Weighted noisy-OR with contest detection, declared keys forced to review, and review state derived rather than stored. Moved to evidence as `evidence.evidence_rollup` (consolidation Task 10) | 5 |
 | [`threshold_margin.py`](../../libs/budgets/budgets/threshold_margin.py) | Thresholds refusing a margin of one, an empty table and a code default, with a propose-to-review path. Moved to budgets as `budgets.threshold_margin` (consolidation Task 13) | 2 |
 | [`shrink_ratchet.py`](shrink_ratchet.py) | A set that may only shrink by membership, with the parsed set proved equal to the one in force | 2 |
 | [`chain_verify.py`](../../libs/content-pins/content_pins/chain_verify.py) | Verify before append, a null link only at index zero, a sealer separate from the writer, anchored verification. Moved to content-pins as `content_pins.chain_verify` (consolidation Task 8) | 3, 4 |

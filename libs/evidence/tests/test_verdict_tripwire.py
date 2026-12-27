@@ -1,10 +1,15 @@
 import unittest
 
-from verdict_tripwire import (
+import _libpath  # noqa: F401
+from ground_rules.errors import DuplicateName, InputError, LoneString
+from ground_rules.verdict import FAIL, INCONCLUSIVE, PASS, UNREADABLE
+from evidence.verdict_tripwire import (
     ERRORED,
     HOLE,
     TIGHTENING,
     Counter,
+    Loosened,
+    TooExpensive,
     assert_no_loosening,
     compare,
 )
@@ -126,7 +131,7 @@ class ExpensiveOperationCounter(unittest.TestCase):
     def test_entering_the_machinery_fails_the_assertion(self):
         counter = Counter()
         counter.record()
-        with self.assertRaises(AssertionError) as caught:
+        with self.assertRaises(TooExpensive) as caught:
             counter.assert_at_most(0, what="interpreter spawn")
         self.assertIn("exists to avoid", str(caught.exception))
 
@@ -138,7 +143,7 @@ class ExpensiveOperationCounter(unittest.TestCase):
 
 class AssertNoLoosening(unittest.TestCase):
     def test_raises_on_a_hole(self):
-        with self.assertRaises(ValueError) as caught:
+        with self.assertRaises(Loosened) as caught:
             assert_no_loosening(
                 CASES, reference=reference, candidate=lambda c: "allow", order=ORDER
             )
@@ -149,6 +154,77 @@ class AssertNoLoosening(unittest.TestCase):
             CASES, reference=reference, candidate=lambda c: "deny", order=ORDER
         )
         self.assertEqual(len(report.tightenings), 2)
+
+
+class Defects(unittest.TestCase):
+    def test_b3_13_zero_cases_is_inconclusive(self):
+        report = compare([], reference=reference, candidate=reference, order=ORDER)
+        self.assertEqual(report.verdict, INCONCLUSIVE)
+        self.assertFalse(report.safe)
+
+    def test_b3_13_assert_no_loosening_refuses_zero_cases(self):
+        with self.assertRaises(Loosened) as caught:
+            assert_no_loosening([], reference=reference, candidate=reference, order=ORDER)
+        self.assertEqual(caught.exception.verdict, INCONCLUSIVE)
+        self.assertIn("no case compared", str(caught.exception))
+
+    def test_b3_13_one_agreeing_case_is_safe_and_passes(self):
+        report = compare(["benign"], reference=reference, candidate=reference, order=ORDER)
+        self.assertEqual((report.verdict, report.safe, report.identical), (PASS, True, True))
+
+
+class Verdicts(unittest.TestCase):
+    def test_a_hole_fails_a_crash_is_unreadable_and_a_tightening_passes(self):
+        hole = compare(CASES, reference=reference, candidate=lambda c: "allow", order=ORDER)
+        self.assertEqual(hole.verdict, FAIL)
+        tight = compare(CASES, reference=reference, candidate=lambda c: "deny", order=ORDER)
+        self.assertEqual(tight.verdict, PASS)
+
+        def crash(case):
+            raise KeyError(case)
+        self.assertEqual(compare(CASES, reference=reference, candidate=crash, order=ORDER).verdict, UNREADABLE)
+
+    def test_a_hole_outranks_a_crash(self):
+        def sometimes(case):
+            if case == "writes":
+                raise KeyError(case)
+            return "allow"
+        self.assertEqual(compare(CASES, reference=reference, candidate=sometimes, order=ORDER).verdict, FAIL)
+
+    def test_a_crash_through_assert_no_loosening_is_unsatisfied_with_its_verdict(self):
+        def crash(case):
+            raise KeyError(case)
+        with self.assertRaises(Loosened) as caught:
+            assert_no_loosening(CASES, reference=reference, candidate=crash, order=ORDER)
+        self.assertEqual(caught.exception.verdict, UNREADABLE)
+
+
+class Inputs(unittest.TestCase):
+    def test_a_lone_string_of_cases_is_refused(self):
+        with self.assertRaises(LoneString):
+            compare("abc", reference=reference, candidate=reference, order=ORDER)
+
+    def test_a_lone_string_of_verdicts_is_refused(self):
+        with self.assertRaises(LoneString):
+            compare(CASES, reference=reference, candidate=reference, order="allow")
+
+    def test_unhashable_verdicts_in_the_order_are_input_error(self):
+        with self.assertRaises(InputError):
+            compare(CASES, reference=reference, candidate=reference, order=(["allow"], ["deny"]))
+
+    def test_an_unhashable_verdict_from_a_gate_is_input_error_not_a_type_error(self):
+        with self.assertRaises(InputError):
+            compare(["benign"], reference=lambda c: ["allow"], candidate=lambda c: ["deny"], order=ORDER)
+
+    def test_a_repeated_verdict_in_the_order_is_a_duplicate_name(self):
+        with self.assertRaises(DuplicateName):
+            compare(CASES, reference=reference, candidate=reference, order=("allow", "allow"))
+
+    def test_a_limit_that_is_not_a_whole_number_is_refused(self):
+        for bad in (float("nan"), None, True, -1):
+            with self.subTest(bad=bad):
+                with self.assertRaises(InputError):
+                    Counter().assert_at_most(bad)
 
 
 if __name__ == "__main__":
