@@ -29,6 +29,7 @@ Shape:
     audit(defined, *, today, configured=None, retired=None, tickets_closed=None, warn_days=14)
         -> list[Finding]
     fatal_only(findings) -> list[Finding]
+    verdict(findings, *, checked) -> str     -- FAIL on a fatal finding, INCONCLUSIVE when nothing was checked
 
     kinds: no-owner, no-expiry, bad-expiry, expired, expiring, ticket-closed-still-present,
            retired-still-set, undefined
@@ -52,9 +53,16 @@ Evidence:
 from __future__ import annotations
 
 import datetime as _dt
-from typing import Iterable, List, Mapping, NamedTuple, Optional
+from collections.abc import Mapping as _Mapping
+from typing import Iterable, List, Mapping, NamedTuple, Optional, Sequence
 
-__all__ = ["Temporary", "Finding", "audit", "fatal_only", "KINDS"]
+from ground_rules.errors import InputError
+from ground_rules.require import require_count
+from ground_rules.verdict import FAIL, PASS, from_counts
+
+__all__ = ["NO_OWNER", "NO_EXPIRY", "BAD_EXPIRY", "EXPIRED", "EXPIRING", "TICKET_CLOSED",
+           "RETIRED_STILL_SET", "UNDEFINED", "KINDS", "VERDICT_OF", "Temporary", "Finding", "audit",
+           "fatal_only", "verdict"]
 
 NO_OWNER = "no-owner"
 NO_EXPIRY = "no-expiry"
@@ -76,6 +84,11 @@ KINDS = (
     UNDEFINED,
 )
 
+# What each kind comes to at worst. EXPIRING is a warning and passes. RETIRED_STILL_SET is fatal only
+# when the setting is off, so `Finding.verdict` (which follows `fatal`) is the exact answer per finding.
+VERDICT_OF = {NO_OWNER: FAIL, NO_EXPIRY: FAIL, BAD_EXPIRY: FAIL, EXPIRED: FAIL, EXPIRING: PASS,
+              TICKET_CLOSED: FAIL, RETIRED_STILL_SET: FAIL, UNDEFINED: FAIL}
+
 
 class Temporary(NamedTuple):
     """One declared temporary thing.
@@ -96,6 +109,10 @@ class Finding(NamedTuple):
     key: str
     fatal: bool
     detail: str = ""
+
+    @property
+    def verdict(self) -> str:
+        return FAIL if self.fatal else PASS
 
     def describe(self) -> str:
         suffix = f" ({self.detail})" if self.detail else ""
@@ -120,8 +137,14 @@ def audit(
     Findings are returned, never raised, so a caller can print the warnings and fail only on the fatal
     ones. `fatal_only` is there for that.
     """
-    if warn_days < 0:
-        raise ValueError(f"warn_days must not be negative, got {warn_days}")
+    if not isinstance(defined, _Mapping):
+        raise InputError(f"defined must map key to Temporary, not {type(defined).__name__}")
+    if not isinstance(today, _dt.date) or isinstance(today, _dt.datetime):
+        raise InputError(f"today must be a date, not {type(today).__name__}")
+    for key, spec in defined.items():
+        if not isinstance(spec, Temporary):
+            raise InputError(f"defined[{key!r}] must be a Temporary, not {type(spec).__name__}")
+    warn_days = require_count(warn_days, what="warn_days")
     configured = configured or {}
     retired = retired or {}
     tickets_closed = tickets_closed or {}
@@ -191,3 +214,12 @@ def audit(
 def fatal_only(findings: Iterable[Finding]) -> List[Finding]:
     """Just the fatal findings, for a caller that warns on the rest and exits on these."""
     return [finding for finding in findings if finding.fatal]
+
+
+def verdict(findings: Sequence[Finding], *, checked: int) -> str:
+    """FAIL when any finding is fatal, INCONCLUSIVE when `checked` is zero, else PASS.
+
+    `checked` is how many declared and configured keys `audit` looked at. No findings over nothing
+    checked is not a clean audit, so an empty `defined` never passes; warnings alone do pass.
+    """
+    return from_counts(checked=checked, failed=len(fatal_only(findings)))

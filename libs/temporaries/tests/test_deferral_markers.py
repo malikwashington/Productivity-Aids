@@ -4,17 +4,17 @@ The defining behaviour: both directions fail — a marker citing an unknown id A
 closed one. Checking only the first lets the register become a graveyard of closed rows with live
 markers pointing at them. The parse floor is the second: a changed table format must be loud.
 
-    python3 -m unittest discover -s new-v3/capabilities/tests -t .
+    python3 -B -m unittest discover -s libs/temporaries/tests -t libs/temporaries
 """
 from __future__ import annotations
 
-import sys
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import _libpath  # noqa: F401
+from ground_rules.errors import DuplicateName, InputError, LoneString, Unsatisfied
+from ground_rules.verdict import FAIL, INCONCLUSIVE, PASS
 
-import deferral_markers as dm  # noqa: E402
+from temporaries import deferral_markers as dm  # noqa: E402
 
 ROWS = [
     ("DEF-1", "open"),
@@ -71,8 +71,14 @@ class TestParseFloor(unittest.TestCase):
             dm.parse_register([("DEF-1", "open")], floor=10)
         self.assertIn("has the table format changed?", str(caught.exception))
 
-    def test_it_is_an_assertion_error_so_it_reads_as_a_broken_check(self):
-        self.assertTrue(issubclass(dm.ParseTooThin, AssertionError))
+    def test_it_is_an_inconclusive_unsatisfied_so_it_reads_as_a_broken_check(self):
+        """Not a ValueError (bad input, exit 2) and not an AssertionError: the world is not as required,
+        and nothing was judged."""
+        self.assertTrue(issubclass(dm.ParseTooThin, Unsatisfied))
+        self.assertFalse(issubclass(dm.ParseTooThin, ValueError))
+        with self.assertRaises(dm.ParseTooThin) as caught:
+            dm.parse_register([], floor=1)
+        self.assertEqual(caught.exception.verdict, INCONCLUSIVE)
 
     def test_an_empty_parse_raises(self):
         with self.assertRaises(dm.ParseTooThin):
@@ -134,6 +140,47 @@ class TestUnreferenced(unittest.TestCase):
         got = dm.unreferenced([("a.py", 1, "DEF-1"), ("a.py", 2, "DEF-3"), ("a.py", 3, "DEF-5")],
                               register())
         self.assertEqual(got, [])
+
+
+class TestVerdict(unittest.TestCase):
+    def test_no_markers_is_inconclusive_never_clean(self):
+        """A pattern that stopped matching finds none either."""
+        self.assertEqual(dm.verdict([], register()), INCONCLUSIVE)
+
+    def test_a_dangling_marker_fails(self):
+        self.assertEqual(dm.verdict([("a.py", 1, "DEF-99")], register()), FAIL)
+
+    def test_a_marker_on_a_closed_row_fails(self):
+        self.assertEqual(dm.verdict([("a.py", 1, "DEF-2")], register()), FAIL)
+
+    def test_an_open_row_nobody_cites_fails(self):
+        self.assertEqual(dm.verdict([("a.py", 1, "DEF-1")], register()), FAIL)
+
+    def test_every_open_row_cited_passes(self):
+        cited = [("a.py", n, "DEF-%d" % n) for n in (1, 3, 5)]
+        self.assertEqual(dm.verdict(cited, register()), PASS)
+
+    def test_unreferenced_is_public(self):
+        self.assertIn("unreferenced", dm.__all__)
+
+
+class TestBadInput(unittest.TestCase):
+    def test_a_floor_that_is_not_a_whole_number_is_refused(self):
+        for bad in (True, 1.5, float("nan"), "1", None):
+            with self.assertRaises(InputError):
+                dm.parse_register(ROWS, floor=bad)
+
+    def test_a_lone_string_of_rows_is_refused(self):
+        with self.assertRaises(LoneString):
+            dm.parse_register("DEF-1", floor=1)
+
+    def test_a_duplicate_id_is_a_duplicate_name(self):
+        with self.assertRaises(DuplicateName):
+            dm.parse_register([("DEF-1", "open"), (" DEF-1", "done")], floor=1)
+
+    def test_a_register_that_is_not_one_is_refused(self):
+        with self.assertRaises(InputError):
+            dm.dangling([("a.py", 1, "DEF-1")], {"DEF-1": "open"})
 
 
 if __name__ == "__main__":

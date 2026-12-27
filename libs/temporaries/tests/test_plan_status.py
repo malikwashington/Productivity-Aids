@@ -1,6 +1,11 @@
+import datetime as dt
 import unittest
 
-from plan_status import (
+import _libpath  # noqa: F401
+from ground_rules.errors import EmptyInput, InputError, Unsatisfied
+from ground_rules.verdict import FAIL, INCONCLUSIVE, PASS
+
+from temporaries.plan_status import (
     DEFERRAL_SATISFIED,
     DEFERRED,
     DONE,
@@ -15,7 +20,7 @@ from plan_status import (
     parse,
 )
 
-TODAY = "2026-12-23"
+TODAY = dt.date(2026, 12, 23)
 SHIPPED = frozenset({"docs/setup-guide.md"})
 
 
@@ -80,7 +85,7 @@ class Dates(unittest.TestCase):
 
     def test_today_is_supplied_not_sampled(self):
         files = {"a.md": "status: open\ndate: 2027-01-01\n"}
-        self.assertTrue(check(files, resolves=resolves, today="2027-06-01").ok)
+        self.assertTrue(check(files, resolves=resolves, today=dt.date(2027, 6, 1)).ok)
 
 
 class DeferralsMustBeRetirable(unittest.TestCase):
@@ -136,7 +141,7 @@ class Counting(unittest.TestCase):
 class AssertPlanCurrent(unittest.TestCase):
     def test_raises_naming_the_file(self):
         files = {"plan/a.md": "status: deferred\ndate: 2024-01-01\ncloses-when: docs/setup-guide.md\n"}
-        with self.assertRaises(ValueError) as caught:
+        with self.assertRaises(Unsatisfied) as caught:
             assert_plan_current(files, resolves=resolves, today=TODAY)
         self.assertIn("plan/a.md", str(caught.exception))
 
@@ -144,6 +149,73 @@ class AssertPlanCurrent(unittest.TestCase):
         assert_plan_current(
             {"plan/a.md": "status: done\ndate: 2026-01-01\n"}, resolves=resolves, today=TODAY
         )
+
+
+class DefectsD17(unittest.TestCase):
+    """b2 D17: word-bounded vague hints, dates as dates, an empty tree refused, a bold status read."""
+
+    def test_b2_D17_a_vague_word_inside_a_longer_word_is_not_vague(self):
+        # "monsoon" holds "soon"; the condition is a real path that resolves, so it is the satisfied-deferral
+        # finding and not an unretirable one.
+        text = "status: deferred\ndate: 2024-01-01\ncloses-when: docs/monsoon.md\n"
+        report = check({"a.md": text}, resolves=lambda condition: True, today=TODAY)
+        self.assertEqual(len(report.of_kind(UNRETIRABLE_DEFERRAL)), 0)
+        self.assertEqual(len(report.of_kind(DEFERRAL_SATISFIED)), 1)
+
+    def test_b2_D17_a_vague_word_standing_alone_is_still_vague(self):
+        for condition in ("Later", "when we can", "TBD.", "soon (maybe)", "in future"):
+            text = "status: deferred\ndate: 2024-01-01\ncloses-when: %s\n" % condition
+            report = check({"a.md": text}, resolves=resolves, today=TODAY)
+            self.assertEqual(len(report.of_kind(UNRETIRABLE_DEFERRAL)), 1, condition)
+
+    def test_b2_D17_a_date_that_does_not_exist_is_not_accepted_as_a_date(self):
+        for written in ("2026-02-30", "2026-13-01", "2026-00-10"):
+            report = check({"a.md": "status: open\ndate: %s\n" % written}, resolves=resolves, today=TODAY)
+            self.assertEqual(len(report.of_kind(MISSING_DATE)), 1, written)
+            self.assertIn("not a real date", report.of_kind(MISSING_DATE)[0].detail)
+
+    def test_b2_D17_a_date_equal_to_today_is_not_in_the_future(self):
+        report = check({"a.md": "status: open\ndate: 2026-12-23\n"}, resolves=resolves, today=TODAY)
+        self.assertTrue(report.ok)
+
+    def test_b2_D17_today_must_be_a_date(self):
+        for bad in ("2026-12-23", dt.datetime(2026, 12, 23), None, 20261223):
+            with self.assertRaises(InputError):
+                check({"a.md": "status: open\n"}, resolves=resolves, today=bad)
+
+    def test_b2_D17_an_empty_tree_raises_empty_input(self):
+        with self.assertRaises(EmptyInput):
+            check({}, resolves=resolves, today=TODAY)
+        with self.assertRaises(EmptyInput):
+            assert_plan_current({}, resolves=resolves, today=TODAY)
+
+    def test_b2_D17_a_bold_status_is_read(self):
+        for line in ("**Status:** done", "**Status**: done", "Status: done"):
+            report = check({"a.md": "%s\ndate: 2026-01-01\n" % line}, resolves=resolves, today=TODAY)
+            self.assertTrue(report.ok, line)
+            self.assertEqual(report.counted[DONE], 1, line)
+
+    def test_b2_D17_a_bold_status_outside_the_set_is_still_unknown(self):
+        report = check({"a.md": "**Status:** pending\n"}, resolves=resolves, today=TODAY)
+        self.assertEqual(len(report.of_kind(UNKNOWN_STATUS)), 1)
+
+
+class Verdicts(unittest.TestCase):
+    def test_a_clean_tree_passes(self):
+        self.assertEqual(check({"a.md": "status: open\ndate: 2026-01-01\n"}, resolves=resolves,
+                               today=TODAY).verdict, PASS)
+
+    def test_a_missing_status_fails(self):
+        self.assertEqual(check({"a.md": "prose\n"}, resolves=resolves, today=TODAY).verdict, FAIL)
+
+    def test_a_satisfied_deferral_is_inconclusive_until_a_person_closes_it(self):
+        text = "status: deferred\ndate: 2024-01-01\ncloses-when: docs/setup-guide.md\n"
+        self.assertEqual(check({"a.md": text}, resolves=resolves, today=TODAY).verdict, INCONCLUSIVE)
+
+    def test_the_raised_error_carries_the_verdict(self):
+        with self.assertRaises(Unsatisfied) as caught:
+            assert_plan_current({"a.md": "prose\n"}, resolves=resolves, today=TODAY)
+        self.assertEqual(caught.exception.verdict, FAIL)
 
 
 if __name__ == "__main__":

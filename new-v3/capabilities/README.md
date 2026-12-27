@@ -99,13 +99,13 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`single_root.py`](single_root.py) | Refuse a name two resolvers can both resolve, and flag one resolving into a retired tree | 6, 1 |
 | [`canonical_json.py`](../../libs/ground-rules/ground_rules/canonical.py) | A byte-stable canonical form, because `sort_keys=True` is not a fingerprint. Moved to ground-rules as `ground_rules.canonical` (consolidation Task 1) | 3 |
 | [`settle.py`](settle.py) | A poll loop with three outcomes, so an unreadable probe never becomes success | 1 |
-| [`temporary_lifecycle.py`](temporary_lifecycle.py) | One rule for flags, waivers and pins: owner, expiry, closed-ticket coupling, and the retirement asymmetry | 2 |
-| [`suppression_hygiene.py`](suppression_hygiene.py) | A waiver that dies with the line it excuses; an unused one reports itself | 2, 5 |
+| [`temporary_lifecycle.py`](../../libs/temporaries/temporaries/temporary_lifecycle.py) | One rule for flags, waivers and pins: owner, expiry, closed-ticket coupling, and the retirement asymmetry. Moved to temporaries as `temporaries.temporary_lifecycle` (consolidation Task 17) | 2 |
+| [`suppression_hygiene.py`](../../libs/temporaries/temporaries/suppression_hygiene.py) | A waiver that dies with the line it excuses; an unused one reports itself. Moved to temporaries as `temporaries.suppression_hygiene` (consolidation Task 17) | 2, 5 |
 | [`quantity.py`](quantity.py) | The unit travels with the value, and the converter refuses a conversion it was not told how to make | 1 |
 | [`segment_prefix.py`](segment_prefix.py) | Whole-segment prefix matching, so `billing` never matches `billing_admin` | 6 |
 | [`immutable_archive.py`](immutable_archive.py) | Refuse to republish a name with different bytes; an identical retry is a silent no-op | 3 |
 | [`oracle_independence.py`](oracle_independence.py) | Prove an answer key was not computed by the thing it judges | 5 |
-| [`deferral_markers.py`](deferral_markers.py) | Every parked thing cites an open row, in both directions, with a parse floor | 5 |
+| [`deferral_markers.py`](../../libs/temporaries/temporaries/deferral_markers.py) | Every parked thing cites an open row, in both directions, with a parse floor. Moved to temporaries as `temporaries.deferral_markers` (consolidation Task 17) | 5 |
 | [`blind_scanner.py`](blind_scanner.py) | A negative assertion must plant a canary and find it, or it proves nothing | 1, 5 |
 | [`provenance_origin.py`](provenance_origin.py) | A default that cannot impersonate a claim; absent authority is the lowest, not the highest | 5 |
 | [`issue_catalogue.py`](issue_catalogue.py) | A closed code registry that is the only constructor; literal wording; three-way reconciliation | 1, 4 |
@@ -141,7 +141,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`router_reachability.py`](router_reachability.py) | Every routing entry resolves or carries a status from a closed set; prose is not a status | 2, 6 |
 | [`propagation_diff.py`](propagation_diff.py) | From a diff alone: content changed with a stalled currency date, a new file absent from its index, an unanswered reference | 3, 1 |
 | [`doc_claims.py`](doc_claims.py) | Resolve a document's path references and recompute the counts it declares, now | 3 |
-| [`plan_status.py`](plan_status.py) | A machine-readable status per plan item, and a deferral whose own closure condition now holds | 3 |
+| [`plan_status.py`](../../libs/temporaries/temporaries/plan_status.py) | A machine-readable status per plan item, and a deferral whose own closure condition now holds. Moved to temporaries as `temporaries.plan_status` (consolidation Task 17) | 3 |
 | [`verdict_tripwire.py`](verdict_tripwire.py) | Prove an optimisation changed no verdict, with loosening and tightening as separate classes | 2 |
 | [`hand_count.py`](hand_count.py) | Byte-identical duplicates under two roots (high confidence) and prose numbers near a recomputable population (low, and said so) | 3 |
 | [`fidelity_ledger.py`](fidelity_ledger.py) | Kept, dropped and altered per unit with a reason from a closed vocabulary, recounted against the output | 3, 1 |
@@ -149,8 +149,8 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`precondition_ledger.py`](precondition_ledger.py) | Preconditions as data: verified, reused-or-created, owned, reversible, with `unknown` first class | 5, 1 |
 | [`translation_ledger.py`](translation_ledger.py) | Per-element fate and a refusal to emit while anything is unmapped, dropped or guessed | 3, 5 |
 | [`ignore_contract.py`](ignore_contract.py) | The tracked index against the ignore claim, plus secret-shaped names and editor lock files — path and reason only | 4, 2 |
-| [`exception_register.py`](exception_register.py) | A register of exceptions checked in both directions, with exactly one entry per subject | 3 |
-| [`owner_sweep.py`](owner_sweep.py) | Sweep by owner-process liveness rather than age, and return leaks as a named failure | 4, 1 |
+| [`exception_register.py`](../../libs/temporaries/temporaries/exception_register.py) | A register of exceptions checked in both directions, with exactly one entry per subject. Moved to temporaries as `temporaries.exception_register` (consolidation Task 17) | 3 |
+| [`owner_sweep.py`](../../libs/temporaries/temporaries/owner_sweep.py) | Sweep by owner-process liveness rather than age, and return leaks as a named failure. Moved to temporaries as `temporaries.owner_sweep` (consolidation Task 17) | 4, 1 |
 | [`experiment_quarantine.py`](experiment_quarantine.py) | Isolation as a test: every import of a quarantined module, with its line, and no exemption for tests | 5 |
 | [`parameter_contract.py`](parameter_contract.py) | Supplied values against a declared schema; a placeholder is fatal for the stage about to run and reported for the rest | 1, 2 |
 | [`descriptor_identity.py`](../../libs/content-pins/content_pins/descriptor_identity.py) | The reviewed descriptor against the copy at the reference, artifacts resolved on that reference, secrets compared masked, a failed fetch fatal. Moved to content-pins as `content_pins.descriptor_identity` (consolidation Task 8) | 3, 6 |

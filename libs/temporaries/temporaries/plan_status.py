@@ -31,7 +31,10 @@ Shape
     check(files, *, resolves, today, statuses=DEFAULT_STATUSES) -> Report
 
     ``resolves(condition)`` answers whether a deferral's stated closure condition
-    now holds.  ``today`` is passed in, never sampled.
+    now holds.  ``today`` is a ``datetime.date``, passed in, never sampled; a
+    file's ``date:`` is parsed with ``date.fromisoformat`` and compared as a
+    date.  The status may be written ``status: open`` or ``**Status:** open``.
+    No files is ``EmptyInput``.
 
 Deliberately not
     Does not sample a clock or read a tree -- both are injected.  Does not accept
@@ -48,8 +51,18 @@ Evidence
 
 from __future__ import annotations
 
+import datetime as _dt
 import re
+from collections.abc import Mapping as _Mapping
 from typing import Callable, Mapping, NamedTuple, Optional, Sequence, Tuple
+
+from ground_rules.errors import EmptyInput, InputError, Unsatisfied
+from ground_rules.require import require_count, require_names
+from ground_rules.verdict import FAIL, INCONCLUSIVE, PASS, worst
+
+__all__ = ["MISSING_STATUS", "UNKNOWN_STATUS", "MISSING_DATE", "FUTURE_DATE", "UNRETIRABLE_DEFERRAL",
+           "DEFERRAL_SATISFIED", "VERDICT_OF", "Declaration", "Finding", "Report", "parse", "check",
+           "assert_plan_current"]
 
 OPEN = "open"
 IN_PROGRESS = "in-progress"
@@ -66,12 +79,21 @@ FUTURE_DATE = "future-date"
 UNRETIRABLE_DEFERRAL = "unretirable-deferral"
 DEFERRAL_SATISFIED = "deferral-satisfied"
 
-_STATUS = re.compile(r"^\s*status:\s*(?P<value>\S+)\s*$", re.IGNORECASE)
-_DATE = re.compile(r"^\s*date:\s*(?P<value>\d{4}-\d{2}-\d{2})\s*$", re.IGNORECASE)
-_CLOSES = re.compile(r"^\s*closes[-_ ]when:\s*(?P<value>.+?)\s*$", re.IGNORECASE)
+# A key may be bold, as in `**Status:** open`: the colon sits inside or outside the asterisks.
+_STATUS = re.compile(r"^\s*(?:\*\*)?status(?::\*\*|\*\*:|:)\s*(?P<value>\S+)\s*$", re.IGNORECASE)
+_DATE = re.compile(r"^\s*(?:\*\*)?date(?::\*\*|\*\*:|:)\s*(?P<value>\d{4}-\d{2}-\d{2})\s*$", re.IGNORECASE)
+_CLOSES = re.compile(r"^\s*(?:\*\*)?closes[-_ ]when(?::\*\*|\*\*:|:)\s*(?P<value>.+?)\s*$", re.IGNORECASE)
 
-# A "closure condition" that states nothing a machine can ever evaluate.
-_VAGUE = ("later", "eventually", "soon", "someday", "tbd", "when we can", "in future")
+# A "closure condition" that states nothing a machine can ever evaluate. Matched as whole words, so
+# "docs/monsoon.md" is not "soon" and "tbdx" is not "tbd".
+_VAGUE = re.compile(
+    r"(?<!\w)(?:later|eventually|soon|someday|tbd|when we can|in future)(?!\w)", re.IGNORECASE
+)
+
+# Every finding blocks. A satisfied deferral is the one that is not a failure of the file: the
+# condition holds and a person must close the item, so it is INCONCLUSIVE rather than FAIL.
+VERDICT_OF = {MISSING_STATUS: FAIL, UNKNOWN_STATUS: FAIL, MISSING_DATE: FAIL, FUTURE_DATE: FAIL,
+              UNRETIRABLE_DEFERRAL: FAIL, DEFERRAL_SATISFIED: INCONCLUSIVE}
 
 
 class Declaration(NamedTuple):
@@ -91,8 +113,14 @@ class Report(NamedTuple):
     counted: Mapping[str, int]
 
     @property
+    def verdict(self) -> str:
+        """The worst finding's verdict; PASS with none. `check` refuses an empty tree, so none means
+        every file was read and was clean."""
+        return worst(VERDICT_OF[f.kind] for f in self.findings) if self.findings else PASS
+
+    @property
     def ok(self) -> bool:
-        return not self.findings
+        return self.verdict == PASS
 
     def of_kind(self, kind: str) -> Tuple[Finding, ...]:
         return tuple(f for f in self.findings if f.kind == kind)
@@ -128,7 +156,7 @@ def check(
     files: Mapping[str, str],
     *,
     resolves: Callable[[str], bool],
-    today: str,
+    today: _dt.date,
     statuses: Sequence[str] = DEFAULT_STATUSES,
     header_lines: int = 10,
 ) -> Report:
@@ -138,8 +166,17 @@ def check(
     holds -- typically "does this path exist" or "is this capability present".
     ``today`` is supplied, so the same tree checked twice gives the same answer.
     """
-    if not statuses:
-        raise ValueError("no status vocabulary was declared; every status would be unknown")
+    if not isinstance(files, _Mapping):
+        raise InputError("files must map path to text, not %s" % type(files).__name__)
+    if not files:
+        raise EmptyInput("files is empty; a plan tree of nothing has no statuses to read")
+    for path, text in files.items():
+        if not isinstance(text, str):
+            raise InputError("files[%r] must be text, not %s" % (path, type(text).__name__))
+    if not isinstance(today, _dt.date) or isinstance(today, _dt.datetime):
+        raise InputError("today must be a date, not %s" % type(today).__name__)
+    header_lines = require_count(header_lines, what="header_lines", minimum=1)
+    statuses = require_names(statuses, what="statuses")
 
     permitted = frozenset(statuses)
     findings = []
@@ -176,15 +213,27 @@ def check(
             findings.append(
                 Finding(MISSING_DATE, path, "the status carries no date, so it cannot age")
             )
-        elif declaration.date > today:
-            findings.append(
-                Finding(
-                    FUTURE_DATE,
-                    path,
-                    "the status is dated %s, which is after %s"
-                    % (declaration.date, today),
+        else:
+            try:
+                dated = _dt.date.fromisoformat(declaration.date)
+            except ValueError:
+                findings.append(
+                    Finding(
+                        MISSING_DATE,
+                        path,
+                        "%r is not a real date, so the status cannot age" % declaration.date,
+                    )
                 )
-            )
+            else:
+                if dated > today:
+                    findings.append(
+                        Finding(
+                            FUTURE_DATE,
+                            path,
+                            "the status is dated %s, which is after %s"
+                            % (declaration.date, today.isoformat()),
+                        )
+                    )
 
         if declaration.status == DEFERRED:
             condition = declaration.closes_when
@@ -197,7 +246,7 @@ def check(
                         "retire it",
                     )
                 )
-            elif any(hint in condition.lower() for hint in _VAGUE):
+            elif _VAGUE.search(condition):
                 findings.append(
                     Finding(
                         UNRETIRABLE_DEFERRAL,
@@ -223,11 +272,11 @@ def assert_plan_current(
     files: Mapping[str, str],
     *,
     resolves: Callable[[str], bool],
-    today: str,
+    today: _dt.date,
     statuses: Sequence[str] = DEFAULT_STATUSES,
     header_lines: int = 10,
 ) -> Report:
-    """Raise when any plan item is unreadable or outlived its deferral."""
+    """Raise Unsatisfied when any plan item is unreadable or outlived its deferral."""
     report = check(
         files,
         resolves=resolves,
@@ -239,5 +288,6 @@ def assert_plan_current(
         lines = "\n".join(
             "  [%s] %s: %s" % (f.kind, f.path, f.detail) for f in report.findings
         )
-        raise ValueError("%d plan defect(s):\n%s" % (len(report.findings), lines))
+        raise Unsatisfied("%d plan defect(s):\n%s" % (len(report.findings), lines),
+                          verdict=report.verdict, result=report)
     return report

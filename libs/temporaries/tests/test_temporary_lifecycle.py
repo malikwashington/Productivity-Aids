@@ -5,18 +5,18 @@ governed), and a retired key still set is fatal only when set OFF — because of
 the operator believes something is disabled that is running. A suite checking only expiry would pass
 against the lint that already existed and still let both through.
 
-    python3 -m unittest discover -s new-v3/capabilities/tests -t .
+    python3 -B -m unittest discover -s libs/temporaries/tests -t libs/temporaries
 """
 from __future__ import annotations
 
 import datetime as dt
-import sys
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import _libpath  # noqa: F401
+from ground_rules.errors import InputError
+from ground_rules.verdict import FAIL, INCONCLUSIVE, PASS
 
-import temporary_lifecycle as tl  # noqa: E402
+from temporaries import temporary_lifecycle as tl  # noqa: E402
 
 TODAY = dt.date(2026, 12, 23)
 
@@ -164,6 +164,39 @@ class TestReporting(unittest.TestCase):
 
     def test_every_kind_is_declared(self):
         self.assertEqual(len(set(tl.KINDS)), 8)
+
+
+class TestVerdict(unittest.TestCase):
+    def test_nothing_checked_is_inconclusive_never_a_pass(self):
+        findings = tl.audit({}, today=TODAY)
+        self.assertEqual(findings, [])
+        self.assertEqual(tl.verdict(findings, checked=0), INCONCLUSIVE)
+
+    def test_a_clean_audit_of_something_passes(self):
+        spec = {"a": tl.Temporary("me", "2027-06-01")}
+        self.assertEqual(tl.verdict(tl.audit(spec, today=TODAY), checked=1), PASS)
+
+    def test_a_fatal_finding_fails_and_a_warning_alone_passes(self):
+        expired = {"a": tl.Temporary("me", "2026-01-01")}
+        self.assertEqual(tl.verdict(tl.audit(expired, today=TODAY), checked=1), FAIL)
+        expiring = {"a": tl.Temporary("me", "2026-12-30")}
+        self.assertEqual(tl.verdict(tl.audit(expiring, today=TODAY), checked=1), PASS)
+
+    def test_a_finding_carries_its_own_verdict(self):
+        self.assertEqual(tl.Finding(tl.EXPIRING, "k", False).verdict, PASS)
+        self.assertEqual(tl.Finding(tl.EXPIRED, "k", True).verdict, FAIL)
+
+    def test_bad_input_is_refused(self):
+        spec = {"a": tl.Temporary("me", "2027-06-01")}
+        for bad in ("2026-12-23", dt.datetime(2026, 12, 23), None):
+            with self.assertRaises(InputError):
+                tl.audit(spec, today=bad)
+        with self.assertRaises(InputError):
+            tl.audit(["a"], today=TODAY)
+        with self.assertRaises(InputError):
+            tl.audit({"a": "2027-06-01"}, today=TODAY)
+        with self.assertRaises(InputError):
+            tl.audit(spec, today=TODAY, warn_days=True)
 
 
 if __name__ == "__main__":

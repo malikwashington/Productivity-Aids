@@ -1,6 +1,10 @@
 import unittest
 
-from exception_register import (
+import _libpath  # noqa: F401
+from ground_rules.errors import DuplicateName, InputError, LoneString, Unsatisfied
+from ground_rules.verdict import FAIL, INCONCLUSIVE, PASS
+
+from temporaries.exception_register import (
     ACTIVE,
     DANGLING_ENTRY,
     MISSING_FIELD,
@@ -121,7 +125,7 @@ class EntryValidation(unittest.TestCase):
 class AssertRegister(unittest.TestCase):
     def test_raises_naming_the_subject_and_the_matched_count(self):
         entries = [Entry("e-1", "fork-a"), Entry("e-2", "gone")]
-        with self.assertRaises(ValueError) as caught:
+        with self.assertRaises(Unsatisfied) as caught:
             assert_register(entries, subjects=("fork-a", "fork-b"))
         message = str(caught.exception)
         self.assertIn("1 subject(s) correctly registered", message)
@@ -130,6 +134,46 @@ class AssertRegister(unittest.TestCase):
 
     def test_a_sound_register_does_not_raise(self):
         self.assertTrue(assert_register([Entry("e-1", "fork-a")], subjects=("fork-a",)).ok)
+
+
+class Verdicts(unittest.TestCase):
+    def test_an_empty_register_over_nothing_is_inconclusive_not_ok(self):
+        report = check([], subjects=())
+        self.assertEqual(report.verdict, INCONCLUSIVE)
+        self.assertFalse(report.ok)
+
+    def test_assert_register_refuses_to_pass_nothing(self):
+        with self.assertRaises(Unsatisfied) as caught:
+            assert_register([], subjects=())
+        self.assertEqual(caught.exception.verdict, INCONCLUSIVE)
+
+    def test_a_defect_fails_and_a_match_passes(self):
+        self.assertEqual(check([Entry("e-1", "fork-a")], subjects=("fork-a",)).verdict, PASS)
+        self.assertEqual(check([Entry("e-1", "fork-a")], subjects=()).verdict, FAIL)
+
+    def test_a_failed_assert_carries_the_report(self):
+        with self.assertRaises(Unsatisfied) as caught:
+            assert_register([Entry("e-1", "gone")], subjects=("fork-a",))
+        self.assertEqual(len(caught.exception.result.defects), 2)
+
+
+class BadInput(unittest.TestCase):
+    def test_a_lone_string_for_a_list_is_refused(self):
+        entries = [Entry("e-1", "fork-a")]
+        with self.assertRaises(LoneString):
+            check(entries, subjects="fork-a")
+        with self.assertRaises(LoneString):
+            check(entries, subjects=("fork-a",), required_fields="owner")
+        with self.assertRaises(LoneString):
+            check(entries, subjects=("fork-a",), live_statuses="active")
+
+    def test_two_entries_with_one_id_are_refused(self):
+        with self.assertRaises(DuplicateName):
+            check([Entry("e-1", "fork-a"), Entry("e-1", "fork-b")], subjects=("fork-a", "fork-b"))
+
+    def test_a_row_that_is_not_an_entry_is_refused(self):
+        with self.assertRaises(InputError):
+            check([("e-1", "fork-a")], subjects=("fork-a",))
 
 
 if __name__ == "__main__":

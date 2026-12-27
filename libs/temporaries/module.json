@@ -1,0 +1,13 @@
+{
+  "name": "temporaries",
+  "exports": {
+    "temporary_lifecycle": "temporaries/temporary_lifecycle.py",
+    "suppression_hygiene": "temporaries/suppression_hygiene.py",
+    "exception_register": "temporaries/exception_register.py",
+    "deferral_markers": "temporaries/deferral_markers.py",
+    "plan_status": "temporaries/plan_status.py",
+    "owner_sweep": "temporaries/owner_sweep.py"
+  },
+  "depends_on": ["ground-rules"],
+  "optional_depends_on": []
+}

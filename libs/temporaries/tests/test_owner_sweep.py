@@ -1,6 +1,10 @@
 import unittest
 
-from owner_sweep import (
+import _libpath  # noqa: F401
+from ground_rules.errors import DuplicateName, InputError, LoneString, Unsatisfied
+from ground_rules.verdict import FAIL, INCONCLUSIVE, PASS
+
+from temporaries.owner_sweep import (
     LIVE_OWNER,
     NO_MARKER,
     TOO_YOUNG,
@@ -133,7 +137,7 @@ class RequireClean(unittest.TestCase):
         def remove(name):
             raise OSError("busy")
 
-        with self.assertRaises(ValueError) as caught:
+        with self.assertRaises(Unsatisfied) as caught:
             require_clean(apply(decided, remove=remove))
         message = str(caught.exception)
         self.assertIn("1 directory(ies) leaked", message)
@@ -142,6 +146,64 @@ class RequireClean(unittest.TestCase):
     def test_a_clean_outcome_does_not_raise(self):
         decided = plan([Candidate("a", 999, 120.0)], max_age_seconds=60, is_alive=is_alive)
         require_clean(apply(decided, remove=lambda name: None))
+
+
+class Verdicts(unittest.TestCase):
+    def test_a_sweep_that_looked_at_nothing_is_inconclusive_not_ok(self):
+        outcome = apply(plan([], max_age_seconds=60, is_alive=is_alive), remove=lambda name: None)
+        self.assertEqual(outcome.verdict, INCONCLUSIVE)
+        self.assertFalse(outcome.ok)
+
+    def test_retained_directories_are_not_failures(self):
+        decided = plan([Candidate("a", 1, 999.0)], max_age_seconds=60, is_alive=is_alive)
+        outcome = apply(decided, remove=lambda name: None)
+        self.assertEqual(outcome.verdict, PASS)
+        self.assertTrue(outcome.ok)
+
+    def test_a_leak_fails(self):
+        decided = plan([Candidate("a", 999, 120.0)], max_age_seconds=60, is_alive=is_alive)
+
+        def remove(name):
+            raise OSError("busy")
+
+        self.assertEqual(apply(decided, remove=remove).verdict, FAIL)
+
+    def test_a_clean_removal_passes(self):
+        decided = plan([Candidate("a", 999, 120.0)], max_age_seconds=60, is_alive=is_alive)
+        self.assertEqual(apply(decided, remove=lambda name: None).verdict, PASS)
+
+
+class BadInput(unittest.TestCase):
+    """The destructive direction of a bad number is removal, so each of these must refuse."""
+
+    def test_a_non_finite_window_is_refused(self):
+        for bad in (float("nan"), float("inf"), True, "60", None):
+            with self.assertRaises(InputError):
+                plan([Candidate("a", 999, 120.0)], max_age_seconds=bad, is_alive=is_alive)
+
+    def test_a_non_finite_age_is_refused(self):
+        """NaN is never within the window, so it would have become removable."""
+        for bad in (float("nan"), float("inf"), None):
+            with self.assertRaises(InputError):
+                plan([Candidate("a", 999, bad)], max_age_seconds=60, is_alive=is_alive)
+
+    def test_a_repeated_name_is_refused(self):
+        twice = [Candidate("a", 999, 120.0), Candidate("a", 1, 5.0)]
+        with self.assertRaises(DuplicateName):
+            plan(twice, max_age_seconds=60, is_alive=is_alive)
+
+    def test_a_lone_string_of_candidates_is_refused(self):
+        with self.assertRaises(LoneString):
+            plan("a", max_age_seconds=60, is_alive=is_alive)
+
+    def test_a_pid_that_is_not_an_int_is_refused(self):
+        for bad in (True, "999", 1.5):
+            with self.assertRaises(InputError):
+                plan([Candidate("a", bad, 120.0)], max_age_seconds=60, is_alive=is_alive)
+
+    def test_apply_takes_a_plan(self):
+        with self.assertRaises(InputError):
+            apply(("a",), remove=lambda name: None)
 
 
 if __name__ == "__main__":

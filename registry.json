@@ -796,6 +796,21 @@
       "optional_depends_on": [],
       "path": "new-new/synth-data"
     },
+    "temporaries": {
+      "depends_on": [
+        "ground-rules"
+      ],
+      "exports": {
+        "deferral_markers": "temporaries/deferral_markers.py",
+        "exception_register": "temporaries/exception_register.py",
+        "owner_sweep": "temporaries/owner_sweep.py",
+        "plan_status": "temporaries/plan_status.py",
+        "suppression_hygiene": "temporaries/suppression_hygiene.py",
+        "temporary_lifecycle": "temporaries/temporary_lifecycle.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/temporaries"
+    },
     "tenant-isolation": {
       "depends_on": [
         "column-actions",

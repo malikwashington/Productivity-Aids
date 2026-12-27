@@ -31,6 +31,7 @@ Design problem
 Shape
     Entry(id, subject, status, fields)
     check(entries, subjects, *, required_fields=(), live_statuses=...) -> Report
+    assert_register(...) -> Report         -- raises Unsatisfied on any defect
 
     ``subjects`` is the set of things that actually exist, supplied by the
     caller.  A Report separates dangling entries, unregistered subjects,
@@ -52,11 +53,22 @@ from __future__ import annotations
 
 from typing import Iterable, Mapping, NamedTuple, Sequence, Tuple
 
+from ground_rules.errors import InputError, Unsatisfied
+from ground_rules.require import require_names, require_sequence_not_str, require_unique_names
+from ground_rules.verdict import FAIL, PASS, from_counts
+
+__all__ = ["DANGLING_ENTRY", "UNREGISTERED_SUBJECT", "OVER_CITED_SUBJECT", "MISSING_FIELD",
+           "RETIRED_BUT_PRESENT", "VERDICT_OF", "Entry", "Defect", "Report", "check", "assert_register"]
+
 DANGLING_ENTRY = "dangling-entry"
 UNREGISTERED_SUBJECT = "unregistered-subject"
 OVER_CITED_SUBJECT = "over-cited-subject"
 MISSING_FIELD = "missing-field"
 RETIRED_BUT_PRESENT = "retired-but-present"
+
+# Every kind is a disagreement between the register and what exists.
+VERDICT_OF = {DANGLING_ENTRY: FAIL, UNREGISTERED_SUBJECT: FAIL, OVER_CITED_SUBJECT: FAIL,
+              MISSING_FIELD: FAIL, RETIRED_BUT_PRESENT: FAIL}
 
 ACTIVE = "active"
 RETIRED = "retired"
@@ -83,8 +95,14 @@ class Report(NamedTuple):
     matched: int
 
     @property
+    def verdict(self) -> str:
+        """FAIL on any defect; INCONCLUSIVE when nothing was matched or found wrong (an empty register
+        of nothing); else PASS."""
+        return from_counts(checked=self.matched + len(self.defects), failed=len(self.defects))
+
+    @property
     def ok(self) -> bool:
-        return not self.defects
+        return self.verdict == PASS
 
     def of_kind(self, kind: str) -> Tuple[Defect, ...]:
         return tuple(d for d in self.defects if d.kind == kind)
@@ -103,15 +121,21 @@ def check(
     An entry outside them whose subject still exists is reported, because the
     exception exists and the register denies it.
     """
-    present = set(subjects)
-    live = frozenset(live_statuses)
+    present = set(require_sequence_not_str(subjects, what="subjects"))
+    live = frozenset(require_names(live_statuses, what="live_statuses"))
+    required_fields = require_names(required_fields, what="required_fields", allow_empty=True)
+    entries = require_sequence_not_str(entries, what="entries")
+    for entry in entries:
+        if not isinstance(entry, Entry):
+            raise InputError("entries must hold Entry rows, not %s" % type(entry).__name__)
+        if not entry.id:
+            raise InputError("every register entry needs an id")
+    require_unique_names(entries, what="entry ids", name_of=lambda entry: entry.id)
 
     by_subject = {}
     defects = []
 
     for entry in entries:
-        if not entry.id:
-            raise ValueError("every register entry needs an id")
         by_subject.setdefault(entry.subject, []).append(entry)
 
         for field in required_fields:
@@ -192,7 +216,7 @@ def assert_register(
     required_fields: Sequence[str] = (),
     live_statuses: Sequence[str] = DEFAULT_LIVE_STATUSES,
 ) -> Report:
-    """Raise on any disagreement between the register and reality."""
+    """Raise Unsatisfied on any disagreement between the register and reality, and on nothing to compare."""
     report = check(
         entries,
         subjects,
@@ -210,8 +234,12 @@ def assert_register(
             )
             for d in report.defects
         )
-        raise ValueError(
+        raise Unsatisfied(
             "%d register defect(s), %d subject(s) correctly registered:\n%s"
-            % (len(report.defects), report.matched, lines)
+            % (len(report.defects), report.matched, lines),
+            result=report,
         )
+    if report.verdict != PASS:
+        raise Unsatisfied("nothing to compare: no entries and no subjects", verdict=report.verdict,
+                          result=report)
     return report

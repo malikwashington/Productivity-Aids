@@ -33,6 +33,8 @@ Shape:
     parse_register(rows, *, floor) -> Register
     dangling(markers, register) -> list[str]
     find_markers(text, *, pattern=MARKER) -> list[tuple[int, str]]
+    unreferenced(markers, register) -> list[str]
+    verdict(markers, register) -> str             -- dangling or unreferenced FAIL, no markers INCONCLUSIVE
 
 Deliberately not:
     - It does not read files or walk a tree. Hand it text and rows; discovering either is per-project.
@@ -50,9 +52,14 @@ Evidence:
 from __future__ import annotations
 
 import re
-from typing import Dict, Iterable, List, Mapping, NamedTuple, Sequence, Set, Tuple
+from typing import Dict, Iterable, List, NamedTuple, Set, Tuple
 
-__all__ = ["MARKER", "Register", "ParseTooThin", "parse_register", "dangling", "find_markers"]
+from ground_rules.errors import InputError, Unsatisfied
+from ground_rules.require import require_count, require_sequence_not_str, require_unique_names
+from ground_rules.verdict import INCONCLUSIVE, from_counts
+
+__all__ = ["MARKER", "Register", "ParseTooThin", "parse_register", "dangling", "unreferenced",
+           "find_markers", "verdict"]
 
 #: `TODO(DEF-12)`, `FIXME(GH-4)`, `DEFER(ABC-999)`. The id is group 1.
 MARKER = re.compile(r"\b(?:TODO|FIXME|DEFER|XXX|HACK)\(([A-Z][A-Z0-9]*-\d+)\)")
@@ -62,13 +69,16 @@ MARKER = re.compile(r"\b(?:TODO|FIXME|DEFER|XXX|HACK)\(([A-Z][A-Z0-9]*-\d+)\)")
 CLOSED_PREFIXES = ("done", "dropped", "closed", "resolved", "withdrawn", "superseded")
 
 
-class ParseTooThin(AssertionError):
+class ParseTooThin(Unsatisfied):
     """The register parse produced fewer rows than the floor.
 
-    An AssertionError because it reports that the *check* is broken, not the code: a changed table
-    format yields zero rows, after which every marker looks unknown -- or, worse, every marker looks
-    fine because nothing contradicts it.
+    It reports that the *check* is broken, not the code: a changed table format yields zero rows, after
+    which every marker looks unknown -- or, worse, every marker looks fine because nothing contradicts
+    it. The verdict is INCONCLUSIVE: nothing was judged.
     """
+
+    def __init__(self, message: str, *, result: object = None) -> None:
+        super().__init__(message, verdict=INCONCLUSIVE, result=result)
 
 
 class Register(NamedTuple):
@@ -96,22 +106,19 @@ def parse_register(rows: Iterable[Tuple[str, str]], *, floor: int) -> Register:
     register parsed to nothing is a format change, not a project with no deferred work, and the two have
     opposite responses.
 
-    Raises ValueError on a duplicate id, because two rows for one id means the register has two answers
-    about whether it is open.
+    Raises DuplicateName on a duplicate id, because two rows for one id means the register has two
+    answers about whether it is open.
     """
-    if floor < 1:
-        raise ValueError(
-            f"floor must be at least 1, got {floor}; a register parsed to nothing is a format "
-            "change, not a project with no deferred work"
-        )
+    floor = require_count(floor, what="floor", minimum=1)
+    pairs = require_sequence_not_str(rows, what="rows")
+    for pair in pairs:
+        if not (isinstance(pair, (tuple, list)) and len(pair) == 2):
+            raise InputError(f"a register row is an (id, status) pair, not {pair!r}")
+    # Two rows for one id would give the register two answers about whether it is open.
+    require_unique_names(pairs, what="register ids", name_of=lambda pair: str(pair[0]).strip())
     table: Dict[str, str] = {}
-    for identifier, status in rows:
-        key = str(identifier).strip()
-        if key in table:
-            raise ValueError(
-                f"{key} appears twice in the register; it would have two answers about being open"
-            )
-        table[key] = str(status)
+    for identifier, status in pairs:
+        table[str(identifier).strip()] = str(status)
     if len(table) < floor:
         raise ParseTooThin(
             f"parsed only {len(table)} register row(s), floor is {floor}; has the table format changed?"
@@ -128,6 +135,19 @@ def find_markers(text: str, *, pattern: "re.Pattern[str]" = MARKER) -> List[Tupl
     return found
 
 
+def _check_register(register: object) -> None:
+    if not isinstance(register, Register):
+        raise InputError(f"register must be a Register, not {type(register).__name__}")
+
+
+def _triples(markers: Iterable[Tuple[str, int, str]]) -> Tuple[Tuple[str, int, str], ...]:
+    found = require_sequence_not_str(markers, what="markers")
+    for marker in found:
+        if not (isinstance(marker, (tuple, list)) and len(marker) == 3):
+            raise InputError(f"a marker is a (where, line, id) triple, not {marker!r}")
+    return tuple(found)
+
+
 def dangling(
     markers: Iterable[Tuple[str, int, str]],
     register: Register,
@@ -142,11 +162,12 @@ def dangling(
 
     Returned sorted, so a report is stable between runs.
     """
+    _check_register(register)
     known = register.known
     live = register.open
     problems: List[str] = []
 
-    for where, line, identifier in markers:
+    for where, line, identifier in _triples(markers):
         if identifier not in known:
             problems.append(f"{where}:{line}: {identifier} is not in the register")
         elif identifier not in live:
@@ -162,5 +183,18 @@ def unreferenced(markers: Iterable[Tuple[str, int, str]], register: Register) ->
     The third direction, and a weaker signal than the other two -- an open row with no marker may simply
     be work that has not started. Reported separately so a caller can warn rather than fail.
     """
-    cited = {identifier for _where, _line, identifier in markers}
+    _check_register(register)
+    cited = {identifier for _where, _line, identifier in _triples(markers)}
     return sorted(register.open - cited)
+
+
+def verdict(markers: Iterable[Tuple[str, int, str]], register: Register) -> str:
+    """FAIL when a marker dangles or an open row is unreferenced, INCONCLUSIVE with no markers, else PASS.
+
+    No markers is not a clean scan: a pattern that stopped matching finds none either. A caller that
+    wants an unreferenced row as a warning calls `dangling` and `unreferenced` itself.
+    """
+    found = _triples(markers)
+    if not found:
+        return INCONCLUSIVE
+    return from_counts(checked=len(found), failed=len(dangling(found, register)) + len(unreferenced(found, register)))
