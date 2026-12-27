@@ -614,6 +614,67 @@ class Privacy(unittest.TestCase):
         self.assertEqual(len(t.calls), 1)
         self.assertNotIn(b"4111111111111111", t.calls[0]["body"])
 
+    def test_wire_scan_skips_the_configured_host(self):
+        replies = {"ollama": {"model": "m", "message": {"role": "assistant", "content": "ok"}, "done": True},
+                   "openai-compatible": {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+                                         "usage": {"prompt_tokens": 1, "completion_tokens": 1}}}
+        cases = [("ollama", "http://127.0.0.1:11434"), ("ollama", "http://192.168.1.20:11434"),
+                 ("openai-compatible", "http://10.0.0.5:8000/v1")]
+        for mode in ("live", "record"):
+            for provider, base in cases:
+                with self.subTest(mode=mode, provider=provider, base=base), tempfile.TemporaryDirectory() as d:
+                    t = FakeTransport([(200, {}, replies[provider])])
+                    c = lc.Client({"mode": mode, "provider": provider, "base_url": base, "api_key_env": "K",
+                                   "cassettes_dir": d, "privacy": {"policy": str(POLICY), "approval_ref": "D-1"}},
+                                  transport=t, sleep=lambda s: None)
+                    self.assertEqual(c.call(lc.Request("m", [{"role": "user", "content": "hello"}])).text, "ok")
+                    self.assertEqual(len(t.calls), 1)
+                    self.assertTrue(t.calls[0]["url"].startswith(base))
+
+    def test_wire_scan_still_scans_the_request_part_of_the_url(self):
+        card = "4111111111111111"
+        azure = {"mode": "live", "provider": "azure-openai", "endpoint": "http://10.0.0.5", "api_key_env": "K",
+                 "privacy": {"policy": str(POLICY), "approval_ref": "D-1"}}
+        # A card as the model is refused by the model check before any URL is built...
+        t = FakeTransport([OK])
+        with self.assertRaises(lc.ConfigError) as cm:
+            lc.Client(azure, transport=t).call(lc.Request(card, [{"role": "user", "content": "hi"}]))
+        self.assertIn("privacy", str(cm.exception))
+        self.assertEqual(t.calls, [])
+        # ...and the wire scan would catch it too: the deployment segment after the endpoint is scanned.
+        c = lc.Client(azure, transport=t)
+        for url in (f"http://10.0.0.5/openai/deployments/{card}/chat/completions?api-version=2024-10-21",
+                    "http://10.0.0.5/openai/deployments/10.0.0.9/chat/completions?api-version=2024-10-21"):
+            with self.subTest(url=url):
+                with self.assertRaises(lc.ConfigError) as cm:
+                    c._wire_scan(url, {})
+                self.assertIn("URL", str(cm.exception))
+                self.assertNotIn(card, str(cm.exception))
+        # Through a real call: a model the check passes, mapped to a deployment that puts a card in the URL.
+        t = FakeTransport([OK])
+        with self.assertRaises(lc.ConfigError):
+            lc.Client(dict(azure, deployments={"m": card}), transport=t).call(
+                lc.Request("m", [{"role": "user", "content": "hi"}]))
+        self.assertEqual(t.calls, [])
+
+    def test_wire_scan_refuses_a_value_it_cannot_scan(self):
+        class Opaque:
+            def __str__(self):
+                return "card 4111111111111111"
+
+        def inject(r):
+            return lc.Request(r.model, [{"role": "assistant", "content": [
+                {"type": "tool_use", "id": "t1", "name": "f", "input": {"x": Opaque()}}]}], metadata=r.metadata)
+
+        t = FakeTransport([OK])
+        c = lc.Client({"mode": "live", "provider": "ollama", "api_key_env": "K",
+                       "privacy": {"policy": str(POLICY), "approval_ref": "D-1"}},
+                      transport=t, sleep=lambda s: None, pre_send=inject)
+        with self.assertRaises(lc.ConfigError) as cm:
+            c.call(lc.Request("m", [{"role": "user", "content": "hi"}]))
+        self.assertIn("privacy", str(cm.exception))
+        self.assertEqual(t.calls, [])
+
     def test_live_without_privacy_is_exit_2(self):
         for mode in ("live", "record"):
             with self.assertRaises(lc.ConfigError) as cm:

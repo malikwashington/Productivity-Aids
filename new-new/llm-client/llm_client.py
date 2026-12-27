@@ -885,9 +885,10 @@ class Client:
 
     def _wire_scan(self, url: str, body: Any):
         """Under a privacy policy, the last check before anything is sent: the policy's detectors over
-        the URL and every string, number and key of the body the adapter built. An adapter can join
-        separately redacted pieces back into something the policy redacts (Chat Completions joins
-        text blocks with ""); any match refuses the call."""
+        the request-derived part of the URL and every string, number and key of the body the adapter
+        built. An adapter can join separately redacted pieces back into something the policy redacts
+        (Chat Completions joins text blocks with ""); any match, or a value of a type the scan cannot
+        read, refuses the call."""
         if not self.privacy or self.privacy["policy"] is None:
             return
         redact, policy = self.privacy["redact"], self.privacy["policy"]
@@ -915,8 +916,29 @@ class Client:
             elif isinstance(v, (list, tuple)):
                 for i, x in enumerate(v):
                     walk(x, f"{where}[{i}]")
-        check(url, "the URL")
+            elif v is not None and not isinstance(v, bool):
+                # canonical() would send it as str(v); refuse rather than guess what that holds.
+                raise ConfigError(f"privacy: the {self.provider} request body holds a "
+                                  f"{type(v).__name__} at {where}, which the privacy scan cannot read; "
+                                  "refusing, nothing was sent")
+        rest = self._url_request_part(url)
+        if redact.redact_for(rest, policy=policy, destination="llm")[0] != rest:
+            raise ConfigError(f"privacy: the {self.provider} request URL would send data the policy redacts "
+                              "in the part the request decides (the model or deployment segment); "
+                              "refusing, nothing was sent")
         walk(body, "body")
+
+    def _url_request_part(self, url: str) -> str:
+        """The part of url that comes from the request, for the wire scan. The scheme, host and the
+        configured base_url/endpoint are config, not request data: an IP-addressed self-hosted endpoint
+        (ollama at http://192.168.1.20:11434) must not trip the IPV4 detector. With a configured prefix
+        the rest of the URL is returned; otherwise (adapter-default hosts, vertex) its path and query."""
+        for key in ("base_url", "endpoint"):
+            base = self.cfg.get(key)
+            if isinstance(base, str) and base.rstrip("/") and url.startswith(base.rstrip("/")):
+                return url[len(base.rstrip("/")):]
+        u = urllib.parse.urlsplit(url)
+        return u.path + ("?" + u.query if u.query else "")
 
     def _save_cassette(self, sha, url, headers, body, status, js, latency_ms):
         d = self._path(self.cfg["cassettes_dir"])
