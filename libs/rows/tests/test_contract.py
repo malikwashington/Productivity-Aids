@@ -9,7 +9,7 @@ from rows import keyed_random as kr
 from rows import rowset_fingerprint as rf
 from ground_rules.contract import Param, Subject, contract_tests
 from ground_rules.require import require_sequence_not_str
-from ground_rules.verdict import INCONCLUSIVE, PASS
+from ground_rules.verdict import FAIL, INCONCLUSIVE, PASS
 
 STATEMENT = "load.sql:MERGE ON t.id = s.id"
 ROWS = [["a", 1], ["b", 2]]
@@ -32,7 +32,7 @@ def _fingerprinted(fingerprint):
 
 
 def _differences(buckets):
-    return PASS if not buckets else "fail"
+    return PASS if not buckets else FAIL
 
 
 SUBJECTS = [

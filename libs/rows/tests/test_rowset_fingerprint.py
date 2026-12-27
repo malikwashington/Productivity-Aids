@@ -132,8 +132,8 @@ class TestNumericRenderingIsTheCallersChoice(unittest.TestCase):
         self.assertEqual(rf.fixed(3.00, 2), "3.00")
 
     def test_fixed_keeps_the_null_rule(self):
-        self.assertEqual(rf.fixed(None, 2), rf.SENTINEL)
-        self.assertEqual(rf.fixed("", 2), rf.SENTINEL)
+        self.assertEqual(rf.normalise(rf.fixed(None, 2)), rf.SENTINEL)
+        self.assertEqual(rf.normalise(rf.fixed("", 2)), rf.SENTINEL)
 
     def test_fixed_rejects_a_non_number(self):
         """A numeric column holding text is a finding, not something to hash quietly."""
@@ -205,7 +205,7 @@ class TestTextRuleIsPinned(unittest.TestCase):
                 self.assertEqual(rf.normalise(value), text)
 
     def test_row_digest_goldens(self):
-        # The joined text each row hashes, then its MD5. Backslash and pipe are escaped after the tilde.
+        # The joined text each row hashes, then its MD5. Backslash is escaped first, then tilde, then pipe.
         for values, joined, digest in [
             (["a", "b"], "a|b", "d0726241020676b14aa6298ce6a18b21"),
             ([None], "~", "4c761f170e016836ff84498202b99827"),
@@ -317,7 +317,7 @@ class TestFingerprintInputs(unittest.TestCase):
                     rf.fixed(bad, 2)
 
     def test_two_empty_fingerprints_are_not_a_match(self):
-        with self.assertRaises(rf.InputError):
+        with self.assertRaises(rf.EmptyInput):
             rf.differing_buckets(rf.fingerprint([]), rf.fingerprint([]))
 
     def test_an_empty_side_against_a_full_one_differs_in_every_bucket(self):
@@ -327,6 +327,43 @@ class TestFingerprintInputs(unittest.TestCase):
     def test_differing_buckets_wants_fingerprints(self):
         with self.assertRaises(rf.InputError):
             rf.differing_buckets(None, rf.fingerprint([["a"]]))
+
+
+class TestReviewFixes(unittest.TestCase):
+    def test_R68_a_null_numeric_column_hashes_as_null(self):
+        for places in (0, 2, 6):
+            self.assertEqual(rf.row_digest(["a", rf.fixed(None, places)]), rf.row_digest(["a", None]))
+            self.assertEqual(rf.row_digest(["a", rf.fixed("", places)]), rf.row_digest(["a", None]))
+        self.assertEqual(rf.fixed(None, 2), "")
+
+    def test_R69_a_sum_over_the_decimal_context_is_exact_in_any_order(self):
+        import itertools
+
+        values = [1e22, 0.000001, -1e22]
+        rows = []
+        for value in values:
+            i = 0
+            while rf.row_digest((str(i), value))[0] != "0":
+                i += 1
+            rows.append((str(i), value))
+        results = {(f.metric_sum, f.digest) for f in
+                   (rf.fingerprint(list(p), metric=1, width=1) for p in itertools.permutations(rows))}
+        self.assertEqual(len(results), 1)
+        self.assertEqual(next(iter(results))[0], rf.Decimal("0.000001"))
+
+    def test_R70_big_ints_and_decimals_format_exactly(self):
+        self.assertNotEqual(rf.fixed(2 ** 60 + 1, 0), rf.fixed(2 ** 60, 0))
+        self.assertEqual(rf.fixed(2 ** 60 + 1, 2), "1152921504606846977.00")
+        self.assertEqual(rf.fixed(rf.Decimal("12345678901234567890123.456789"), 3), "12345678901234567890123.457")
+        self.assertEqual(rf.fixed(rf.Decimal("-0.0004"), 2), "0.00")
+        self.assertEqual(rf.fixed(3, 2), rf.fixed(3.0, 2))
+        with self.assertRaises(rf.NonFinite):
+            rf.fixed(rf.Decimal("NaN"), 2)
+
+    def test_R71_the_documented_folds_hold(self):
+        self.assertEqual(rf.row_digest([1]), rf.row_digest(["1"]))
+        self.assertEqual(rf.row_digest([True]), rf.row_digest(["true"]))
+        self.assertEqual(rf.row_digest([None]), rf.row_digest([""]))
 
 
 if __name__ == "__main__":

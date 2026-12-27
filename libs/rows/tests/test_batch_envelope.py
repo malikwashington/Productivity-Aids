@@ -13,7 +13,7 @@ import json
 import unittest
 
 import _libpath  # noqa: F401
-from ground_rules.errors import InputError, Unsatisfied
+from ground_rules.errors import EmptyInput, InputError, Unsatisfied
 from rows import batch_envelope as be
 
 GOLDEN_ROW_ID = "sha256:680d4a02866c70317f61b0fdc7ad236fb8873dbe8c7a84d6992c937296d5d09b"
@@ -121,7 +121,7 @@ class TestRowIdentity(unittest.TestCase):
 
     def test_an_empty_identity_is_refused(self):
         """Otherwise every row of a batch collides."""
-        with self.assertRaises(InputError):
+        with self.assertRaises(EmptyInput):
             be.row_id("batch-1", ())
 
 

@@ -60,6 +60,9 @@ The text rule (pinned, Ruling R66; recon's SQL mirrors it character for characte
         REPLACE(REPLACE(REPLACE(v, '\', '\\'), '~', '\~'), '|', '\|')
     inside COALESCE(NULLIF(v, ''), '~') for the sentinel (engines that treat backslash as an escape
     in string literals need each one written twice).
+    Folds are part of the contract, because the text carries no types: None and "" are one value;
+    1 and "1" are one value; True and "true" are one value. Escaping lives in `normalise` (not in
+    `escape_join`, which cannot escape the tilde), and a mirror must apply it per field.
 
 Deliberately not:
     - It does not connect to anything or generate SQL. The per-engine query is the caller's, because
@@ -83,6 +86,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import decimal
 from decimal import Decimal
 from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Sequence
 
@@ -171,8 +175,9 @@ def fixed(value: Any, places: int) -> str:
 
     The fix for the int/float mismatch `normalise` cannot resolve on its own: pick the number of
     decimals the column actually carries, apply this on both sides, and `3`, `3.0` and `3.00` all
-    become the same text. None and "" still become SENTINEL, so a nullable numeric column keeps the
-    NULL rule. A result that rounds to zero is "0.00", never "-0.00", because engines disagree on
+    become the same text. None and "" give "" (not the sentinel), so `normalise` applies the NULL rule
+    to them and a nullable numeric column hashes exactly as a NULL does (R68). An int and a Decimal
+    are formatted exactly, however large; a float, or a numeric str, goes through float. A result that rounds to zero is "0.00", never "-0.00", because engines disagree on
     the sign of a negative zero.
 
     Raises InputError on a value that is not a number (a bool is not one), and NonFinite on NaN or
@@ -181,18 +186,28 @@ def fixed(value: Any, places: int) -> str:
     """
     places = require_count(places, what="places")
     if value is None or (isinstance(value, str) and value == ""):
-        return SENTINEL
+        return ""
     if isinstance(value, bool):
         raise InputError("a bool is not a number, so it cannot be rendered to %d decimals" % places)
-    try:
-        number = float(value)
-    except OverflowError:
-        raise NonFinite("%.40r is too large to render to %d decimals" % (value, places))
-    except (TypeError, ValueError):
-        raise InputError("%.40r is not a number, so it cannot be rendered to %d decimals" % (value, places))
-    if not math.isfinite(number):
-        raise NonFinite("%.40r is not finite, so it cannot be rendered to %d decimals" % (value, places))
-    text = "%.*f" % (places, number)
+    if isinstance(value, int):
+        text = str(value) + ("." + "0" * places if places else "")
+    elif isinstance(value, Decimal):
+        if not value.is_finite():
+            raise NonFinite("%.40r is not finite, so it cannot be rendered to %d decimals" % (value, places))
+        with decimal.localcontext() as context:
+            context.prec = max(28, len(value.as_tuple().digits) + places + 2)
+            context.rounding = decimal.ROUND_HALF_EVEN
+            text = format(value, ".%df" % places)
+    else:
+        try:
+            number = float(value)
+        except OverflowError:
+            raise NonFinite("%.40r is too large to render to %d decimals" % (value, places))
+        except (TypeError, ValueError):
+            raise InputError("%.40r is not a number, so it cannot be rendered to %d decimals" % (value, places))
+        if not math.isfinite(number):
+            raise NonFinite("%.40r is not finite, so it cannot be rendered to %d decimals" % (value, places))
+        text = "%.*f" % (places, number)
     if text.startswith("-") and not text.strip("-0."):
         text = text[1:]
     return text
@@ -235,6 +250,16 @@ class Fingerprint(NamedTuple):
     metric_sum: Decimal
     bucket_count: int
     buckets: Dict[str, Bucket]
+
+
+def _exact_sum(values: Sequence[Decimal]) -> Decimal:
+    """The sum of `values` with no rounding, whatever their size or order (R69)."""
+    if not values:
+        return Decimal(0)
+    with decimal.localcontext() as context:
+        context.prec = max(len(v.as_tuple().digits) for v in values) + len(str(len(values))) + 3
+        context.traps[decimal.Inexact] = True
+        return sum(values, Decimal(0))
 
 
 def _metric_amount(value: Any, places: int, index: int) -> Decimal:
@@ -281,9 +306,8 @@ def fingerprint(
     materialised = require_sequence_not_str(rows, what="rows")
 
     counts: Dict[str, int] = {}
-    amounts: Dict[str, Decimal] = {}
+    amounts: Dict[str, List[Decimal]] = {}
     seen: Dict[str, set] = {}
-    total = Decimal(0)
 
     for index, row in enumerate(materialised):
         row_hash = row_digest(row, digest=digest)
@@ -296,13 +320,12 @@ def fingerprint(
             except (IndexError, KeyError, TypeError):
                 raise InputError("row %d has no column %d to total" % (index, metric))
             amount = _metric_amount(value, places, index)
-            amounts[bucket] = amounts.get(bucket, Decimal(0)) + amount
-            total += amount
+            amounts.setdefault(bucket, []).append(amount)
 
     buckets = {
         key: Bucket(
             rows=counts[key],
-            metric_sum=amounts.get(key, Decimal(0)),
+            metric_sum=_exact_sum(amounts.get(key, [])),
             distinct_digests=len(seen[key]),
         )
         for key in sorted(counts)
@@ -321,7 +344,7 @@ def fingerprint(
     return Fingerprint(
         digest=digest(summary),
         row_count=len(materialised),
-        metric_sum=total,
+        metric_sum=_exact_sum([bucket.metric_sum for bucket in buckets.values()]),
         bucket_count=len(buckets),
         buckets=buckets,
     )

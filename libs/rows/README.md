@@ -23,6 +23,8 @@ Row identity, keys, fingerprints, batches and units for data movement. Package `
 
 Steps 1 to 5 are `normalise`. The literal value `~` renders as `\~` and the sentinel is never escaped (Ruling R66). In SQL: `REPLACE(REPLACE(REPLACE(v, '\', '\\'), '~', '\~'), '|', '\|')` inside `COALESCE(NULLIF(v, ''), '~')`.
 
+The text carries no types, so these fold by design: `None` and `""`, `1` and `"1"`, `True` and `"true"` each hash alike. `fixed(None, n)` is `""`, so a NULL numeric column hashes as NULL. Escaping is done by `normalise` (not `escape_join`, which cannot escape the tilde); a mirror applies it per field.
+
 Pinned by literal goldens in `tests/test_rowset_fingerprint.py` (`test_row_digest_goldens` and `test_normalise_goldens`), which include values with `~`, `\`, `|`, an empty string and `None`.
 
 ```
