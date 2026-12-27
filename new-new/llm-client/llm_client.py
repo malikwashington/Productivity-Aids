@@ -44,7 +44,6 @@ Exit codes: 0 ok, 1 call failed / budget refused / replay or mock miss, 2 bad in
 from __future__ import annotations
 
 import argparse
-import copy
 import dataclasses
 import datetime as dt
 import email.utils
@@ -98,11 +97,22 @@ DEFAULTS = {
     "privacy": None,
 }
 SENDING_MODES = ("live", "record")
-# Under a privacy policy: the content blocks that can be redacted, the keys of a block that are
-# structure rather than content, and the Request.extra keys that would replace the redacted fields.
-REDACTABLE_BLOCKS = frozenset({"text", "tool_use", "tool_result", "document", "search_result"})
-BLOCK_STRUCTURE = frozenset({"type", "id", "tool_use_id", "name", "cache_control", "is_error"})
-PRIVACY_FIELDS = frozenset({"messages", "system", "tools"})
+# Under a privacy policy every part of the outgoing request is either redacted or refused. Each content
+# block type that can be redacted names the keys it may carry: identifiers (checked, never rewritten),
+# content (every leaf redacted) and nested blocks.
+BLOCK_KEYS = {
+    "text": {"ids": (), "leaves": ("text", "citations"), "blocks": ()},
+    "tool_use": {"ids": ("id", "name"), "leaves": ("input",), "blocks": ()},
+    "tool_result": {"ids": ("tool_use_id",), "leaves": (), "blocks": ("content",)},
+    "document": {"ids": (), "leaves": ("title", "context", "citations"), "blocks": ()},
+    "search_result": {"ids": (), "leaves": ("source", "title", "citations"), "blocks": ("content",)},
+}
+MESSAGE_ROLES = ("user", "assistant")
+DOCUMENT_TEXT_TYPES = ("text/plain",)
+CACHE_CONTROL_KEYS = frozenset({"type", "ttl"})
+TOOL_IDS = ("name", "type")            # a tool's identifiers; every other leaf is redacted
+TOOL_LOCAL_KEYS = ("effect", "handler")  # kit-side tool fields the adapters never send
+PRIVACY_FIELDS = frozenset({"messages", "system", "tools"})  # extra keys that would replace them
 
 
 class LLMError(Exception):
@@ -595,13 +605,15 @@ class Client:
         return resp
 
     def _privacy_pre_send(self, req: Request) -> Request:
-        """The built-in pre-send step, before any user hook. Unless the config opted out, every
-        string leaf of every content block in `system` and `messages` is rewritten with redact's rule
-        for destination llm: text, tool_use inputs, tool_result contents (nested blocks included),
-        text documents and search results. A block that cannot be redacted (an image, a base64 or
-        URL document, an unknown type) and an `extra` that would replace the redacted fields are
-        refused with ConfigError. The approval_ref, the per-label counts and the policy's identity go
-        in the metadata for the audit event. The caller's Request is not changed."""
+        """The built-in pre-send step, before any user hook. Unless the config opted out, the whole
+        outgoing request fails closed: every leaf of `system`, `messages`, `tools` and `extra` is
+        rewritten with redact's rule for destination llm, or the call is refused with ConfigError.
+        Strings are redacted; a number whose digits the detectors match becomes the redacted string;
+        identifiers (tool and tool_use names and ids, dict keys) that the detectors match, block
+        types or keys outside BLOCK_KEYS, unknown message roles and keys, non-JSON leaves and an
+        `extra` that sets messages, system or tools are refused. The approval_ref, the per-label
+        counts and the policy's identity go in the metadata for the audit event. The caller's
+        Request is not changed."""
         md = dict(req.metadata or {}, approval_ref=self.privacy["approval_ref"])
         if self.privacy["policy"] is None:
             return dataclasses.replace(req, metadata=md)
@@ -611,61 +623,122 @@ class Client:
                               "send in place of the redacted fields; refusing")
         counts: Dict[str, int] = {}
 
+        def refuse(why):
+            raise ConfigError(f"privacy: {why}; refusing rather than sending it unredacted")
+
+        def redact(text: str):
+            return self.privacy["redact"].redact_for(text, policy=self.privacy["policy"], destination="llm")
+
         def clean(text: str) -> str:
-            out, found = self.privacy["redact"].redact_for(text, policy=self.privacy["policy"],
-                                                           destination="llm")
+            out, found = redact(text)
             for label, n in found.items():
                 counts[label] = counts.get(label, 0) + n
             return out
 
-        def leaves(value, skip=()):
-            """Every string in `value` redacted; dict keys and the keys in `skip` left as they are."""
-            if isinstance(value, str):
-                return clean(value)
-            if isinstance(value, list):
-                return [leaves(v) for v in value]
-            if isinstance(value, dict):
-                return {k: v if k in skip else leaves(v) for k, v in value.items()}
+        def ident(value, where):
+            """An identifier is sent as it is, so one the policy would rewrite cannot be sent."""
+            if not isinstance(value, str):
+                refuse(f"{where} must be a string, got {type(value).__name__}")
+            if redact(value)[0] != value:
+                refuse(f"{where} holds data the policy redacts, and an identifier cannot be rewritten")
             return value
 
-        def content(value):
+        def leaves(value, where):
+            if isinstance(value, str):
+                return clean(value)
+            if value is None or isinstance(value, bool):
+                return value
+            if isinstance(value, (int, float)):
+                text = str(value)
+                out = clean(text)
+                return value if out == text else out
+            if isinstance(value, (list, tuple)):
+                return [leaves(v, where) for v in value]
+            if isinstance(value, dict):
+                return {ident(k, f"a key in {where}"): leaves(v, where) for k, v in value.items()}
+            refuse(f"{where} holds a {type(value).__name__}, which cannot be redacted")
+
+        def cache_control(value, where):
+            if not isinstance(value, dict) or set(value) - CACHE_CONTROL_KEYS:
+                refuse(f"{where}.cache_control may only hold {', '.join(sorted(CACHE_CONTROL_KEYS))}")
+            return {k: ident(v, f"{where}.cache_control.{k}") for k, v in value.items()}
+
+        def content(value, where):
             if isinstance(value, str):
                 return clean(value)
             if isinstance(value, list):
-                return [block(b) for b in value]
+                return [block(b, where) for b in value]
             if value is None:
                 return value
-            raise ConfigError(f"privacy: cannot redact message content of type {type(value).__name__}")
+            refuse(f"{where} is a {type(value).__name__}, not text or content blocks")
 
-        def block(b):
+        def block(b, where):
             kind = b.get("type") if isinstance(b, dict) else None
-            if kind not in REDACTABLE_BLOCKS:
-                raise ConfigError(f"privacy: cannot redact a {kind or type(b).__name__!s} content block; "
-                                  f"only {', '.join(sorted(REDACTABLE_BLOCKS))} can be sent under a policy")
-            if kind == "document":
-                source = b.get("source") if isinstance(b.get("source"), dict) else {}
-                if source.get("type") not in ("text", "content"):
-                    raise ConfigError(f"privacy: cannot redact a document with a {source.get('type')!r} "
-                                      "source; send its text instead")
-            out = {}
+            spec = BLOCK_KEYS.get(kind)
+            if spec is None:
+                refuse(f"cannot redact a {kind or type(b).__name__!s} content block in {where}; only "
+                       f"{', '.join(sorted(BLOCK_KEYS))} can be sent under a policy")
+            where = f"{where} {kind} block"
+            out = {"type": kind}
             for k, v in b.items():
-                if k in BLOCK_STRUCTURE:
+                if k == "type":
+                    continue
+                if k in spec["ids"]:
+                    out[k] = ident(v, f"{where} {k}")
+                elif k in spec["leaves"]:
+                    out[k] = leaves(v, f"{where} {k}")
+                elif k in spec["blocks"]:
+                    out[k] = content(v, f"{where} {k}")
+                elif k == "cache_control":
+                    out[k] = cache_control(v, where)
+                elif k == "is_error" and kind == "tool_result" and isinstance(v, bool):
                     out[k] = v
-                elif k == "content":
-                    out[k] = content(v)
                 elif k == "source" and kind == "document":
-                    out[k] = {sk: content(sv) if sk == "content" else
-                              sv if sk in ("type", "media_type") else leaves(sv) for sk, sv in v.items()}
+                    out[k] = document_source(v, where)
                 else:
-                    out[k] = leaves(v)
+                    refuse(f"unexpected key {k!r} in a {where}")
             return out
 
-        system = content(copy.deepcopy(req.system))
-        messages = [dict(m, content=content(m.get("content"))) if isinstance(m, dict) else m
-                    for m in copy.deepcopy(req.messages)]
+        def document_source(src, where):
+            kind = src.get("type") if isinstance(src, dict) else None
+            if kind == "text":
+                if set(src) - {"type", "media_type", "data"}:
+                    refuse(f"unexpected keys in a {where} text source")
+                if src.get("media_type", "text/plain") not in DOCUMENT_TEXT_TYPES:
+                    refuse(f"a {where} text source must have media_type {', '.join(DOCUMENT_TEXT_TYPES)}")
+                return dict(src, data=leaves(src.get("data"), where))
+            if kind == "content":
+                if set(src) - {"type", "content"}:
+                    refuse(f"unexpected keys in a {where} content source")
+                return {"type": "content", "content": content(src.get("content"), where)}
+            refuse(f"cannot redact a document with a {kind!r} source; send its text instead")
+
+        def message(m, i):
+            where = f"messages[{i}]"
+            if not isinstance(m, dict):
+                refuse(f"{where} is a {type(m).__name__}, not a message object")
+            if set(m) - {"role", "content"}:
+                refuse(f"{where} has keys other than role and content: {', '.join(sorted(set(m) - {'role', 'content'}))}")
+            if m.get("role") not in MESSAGE_ROLES:
+                refuse(f"{where} role must be one of {', '.join(MESSAGE_ROLES)}")
+            return {"role": m["role"], "content": content(m.get("content"), where)}
+
+        def tool(t, i):
+            where = f"tools[{i}]"
+            if not isinstance(t, dict):
+                refuse(f"{where} is a {type(t).__name__}, not a tool object")
+            return {k: v if k in TOOL_LOCAL_KEYS else
+                    ident(v, f"{where} {k}") if k in TOOL_IDS else
+                    leaves(v, f"{where} {k}") for k, v in t.items()}
+
+        system = content(req.system, "system")
+        messages = [message(m, i) for i, m in enumerate(req.messages or [])]
+        tools = None if req.tools is None else [tool(t, i) for i, t in enumerate(req.tools)]
+        extra = None if req.extra is None else {ident(k, "a Request.extra key"): leaves(v, f"Request.extra {k}")
+                                                for k, v in req.extra.items()}
         md["redaction_counts"] = counts
         md["redaction_profile"] = f"policy {self.privacy['policy'].version} {self.privacy['policy'].sha256}"
-        return dataclasses.replace(req, system=system, messages=messages, metadata=md)
+        return dataclasses.replace(req, system=system, messages=messages, tools=tools, extra=extra, metadata=md)
 
     def runner(self, model: Optional[str] = None, *, system: Any = None, max_tokens: int = 1024,
                cache_ledger: Optional[str] = None, stop_on_prefix_change: bool = False) -> Callable[..., str]:

@@ -458,6 +458,91 @@ class Privacy(unittest.TestCase):
         c.call(lc.Request("m", [{"role": "user", "content": "hi"}], extra={"tool_choice": {"type": "auto"}}))
         self.assertEqual(len(seen), 1)
 
+    CARD = "4111111111111111"
+    BODIES = {"anthropic": {"api_key_env": "K"}, "bedrock": {"region": "us-east-1"},
+              "openai-compatible": {"base_url": "https://gw.example.com/v1"}, "ollama": {}}
+
+    def bodies(self, r):
+        """The request body each of four adapters would send for the request the provider gets."""
+        env = {"AWS_ACCESS_KEY_ID": "AKIDEXAMPLE", "AWS_SECRET_ACCESS_KEY": "s3cr3t"}
+        with mock.patch.dict(os.environ, env):
+            return {name: lc.canonical(lc.load_adapter(name).build_request(r, cfg)[2])
+                    for name, cfg in self.BODIES.items()}
+
+    def assert_never_sent(self, request):
+        """The card is redacted out of every adapter's body, or the call is refused before sending."""
+        seen = []
+        try:
+            self.privacy_client(seen).call(request)
+        except lc.ConfigError as e:
+            self.assertIn("privacy", str(e))
+            self.assertEqual(seen, [])
+            return "refused"
+        for name, body in self.bodies(seen[0]).items():
+            self.assertNotIn(self.CARD, body, name)
+        return "redacted"
+
+    def test_request_fails_closed_everywhere_a_card_can_hide(self):
+        card = self.CARD
+        U = lambda content, **kw: lc.Request("m", [{"role": "user", "content": content}], **kw)  # noqa: E731
+        use = lambda **inp: lc.Request("m", [{"role": "assistant", "content": [  # noqa: E731
+            {"type": "tool_use", "id": "t", "name": "f", "input": inp}]}])
+        cases = {
+            "int leaf": (use(acct=int(card)), "redacted"),
+            "dict key": (use(by_card={card: 1}), "refused"),
+            "tuple": (use(c=(card,)), "redacted"),
+            "bytes leaf": (use(c=card.encode()), "refused"),
+            "tool_use id": (lc.Request("m", [{"role": "assistant", "content": [
+                {"type": "tool_use", "id": card, "name": "f", "input": {}}]}]), "refused"),
+            "tool_result tool_use_id": (U([{"type": "tool_result", "tool_use_id": card, "content": "x"}]), "refused"),
+            "extra.metadata.user_id": (U("x", extra={"metadata": {"user_id": card}}), "redacted"),
+            "extra.stop_sequences": (U("x", extra={"stop_sequences": [card]}), "redacted"),
+            "extra.prediction.content": (U("x", extra={"prediction": {"type": "content", "content": "card " + card}}),
+                                         "redacted"),
+            "response_format description": (U("x", extra={"response_format": {"type": "json_schema", "json_schema": {
+                "name": "s", "schema": {"description": "card " + card}}}}), "redacted"),
+            "tool_choice.name": (U("x", extra={"tool_choice": {"type": "tool", "name": card}}), "redacted"),
+            "tool description": (U("x", tools=[{"name": "f", "description": "card " + card,
+                                                "input_schema": {"type": "object"}}]), "redacted"),
+            "input_schema enum": (U("x", tools=[{"name": "f", "input_schema": {
+                "type": "object", "properties": {"c": {"enum": [card]}}}}]), "redacted"),
+            "tool name": (U("x", tools=[{"name": card, "input_schema": {"type": "object"}}]), "refused"),
+            "user_location": (U("x", tools=[{"type": "web_search_20250305", "name": "web_search",
+                                             "user_location": {"type": "approximate", "city": card}}]), "redacted"),
+            "message name key": (lc.Request("m", [{"role": "user", "content": "x", "name": card}]), "refused"),
+            "message role": (lc.Request("m", [{"role": "user " + card, "content": "x"}]), "refused"),
+            "non-dict message": (lc.Request("m", ["card " + card]), "refused"),
+            "text-block name": (U([{"type": "text", "text": "x", "name": card}]), "refused"),
+            "tool_use name": (lc.Request("m", [{"role": "assistant", "content": [
+                {"type": "tool_use", "id": "t", "name": card, "input": {}}]}]), "refused"),
+            "cache_control payload": (U([{"type": "text", "text": "x",
+                                          "cache_control": {"type": "ephemeral", "n": card}}]), "refused"),
+            "document media_type": (U([{"type": "document", "source": {
+                "type": "text", "media_type": "text/plain;" + card, "data": "x"}}]), "refused"),
+            "thinking block": (lc.Request("m", [{"role": "assistant", "content": [
+                {"type": "thinking", "thinking": card, "signature": "s"}]}]), "refused"),
+        }
+        for name, (request, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.assert_never_sent(request), expected)
+
+    def test_redacted_numbers_and_allowed_structure_still_send(self):
+        seen = []
+        self.privacy_client(seen).call(lc.Request("m", [
+            {"role": "user", "content": [{"type": "text", "text": "hi",
+                                          "cache_control": {"type": "ephemeral", "ttl": "1h"}}]},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "f",
+                                               "input": {"n": 3, "ok": True, "acct": int(self.CARD)}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "done",
+                                          "is_error": False}]}],
+            tools=[{"name": "f", "description": "d", "input_schema": {"type": "object"}, "effect": "read"}],
+            extra={"tool_choice": {"type": "auto"}, "temperature_note": 0.5}))
+        r = seen[0]
+        self.assertEqual(r.messages[1]["content"][0]["input"], {"n": 3, "ok": True, "acct": "[CARD]"})
+        self.assertEqual(r.messages[0]["content"][0]["cache_control"], {"type": "ephemeral", "ttl": "1h"})
+        self.assertEqual(r.tools[0]["name"], "f")
+        self.assertEqual(r.extra, {"tool_choice": {"type": "auto"}, "temperature_note": 0.5})
+
     def test_redaction_profile_comes_from_the_policy(self):
         events = []
         c = self.privacy_client([])
