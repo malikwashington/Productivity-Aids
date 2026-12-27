@@ -62,13 +62,18 @@ text = ask(prompt, label="case-7")
 
 `Client(..., write_guard=fn)` calls `fn(path)` on each path a billed call will write (ledger, exact cache, cassette) before the call is sent, and the runners pass it to promptcache for the cache ledger. llmkit passes `fsio.assert_write_allowed`. Without one, paths are not checked.
 
+`concurrency_cap(preset, model)` is the account-level cap that preset's provider publishes for the model, from the adapter's `PRESETS` data (DeepSeek: 500 for `deepseek-v4-pro`, 2500 for `deepseek-v4-flash`; Moonshot 64; vLLM 256), so a caller can size its fan-out. llm-client does not rate-limit itself, and caps change: check the provider's docs. A name that is not a preset is a `ConfigError`.
+
+The wire refuses what would corrupt or leak a call: a reply holding `NaN`, `Infinity` or a number too large for a float is `LLMError` (not JSON); redirects are never followed, so a 3xx is an error and the key header never goes to another host; `Request.extra` is merged into the body, so `{"output_config": {"effort": "low"}}` reaches Anthropic as written. These moved here from llmkit's two retired HTTP clients.
+
 ### Inputs
 
 | Config key | Meaning |
 |---|---|
 | `provider` | `anthropic` \| `bedrock` \| `vertex` \| `azure-openai` \| `openai-compatible` \| `ollama` |
 | `mode` | `live` \| `mock` \| `record` \| `replay` (default `mock`, so nothing goes live by accident) |
-| `api_key_env` / `token_env` | the **name** of the env var holding the secret, never the value |
+| `api_key_env` / `token_env` | the **name** of the env var holding the secret, never the value. The value must be printable ASCII (surrounding whitespace is trimmed); anything else is a config error that names the variable, never the value, and nothing is sent |
+| `preset` | `openai-compatible` only: `deepseek`, `moonshot` or `vllm`. It supplies `base_url` (vllm's can come from `VLLM_BASE_URL`), `api_key_env` (`DEEPSEEK_API_KEY`, `MOONSHOT_API_KEY`, `VLLM_API_KEY`, the last one optional) and where the provider reports cache hits; `base_url`, `api_key_env`, `cache_hit_path` and `cache_miss_path` in the config win over it. An unknown preset is a config error |
 | `timeouts` | `connect_s` and `read_s`, applied separately |
 | `retry` | `max_attempts`, `base_delay_s`, `max_delay_s`, `budget_s` (hard wall-clock cap across all attempts) |
 | `pricing` | a price table in `libs/pricing`'s format, as a path or inline: `{"<provider>/<model>": {"input", "cached_input", "output", "cache_write"?, "cache_write_1h"?, "source", "read"}}`. A model not in it is unpriced. llm-client's old shape (`per_million_tokens`, `cache_read` prices, `"<usd>"` placeholders) exits 2 naming the new keys |
@@ -90,7 +95,7 @@ Provider adapters, each `<vendor>/adapter.py` with `build_request(Request, cfg) 
 | `bedrock/` | `InvokeModel` `/model/<id>/invoke`, `anthropic_version: bedrock-2023-05-31` | SigV4, stdlib hmac |
 | `vertex/` | `.../publishers/anthropic/models/<m>:rawPredict`, `vertex-2023-10-16` | bearer from env, or an argv `token_command` (no shell) |
 | `azure-openai/` | `/openai/deployments/<deployment>/chat/completions?api-version=` | `api-key` header, or an Entra bearer from env |
-| `openai-compatible/` | `<base_url>/chat/completions`, for gateways and vLLM | optional bearer |
+| `openai-compatible/` | `<base_url>/chat/completions`, for gateways, vLLM, DeepSeek and Moonshot (`preset`) | optional bearer |
 | `ollama/` | `/api/chat`, `stream: false` | none (local) |
 
 ## Output

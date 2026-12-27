@@ -52,6 +52,7 @@ import http.client
 import importlib
 import importlib.util
 import json
+import math
 import os
 import random
 import re
@@ -209,6 +210,38 @@ def norm_usage(u: Optional[dict]) -> Dict[str, int]:
     return out
 
 
+def _reject_constant(name):
+    raise ValueError(f"non-JSON constant {name}")
+
+
+def _finite_float(text):
+    # parse_constant only catches the literals NaN and Infinity; "1e999" parses to inf.
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("number out of range")
+    return value
+
+
+def read_json(data: bytes) -> Any:
+    """A provider reply's JSON. NaN, Infinity and numbers too large for a float are not JSON, and a
+    token count read from one would reach the ledger and the price arithmetic, so each is an error."""
+    return json.loads(data.decode("utf-8"), parse_constant=_reject_constant, parse_float=_finite_float)
+
+
+def read_key(env: str, who: str) -> str:
+    """The API key held in environment variable `env`, for an adapter's header. It goes into an HTTP
+    header, so anything outside printable ASCII (a stray newline, a pasted non-ASCII character) would
+    split the header or be refused by http.client: that is a config error, and the message names the
+    variable, never the value."""
+    key = (os.environ.get(env) or "").strip()
+    if not key:
+        raise ConfigError(f"{who}: env var {env} is not set")
+    if any(not "!" <= ch <= "~" for ch in key):
+        raise ConfigError(f"{who}: env var {env} holds whitespace or non-ASCII characters; an API key "
+                          "is printable ASCII")
+    return key
+
+
 def response_from_dict(d: dict) -> Response:
     known = {k: d[k] for k in Response.__dataclass_fields__ if k in d}
     r = Response(**known)
@@ -225,7 +258,9 @@ def load_file_module(path: Path, name: str):
     mod = importlib.util.module_from_spec(spec)
     mod.Response = Response
     mod.norm_usage = norm_usage
+    mod.read_key = read_key
     mod.LLMError = LLMError
+    mod.ConfigError = ConfigError
     sys.modules[name] = mod
     spec.loader.exec_module(mod)
     return mod
@@ -241,6 +276,25 @@ def load_adapter(provider: str):
         _ADAPTERS[provider] = load_file_module(HERE / PROVIDERS[provider],
                                                "llm_adapter_" + provider.replace("-", "_"))
     return _ADAPTERS[provider]
+
+
+def parse_reply(provider: str, js: Any, cfg: dict) -> Response:
+    """A provider's JSON reply as a Response. The openai-compatible adapter reads where the provider
+    reports cache hits from the config (its `preset`, or `cache_hit_path`), so it is given the config."""
+    adapter = load_adapter(provider)
+    if getattr(adapter, "READS_CONFIG", False):
+        return adapter.parse_response(js, cfg=cfg)
+    return adapter.parse_response(js)
+
+
+def concurrency_cap(provider: str, model: str) -> int:
+    """The account-level concurrency cap a preset's provider publishes for `model`, so a caller can
+    size its fan-out. llm-client does not rate-limit itself. Caps change: check the provider's docs."""
+    presets = load_adapter("openai-compatible").PRESETS
+    if provider not in presets:
+        raise ConfigError(f"no concurrency cap for {provider!r}; presets: {', '.join(sorted(presets))}")
+    preset = presets[provider]
+    return preset["concurrency"].get(model, preset["default_concurrency"])
 
 
 def load_hook(spec: Any, base: Path) -> Optional[Callable]:
@@ -802,10 +856,10 @@ class Client:
             return Response(text=out, stop_reason="end_turn")
         if isinstance(out, dict):
             if "raw" in out and len(out) == 1:
-                return load_adapter(self.provider).parse_response(out["raw"])
+                return parse_reply(self.provider, out["raw"], self.cfg)
             if "text" in out or "tool_calls" in out:
                 return response_from_dict(out)
-            return load_adapter(self.provider).parse_response(out)
+            return parse_reply(self.provider, out, self.cfg)
         raise LLMError(f"mock responder returned {type(out).__name__}")
 
     def _serve_cassette(self, sha: str) -> Response:
@@ -814,7 +868,7 @@ class Client:
             raise FixtureMiss(f"replay miss: no cassette {p} (request_sha256={sha}); "
                               "re-record with --mode record")
         cas = json.loads(p.read_text(encoding="utf-8"))
-        resp = load_adapter(cas.get("provider", self.provider)).parse_response(cas["response"]["body"])
+        resp = parse_reply(cas.get("provider", self.provider), cas["response"]["body"], self.cfg)
         resp.latency_ms = int(cas.get("latency_ms") or 0)
         return resp
 
@@ -856,10 +910,10 @@ class Client:
             else:
                 if 200 <= status < 300:
                     try:
-                        js = json.loads(data.decode("utf-8"))
-                    except ValueError:
+                        js = read_json(data)
+                    except (ValueError, RecursionError):
                         raise LLMError(f"{self.provider}: response was not JSON", status=status)
-                    resp = adapter.parse_response(js)
+                    resp = parse_reply(self.provider, js, self.cfg)
                     resp.latency_ms = int((self.clock() - t0) * 1000)
                     if self.mode == "record":
                         self._save_cassette(sha, url, headers, body, status, js, resp.latency_ms)

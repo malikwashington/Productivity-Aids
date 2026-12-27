@@ -934,6 +934,169 @@ class Adapters(unittest.TestCase):
         self.assertEqual(r.usage["input_tokens"], 40)
 
 
+class RawTransport(FakeTransport):
+    """Like FakeTransport, but an answer's body is bytes sent as they are."""
+
+    def __call__(self, method, url, headers, body, connect_s, read_s):
+        status, h, data = self.answers[0]
+        if isinstance(data, bytes):
+            self.calls.append({"url": url, "headers": headers, "body": body})
+            self.answers.pop(0)
+            return status, h, data
+        return super().__call__(method, url, headers, body, connect_s, read_s)
+
+
+class FakeConnection:
+    """Stands in for http.client.HTTPSConnection: every request is recorded, the answer is a 302."""
+    requests = []
+
+    def __init__(self, host, port=None, timeout=None):
+        self.sock = mock.Mock()
+
+    def connect(self):
+        pass
+
+    def request(self, method, path, body=None, headers=None):
+        FakeConnection.requests.append((method, path, dict(headers or {})))
+
+    def getresponse(self):
+        resp = mock.Mock(status=302)
+        resp.getheaders.return_value = [("Location", "https://elsewhere.example.com/v1/messages")]
+        resp.read.return_value = b""
+        return resp
+
+    def close(self):
+        pass
+
+
+class MovedFromLlmkit(unittest.TestCase):
+    """What llmkit's retired Anthropic and OpenAI-compatible clients did on the wire, now llm-client's."""
+
+    def setUp(self):
+        self.env = mock.patch.dict(os.environ, {"K": "secret-value", "DEEPSEEK_API_KEY": "ds-key",
+                                                "MOONSHOT_API_KEY": "ms-key"})
+        self.env.start()
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def client(self, transport, **cfg):
+        base = {"mode": "live", "api_key_env": "K", "pricing": PRICING, "privacy": OPT_OUT}
+        base.update(cfg)
+        return lc.Client(base, base_dir=Path(self.tmp.name), transport=transport, sleep=lambda s: None)
+
+    def test_extra_output_config_reaches_body(self):
+        t = FakeTransport([OK])
+        extra = {"output_config": {"effort": "low", "format": {"type": "json_schema", "schema": {"type": "object"}}}}
+        self.client(t).call(req(extra=extra))
+        self.assertEqual(json.loads(t.calls[0]["body"])["output_config"], extra["output_config"])
+
+    def test_nan_in_reply_is_an_error(self):
+        for raw in (b'{"content": [], "usage": {"input_tokens": NaN}}',
+                    b'{"content": [], "usage": {"input_tokens": Infinity}}',
+                    b'{"content": [], "usage": {"input_tokens": 1e999}}'):
+            t = RawTransport([(200, {}, raw)])
+            with self.assertRaises(lc.LLMError) as cm:
+                self.client(t).call(req())
+            self.assertIn("not JSON", str(cm.exception), raw)
+            self.assertEqual(len(t.calls), 1)
+
+    def test_redirect_is_not_followed(self):
+        FakeConnection.requests = []
+        with mock.patch.object(lc.http.client, "HTTPSConnection", FakeConnection):
+            status, headers, _ = lc.http_transport("POST", "https://api.example.com/v1/messages",
+                                                   {"x-api-key": "secret-value"}, b"{}", 1, 1)
+            self.assertEqual((status, headers["location"]), (302, "https://elsewhere.example.com/v1/messages"))
+            self.assertEqual(len(FakeConnection.requests), 1)
+            cl = self.client(lc.http_transport, base_url="https://api.example.com")
+            with self.assertRaises(lc.LLMError) as cm:
+                cl.call(req())
+        self.assertEqual(cm.exception.status, 302)
+        self.assertEqual(len(FakeConnection.requests), 2)          # one more call, no hop to the Location
+        self.assertTrue(all("example.com/v1" in p or p == "/v1/messages" for _, p, _h in FakeConnection.requests))
+
+    def test_non_ascii_key_is_config_error(self):
+        for provider, cfg in (("anthropic", {}), ("openai-compatible", {"base_url": "https://gw.example.com/v1"})):
+            for bad in ("sk-caf\u00e9", "sk with space", "sk-\u2603"):
+                with mock.patch.dict(os.environ, {"K": bad}):
+                    with self.assertRaises(lc.ConfigError) as cm:
+                        lc.load_adapter(provider).build_request(req(), dict(cfg, api_key_env="K"))
+                self.assertNotIn(bad, str(cm.exception))
+                self.assertIn("K", str(cm.exception))
+        t = FakeTransport([OK])
+        with mock.patch.dict(os.environ, {"K": "sk-caf\u00e9"}):
+            with self.assertRaises(lc.ConfigError):
+                self.client(t).call(req())
+        self.assertEqual(t.calls, [])                                # refused before anything was sent
+        with mock.patch.dict(os.environ, {"K": "  padded-key \n"}):  # surrounding whitespace is trimmed
+            _, h, _ = lc.load_adapter("anthropic").build_request(req(), {"api_key_env": "K"})
+        self.assertEqual(h["x-api-key"], "padded-key")
+
+    DEEPSEEK = {"choices": [{"message": {"content": "hi"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 5,
+                          "prompt_cache_hit_tokens": 70, "prompt_cache_miss_tokens": 30}}
+
+    def test_deepseek_cache_hit_maps_to_cache_read(self):
+        t = FakeTransport([(200, {}, self.DEEPSEEK)])
+        cl = self.client(t, provider="openai-compatible", preset="deepseek", api_key_env=None)
+        r = cl.call(req(model="deepseek-v4-pro"))
+        self.assertEqual(r.usage, {"input_tokens": 30, "output_tokens": 5, "cache_read": 70})
+        self.assertEqual(t.calls[0]["url"], "https://api.deepseek.com/v1/chat/completions")
+        self.assertEqual(t.calls[0]["headers"]["Authorization"], "Bearer ds-key")
+        # replay and mock parse the same way: the cache paths belong to the config, not the call
+        again = lc.Client({"mode": "mock", "provider": "openai-compatible", "preset": "deepseek"},
+                          base_dir=Path(self.tmp.name), mock_responder=lambda rq, sha: {"raw": self.DEEPSEEK})
+        self.assertEqual(again.call(req(model="deepseek-v4-pro")).usage["cache_read"], 70)
+
+    def test_moonshot_and_vllm_presets(self):
+        nested = {"choices": [{"message": {"content": "hi"}}],
+                  "usage": {"prompt_tokens": 100, "completion_tokens": 5,
+                            "prompt_tokens_details": {"cached_tokens": 40}}}
+        t = FakeTransport([(200, {}, nested)])
+        r = self.client(t, provider="openai-compatible", preset="moonshot", api_key_env=None).call(req(model="m"))
+        self.assertEqual(r.usage, {"input_tokens": 60, "output_tokens": 5, "cache_read": 40})
+        self.assertEqual(t.calls[0]["url"], "https://api.moonshot.ai/v1/chat/completions")
+        self.assertEqual(t.calls[0]["headers"]["Authorization"], "Bearer ms-key")
+        a = lc.load_adapter("openai-compatible")
+        env = {k: v for k, v in os.environ.items() if k not in ("VLLM_API_KEY", "VLLM_BASE_URL")}
+        with mock.patch.dict(os.environ, env, clear=True):
+            url, h, _ = a.build_request(req(model="m"), {"preset": "vllm"})
+            self.assertEqual(url, "http://127.0.0.1:8000/v1/chat/completions")
+            self.assertNotIn("Authorization", h)                      # the key is optional for vllm
+        with mock.patch.dict(os.environ, {"VLLM_BASE_URL": "http://gpu:9000/v1", "VLLM_API_KEY": "v"}):
+            url, h, _ = a.build_request(req(model="m"), {"preset": "vllm"})
+            self.assertEqual((url, h["Authorization"]), ("http://gpu:9000/v1/chat/completions", "Bearer v"))
+        env.pop("DEEPSEEK_API_KEY")
+        with mock.patch.dict(os.environ, env, clear=True):
+            with self.assertRaises(lc.ConfigError) as cm:             # a keyed preset needs its key
+                a.build_request(req(model="m"), {"preset": "deepseek"})
+        self.assertIn("DEEPSEEK_API_KEY", str(cm.exception))
+
+    def test_preset_is_overridable_and_unknown_one_is_refused(self):
+        a = lc.load_adapter("openai-compatible")
+        url, h, _ = a.build_request(req(model="m"), {"preset": "deepseek", "base_url": "https://proxy.example.com/v1",
+                                                     "api_key_env": "K"})
+        self.assertEqual((url, h["Authorization"]), ("https://proxy.example.com/v1/chat/completions", "Bearer secret-value"))
+        js = {"choices": [{"message": {"content": "x"}}],
+              "usage": {"prompt_tokens": 10, "completion_tokens": 1, "hits": 4}}
+        self.assertEqual(a.parse_response(js, cfg={"preset": "deepseek", "cache_hit_path": "hits"}).usage["cache_read"], 4)
+        self.assertNotIn("cache_read", a.parse_response(js, cfg={"preset": "deepseek"}).usage)   # silent: not a miss
+        with self.assertRaises(lc.ConfigError) as cm:
+            a.build_request(req(model="m"), {"preset": "nope"})
+        self.assertIn("deepseek", str(cm.exception))
+
+    def test_concurrency_cap_default_and_model(self):
+        self.assertEqual(lc.concurrency_cap("deepseek", "deepseek-v4-flash"), 2500)
+        self.assertEqual(lc.concurrency_cap("deepseek", "deepseek-v4-pro"), 500)
+        self.assertEqual(lc.concurrency_cap("deepseek", "some-other-model"), 500)
+        self.assertEqual(lc.concurrency_cap("moonshot", "kimi"), 64)
+        self.assertEqual(lc.concurrency_cap("vllm", "any"), 256)
+        with self.assertRaises(lc.ConfigError):
+            lc.concurrency_cap("nope", "m")
+
+
 class Retry(unittest.TestCase):
     def setUp(self):
         self.env = mock.patch.dict(os.environ, {"K": "secret-value"})

@@ -178,7 +178,7 @@ def token_counts(usage) -> tuple | None:
     """`(input, cached_input, output)` from any supported usage shape, or None when the
     input or output count is missing. `input` is the whole prompt, cached part included.
 
-    Accepted: llmkit's normalized shape from `openai_compat.normalize_usage`
+    Accepted: the older llmkit normalized shape (from its retired OpenAI-compatible runner)
     (`prompt`, `completion`, `cache_hit`, `cache_miss`); the OpenAI Responses API
     `usage` (`input_tokens`, `input_tokens_details.cached_tokens`, `output_tokens`); and
     llm-client's normalised usage (`input_tokens` without the cache reads, `cache_read`,

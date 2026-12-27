@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ._kitpath import resolve
 
-__all__ = ["structured_output", "pricing", "spend", "promptcache"]
+__all__ = ["structured_output", "llm_client", "pricing", "spend", "promptcache"]
 
 _LOADED: dict = {}
 
@@ -23,6 +23,19 @@ def structured_output():
         spec.loader.exec_module(mod)
         _LOADED["structured_output"] = mod
     return _LOADED["structured_output"]
+
+
+def llm_client():
+    """The llm-client module (`Client`, `Request`, `LLMError`: the one provider wire), loaded once.
+    llmkit builds its clients through `llmkit.llm`, which adds the fsio write guard."""
+    if "llm_client" not in _LOADED:
+        path = resolve("llm-client", "llm_client", start=Path(__file__))
+        spec = importlib.util.spec_from_file_location("llmkit_llm_client", str(path))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+        _LOADED["llm_client"] = mod
+    return _LOADED["llm_client"]
 
 
 def pricing():

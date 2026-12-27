@@ -16,7 +16,7 @@ def usage(input_tokens, cache_read):
 
 class PromptTest(unittest.TestCase):
     def test_marker_and_join_are_byte_identical_to_llmkit(self):
-        # Recorded from llmkit/openai_compat.py before the move.
+        # Recorded from llmkit's OpenAI-compatible runner before the move.
         self.assertEqual(px.PREFIX_MARKER, "\n<<<LLMKIT:END-OF-PREFIX>>>\n")
         joined = px.join_prompt("STABLE", "batch 1")
         self.assertEqual(joined, "STABLE\n<<<LLMKIT:END-OF-PREFIX>>>\nbatch 1")

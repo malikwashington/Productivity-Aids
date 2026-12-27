@@ -12,4 +12,4 @@ The stable-prefix rule and per-call prompt-cache outcomes. Package `promptcache`
 
 `PrefixChanged` derives from `RuntimeError`, not llmkit's `RunnerError`; nothing in the tree catches it as a `RunnerError`.
 
-Consumers: llmkit (`openai_compat`) through `llmkit/_kit.py`. `tests/_libpath.py` is a copy of `libs/ground-rules/tests/_libpath.py` (drift group `libpath`), the registry bootstrap.
+Consumers: llm-client (`Client.runner`) and llmkit (`llmkit.llm`, which re-exports the prefix rule), both through `_kit`-style resolution by name. `tests/_libpath.py` is a copy of `libs/ground-rules/tests/_libpath.py` (drift group `libpath`), the registry bootstrap.

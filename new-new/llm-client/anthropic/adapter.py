@@ -10,8 +10,6 @@ through untouched - including any `cache_control` markers (prompt caching). Requ
 into the body (tool_choice, output_config, thinking ...). Request.metadata is NOT sent.
 Bedrock and Vertex reuse body_for() and parse_response() from this file.
 """
-import os
-
 DEFAULT_BASE = "https://api.anthropic.com"
 
 
@@ -33,9 +31,7 @@ def body_for(req, include_model=True):
 
 def build_request(req, cfg):
     env = cfg.get("api_key_env", "ANTHROPIC_API_KEY")
-    key = os.environ.get(env)
-    if not key:
-        raise LLMError(f"anthropic: env var {env} is not set")  # noqa: F821 (injected)
+    key = read_key(env, "anthropic")  # noqa: F821 (injected)
     headers = {"x-api-key": key,
                "anthropic-version": cfg.get("anthropic_version", "2023-06-01"),
                "content-type": "application/json"}

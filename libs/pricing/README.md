@@ -15,4 +15,4 @@ Usage shapes `cost` reads: llm-client's normalised `{input_tokens, output_tokens
 
 `cost._micro_dollars` owns the formatting of a call's cost (micro-dollar rounding, exact decimal arithmetic). Spend-side money helpers belong to `spend`, not here.
 
-Consumers: llmkit (`openai_compat`, `anthropic_http`, `agentloop`) through `llmkit/_kit.py`. `tests/_libpath.py` is a copy of `libs/ground-rules/tests/_libpath.py` (drift group `libpath`), the registry bootstrap.
+Consumers: llm-client (the price table and each call's cost) and llmkit (`agentloop`, through `llmkit/_kit.py`). `tests/_libpath.py` is a copy of `libs/ground-rules/tests/_libpath.py` (drift group `libpath`), the registry bootstrap.

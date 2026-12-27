@@ -393,7 +393,9 @@
         "promptcache",
         "spend"
       ],
-      "exports": {},
+      "exports": {
+        "llm_client": "llm_client.py"
+      },
       "optional_depends_on": [
         "llm-audit",
         "redact"
@@ -412,6 +414,7 @@
     },
     "llmkit": {
       "depends_on": [
+        "llm-client",
         "pricing",
         "promptcache",
         "spend",

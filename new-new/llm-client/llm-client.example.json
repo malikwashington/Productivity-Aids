@@ -26,6 +26,7 @@
     "vertex": {"provider": "vertex", "project_id": "<project-id>", "region": "global", "token_command": ["gcloud", "auth", "print-access-token"]},
     "azure-openai": {"provider": "azure-openai", "endpoint": "https://<resource>.openai.azure.com", "deployments": {"<model>": "<deployment-name>"}, "api_key_env": "AZURE_OPENAI_API_KEY"},
     "openai-compatible": {"provider": "openai-compatible", "base_url": "https://gateway.example.com/v1", "api_key_env": "GATEWAY_API_KEY"},
+    "deepseek": {"provider": "openai-compatible", "preset": "deepseek"},
     "ollama": {"provider": "ollama", "base_url": "http://localhost:11434", "model": "<local-model>"}
   }
 }

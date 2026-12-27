@@ -278,6 +278,60 @@ def unsupported_keywords(schema, path: str = "") -> List[str]:
     return out
 
 
+# Keywords a provider's structured-output endpoint refuses. validate() cannot evaluate most of
+# them for a reply either, so a schema using one is stopped before anything is sent rather than
+# accepted on a check that would pass a reply the schema forbids. anyOf, const and enum are fine.
+PROVIDER_UNSUPPORTED = {
+    "anthropic": frozenset({"oneOf", "allOf", "not", "$ref", "$defs", "prefixItems",
+                            "if", "then", "else"}),
+}
+
+# Where a schema holds further schemas; anything else (enum values, property names in
+# `required`) is data and may legitimately be spelled like a keyword.
+_PROVIDER_NAMED = ("properties", "patternProperties", "dependentSchemas", "definitions")
+_PROVIDER_ONE = ("additionalProperties", "contains", "propertyNames", "additionalItems",
+                 "unevaluatedProperties", "unevaluatedItems")
+
+
+def check_provider_schema(schema, provider: str, path: str = "") -> List[str]:
+    """Problems that stop `schema` being sent to `provider`, each naming where it is; [] when it can
+    go (also for a provider with no entry in PROVIDER_UNSUPPORTED). A schema is a dict or a boolean."""
+    unsupported = PROVIDER_UNSUPPORTED.get(provider, frozenset())
+    label = path or "<root>"
+    if isinstance(schema, bool):
+        return []
+    if not isinstance(schema, dict):
+        return [f"{label}: a schema must be an object or a boolean, not {type(schema).__name__}"]
+    problems = [f"{label}: unsupported keyword {key}" for key in schema if key in unsupported]
+
+    def sub(child, where):
+        return check_provider_schema(child, provider, where)
+
+    for key in _PROVIDER_NAMED:
+        named = schema.get(key, {})
+        if isinstance(named, dict):
+            for name, child in named.items():
+                problems += sub(child, f"{path}.{key}.{name}")
+    for key in _PROVIDER_ONE:
+        if key in schema:
+            problems += sub(schema[key], f"{path}.{key}")
+    items = schema.get("items")
+    if items is not None:
+        children = items if isinstance(items, list) else [items]
+        for i, child in enumerate(children):
+            problems += sub(child, f"{path}.items" + (f"[{i}]" if isinstance(items, list) else ""))
+    dependencies = schema.get("dependencies", {})
+    if isinstance(dependencies, dict):
+        for name, dep in dependencies.items():
+            if isinstance(dep, (dict, bool)):
+                problems += sub(dep, f"{path}.dependencies.{name}")
+    branches = schema.get("anyOf", [])
+    if isinstance(branches, list):
+        for i, child in enumerate(branches):
+            problems += sub(child, f"{path}.anyOf[{i}]")
+    return problems
+
+
 def format_errors(errs) -> str:
     return "\n".join(f"- {e['path']}: {e['message']}" for e in errs)
 
@@ -478,6 +532,9 @@ def call_structured(client, request, schema: dict, max_repairs: int = 2, strateg
     req = copy.deepcopy(request)
     vendor = None
     if strategy == "anthropic-tool":
+        problems = check_provider_schema(schema, "anthropic")
+        if problems:
+            raise SchemaError("schema refused before sending: " + "; ".join(problems))
         vendor = _load_vendor("anthropic/tool_mode.py", "so_anthropic_tool_mode")
         req = vendor.prepare(req, schema, tool_name)
     elif strategy == "azure-json-schema":

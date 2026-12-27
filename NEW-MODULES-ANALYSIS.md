@@ -119,7 +119,7 @@ Nothing else is thin enough to delete. Rarely needed modules such as egress-allo
 |---|---|---|
 | `structured-output` | `llmkit/jsonschema_lite.py` and `runners.extract_json` | It must first match jsonschema_lite on two points. `validate(True, {"enum":[1]})` returns no errors *(checked)*, and a required `""` is reported to pass. |
 | `injection-pack` `screen()` | `llmkit/untrusted.scan` / `is_suspect` | Keep `untrusted.fence`. agent-loop's `wrap()` is weaker and should use `fence`. |
-| `llm-client` | `llmkit/anthropic_http.py` and `openai_compat.py` | It supersedes only the wire, and only once the features that exist only in llmkit have moved. Its own pricing and budget are deleted, not fixed in place. See the llm-client fold below. |
+| `llm-client` | llmkit's Anthropic and OpenAI-compatible HTTP clients (retired in the folds) | It supersedes only the wire, and only once the features that exist only in llmkit have moved. Its own pricing and budget are deleted, not fixed in place. See the llm-client fold below. |
 | `repo-bootstrap` | The PR template and CONTRIBUTING in `devtools/templates` | It must first take devtools' stricter Verification and Review-record sections. `test-map`, `seam-tests` and `missing-tests` stay in devtools. |
 | `pipeline-lint` | The generic workflow-hardening asserts in `devtools/tests/test_templates.py` | devtools keeps its repo-specific asserts: pipefail, porcelain check, interpreter assert. Add `astral-sh` to `allowed_owners`. |
 
@@ -142,10 +142,10 @@ Nothing else is thin enough to delete. Rarely needed modules such as egress-allo
 | `llm-client` | the wire: providers, retries, modes, `pre_send`, the call ledger, and `client.runner(model)`, which returns llmkit's `runner(prompt, label) -> str` so batching, agentloop and the judges keep their interface | llm-client, minus `compute_cost` and its budget check |
 | `pricing` | exact decimal cost per call. It returns None instead of guessing when a price is missing | `llmkit/pricing.py` |
 | `spend` | budgets that reserve the estimated cost before a call and settle it after, under one lock | `llmkit/agentloop.Spend`, extracted |
-| `structured-output` | schema-checked JSON replies | the existing new-new module, plus `anthropic_http`'s refusal of unsupported schema keywords before sending |
-| `promptcache` | the stable-prefix rule and classifying each call's cache outcome | `llmkit/promptcache.py` and the prefix check in `openai_compat`, reading llm-client's usage numbers |
+| `structured-output` | schema-checked JSON replies | the existing new-new module, plus llmkit's retired Anthropic client's refusal of unsupported schema keywords before sending |
+| `promptcache` | the stable-prefix rule and classifying each call's cache outcome | `llmkit/promptcache.py` and the prefix check in llmkit's retired OpenAI-compatible runner, reading llm-client's usage numbers |
 
-  - `llmkit/anthropic_http.py` and `openai_compat.py` are retired once their features have moved.
+  - llmkit's Anthropic and OpenAI-compatible HTTP clients are retired once their features have moved.
   - llm-client's `pre_send` hook is where the privacy policy's `llm` destination rule runs, so data is redacted under the data-class rules before it reaches a model. `Request.metadata` already has `approval_ref`, which is where a `decision:` reference goes.
   - The AI pack (`packs/ai.json`) contains llm-client, pricing, spend, structured-output, promptcache, injection-pack, llm-audit, llm-eval, prompt-registry and agentloop.
   - Order: these modules depend on one another by name, so the fold needs the registry and `resolve()` from the migration plan's Part A and Task 5. The same goes for the masking fold.
