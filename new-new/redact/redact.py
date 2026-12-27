@@ -716,6 +716,8 @@ def cmd_rehydrate(args):
 
 
 def cmd_columns(args):
+    if args.object and not args.classes:
+        raise RedactError("--object needs --classes: it selects that object's rows of the classes file")
     profile = load_profile(args.config, args.profile)
     policy = load_policy(args.policy)
     classes = None

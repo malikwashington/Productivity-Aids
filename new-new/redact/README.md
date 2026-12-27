@@ -77,7 +77,7 @@ raises `PolicyError`.
 | `scan <paths>` | files or folders. `.csv`/`.tsv` are scanned per cell, `.json` per JSON path, `.jsonl` per line plus path, and everything else per line. Binary files are skipped. |
 | `--policy` / `--destination` | `columns` only, both required. The client policy (`data-classes`) and one of its destinations: `dev_copy`, `release`, `message`, `llm`. |
 | `--classes` | `column_classes.csv` written by `column-classify` under the same policy, read through column-classify's own reader. A file written under another policy exits 2 and names both hashes. |
-| `--object` | `columns` only: the object the input extract is, to use only its rows of `--classes`. |
+| `--object` | `columns` only: the object the input extract is, to use only its rows of `--classes`. It needs `--classes` (exit 2 without), and an `--object` that matches no row exits 2, since a typo would leave every column unclassified. |
 | `--vault` | the placeholder vault path. Your next `redact` call reuses it (while it is still valid), so `<EMAIL_1>` keeps its meaning across turns of a conversation. |
 
 ### Detectors
@@ -111,7 +111,9 @@ obviously fake.
 Column actions are column-actions' vocabulary (see `libs/column-actions/README.md`): `keep`, `drop`,
 `null`, `redact`, `mask`, `hmac`, `preserve`, `generalize` and `fake`. `date_shift` is refused
 (exit 2). `{"action": "redact", "scope": "detected"}` runs the text detectors inside a free-text
-cell, in the profile's mode, which must be `mask` or `token`.
+cell, in the profile's mode, which must be `mask` or `token`. It replaces only what the detectors
+find: anything they miss (a name, an address, an identifier with no detector) passes through unchanged.
+Where a free-text column must not leak, use `drop`, `null` or a full `redact` instead.
 
 How an action is chosen for each column, for `--destination`:
 

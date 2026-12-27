@@ -34,7 +34,7 @@ Rules
 Library use:   from sql_scope_guard import check, ScopeError, load_config
                check(sql, dialect="databricks", governed_tables={"sales.orders": "tenant_id"})
 Hook use (settings.json -> hooks.PreToolUse, matcher = your SQL tool names exactly):
-               python "$CLAUDE_PROJECT_DIR/.claude/hooks/kit/sql-scope-guard/sql_scope_guard.py"  (timeout 10)
+               python "$CLAUDE_PROJECT_DIR/.claude/hooks/kit/sql-and-write-gates/sql_scope_guard.py"  (timeout 10)
   Config: sql-scope-guard.json beside this file (copy sql-scope-guard.example.json),
   or the path in env SQL_SCOPE_GUARD_CONFIG. Deny = permissionDecision JSON on stdout,
   exit 0. Missing sqlglot, missing or invalid config, or an unreadable payload fails CLOSED (exit 2).

@@ -40,7 +40,7 @@ python column_classify.py --columns columns.csv --ddl-dir ./ddl --config column-
 |---|---|
 | `--columns` | CSV with headers `table`, `column`, `definition` (renameable in the config) |
 | `--ddl-dir` | folder of `<object>.sql` files; the file stem is the object id. **With no DDL read the run exits 2 (`no DDL read; cannot check gates`); empty `.sql` files do not count as DDL; an object with no file is `no_ddl`** |
-| `--config` | **required**: `policy` (the client policy file, relative to the config), `columns`, and optionally classes, patterns and gates — copy `column-classify.example.json` |
+| `--config` | **required**: `policy` (the client policy file, relative to the config), `columns`, and optionally classes, patterns and gates — copy `column-classify.example.json`. Its `columns` key is a `<catalog>.<schema>.<view>.<column ...>` placeholder: a `columns` key that matches no catalogue column exits 2, so the copied example fails until you edit or remove that entry |
 | `--out` | output CSV (default `column_classes.csv`) |
 | `--fail-on` | `high` (default) \| `medium` \| `any` \| `never` — the severity of an `unmasked` or `no_ddl` column that exits 1 |
 

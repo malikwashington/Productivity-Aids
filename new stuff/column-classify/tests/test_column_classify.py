@@ -60,6 +60,17 @@ class ColumnClassifyTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("no DDL read; cannot check gates", out)
 
+    def test_bad_columns_file_is_exit_2(self):
+        # M8 F15: an unreadable, empty or header-less --columns file is bad input
+        (self.d / "empty.csv").write_text("", encoding="utf-8")
+        (self.d / "nohdr.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+        for name, said in (("missing.csv", "could not be read"), ("empty.csv", "has no rows"),
+                           ("nohdr.csv", "has no \"table\" header")):
+            with self.subTest(name=name):
+                code, out = run("--columns", name, "--config", "cc.json", cwd=self.d)
+                self.assertEqual(code, 2, out)
+                self.assertIn(said, out)
+
     def test_missing_ddl_dir_is_config_error(self):
         code, out = run("--columns", "cols.csv", "--config", "cc.json", "--ddl-dir", "nope", cwd=self.d)
         self.assertEqual(code, 2, out)

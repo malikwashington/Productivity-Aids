@@ -18,6 +18,10 @@ and each step can fail on its own:
 | `run` | the plan has gaps, the plan names a table the source lacks or a column a copied table lacks (refused before anything is written), or a tenant filter would copy a table that has no tenant column and isn't declared reference data |
 | `verify` | the plan names a table or column the source lacks, a sampled classified value equals its source value, rows are missing, a non-approved tenant got through, or a join that matched in the source no longer matches |
 
+The non-approved-tenant check reads the target's tenant column, so it is skipped for a table whose
+tenant column the plan masks (a tokenised tenant value cannot be compared with the filter). The
+filter is still applied when `run` reads the source.
+
 Each classified column gets its classes' `dev_copy` rule from the client policy (`--policy`, see
 `libs/data-classes`), or the override column-classify recorded for that column. The strictest class
 wins, and a class with no `dev_copy` rule is a gap. Tables and columns are matched to the classes
@@ -140,7 +144,8 @@ classification made under another policy, an unknown class, or an action mask-cl
   `dev_copy` rule: a column no pattern matched, and any column with no row in `column_classes.csv`,
   then gets it in `run` and `verify` (a rule mask-clone cannot apply, such as `drop`, exits 2 naming
   it). The vendor SQL generators only see the plan's columns and copy the rest as they are, so they
-  refuse such a plan (exit 2); use `run`, or classify every column.
+  refuse such a plan (exit 2); use `run`, which reads each table's columns. (Classifying every
+  column does not help: a column whose row has no class still takes the `unclassified` rule.)
   A sensitive column with an opaque name is only as safe
   as column-classify's coverage. Review `column_classes.csv` before trusting the plan.
 

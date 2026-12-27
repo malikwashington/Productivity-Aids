@@ -78,7 +78,8 @@ def load_plan(path: str) -> dict:
     if rest:
         raise GenError(f"{path}: the policy's unclassified dev_copy rule is {rest['strategy']}, but the SQL copies "
                        f"every column the plan does not name unchanged (it never sees the table's columns); "
-                       f"use mask_clone.py run, or classify every column so the plan names it")
+                       f"use mask_clone.py run, which reads each table's columns and applies the rule to every "
+                       f"column the plan does not name")
     return plan
 
 

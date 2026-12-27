@@ -56,7 +56,7 @@ class Base(unittest.TestCase):
         self.client_cfg = self.tmp / "client.json"
         self.client_cfg.write_text(json.dumps({"provider": "anthropic", "model": "claude-haiku-5-5", "mode": "mock",
                                                "fixtures_dir": "fixtures", "mock_default": None,
-                                               "pricing": {}, "ledger": None}), encoding="utf-8")
+                                               "ledger": None}), encoding="utf-8")
         self.lc = load(LC, "seam_llm_client")
 
     def fixture(self, req, body):

@@ -1,9 +1,9 @@
 # RAG Lite
 
-A one-file SQLite retrieval index with stable chunk-hash citations, a citation-checked `answer`, and
+A single-database-file SQLite retrieval index with stable chunk-hash citations, a citation-checked `answer`, and
 retrieval evals.
 
-**Technology:** Python 3.9+ (standard library only; SQLite FTS5 used when the build has it)
+**Technology:** Python 3.9+ (standard library plus the kit's `llmkit` lib, found by name, for the offline embedder and RRF; SQLite FTS5 used when the build has it)
 
 ## Why
 

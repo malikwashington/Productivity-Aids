@@ -90,7 +90,7 @@ The design that follows:
 **standards/**
 - `CONVENTIONS.md`: the kit's contract, rewritten to cover the whole repo.
 - The action-pinning policy: one checkout version, and an explicit owner allowlist that includes `astral-sh`.
-- The test discipline now in `devtools/templates/CONTRIBUTING.md`.
+- The test discipline now in `new-new/repo-bootstrap/templates/common/CONTRIBUTING.md` (the devtools copy is gone).
 - The tie-break rule above.
 - The adr-log seed decisions.
 - The naming convention file from naming-tagging.
@@ -127,7 +127,8 @@ Nothing else is thin enough to delete. Rarely needed modules such as egress-allo
 Done in 9cdc3e2..09f0267 (refactor/folds):
 - `structured-output`: 6a97911 (with 7219cce, df14cbf); `jsonschema_lite` and `runners.extract_json` are retired.
 - `injection-pack`: 7c3bed0.
-- `llm-client`: c98fd5f retires llmkit's HTTP clients (after aa86422).
+- `llm-client`: aa86422 (it keeps the wire; pricing, spend and promptcache come from the libs).
+- `llmkit`: c98fd5f retires its Anthropic and OpenAI-compatible HTTP clients, once their features had moved.
 - `repo-bootstrap`: d853d17.
 - `pipeline-lint`: c6e199c.
 
@@ -234,7 +235,7 @@ These move unchanged to the places listed under Placement.
    - five copies of the SQL comment stripper;
    - two RRF implementations and two offline embedders.
 
-   The kit's drift check (`_integration/golden-drift.json`) tracks only three helper groups, none of these.
+   The kit's drift check (`_integration/golden-drift.json`) then tracked three helper groups, none of these.
 
    Done in 6a97911..e604f4e (refactor/folds): the JSON-schema validators in 6a97911, the SQL comment strippers in a56ae1c (sql-text), RRF and the embedder in e604f4e. The drift check now keeps only reasoned copies: `kitpath`, `libpath`, `service-dockerignore` (close-out commit).
 6. `llm-client` checks its budget against the ledger total before each call but reserves nothing, so parallel calls can overshoot it. `llmkit`'s `Spend` reserves first.
@@ -260,7 +261,7 @@ Also fixed in that branch, beyond the list above:
 
 - `segregation-check` flags a late `checked_at` as approval after the deploy (0857806).
 - `sql-migrate` gained `mark-applied`, which records an applied but unrecorded migration. The plan's advice, `baseline`, refuses once any migration is recorded, so it was a dead end (445e2be).
-- The holder lock is one file, `_holderlock.py`, copied into llm-audit, llm-client and deploy-evidence. The drift check tracks it as group `holder-lock`.
+- The holder lock became one file, `_holderlock.py`, copied into llm-audit, llm-client and deploy-evidence. Superseded by f461d88 (refactor/folds): it is now the `holder-lock` lib, which llm-audit and deploy-evidence resolve by name and llm-client reaches through the `spend` lib; the copies and their drift group are gone.
 - `llm-eval` gate re-checks the baseline's recorded hashes (5f2ff10..55eb354).
 - `structured-output` no longer treats `True` as `1` in `enum`, `const` and `uniqueItems` (60df7ac).
 

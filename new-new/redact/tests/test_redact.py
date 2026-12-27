@@ -355,6 +355,15 @@ class Columns(unittest.TestCase):
         self.assertIn("s.nope", err)
         self.assertFalse((self.d / "out.csv").exists())
 
+    def test_object_without_classes_is_exit_2(self):
+        # M8 F16: --object narrows --classes; without --classes it was silently ignored
+        code, _, err = quiet(R.main, ["columns", "--input", str(self.inp), "--out", str(self.d / "out.csv"),
+                                      "--config", str(self.cfg), "--policy", str(self.policy),
+                                      "--destination", "dev_copy", "--profile", "pipeline", "--object", "s.t"])
+        self.assertEqual(code, 2)
+        self.assertIn("--object needs --classes", err)
+        self.assertFalse((self.d / "out.csv").exists())
+
     def test_identical_resolutions_across_objects_merge(self):
         write_classes(self.classes, [("email", ["person_identifier"], [], "s.t"),
                                      ("email", ["person_identifier"], [], "s.u")], POLICY)

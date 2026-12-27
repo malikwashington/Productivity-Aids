@@ -51,7 +51,7 @@ python gitlab/protect_branch.py --project <group>%2F<repo> --approvals 1
 |---|---|
 | `platform` / `--platform` | `github`, `gitlab`, or `azure-devops` |
 | `stacks` / `--stack` | `.gitignore` presets to append to the base set (repeatable) |
-| `vars` | `project_name`, `project_summary`, `default_branch`, `setup_command`, `owners_default`, `owners_platform`, `owners_docs`, `owners_security`, `security_contact`, `security_url`, `security_ack_days`, `tests_dir`, `max_files_per_commit`, `one_file_branches`. `year`, `platform`, and `stacks` are built in |
+| `vars` | `project_name`, `project_summary`, `default_branch`, `setup_command`, `owners_default`, `owners_platform`, `owners_docs`, `owners_security`, `security_contact`, `security_url`, `security_ack_days`, `tests_dir`, `max_files_per_commit`, `one_file_branches`. Every one is required, the last three included (CONTRIBUTING uses them); a missing var fails the run with exit 2. `year`, `platform`, and `stacks` are built in |
 | `--force` / `--apply` | overwrite existing files / actually write |
 
 Owner values are **team handles for roles**, for example `@<org>/<platform-team>`, and never

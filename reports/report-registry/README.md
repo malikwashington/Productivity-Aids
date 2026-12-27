@@ -83,6 +83,7 @@ python3 cli.py export REPORT [--filters JSON] [--params JSON] [--columns a,b] [-
 - A group nested inside another template group is not rendered separately (the outer wins). `param_template`
   recognises only the `( :p_x IS NULL OR <predicate> )` shape.
 - Filter keys must be column names; a `filter_id` as the key passes the contract but fails the column check.
+- `describe` (and the MCP tool `describe_report`) runs `DESCRIBE TABLE` without admission control, so it works on a `blocked`, draft or not-runnable report too. It returns column names, types and comments, never rows.
 
 ## Exports
 

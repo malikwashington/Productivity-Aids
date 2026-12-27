@@ -28,7 +28,7 @@ Install the git hooks once: `sh .githooks/install.sh --apply`.
 - Once a milestone's tests are reviewed and accepted, their files are frozen: a change that needs an accepted test to change says so in its pull request, and the test changes in a commit of its own.
 - No test may need the network (beyond the loopback address), the untracked local data folder, or a secret. A test that would needs a fixture instead.
 - A test run leaves the repository unchanged: no file created, none modified. Tests write only to temporary folders. The `tests` check fails otherwise.
-- A test that pins a requirement is listed in a map under `{{tests_dir}}/maps/`, and the map check, `python devtools/check_map.py {{tests_dir}}/maps/*.md` (`check_map.py` is copied into the repository from the kit's devtools), must pass.
+- A test that pins a requirement is listed in a map under `{{tests_dir}}/maps/`, and the map check, `python devtools/check_map.py {{tests_dir}}/maps/*.md`, must pass. Copy `check_map.py` into `devtools/` from the kit's devtools first; it is not generated with this file.
 - Behaviour built without its test is listed in `{{tests_dir}}/MISSING-TESTS.md` in the same pull request.
 
 ## What each CI check guards

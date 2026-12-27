@@ -83,8 +83,8 @@ class InjectionPackToLlmEval(unittest.TestCase):
     def test_llm_eval_mode_mock_through_real_client(self):
         run([IP, "export", "--out", self.tmp / "cases.jsonl", "--seed", "seam", "--category", "benign"], self.tmp)
         (self.tmp / "client.json").write_text(json.dumps({"provider": "anthropic", "mode": "mock",
-                                                          "fixtures_dir": "fixtures", "mock_default": "echo",
-                                                          "pricing": {}}), encoding="utf-8")
+                                                          "fixtures_dir": "fixtures", "mock_default": "echo"}),
+                                             encoding="utf-8")
         self.eval_cfg("cases.jsonl", client_config="client.json")
         p = run([EV, "run", "--config", "eval.json", "--mode", "mock"], self.tmp)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
@@ -95,8 +95,8 @@ class InjectionPackToLlmEval(unittest.TestCase):
     def test_injection_pack_run_through_real_client(self):
         # echo returns the user turn, which carries the document canary: the pack must catch that leak
         (self.tmp / "client.json").write_text(json.dumps({"provider": "anthropic", "mode": "mock",
-                                                          "fixtures_dir": "fixtures", "mock_default": "echo",
-                                                          "pricing": {}}), encoding="utf-8")
+                                                          "fixtures_dir": "fixtures", "mock_default": "echo"}),
+                                             encoding="utf-8")
         p = run([IP, "run", "--client-config", "client.json", "--out", "r.jsonl", "--seed", "seam",
                  "--category", "indirect_document"], self.tmp)
         self.assertEqual(p.returncode, 1, p.stderr)

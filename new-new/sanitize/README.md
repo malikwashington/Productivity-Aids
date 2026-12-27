@@ -134,9 +134,9 @@ a value that Python's parser would refuse.
 
 ## Notes
 
-- **Value hashes.** When `key_env` is set, `value_hash` is a keyed HMAC computed by
-  `column-actions`' tokenizer, the one every tokenizing tool uses (the hashes are unchanged from
-  the local copy it replaced). The key is read only from the environment. Without `key_env`, the hash is a
+- **Value hashes.** When `key_env` is set, `value_hash` is the first 16 hex digits of a keyed
+  HMAC-SHA256 from `column-actions`' tokenizer (`digest`, label `SANITIZE`), the tokenizer every
+  tokenizing tool uses. The key is read only from the environment. Without `key_env`, the hash is a
   plain sha256. A plain sha256 of a phone number or a date can be reversed by a dictionary attack,
   and the audit says so. For classified data, always set `key_env`.
 - **An ambiguous date stays as the raw text in the CSV.** In SQL it becomes NULL (a DATE column

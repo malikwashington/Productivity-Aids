@@ -82,6 +82,6 @@ Exit codes: 0 completed; 1 stopped early (`budget_exhausted`, `loop_detected`, `
 - `anthropic/translate.py` and `openai-compatible/translate.py` convert the tool and message shapes if you drive the loop with your own client instead of `../llm-client`.
 - `send_notification` in the example is **simulated**: it appends to an outbox file. Swap in your approved channel; the loop's approval gate stays in front of it.
 
-- The `sql_read` tool's keyword scan uses `sql_text.strip.blank_literals` from the `sql-text` lib (`depends_on`). It now blanks empty quotes and `[ident]` names and handles `'q\'s'`, which its old local copy did not.
+- The `sql_read` tool's keyword scan uses `sql_text.strip.blank_literals` from the `sql-text` lib (`depends_on`). It now blanks empty quotes and `[ident]` names, which its old local copy did not. A backslash is an ordinary character, as in SQLite, so `'q\'s'` reads as the literal `'q\'`, the word `s`, and an unterminated literal that blanks the rest of the statement.
 
 - Tool arguments are checked by the `structured-output` module (`depends_on`), found by registry name; the loop has no validator of its own. A required argument that is `None`, `""`, `[]` or `{}` counts as missing unless its schema explicitly accepts it (`minLength: 0`, `minItems: 0`, `minProperties: 0`, an `enum`/`const` holding the value, or `null` in `type`). The old local checker let an empty required argument through. A rejected call is reported to the model as `<json-pointer>: <message>` lines.

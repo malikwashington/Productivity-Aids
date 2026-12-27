@@ -141,6 +141,15 @@ class ManifestTests(unittest.TestCase):
         cfg = json.loads((HERE.parent / "golden-drift.json").read_text(encoding="utf-8"))
         names = {g["name"] for g in cfg["drift"]["groups"]}
         self.assertEqual(names, {"kitpath", "libpath", "service-dockerignore"})
+        for group in cfg["drift"]["groups"]:
+            owner = group["canonical"].split(":", 1)[0]
+            folder = resolve(owner, start=HERE)
+            docs = "".join(p.read_text(encoding="utf-8") for p in (folder / "README.md", folder / "FORMAT.md")
+                           if p.is_file())
+            with self.subTest(group=group["name"], owner=owner):
+                self.assertTrue(f"drift group `{group['name']}`" in docs,
+                              f"{owner}'s README.md or FORMAT.md must say why the copies in drift group "
+                              f"`{group['name']}` exist: add a sentence naming the group and its reason")
 
 
 if __name__ == "__main__":

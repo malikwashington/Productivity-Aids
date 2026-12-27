@@ -282,6 +282,11 @@ def derive_masks(spec: dict, classes, policy) -> list:
                                 f"classes or overrides agree, or classify one object only")
             if res.action["action"] == "keep":
                 continue
+            if col == t["tenant_key"] and res.source == "unclassified":
+                raise SpecError(f"{tname}: the tenant key {col} cannot be masked; policies read it. It has no "
+                                f"class, so the policy's unclassified {DESTINATION} rule "
+                                f"{json.dumps(res.action, sort_keys=True)} applies: give it a class whose "
+                                f"{DESTINATION} rule keeps it, or a keep override in column-classify")
             where = f"{tname}.{col} ({res.source}, destination {DESTINATION})"
             action = mask_action(res.action, where)
             _check_mask_column(tname, t["tenant_key"], t["columns"], col)

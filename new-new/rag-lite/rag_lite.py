@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""rag_lite.py - a one-file retrieval index with stable citations and a citation check.
+"""rag_lite.py - a single-database-file retrieval index with stable citations and a citation check.
 
 Answers "which passages of our own documents support this answer, and did the model cite only
 those?". Documents are chunked (markdown-heading-aware, text, CSV-row, code), each chunk gets an id
@@ -36,7 +36,7 @@ Outputs:
 
 Exit codes: 0 clean, 1 finding (uncited / bad citation, integrity failure, metric below threshold,
 stale labels), 2 bad input or config.
-Standard library only (Python 3.9+).
+Standard library (Python 3.9+) plus the kit's llmkit lib (embedder, RRF), found by name through `_kitpath`.
 """
 from __future__ import annotations
 

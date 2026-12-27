@@ -4,11 +4,11 @@ The client policy: which classes of data a client has, the decision behind each,
 
 | Name | What it does |
 |---|---|
-| `policy.parse_policy(doc)`, `policy.load_policy(path)` | Validate and return a `Policy(version, sha256, classes)`. Anything unusable raises `PolicyError` (exit 2 at a CLI). |
+| `policy.parse_policy(doc)`, `policy.load_policy(path)` | Validate and return a `Policy(version, sha256, classes, unclassified)`; `unclassified` maps a destination to its rule and is empty when the file has none. Anything unusable raises `PolicyError` (exit 2 at a CLI). |
 | `policy.rule_for_unclassified(policy, destination)` | The rule for a column with no class: the policy's `unclassified` entry for the destination, else `keep`. column-classify's `resolve_for` passes it to `resolve`. |
 | `policy.rules_for(policy, class_names, destination)` | `{class: rule-or-None}` for `column_actions.resolve.resolve`. A destination with no rule is `None`, which resolve counts as `drop` and reports as a gap. An unknown class or destination raises, never left out, because `resolve({})` keeps the column. |
 
-The optional top-level `unclassified` sets what happens to a column the classifier matched nothing in, per destination. Without it, or for a destination it leaves out, the column is kept (source `unclassified`), as before the field existed. Each rule is checked like a class rule; it needs no decision, since it is a default rather than a judgement about known data:
+The optional top-level `unclassified` sets what happens to a column the classifier matched nothing in, per destination. Without it, or for a destination it leaves out, the column is kept (source `unclassified`), as before the field existed. Each rule is checked like a class rule; it needs no decision, since it is a default rather than a judgement about known data. A `null` rule there is refused (exit 2): leave the destination out to keep. (In a class's `rules`, `null` means no rule, the same as leaving it out, so the class is a gap for that destination.)
 
 ```json
 {

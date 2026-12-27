@@ -435,15 +435,18 @@ def main(argv=None) -> int:
         with open(path, encoding="utf-8-sig", newline="") as fh:
             rows = [dict(r) for r in csv.DictReader(fh)]
     except OSError as e:
-        raise SystemExit(f"--columns {path} could not be read ({e}).")
+        print(f"--columns {path} could not be read ({e}).", file=sys.stderr)
+        return 2
     if not rows:
-        raise SystemExit(f"--columns {path} has no rows.")
+        print(f"--columns {path} has no rows.", file=sys.stderr)
+        return 2
     obj_col, name_col = cfg["object_column"], cfg["name_column"]
     def_col = cfg.get("definition_column")
     for required in (obj_col, name_col):
         if required not in rows[0]:
-            raise SystemExit(f"--columns {path} has no \"{required}\" header "
-                             f"(it has: {', '.join(rows[0])}).")
+            print(f"--columns {path} has no \"{required}\" header (it has: {', '.join(rows[0])}).",
+                  file=sys.stderr)
+            return 2
 
     ddl = {}
     if args.ddl_dir:

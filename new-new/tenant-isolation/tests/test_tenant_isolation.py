@@ -397,6 +397,9 @@ class DerivedMasks(unittest.TestCase):
         code, out, err = self.generate()
         self.assertEqual(code, 2, err)
         self.assertIn("tenant key tenant_id cannot be masked", err)
+        # M8 X2: the message names the rule that masked it and how to keep it
+        self.assertIn("unclassified release rule", err)
+        self.assertIn("override", err)
 
     def test_table_without_columns_under_an_unclassified_rule_is_exit_2(self):
         raw = json.loads(self.spec.read_text(encoding="utf-8"))

@@ -97,7 +97,7 @@ class LlmClientOwnerTest(unittest.TestCase):
     def test_a_ledger_outside_the_write_roots_stops_the_call_before_it_is_sent(self):
         sent = []
         cfg = {"mode": "live", "api_key_env": "K", "privacy": {"policy": None, "approval_ref": "test"},
-               "ledger": "/nonexistent-outside-roots/ledger.jsonl", "pricing": {}}
+               "ledger": "/nonexistent-outside-roots/ledger.jsonl"}
         client = llm.client(cfg, transport=lambda *a: sent.append(a) or (200, {}, b"{}"))
         with mock.patch.dict(os.environ, {"K": "secret-value"}):
             with self.assertRaises(fsio.WriteOutsideAllowlist):
