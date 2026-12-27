@@ -196,7 +196,8 @@ class PacketTests(unittest.TestCase):
 
     def test_packet_seal_and_tamper(self):
         junit = self.tmp / "junit.xml"
-        junit.write_text('<testsuite tests="5" failures="1" errors="0"></testsuite>')
+        junit.write_text('<testsuite tests="5" failures="1" errors="0">'
+                         + '<testcase name="a"/>' * 4 + '<testcase name="b"><failure/></testcase></testsuite>')
         att = self.tmp / "att"
         att.mkdir()
         (att / "app.intoto.jsonl").write_text("{}\n")
@@ -263,6 +264,54 @@ class PacketTests(unittest.TestCase):
                         "--sign-key", str(self.tmp / "nokey"))
         self.assertEqual(code, 0)
         self.assertIn("not signed", msg)
+
+
+class JunitSummaryTests(unittest.TestCase):
+    """ci_summary reads JUnit through testgate `junit`, the one parser."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def summary(self, xml):
+        p = self.tmp / "r.xml"
+        p.write_text(xml, encoding="utf-8")
+        return de.ci_summary(p)
+
+    def test_plain_report_unchanged(self):
+        # golden, recorded from 15d100a before the switch
+        self.assertEqual(self.summary('<testsuite tests="2" failures="1" errors="0"><testcase name="a"/>'
+                                      '<testcase name="b"><failure/></testcase></testsuite>'), "2 tests, 1 failed")
+        self.assertEqual(self.summary('<testsuite tests="2" failures="0" errors="1"><testcase name="a"/>'
+                                      '<testcase name="b"><error/></testcase></testsuite>'), "2 tests, 1 failed")
+        self.assertEqual(self.summary('<testsuites><testsuite tests="1"><testcase/></testsuite><testsuite tests="2" '
+                                      'failures="1"><testcase/><testcase><failure/></testcase></testsuite></testsuites>'),
+                         "3 tests, 1 failed")
+        self.assertEqual(self.summary("<testsuites/>"), "0 tests, 0 failed")
+        self.assertEqual(self.summary("<testsuite"), "not parseable as XML")
+
+    def test_nested_suites_counted_once(self):
+        # Regression test: the old code did not double-count either; this fixture has no suite
+        # attributes, with which the old code reported "0 tests".
+        self.assertEqual(self.summary("<testsuites><testsuite><testsuite><testcase/><testcase/><testcase/>"
+                                      "</testsuite></testsuite></testsuites>"), "3 tests, 0 failed")
+
+    def test_doctype_refused(self):
+        xml = '<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "b">]><testsuite><testcase/></testsuite>'
+        self.assertEqual(self.summary(xml), "not parseable as XML")
+
+    def test_declared_failures_without_failure_elements_is_not_zero_failed(self):
+        # The old reader printed "3 tests, 3 failed" here; counting the cases alone would print "0 failed".
+        out = self.summary('<testsuite tests="3" failures="3"><testcase/><testcase/><testcase/></testsuite>')
+        self.assertNotIn("0 failed", out)
+        self.assertIn("contradict", out)
+
+    def test_summary_comes_from_testgate_junit(self):
+        from testgate import junit
+        with mock.patch.object(junit, "counts_of",
+                               return_value=junit.Counts(passed=6, failed=1, errors=1, skipped=0, collected=8)) as m:
+            self.assertEqual(self.summary("<testsuite/>"), "8 tests, 2 failed")
+        m.assert_called_once()
 
 
 class ConcurrentAppendTests(unittest.TestCase):

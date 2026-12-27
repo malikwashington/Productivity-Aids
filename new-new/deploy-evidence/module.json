@@ -3,7 +3,7 @@
   "name": "deploy-evidence",
   "version": "0.1.0",
   "category": "deploy",
-  "depends_on": ["holder-lock", "content-pins"],
+  "depends_on": ["holder-lock", "content-pins", "testgate"],
   "purpose": "Hash-chained deployment ledger with SoD checks, CAB ticket text and sealed change packets",
   "stacks": ["any"],
   "entrypoints": {

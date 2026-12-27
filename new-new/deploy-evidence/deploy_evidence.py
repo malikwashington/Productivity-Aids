@@ -442,16 +442,26 @@ def git_log(repo: Path, base: str, head: str):
     return r.stdout, None
 
 
+def _junit():
+    lib = str(resolve("testgate", start=HERE))
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    from testgate import junit
+    return junit
+
+
 def junit_summary(path: Path) -> str:
-    import xml.etree.ElementTree as ET
+    """Cases are counted by testgate `junit`, defaults for declared_totals and ignore_root_errors (no
+    config key names them). A report whose own totals contradict its cases is never summarised as
+    "0 failed"; the text says so."""
+    junit = _junit()
     try:
-        root = ET.parse(path).getroot()
-    except ET.ParseError:
+        c = junit.counts_of({path.name: path.read_text(encoding="utf-8")})
+    except junit.Contradictory:
+        return "report totals contradict its test cases"
+    except (junit.InputError, UnicodeDecodeError):
         return "not parseable as XML"
-    suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
-    t = sum(int(s.get("tests", 0)) for s in suites)
-    f = sum(int(s.get("failures", 0)) + int(s.get("errors", 0)) for s in suites)
-    return f"{t} tests, {f} failed"
+    return f"{c.collected} tests, {c.failed + c.errors} failed"
 
 
 def ci_summary(path: Path) -> str:

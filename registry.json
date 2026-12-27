@@ -241,7 +241,8 @@
     "deploy-evidence": {
       "depends_on": [
         "content-pins",
-        "holder-lock"
+        "holder-lock",
+        "testgate"
       ],
       "exports": {},
       "optional_depends_on": [],
