@@ -581,6 +581,7 @@
     "recon": {
       "depends_on": [
         "reference-compare",
+        "rows",
         "sql-text"
       ],
       "exports": {},

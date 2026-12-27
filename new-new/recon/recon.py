@@ -6,10 +6,13 @@ one row per bucket (a date, or hash(key) mod N): row count, distinct keys, sum /
 measures, and a sum of per-row hashes. Matching buckets are done. Only mismatched buckets are drilled
 into, row by row, up to a cap.
 
-Values are normalised before hashing so the comparison holds across platforms: strings trimmed,
-NULL = empty, decimals at a fixed scale, timestamps as UTC ISO (YYYY-MM-DDTHH:MM:SS), dates as
-YYYY-MM-DD. The row hash is md5 (or sha256) of the '|'-joined normalised values - functions every
-supported engine has - so a postgres source reconciles against a snowflake target.
+Values are rendered by type before hashing so the comparison holds across platforms: strings trimmed,
+decimals at a fixed scale, timestamps as UTC ISO (YYYY-MM-DDTHH:MM:SS), dates as YYYY-MM-DD. The row
+text is then the rows lib's rowset_fingerprint text rule, written in SQL: NULL and '' become ~, and
+backslash, ~ and | in a value are escaped, in that order, before the fields are joined with |. The
+row hash is md5 (or sha256) of that text - functions every supported engine has - so a postgres
+source reconciles against a snowflake target, and the md5 equals rowset_fingerprint.row_digest of
+the same values.
 
 The diffs CSV has exactly the reference-compare columns (kind, key, column, actual, reference,
 classification, note), with target = actual and source = reference. Pass the filled-in file back
@@ -61,6 +64,8 @@ if str(HERE) not in sys.path:
 from _kitpath import resolve  # noqa: E402
 sys.path.insert(0, str(resolve("sql-text", start=HERE)))
 from sql_text import strip  # noqa: E402
+sys.path.insert(0, str(resolve("rows", start=HERE)))
+from rows.rowset_fingerprint import SENTINEL, SEPARATOR, normalise  # noqa: E402
 
 
 def _load_reference_compare():
@@ -89,12 +94,17 @@ TYPES = ("string", "int", "decimal", "date", "timestamp")
 SQLITE = {
     "quote": "\"",
     "string": "TRIM(CAST({col} AS TEXT))",
-    "int": "CAST(CAST({col} AS INTEGER) AS TEXT)",
-    "decimal": "printf('%.{scale}f', {col})",
+    "int": "CASE WHEN {col} = '' THEN NULL ELSE CAST(CAST({col} AS INTEGER) AS TEXT) END",
+    # NULL and '' stay NULL (printf would give 0.00), an integer is exact (printf goes through a
+    # double), and a negative zero loses its sign: each as rows.rowset_fingerprint.fixed does.
+    "decimal": "CASE WHEN {col} IS NULL OR {col} = '' THEN NULL"
+               " WHEN typeof({col}) = 'integer' THEN CAST({col} AS TEXT) || '{point}'"
+               " WHEN printf('%.{scale}f', {col}) = '-{zero}' THEN '{zero}'"
+               " ELSE printf('%.{scale}f', {col}) END",
     "date": "strftime('%Y-%m-%d', {col})",
     "timestamp": "strftime('%Y-%m-%dT%H:%M:%S', {col})",
-    "null": "COALESCE({expr}, '')",
     "concat": "op",
+    "backslash": "char(92)",
     "hash": {"md5": "md5({expr})", "sha256": "sha256({expr})"},
     "hex8_int": "hex_to_int(substr({hex}, 1, 8))",
     "mod": "({a}) % {n}",
@@ -193,8 +203,15 @@ def load_dialect(name: str) -> dict:
     path = HERE / name / "dialect.json"
     if not path.is_file():
         raise SystemExit(f"unknown dialect {name}: {path} not found")
+    own = json.loads(path.read_text(encoding="utf-8"))
+    if "null" in own:
+        raise SystemExit(f"dialect {name}: \"null\" is no longer read. NULL and '' follow the rows text rule, "
+                         f"which needs \"backslash\": an expression for one backslash character, such as CHR(92)")
+    if "backslash" not in own or own.get("concat") not in ("op", "fn"):
+        raise SystemExit(f"dialect {name} cannot express the rows text rule: it needs \"backslash\" (an expression "
+                         f"for one backslash character, such as CHR(92)) and \"concat\" (\"op\" or \"fn\")")
     d = dict(SQLITE)
-    d.update(json.loads(path.read_text(encoding="utf-8")))
+    d.update(own)
     return d
 
 
@@ -210,18 +227,44 @@ class Side:
         q = self.d["quote"]
         return ".".join(f"{q}{p}{q}" for p in parts)
 
-    def norm(self, col: dict, expr=None) -> str:
+    def value(self, col: dict, expr=None) -> str:
+        """The column rendered by its type; NULL stays NULL. Shown in the diffs and fed to field()."""
         raw = expr or self.ident(self.side.get("map", {}).get(col["name"], col["name"]))
         scale = int(col.get("scale", 2))
-        e = self.d[col["type"]].format(col=raw, scale=scale, zeros="0" * scale)
-        return self.d["null"].format(expr=e)
+        zeros = "0" * scale
+        point = "." + zeros if scale else ""
+        return self.d[col["type"]].format(col=raw, scale=scale, zeros=zeros, point=point, zero="0" + point)
 
-    def concat(self, parts: list) -> str:
-        if len(parts) == 1:
-            return parts[0]
+    def cat(self, *parts: str) -> str:
         if self.d["concat"] == "fn":
-            return "CONCAT(" + ", '|', ".join(parts) + ")"
-        return " || '|' || ".join(parts)
+            return "CONCAT(" + ", ".join(parts) + ")"
+        return " || ".join(parts)
+
+    def field(self, col: dict) -> str:
+        """rows.rowset_fingerprint.normalise in SQL: escape backslash, then ~, then |; NULL and '' become ~."""
+        b = self.d["backslash"]
+        e = self.value(col)
+        e = f"REPLACE({e}, {b}, {self.cat(b, b)})"
+        for ch in (SENTINEL, SEPARATOR):
+            lit = "'" + ch + "'"
+            e = f"REPLACE({e}, {lit}, {self.cat(b, lit)})"
+        return f"COALESCE(NULLIF({e}, ''), '{SENTINEL}')"
+
+    def text(self, cols: list) -> str:
+        """The fields joined with the lib's separator: the text rowset_fingerprint.row_digest hashes."""
+        fields = [self.field(c) for c in cols]
+        if len(fields) == 1:
+            return fields[0]
+        parts = [fields[0]]
+        for f in fields[1:]:
+            parts += ["'" + SEPARATOR + "'", f]
+        return self.cat(*parts)
+
+    def row_text(self) -> str:
+        return self.text(self.cfg["columns"])
+
+    def row_hash(self) -> str:
+        return self.d["hash"][self.cfg.get("hash", "md5")].format(expr=self.row_text())
 
     def hash_int(self, expr: str) -> str:
         hexed = self.d["hash"][self.cfg.get("hash", "md5")].format(expr=expr)
@@ -234,10 +277,10 @@ class Side:
     def bucket_expr(self) -> str:
         b = self.cfg["bucket"]
         if b["by"] == "hash":
-            keystr = self.concat([self.norm(c) for c in self.key_cols()])
+            keystr = self.text(self.key_cols())
             return self.d["mod"].format(a=self.hash_int(keystr), n=int(b["buckets"]))
         col = {"name": b["column"], "type": "date"}
-        e = self.norm(col)
+        e = f"COALESCE({self.value(col)}, '')"
         return f"SUBSTR({e}, 1, 7)" if b.get("grain") == "month" else e
 
     def where(self, extra=None) -> str:
@@ -247,8 +290,8 @@ class Side:
         return (" WHERE " + " AND ".join(parts)) if parts else ""
 
     def buckets_sql(self) -> str:
-        keystr = self.concat([self.norm(c) for c in self.key_cols()])
-        rowstr = self.concat([self.norm(c) for c in self.cfg["columns"]])
+        keystr = self.text(self.key_cols())
+        rowstr = self.row_text()
         by = {c["name"]: c for c in self.cfg["columns"]}
         inner = [f"{self.bucket_expr()} AS b", f"{keystr} AS k", f"{self.hash_int(rowstr)} AS h"]
         outer = ["b AS bucket", "COUNT(*) AS row_count", "COUNT(DISTINCT k) AS distinct_keys", "SUM(h) AS row_hash_sum"]
@@ -257,14 +300,14 @@ class Side:
             raw = self.ident(self.side.get("map", {}).get(m, m))
             inner.append(f"{raw} AS m{i}")
             for agg in ("SUM", "MIN", "MAX"):
-                outer.append(f"{self.norm(col, f'{agg}(m{i})')} AS {agg.lower()}_{m}")
+                outer.append(f"{self.value(col, f'{agg}(m{i})')} AS {agg.lower()}_{m}")
         return (f"SELECT {', '.join(outer)} FROM (SELECT {', '.join(inner)} FROM {self.table}{self.where()}) x"
                 f" GROUP BY b ORDER BY b")
 
     def drill_sql(self, buckets: list, cap: int) -> str:
         lits = ", ".join(str(int(b)) if self.cfg["bucket"]["by"] == "hash" else "'" + str(b).replace("'", "''") + "'"
                          for b in buckets) or "NULL"
-        cols = [f"{self.norm(c)} AS c{i}" for i, c in enumerate(self.cfg["columns"])]
+        cols = [f"{self.value(c)} AS c{i}" for i, c in enumerate(self.cfg["columns"])]
         sql = f"SELECT {', '.join(cols)} FROM {self.table}{self.where(f'{self.bucket_expr()} IN ({lits})')}"
         return self.d["limit"].format(sql=sql, n=int(cap) + 1)
 
@@ -360,7 +403,7 @@ def compare_rows(src: list, tgt: list, cfg: dict) -> list:
         out, dup = {}, Counter()
         for r in rows:
             vals = [r[f"c{i}"] for i in range(len(names))]
-            k = "|".join(vals[i] for i in kidx)
+            k = SEPARATOR.join(normalise(vals[i]) for i in kidx)
             if k in out:
                 dup[k] += 1
             out.setdefault(k, vals)

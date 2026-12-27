@@ -5,7 +5,7 @@
   "decimal": "CAST(CAST(ROUND({col}, {scale}) AS DECIMAL(38,{scale})) AS VARCHAR)",
   "date": "TO_CHAR({col}, 'YYYY-MM-DD')",
   "timestamp": "TO_CHAR(CONVERT_TIMEZONE('UTC', {col}), 'YYYY-MM-DD\"T\"HH24:MI:SS')",
-  "null": "COALESCE({expr}, '')",
+  "backslash": "CHR(92)",
   "concat": "op",
   "hash": {"md5": "MD5({expr})", "sha256": "SHA2({expr}, 256)"},
   "hex8_int": "STRTOL(SUBSTRING({hex}, 1, 8), 16)",

@@ -5,7 +5,7 @@
   "decimal": "CAST(CAST(ROUND({col}, {scale}) AS DECIMAL(38,{scale})) AS VARCHAR(60))",
   "date": "CONVERT(VARCHAR(10), {col}, 23)",
   "timestamp": "CONVERT(VARCHAR(19), CAST({col} AS DATETIMEOFFSET) AT TIME ZONE 'UTC', 126)",
-  "null": "COALESCE({expr}, '')",
+  "backslash": "CHAR(92)",
   "concat": "fn",
   "hash": {"md5": "LOWER(CONVERT(VARCHAR(32), HASHBYTES('MD5', CAST({expr} AS VARCHAR(8000))), 2))", "sha256": "LOWER(CONVERT(VARCHAR(64), HASHBYTES('SHA2_256', CAST({expr} AS VARCHAR(8000))), 2))"},
   "hex8_int": "CAST(CONVERT(VARBINARY(4), SUBSTRING({hex}, 1, 8), 2) AS BIGINT)",

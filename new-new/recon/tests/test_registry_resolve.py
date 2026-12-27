@@ -48,7 +48,7 @@ class RegistryResolveTests(unittest.TestCase):
         self.tmp = Path(tmp.name)
 
     def test_guardrail_is_found_through_the_registry(self):
-        near = relocated(self.tmp, ["sql-and-write-gates", "sql-text", "reference-compare"])
+        near = relocated(self.tmp, ["sql-and-write-gates", "sql-text", "reference-compare", "rows", "ground-rules"])
         mod = load(near, "recon.py", "rc_reloc")
         path = mod.guardrail_path()
         self.assertEqual(path.name, "sql_guardrail.py")
@@ -59,7 +59,7 @@ class RegistryResolveTests(unittest.TestCase):
             import sqlglot  # noqa: F401
         except ImportError:
             self.skipTest("sqlglot not installed; the resolution test above covers the lookup")
-        near = relocated(self.tmp, ["sql-and-write-gates", "sql-text", "reference-compare"])
+        near = relocated(self.tmp, ["sql-and-write-gates", "sql-text", "reference-compare", "rows", "ground-rules"])
         mod = load(near, "recon.py", "rc_reloc2")
         self.assertEqual(mod.readonly_check("SELECT 1"), "sql_guardrail")
 
