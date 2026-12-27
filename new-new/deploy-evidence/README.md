@@ -104,3 +104,5 @@ Exit codes: 0 clean, 1 finding, 2 bad input or the ledger lock (`<ledger>.lock`)
   packet is still sealed and a note says it is unsigned.
 - Used by `../deploy-promote` (an optional hook after apply) and `../segregation-check` (optional
   SoD input).
+
+JUnit summaries in a change packet come from the `testgate` lib (`depends_on`): cases are counted once, a report whose declared totals contradict its cases is flagged as contradictory (never "0 failed"), and a report with a DOCTYPE or ENTITY is refused.

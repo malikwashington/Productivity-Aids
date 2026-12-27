@@ -298,16 +298,21 @@ class JunitSummaryTests(unittest.TestCase):
 
     def test_doctype_refused(self):
         xml = '<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "b">]><testsuite><testcase/></testsuite>'
-        self.assertEqual(self.summary(xml), "not parseable as XML")
+        self.assertEqual(self.summary(xml), "JUnit report not read: DOCTYPE/ENTITY declarations are refused")
+
+    def test_nested_testcase_refused(self):
+        self.assertEqual(self.summary("<testsuite><testcase><testcase/></testcase></testsuite>"),
+                         "JUnit report not read: a testcase nested in a testcase is refused")
 
     def test_declared_failures_without_failure_elements_is_not_zero_failed(self):
         # The old reader printed "3 tests, 3 failed" here; counting the cases alone would print "0 failed".
         out = self.summary('<testsuite tests="3" failures="3"><testcase/><testcase/><testcase/></testsuite>')
         self.assertNotIn("0 failed", out)
         self.assertIn("contradict", out)
+        self.assertIn("failures=3", out)   # testgate's declared-vs-counted detail is carried
 
     def test_summary_comes_from_testgate_junit(self):
-        from testgate import junit
+        junit = de._junit()
         with mock.patch.object(junit, "counts_of",
                                return_value=junit.Counts(passed=6, failed=1, errors=1, skipped=0, collected=8)) as m:
             self.assertEqual(self.summary("<testsuite/>"), "8 tests, 2 failed")

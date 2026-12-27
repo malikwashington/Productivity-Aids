@@ -457,9 +457,18 @@ def junit_summary(path: Path) -> str:
     junit = _junit()
     try:
         c = junit.counts_of({path.name: path.read_text(encoding="utf-8")})
-    except junit.Contradictory:
-        return "report totals contradict its test cases"
-    except (junit.InputError, UnicodeDecodeError):
+    except junit.Contradictory as e:
+        return f"report totals contradict its test cases ({e})"
+    except junit.InputError as e:
+        text = str(e)
+        if "DOCTYPE" in text:
+            return "JUnit report not read: DOCTYPE/ENTITY declarations are refused"
+        if "nests a testcase" in text:
+            return "JUnit report not read: a testcase nested in a testcase is refused"
+        if "unparseable report" in text:
+            return "not parseable as XML"
+        return f"JUnit report not read: {text}"
+    except UnicodeDecodeError:
         return "not parseable as XML"
     return f"{c.collected} tests, {c.failed + c.errors} failed"
 
