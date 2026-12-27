@@ -206,6 +206,10 @@
           "to": "tools/prompt-registry/prompt_registry.py"
         },
         {
+          "from": "_kitpath.py",
+          "to": "tools/prompt-registry/_kitpath.py"
+        },
+        {
           "from": "prompts/cited-answer.md",
           "to": "prompts/cited-answer.md"
         }

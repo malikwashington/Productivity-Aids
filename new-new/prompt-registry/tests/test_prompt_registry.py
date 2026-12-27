@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -195,6 +196,131 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(self.cli("render", "--id", "triage-summary", "--var", "ticket_text=x"), 2)
         self.assertEqual(self.cli("render", "--id", "triage-summary", "--var", "novalue"), 2)
         self.assertEqual(self.cli("list"), 0)
+
+
+
+GOLDEN = HERE / "golden"
+# Written by prompt_registry at a189b27 (lock, then mark-evaluated for golden-alpha), before verify went
+# through version_lock. The digests are literals so a change to the hashed bytes shows up here.
+GOLDEN_SHA = {"golden-alpha": "0e7b3c45c93b15b94e0b3cb32167c88ab20f6b0854a5abf20c1ba43c2b340454",
+              "golden-beta": "e72b2a34cff3570941951e285aba8874afb317919e215c28d972d46c7d01357c"}
+
+
+class LockThroughVersionLock(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+        shutil.copytree(GOLDEN, self.d / "g")
+        self.prompts = self.d / "g" / "prompts"
+        self.lock = self.d / "g" / "prompts.lock.json"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def reg(self):
+        return pr.Registry(self.prompts, self.lock)
+
+    def test_existing_lockfile_verifies(self):
+        # a lock written by the code before this change: same digests, same statuses, same problems
+        r = self.reg()
+        self.assertEqual({k: v.sha256 for k, v in r.prompts.items()}, GOLDEN_SHA)
+        self.assertEqual({k: r.status(k) for k in r.prompts},
+                         {"golden-alpha": "evaluated", "golden-beta": "never-evaluated"})
+        self.assertEqual(r.verify(), ["golden-beta: never evaluated"])
+
+    def test_relock_of_existing_lockfile_is_byte_identical(self):
+        before = self.lock.read_bytes()
+        r = self.reg()
+        self.assertEqual(r.lock_all(), [])
+        self.assertEqual(self.lock.read_bytes(), before)
+        self.assertEqual({k: v["sha256"] for k, v in json.loads(before)["prompts"].items()}, GOLDEN_SHA)
+
+    def test_lockfile_keeps_its_own_shape(self):
+        self.lock.unlink()
+        self.reg().lock_all()
+        data = json.loads(self.lock.read_text(encoding="utf-8"))
+        self.assertEqual(sorted(data), ["prompts", "version"])
+        self.assertEqual(sorted(data["prompts"]["golden-beta"]),
+                         ["evaluated_at", "evaluated_by", "evaluated_sha256", "evaluation_ref",
+                          "file", "locked_at", "sha256", "version"])
+        self.assertEqual({k: v["sha256"] for k, v in data["prompts"].items()}, GOLDEN_SHA)
+        self.assertEqual(data["prompts"]["golden-beta"]["version"], "2")
+
+    def test_empty_current_with_lock_is_not_clean(self):
+        # regression: already true before the change (b3 13). Every locked prompt reads as gone.
+        for f in self.prompts.glob("*.md"):
+            f.unlink()
+        probs = self.reg().verify()
+        self.assertEqual(sorted(p.split(":")[0] for p in probs), ["golden-alpha", "golden-beta"])
+        self.assertTrue(all("file is gone" in p for p in probs))
+
+    def test_empty_registry_with_empty_lock_stays_ok(self):
+        # version_lock reads an empty current as inconclusive; this registry keeps its answer for it
+        for f in self.prompts.glob("*.md"):
+            f.unlink()
+        self.lock.unlink()
+        self.assertEqual(self.reg().verify(), [])
+        self.assertEqual(pr.main(["--dir", str(self.prompts), "--lock", str(self.lock), "verify"]), 0)
+
+    def test_edit_in_place_is_lock_stale(self):
+        p = self.prompts / "golden-alpha.md"
+        p.write_text(p.read_text(encoding="utf-8").replace("Hello", "Hi"), encoding="utf-8")
+        r = self.reg()
+        self.assertEqual(r.status("golden-alpha"), "lock-stale")
+        self.assertTrue(any(x.startswith("golden-alpha: file sha") for x in r.verify()))
+
+    def test_version_bump_with_edit_is_lock_stale_not_missing(self):
+        # version is part of the lib's identity, so this is one removed and one added entry for the id
+        p = self.prompts / "golden-alpha.md"
+        p.write_text(p.read_text(encoding="utf-8").replace("1.0.0", "1.0.1").replace("Hello", "Hi"), encoding="utf-8")
+        probs = self.reg().verify()
+        self.assertTrue(any(x.startswith("golden-alpha: file sha") and "differs from lock" in x for x in probs), probs)
+        self.assertFalse(any("file is gone" in x or "not in the lock file" in x for x in probs), probs)
+
+    def test_new_prompt_is_unlocked_and_removed_one_is_gone(self):
+        (self.prompts / "golden-beta.md").rename(self.prompts / "golden-gamma.md")
+        text = (self.prompts / "golden-gamma.md").read_text(encoding="utf-8").replace("golden-beta", "golden-gamma")
+        (self.prompts / "golden-gamma.md").write_text(text, encoding="utf-8")
+        probs = self.reg().verify()
+        self.assertIn("golden-gamma: not in the lock file (run lock, then evaluate)", probs)
+        self.assertIn("golden-beta: in the lock file but the prompt file is gone", probs)
+
+    def test_uses_version_lock(self):
+        # the changed-in-place check and the digest build are version_lock's: replace both and the registry follows
+        vl = pr._version_lock()
+        r = self.reg()
+        calls = []
+        real_check, real_entries = vl.check, vl.lock_entries
+
+        def check(current, locked):
+            calls.append(("check", dict(current), dict(locked)))
+            return real_check(current, locked)
+
+        def entries(items, *, digest_of):
+            calls.append(("lock_entries", [i.key for i in items]))
+            return real_entries(items, digest_of=digest_of)
+
+        with mock.patch.object(vl, "check", check), mock.patch.object(vl, "lock_entries", entries):
+            r.verify()
+            r.lock_all()
+        kinds = [c[0] for c in calls]
+        self.assertEqual(kinds, ["check", "lock_entries"])
+        key = vl.Item("golden-alpha", "1.0.0", None).entry_id
+        self.assertEqual(calls[0][1][key], GOLDEN_SHA["golden-alpha"])
+        self.assertEqual(calls[0][2][key], GOLDEN_SHA["golden-alpha"])
+
+        # and its verdict decides: a lib that finds a change makes verify report lock-stale
+        fake = vl.Report((vl.Change(vl.CHANGED_IN_PLACE, key, "a" * 64, "b" * 64, "x"),), 1)
+        with mock.patch.object(vl, "check", lambda current, locked: fake):
+            self.assertTrue(any(x.startswith("golden-alpha: file sha") for x in self.reg().verify()))
+
+    def test_duplicate_refusal_comes_from_version_lock(self):
+        vl = pr._version_lock()
+        boom = vl.DuplicateName("golden-alpha@1.0.0 appears twice", names=["x"])
+        with mock.patch.object(vl, "lock_entries", side_effect=boom):
+            with self.assertRaisesRegex(pr.PromptError, "appears twice"):
+                self.reg().lock_all()
+        self.assertEqual(pr.main(["--dir", str(self.prompts), "--lock", str(self.lock), "lock"]), 0)
 
 
 if __name__ == "__main__":

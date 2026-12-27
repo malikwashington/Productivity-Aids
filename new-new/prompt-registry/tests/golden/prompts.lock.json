@@ -1,0 +1,25 @@
+{
+  "prompts": {
+    "golden-alpha": {
+      "evaluated_at": "2026-12-27T04:21:00Z",
+      "evaluated_by": "golden-bot",
+      "evaluated_sha256": "0e7b3c45c93b15b94e0b3cb32167c88ab20f6b0854a5abf20c1ba43c2b340454",
+      "evaluation_ref": "llm-eval:ab3593f129284da431cdcd50c4e00f1adcbe2adad07224fd40368f8c2b84c834",
+      "file": "golden-alpha.md",
+      "locked_at": "2026-12-27T04:21:00Z",
+      "sha256": "0e7b3c45c93b15b94e0b3cb32167c88ab20f6b0854a5abf20c1ba43c2b340454",
+      "version": "1.0.0"
+    },
+    "golden-beta": {
+      "evaluated_at": null,
+      "evaluated_by": null,
+      "evaluated_sha256": null,
+      "evaluation_ref": null,
+      "file": "golden-beta.md",
+      "locked_at": "2026-12-27T04:21:00Z",
+      "sha256": "e72b2a34cff3570941951e285aba8874afb317919e215c28d972d46c7d01357c",
+      "version": "2"
+    }
+  },
+  "version": 1
+}

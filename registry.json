@@ -538,7 +538,9 @@
       "path": "new-new/project-forge"
     },
     "prompt-registry": {
-      "depends_on": [],
+      "depends_on": [
+        "content-pins"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/prompt-registry"
