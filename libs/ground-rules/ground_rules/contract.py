@@ -261,12 +261,31 @@ def _payload(subject: Subject, arg: str) -> dict:
         return {"locate": [module, subject.name, [code.co_filename, code.co_firstlineno]]}
 
 
+def _import_root(module_name: Optional[str]) -> Optional[str]:
+    """The folder a module was imported from: its file's folder, up one level per dot in its name."""
+    module = sys.modules.get(module_name) if module_name else None
+    path = getattr(module, "__file__", None)
+    if not path:
+        return None
+    root = os.path.dirname(os.path.abspath(path))
+    for _ in range(module_name.count(".")):
+        root = os.path.dirname(root)
+    return root
+
+
 def _seed_outputs(subject: Subject, values: Sequence, seeds: Sequence[str]) -> List[FrozenSet[str]]:
     """For each value, the set of outputs the subject gave under every seed."""
     arg = _parts_arg(subject)
     base = _payload(subject, arg)
     env = {key: value for key, value in os.environ.items() if not key.startswith("PYTHON")}
-    env["PYTHONPATH"] = os.pathsep.join(os.path.abspath(p) if p else os.getcwd() for p in sys.path)
+    search = [os.path.abspath(p) if p else os.getcwd() for p in sys.path]
+    root = _import_root(getattr(subject.call, "__module__", None))
+    if root is not None:
+        # The module that holds the subject goes first. Two folders on the inherited path can each hold
+        # a package of one name (ground-rules and every lib have a `tests`), and the child must import
+        # the one the parent did.
+        search = [root] + [p for p in search if p != root]
+    env["PYTHONPATH"] = os.pathsep.join(search)
     per_value: List[set] = [set() for _ in values]
     for seed in seeds:
         payload = dict(base, seed=str(seed), arg=arg, values=list(values))

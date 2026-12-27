@@ -5,18 +5,18 @@ overwhelms the consumer), the size is measured on the serialized envelope rather
 row that cannot fit alone is its own error, and a row's id comes from its identity so repacking is
 invisible downstream.
 
-    python3 -m unittest discover -s new-v3/capabilities/tests -t .
+    python3 -B -m unittest discover -s libs/rows/tests -t libs/rows
 """
 from __future__ import annotations
 
 import json
-import sys
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import _libpath  # noqa: F401
+from ground_rules.errors import InputError, Unsatisfied
+from rows import batch_envelope as be
 
-import batch_envelope as be  # noqa: E402
+GOLDEN_ROW_ID = "sha256:680d4a02866c70317f61b0fdc7ad236fb8873dbe8c7a84d6992c937296d5d09b"
 
 
 def serialize(envelope):
@@ -121,7 +121,7 @@ class TestRowIdentity(unittest.TestCase):
 
     def test_an_empty_identity_is_refused(self):
         """Otherwise every row of a batch collides."""
-        with self.assertRaises(ValueError):
+        with self.assertRaises(InputError):
             be.row_id("batch-1", ())
 
 
@@ -181,6 +181,104 @@ class TestArgumentGuards(unittest.TestCase):
 
     def test_no_rows_gives_no_batches(self):
         self.assertEqual(be.pack([], max_rows=5, max_bytes=100, serialize=serialize), [])
+
+
+class TestDefects(unittest.TestCase):
+    def test_b1_D6_ids_cannot_collide_through_the_old_separators(self):
+        """The old join used \\x1f between identity parts and \\x1e after the batch id."""
+        self.assertNotEqual(be.row_id("b", ("a\x1fb", "c")), be.row_id("b", ("a", "b\x1fc")))
+        self.assertNotEqual(be.row_id("b\x1ea", ("c",)), be.row_id("b", ("a\x1ec",)))
+        self.assertNotEqual(be.row_id("b", ("a|b", "c")), be.row_id("b", ("a", "b|c")))
+
+    def test_b1_D6_none_one_and_true_are_all_different_identities(self):
+        ids = {be.row_id("b", (part,)) for part in (None, "", 1, "1", True, 0, False)}
+        self.assertEqual(len(ids), 7)
+
+    def test_b1_D6_an_id_is_an_algorithm_prefixed_digest_with_a_golden(self):
+        self.assertEqual(be.row_id("batch-1", ("graph-a", "subject-1")), GOLDEN_ROW_ID)
+
+    def test_b1_D6_packing_serialises_each_row_a_bounded_number_of_times(self):
+        """Measured in rows handed to serialize, so a quadratic packer cannot hide."""
+        handed = []
+
+        def counting(envelope):
+            handed.append(len(envelope["rows"]))
+            return serialize(envelope)
+
+        count = 400
+        be.pack(rows(count, "x" * 10), max_rows=count, max_bytes=10_000_000, serialize=counting)
+        self.assertLessEqual(sum(handed), 3 * count + 10, "rows serialised grows faster than the row count")
+
+    def test_b1_D6_the_running_total_matches_the_real_size_across_many_batches(self):
+        mixed = [{"id": i, "data": "y" * (i * 53 % 211)} for i in range(500)]
+        batches = be.pack(mixed, max_rows=40, max_bytes=2500, serialize=serialize, header={"graph": "g"})
+        self.assertEqual(sum(batch.count for batch in batches), 500)
+        for batch in batches:
+            self.assertEqual(batch.bytes, len(serialize({"graph": "g", "rows": batch.rows})))
+            self.assertLessEqual(batch.bytes, 2500)
+
+    def test_b1_D6_a_serializer_that_undercounts_never_lets_a_batch_over_the_limit(self):
+        """The running total is an estimate; each closed batch is checked against the real size."""
+        def lumpy(envelope):
+            body = serialize(envelope)
+            return body + b" " * (len(envelope["rows"]) // 3) * 7  # padding that grows faster than linearly
+
+        for batch in be.pack(rows(60, "z" * 20), max_rows=50, max_bytes=900, serialize=lumpy):
+            self.assertLessEqual(batch.bytes, 900)
+
+    def test_b2_D28_too_large_alone_is_an_input_error(self):
+        self.assertTrue(issubclass(be.TooLargeAlone, InputError))
+        self.assertFalse(issubclass(be.TooLargeAlone, Unsatisfied))
+
+
+class TestBadInput(unittest.TestCase):
+    def test_a_lone_string_is_not_the_rows(self):
+        with self.assertRaises(InputError):
+            be.pack("abc", max_rows=2, max_bytes=100, serialize=serialize)
+
+    def test_limits_that_are_not_counts_are_refused(self):
+        for bad in (float("nan"), True, "5", 2.5, None):
+            with self.subTest(bad=bad):
+                with self.assertRaises(InputError):
+                    be.pack(rows(2), max_rows=bad, max_bytes=100, serialize=serialize)
+                with self.assertRaises(InputError):
+                    be.pack(rows(2), max_rows=2, max_bytes=bad, serialize=serialize)
+
+    def test_a_serializer_that_fails_is_an_input_error(self):
+        with self.assertRaises(InputError):
+            be.pack([{"id": object()}], max_rows=2, max_bytes=100, serialize=serialize)
+
+    def test_a_serializer_that_is_not_callable_is_refused(self):
+        with self.assertRaises(InputError):
+            be.pack(rows(1), max_rows=2, max_bytes=100, serialize=None)
+
+    def test_a_float_in_an_identity_is_refused(self):
+        with self.assertRaises(InputError):
+            be.row_id("b", (1.5,))
+
+    def test_a_lone_string_is_not_an_identity(self):
+        with self.assertRaises(InputError):
+            be.row_id("b", "abc")
+
+    def test_a_batch_id_that_is_not_text_is_refused(self):
+        for bad in ("", None, 3):
+            with self.subTest(bad=bad):
+                with self.assertRaises(InputError):
+                    be.row_id(bad, ("a",))
+
+    def test_unpack_refuses_a_batch_that_is_not_a_mapping(self):
+        for bad in ([], (), "abc", None, 3):
+            with self.subTest(bad=bad):
+                with self.assertRaises(InputError):
+                    be.unpack(bad)
+
+    def test_unpack_refuses_a_row_that_is_not_a_mapping(self):
+        with self.assertRaises(InputError):
+            be.unpack({"rows": [1, 2]})
+
+    def test_unpack_refuses_a_lone_string_of_header_keys(self):
+        with self.assertRaises(InputError):
+            be.unpack({"rows": [{"a": 1}], "load_id": "L"}, header_keys="load_id")
 
 
 if __name__ == "__main__":

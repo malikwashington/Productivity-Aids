@@ -229,6 +229,35 @@ class TestHarnessCanFail(unittest.TestCase):
         self.assertGreater(len(seed_digests(P6_SUBJECT, SET_OF_NAMES)), 1)
         self.assertEqual(len(seed_digests(DIGEST_SUBJECT, {"s": SET_OF_NAMES, 1: frozenset({"x", "y"})})), 1)
 
+    def test_seed_run_imports_the_module_the_parent_imported_not_a_namesake(self):
+        """Two folders on the path can each hold a package of one name; the child must use the parent's."""
+        import os
+        import sys
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            other, mine = Path(tmp, "other"), Path(tmp, "mine")
+            for folder, marker in ((other, "namesake"), (mine, "mine")):
+                (folder / "clashpkg").mkdir(parents=True)
+                (folder / "clashpkg" / "__init__.py").write_text("")
+                (folder / "clashpkg" / "subjects.py").write_text(
+                    "from ground_rules.contract import Param, Subject\n"
+                    "SUBJECT = Subject('m.f', call=lambda parts: %r + repr(list(parts)), valid=dict(parts=(1,)),\n"
+                    "                  params={'parts': Param('parts')})\n" % marker)
+            saved_path, saved_modules = list(sys.path), set(sys.modules)
+            try:
+                sys.path.insert(0, str(mine))
+                import clashpkg.subjects as subjects
+                self.assertEqual(Path(subjects.__file__).resolve().parent.parent, mine.resolve())
+                sys.path[:] = [str(other)] + [p for p in saved_path if p != str(mine)] + [str(mine)]
+                self.assertEqual(seed_digests(subjects.SUBJECT, (1, 2), seeds=("0", "1")),
+                                 frozenset({"mine[1, 2]"}))
+            finally:
+                sys.path[:] = saved_path
+                for name in set(sys.modules) - saved_modules:
+                    del sys.modules[name]
+
     def test_missing_interpreter_fails(self):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):

@@ -47,6 +47,10 @@ Deliberately not:
       that fit yesterday may not today; if you need it, bound the compressed size.
     - It does not deduplicate. It makes stable ids so that something else can.
 
+Bad input raises InputError (TooLargeAlone is one: the caller fixes it by changing the row), and a
+batch that is empty is not an error: no rows give no batches. `row_id` returns an algorithm-prefixed
+digest ("sha256:<hex>") over the length-prefixed parts, so no separator can be forged.
+
 Evidence:
     Failure class 1 (a silent wrong result) and class 2 (a bound that does not bind). Drawn from a
     change-data producer that packs rows into events "at most 150 per event and always under 240,000
@@ -56,19 +60,22 @@ Evidence:
 """
 from __future__ import annotations
 
-import hashlib
 from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence
+
+from ground_rules.canonical import parts_digest
+from ground_rules.errors import EmptyInput, InputError
+from ground_rules.require import require_count, require_sequence_not_str
 
 __all__ = ["TooLargeAlone", "Batch", "pack", "row_id", "unpack"]
 
 
-class TooLargeAlone(ValueError):
+class TooLargeAlone(InputError):
     """One row exceeds the byte limit even as the only row in a batch.
 
     Its own exception because the response differs from every other size problem: no amount of
     repacking helps, retrying is futile, and the row has to be split, truncated or routed elsewhere
     by something that understands what it contains. Silently dropping it loses data; retrying it
-    stalls the stream.
+    stalls the stream. It is an InputError because the caller fixes it by changing the row.
     """
 
     def __init__(self, index: int, size: int, limit: int) -> None:
@@ -109,50 +116,70 @@ def pack(
     serialization overhead ship with every message and are what make a batch that "should" fit not
     fit.
 
-    Rows are added one at a time and the envelope re-measured, so the bound is exact rather than
-    predicted. That costs a serialization per row; for a producer whose alternative is a stalled
-    partition it is the right trade, and `max_rows` keeps the cost per batch bounded.
+    Each row is serialized once, alone, and a batch's size is tracked as a running total: the empty
+    envelope, plus each row's own contribution, plus what the serializer adds between two rows
+    (measured once per batch, from its first two rows). That keeps packing linear in the number of
+    rows (b1 D6). The total is only a guide: every closed batch is then serialized once for real,
+    that real size is what `Batch.bytes` reports, and a batch the guide let over the limit gives its
+    last rows back to the next batch until it fits.
 
-    Raises TooLargeAlone when a single row does not fit, and ValueError for limits below one.
+    Raises TooLargeAlone when a single row does not fit, and InputError for limits that are not
+    counts of at least one, for rows that are not a list, and for a serializer that fails.
     """
-    if max_rows < 1:
-        raise ValueError(f"max_rows must be at least 1, got {max_rows}")
-    if max_bytes < 1:
-        raise ValueError(f"max_bytes must be at least 1, got {max_bytes}")
+    max_rows = require_count(max_rows, what="max_rows", minimum=1)
+    max_bytes = require_count(max_bytes, what="max_bytes", minimum=1)
+    if not callable(serialize):
+        raise InputError("serialize must be a function from an envelope to bytes")
+    if header is not None and not isinstance(header, Mapping):
+        raise InputError("header must be a mapping or None, not a %s" % type(header).__name__)
+    items = require_sequence_not_str(rows, what="rows")
 
-    base = dict(header or {})
+    base_header = dict(header or {})
+
+    def size_of(candidate: Sequence[Any]) -> int:
+        try:
+            return len(serialize({**base_header, "rows": list(candidate)}))
+        except InputError:
+            raise
+        except Exception as exc:
+            raise InputError("serialize failed: %s: %s" % (type(exc).__name__, exc))
+
+    if not items:
+        return []
+    empty = size_of([])
+    alone = []
+    for position, row in enumerate(items):
+        one = size_of([row])
+        if one > max_bytes:
+            raise TooLargeAlone(position, one, max_bytes)
+        alone.append(one)
+
     batches: List[Batch] = []
-    current: List[Any] = []
-    current_size = 0
-
-    def envelope_size(candidate: Sequence[Any]) -> int:
-        return len(serialize({**base, "rows": list(candidate)}))
-
-    for position, row in enumerate(rows):
-        attempt = current + [row]
-        size = envelope_size(attempt)
-        if size <= max_bytes and len(attempt) <= max_rows:
-            current = attempt
-            current_size = size
-            continue
-
-        if not current:
-            # The row does not fit even alone; no repacking can help.
-            raise TooLargeAlone(position, size, max_bytes)
-
-        batches.append(
-            Batch(rows=current, index=len(batches), count=len(current), bytes=current_size)
-        )
-        alone = envelope_size([row])
-        if alone > max_bytes:
-            raise TooLargeAlone(position, alone, max_bytes)
-        current = [row]
-        current_size = alone
-
-    if current:
-        batches.append(
-            Batch(rows=current, index=len(batches), count=len(current), bytes=current_size)
-        )
+    start = 0
+    while start < len(items):
+        group = [start]
+        estimate = alone[start]
+        joiner = 0
+        position = start + 1
+        while position < len(items) and len(group) < max_rows:
+            delta = alone[position] - empty
+            if len(group) == 1:
+                pair = size_of([items[start], items[position]])
+                joiner = pair - alone[start] - delta
+                grown = pair
+            else:
+                grown = estimate + delta + joiner
+            if grown > max_bytes:
+                break
+            group.append(position)
+            estimate = grown
+            position += 1
+        real = alone[start] if len(group) == 1 else size_of([items[k] for k in group])
+        while real > max_bytes and len(group) > 1:
+            group.pop()
+            real = alone[start] if len(group) == 1 else size_of([items[k] for k in group])
+        batches.append(Batch(rows=[items[k] for k in group], index=len(batches), count=len(group), bytes=real))
+        start = group[-1] + 1
     return batches
 
 
@@ -163,16 +190,20 @@ def row_id(batch_id: str, identity: Sequence[Any]) -> str:
     or the consumer's deduplication fails precisely during the retry it exists to handle.
 
     `identity` is the tuple of fields that make the row the row -- the same tuple a single-row send
-    would have used. The values are joined with a separator that cannot appear in a hex digest, so
-    two different tuples cannot render to one string.
+    would have used. Its parts are None, bool, int or str (a float is refused). The batch id and the
+    parts are length-prefixed and type-tagged by `ground_rules.canonical.parts_digest`, so no two
+    different (batch id, identity) pairs render to one string, and `1`, `"1"`, `True` and `None`
+    stay different (b1 D6). The result is "sha256:<hex>".
     """
-    if not identity:
-        raise ValueError(
+    if not isinstance(batch_id, str) or not batch_id:
+        raise InputError("batch_id must be a non-empty str, not %.40r" % (batch_id,))
+    parts = require_sequence_not_str(identity, what="identity")
+    if not parts:
+        raise EmptyInput(
             "identity must name the fields that make this row unique; an empty identity makes every "
             "row of a batch collide"
         )
-    joined = "\x1f".join("" if part is None else str(part) for part in identity)
-    return hashlib.sha256(f"{batch_id}\x1e{joined}".encode("utf-8")).hexdigest()
+    return parts_digest([batch_id, *parts])
 
 
 def unpack(batch: Mapping[str, Any], *, header_keys: Sequence[str] = ()) -> List[Dict[str, Any]]:
@@ -183,16 +214,23 @@ def unpack(batch: Mapping[str, Any], *, header_keys: Sequence[str] = ()) -> List
     that carries a key also present in the header keeps its own value -- the header is a default that
     was factored out, not an override.
 
-    Raises ValueError when a declared header key is absent from the envelope, because a row silently
+    Raises InputError when the envelope is not a mapping with a 'rows' list, when a row is not a
+    mapping, or when a declared header key is absent from the envelope, because a row silently
     missing a field it should have inherited is the kind of gap that is only noticed downstream.
     """
-    rows = batch.get("rows")
-    if not isinstance(rows, list):
-        raise ValueError("a batch envelope must carry a 'rows' list")
-    missing = [key for key in header_keys if key not in batch]
+    if not isinstance(batch, Mapping):
+        raise InputError("a batch envelope must be a mapping, not a %s" % type(batch).__name__)
+    found = batch.get("rows")
+    if not isinstance(found, list):
+        raise InputError("a batch envelope must carry a 'rows' list")
+    keys = require_sequence_not_str(header_keys, what="header_keys")
+    missing = [key for key in keys if key not in batch]
     if missing:
-        raise ValueError(
-            f"batch envelope is missing declared header key(s): {', '.join(missing)}"
+        raise InputError(
+            f"batch envelope is missing declared header key(s): {', '.join(map(str, missing))}"
         )
-    shared = {key: batch[key] for key in header_keys}
-    return [{**shared, **row} for row in rows]
+    for position, row in enumerate(found):
+        if not isinstance(row, Mapping):
+            raise InputError("row %d of the envelope is a %s, not a mapping" % (position, type(row).__name__))
+    shared = {key: batch[key] for key in keys}
+    return [{**shared, **row} for row in found]

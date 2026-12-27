@@ -4,17 +4,15 @@ The defining behaviours: adding an entity does not change any other entity's dra
 under the same seed draws identically across variants (common random numbers). A suite over one global
 seed would pass against `random.seed(n)`, which has neither property.
 
-    python3 -m unittest discover -s new-v3/capabilities/tests -t .
+    python3 -B -m unittest discover -s libs/rows/tests -t libs/rows
 """
 from __future__ import annotations
 
-import sys
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-import keyed_random as kr  # noqa: E402
+import _libpath  # noqa: F401
+from ground_rules.errors import EmptyInput, InputError, NonFinite
+from rows import keyed_random as kr
 
 SEED = "run-2026-12"
 
@@ -134,6 +132,77 @@ class TestProvenance(unittest.TestCase):
         import json
 
         json.dumps(kr.provenance(SEED))
+
+
+class TestDefects(unittest.TestCase):
+    def test_b2_D9_the_algorithm_name_records_the_change(self):
+        self.assertEqual(kr.ALGORITHM, "sha256-parts-mt19937")
+        self.assertEqual(kr.provenance(SEED)["algorithm"], "sha256-parts-mt19937")
+
+    def test_b2_D9_a_control_character_in_the_seed_cannot_forge_a_key(self):
+        """The old join used \\x1f, so ("a\\x1fb", "c") and ("a", "b\\x1fc") drew one stream."""
+        left = kr.stream_for("a\x1fb", key="c").random()
+        right = kr.stream_for("a", key="b\x1fc").random()
+        self.assertNotEqual(left, right)
+
+    def test_b2_D9_moving_text_between_key_and_purpose_changes_the_stream(self):
+        self.assertNotEqual(kr.stream_for(SEED, key="a\x1fb", purpose="c").random(),
+                            kr.stream_for(SEED, key="a", purpose="b\x1fc").random())
+        self.assertNotEqual(kr.stream_for(SEED, key="x", purpose="").random(),
+                            kr.stream_for(SEED, key="x", purpose=" ").random())
+
+    def test_b2_D9_a_key_that_is_not_a_str_is_an_input_error(self):
+        for bad in (1, True, None, 1.5, b"a", ("a",)):
+            with self.subTest(bad=bad):
+                with self.assertRaises(InputError):
+                    kr.stream_for(SEED, key=bad)
+
+    def test_b2_D9_a_number_no_longer_draws_the_stream_of_its_text(self):
+        with self.assertRaises(InputError):
+            kr.stream_for(SEED, key=7)
+        kr.stream_for(SEED, key="7")
+
+    def test_b2_D9_a_seed_or_purpose_that_is_not_a_str_is_refused(self):
+        for bad in (1, None, b"s"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(InputError):
+                    kr.stream_for(bad, key="a")
+                with self.assertRaises(InputError):
+                    kr.stream_for(SEED, key="a", purpose=bad)
+                with self.assertRaises(InputError):
+                    kr.provenance(bad)
+
+    def test_the_streams_are_pinned_by_goldens(self):
+        """Literals made once: a change of interpreter or of the byte encoding moves them."""
+        self.assertEqual(kr.stream_for("run-2026-12", key="acct-1", purpose="age").random(), 0.26135934671049177)
+        self.assertEqual(kr.shuffled("run-2026-12", key="acct-1", purpose="order", items=list(range(10))),
+                         [5, 9, 3, 8, 4, 2, 7, 1, 0, 6])
+        self.assertEqual(kr.choice("run-2026-12", key="acct-1", purpose="c", options=["red", "green", "blue"]),
+                         "red")
+
+
+class TestBadInput(unittest.TestCase):
+    def test_non_finite_bounds_and_probabilities_are_refused(self):
+        for bad in (float("nan"), float("inf"), True, "5"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(NonFinite):
+                    kr.uniform(SEED, key="a", purpose="x", low=bad, high=10)
+                with self.assertRaises(NonFinite):
+                    kr.uniform(SEED, key="a", purpose="x", low=0, high=bad)
+                with self.assertRaises(NonFinite):
+                    kr.chance(SEED, key="a", purpose="x", probability=bad)
+
+    def test_options_and_items_must_be_a_non_empty_list(self):
+        for bad in ("abc", {"a": 1}, None):
+            with self.subTest(bad=bad):
+                with self.assertRaises(InputError):
+                    kr.choice(SEED, key="a", purpose="x", options=bad)
+                with self.assertRaises(InputError):
+                    kr.shuffled(SEED, key="a", purpose="x", items=bad)
+        with self.assertRaises(EmptyInput):
+            kr.shuffled(SEED, key="a", purpose="x", items=[])
+        with self.assertRaises(EmptyInput):
+            kr.choice(SEED, key="a", purpose="x", options=())
 
 
 if __name__ == "__main__":

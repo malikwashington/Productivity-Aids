@@ -64,7 +64,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`parent_forest.py`](parent_forest.py) | Roots, chains and cycles from parent pointers in one pass; a cycle has no root and a chain through one raises | 1 (silent wrong result) |
 | [`accepted_baseline.py`](accepted_baseline.py) | Compare against the last *accepted* state, so one bad run cannot become the standard that certifies the next | 1 (a check that certifies what it exists to catch) |
 | [`published_pointer.py`](published_pointer.py) | Readers follow one forward-only pointer, so a half-written or refused version is invisible | 3 (an artifact that does not describe what shipped) |
-| [`rowset_fingerprint.py`](rowset_fingerprint.py) | Engine-independent row-set fingerprint, bucketed so a mismatch says *where* it is | 1 (silent wrong result), 3 |
+| [`rowset_fingerprint.py`](../../libs/rows/rows/rowset_fingerprint.py) | Engine-independent row-set fingerprint, bucketed so a mismatch says *where* it is. Moved to rows as `rows.rowset_fingerprint` (consolidation Task 20) | 1 (silent wrong result), 3 |
 | [`field_allowlist.py`](field_allowlist.py) | Screen caller-controlled input: reject identity fields outright, record compatibility fields that are not honoured | 6 (trusting a channel that lacks the guarantee) |
 | [`tool_schema.py`](tool_schema.py) | Validate against the schema the pinned tool publishes, with a cache that refuses to serve another version's | 5 (asserting more than you know), 3 |
 | [`generated_artifact.py`](generated_artifact.py) | Prove a committed generated file is still regenerable — including that orphans are gone | 3 |
@@ -86,7 +86,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`deterministic_archive.py`](deterministic_archive.py) | A zip whose bytes depend only on its contents: fixed epoch, sorted entries, stored, pinned permissions, LF | 3 |
 | [`test_report_gate.py`](test_report_gate.py) | Judge a test run by what actually ran — zero collected and any skip are failures, whatever the exit status | 1 |
 | [`template_params.py`](template_params.py) | Reconcile a deployment payload against the parameters its template declares, before the deploy | 5, 1 |
-| [`batch_envelope.py`](batch_envelope.py) | Pack rows into messages bounded by count *and* measured serialized size; row ids from identity, not position | 1, 2 |
+| [`batch_envelope.py`](../../libs/rows/rows/batch_envelope.py) | Pack rows into messages bounded by count *and* measured serialized size; row ids from identity, not position. Moved to rows as `rows.batch_envelope` (consolidation Task 20) | 1, 2 |
 | [`sql_identifier.py`](sql_identifier.py) | Identifiers allow-listed then quoted, values bound — the two paths made non-interchangeable | 6 |
 | [`lazy_dependency.py`](lazy_dependency.py) | Import a heavy or optional dependency at point of use, failing with what is missing and how to install it | 2 |
 | [`refusal.py`](refusal.py) | A refusal carries facts and a closed reason code, never prose; each surface renders its own sentence | 4, 1 |
@@ -101,7 +101,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`settle.py`](settle.py) | A poll loop with three outcomes, so an unreadable probe never becomes success | 1 |
 | [`temporary_lifecycle.py`](../../libs/temporaries/temporaries/temporary_lifecycle.py) | One rule for flags, waivers and pins: owner, expiry, closed-ticket coupling, and the retirement asymmetry. Moved to temporaries as `temporaries.temporary_lifecycle` (consolidation Task 17) | 2 |
 | [`suppression_hygiene.py`](../../libs/temporaries/temporaries/suppression_hygiene.py) | A waiver that dies with the line it excuses; an unused one reports itself. Moved to temporaries as `temporaries.suppression_hygiene` (consolidation Task 17) | 2, 5 |
-| [`quantity.py`](quantity.py) | The unit travels with the value, and the converter refuses a conversion it was not told how to make | 1 |
+| [`quantity.py`](../../libs/rows/rows/quantity.py) | The unit travels with the value, and the converter refuses a conversion it was not told how to make. Moved to rows as `rows.quantity` (consolidation Task 20) | 1 |
 | [`segment_prefix.py`](segment_prefix.py) | Whole-segment prefix matching, so `billing` never matches `billing_admin` | 6 |
 | [`immutable_archive.py`](immutable_archive.py) | Refuse to republish a name with different bytes; an identical retry is a silent no-op | 3 |
 | [`oracle_independence.py`](oracle_independence.py) | Prove an answer key was not computed by the thing it judges | 5 |
@@ -116,7 +116,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`approval_digest.py`](../../libs/content-pins/content_pins/approval.py) | An approval invalidated by content change AND by upstream movement, with defaults omitted. Moved to content-pins as `content_pins.approval` (consolidation Task 8) | 3 |
 | [`stream_reducer.py`](stream_reducer.py) | Fold frames absorbingly: ignore everything after terminal, count what was dropped | 1 |
 | [`spec_loader.py`](spec_loader.py) | Id equals file stem, no duplicate ids, non-finite refused at the parse boundary, inert keys rejected | 1, 3 |
-| [`keyed_random.py`](keyed_random.py) | Per-entity streams from a stable key, so adding an entity reshuffles nothing; algorithm recorded | 3 |
+| [`keyed_random.py`](../../libs/rows/rows/keyed_random.py) | Per-entity streams from a stable key, so adding an entity reshuffles nothing; algorithm recorded. Moved to rows as `rows.keyed_random` (consolidation Task 20) | 3 |
 | [`destructive_plan.py`](destructive_plan.py) | Account assertion, typed phrase, ordered phases, and an unrecognised match left alone and reported | 4 |
 | [`result_envelope.py`](result_envelope.py) | A result that states what it could not do, separating failed from never-attempted | 1 |
 | [`decay_pin.py`](decay_pin.py) | Knowledge that reports its own age; a stale fact is readable but not assertable | 2, 5 |
@@ -179,7 +179,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`check_executed.py`](check_executed.py) | Each required check completed, non-skipped and non-cancelled, on this exact commit | 1, 3 |
 | [`shrink_gate.py`](shrink_gate.py) | Refuse, prove-each or proceed on a vanished share — and an empty live population returned as blind | 1, 4 |
 | [`merge_lint.py`](merge_lint.py) | A merge with no by-source arm and an overwrite with no column list, over comment- and literal-stripped text | 1 |
-| [`key_fitness.py`](key_fitness.py) | The declared write key asserted unique on the input, bound to the statement, naming the duplicate values | 1 |
+| [`key_fitness.py`](../../libs/rows/rows/key_fitness.py) | The declared write key asserted unique on the input, bound to the statement, naming the duplicate values. Moved to rows as `rows.key_fitness` (consolidation Task 20) | 1 |
 | [`watermark_advance.py`](watermark_advance.py) | Advance by maximum with four named outcomes; opaque cursors are replaced, and holds carry their reason | 1 |
 | [`peer_guard.py`](peer_guard.py) | Skip / proceed / refuse on a peer's activity, failing closed on unreadable, with an asymmetric wait | 6 |
 | [`subject_claim.py`](subject_claim.py) | An expiring lease per subject, holder-conditional release, a reserve-respecting retry, and a stamp minted inside the claim | 6, 4 |

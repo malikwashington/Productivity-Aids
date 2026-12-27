@@ -8,18 +8,9 @@ over content alone would pass against the hash-the-record approach this extends.
 """
 from __future__ import annotations
 
-import os
-import sys
 import unittest
 
 import _libpath  # noqa: F401
-
-# The P6 subprocess imports this module as `tests.<name>` from this lib, so this lib's folder must come
-# before ground-rules on the path it inherits: both folders hold a `tests` package.
-_LIB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if _LIB in sys.path:
-    sys.path.remove(_LIB)
-sys.path.insert(0, _LIB)
 from content_pins import approval as _approval
 from ground_rules.contract import Param, Subject, seed_digests
 from ground_rules.errors import InputError, LoneString, NotCanonical

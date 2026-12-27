@@ -27,11 +27,12 @@ Design problem:
     ratio is ten thousand; "units" to "cases" depends entirely on the product.
 
 Shape:
-    Quantity(value, unit)
+    Quantity(value, unit)                        -- a frozen dataclass; not a tuple, so it does not unpack
       + - * /                                    -- arithmetic that refuses mismatched units
+      == < <= > >=                               -- same unit only; a mixed unit, or any non-Quantity, raises
       .to(unit, conversions)
-    IncompatibleUnits                            -- carries .left and .right
-    NoConversion                                 -- carries .frm and .to
+    IncompatibleUnits                            -- an InputError; carries .left and .right
+    NoConversion                                 -- an InputError; carries .frm and .to
     RATIO_CONVERSIONS / TIME_CONVERSIONS         -- ready-made tables for the usual two
 
 Deliberately not:
@@ -50,7 +51,12 @@ Evidence:
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Mapping, NamedTuple, Tuple, Union
+import types
+from dataclasses import dataclass
+from typing import Any, Mapping, Tuple, Union
+
+from ground_rules.errors import InputError, NonFinite
+from ground_rules.require import require_finite
 
 __all__ = [
     "Quantity",
@@ -65,17 +71,17 @@ Number = Union[int, float]
 Conversions = Mapping[Tuple[str, str], Number]
 
 #: Universal: these three mean the same thing scaled differently, everywhere, always.
-RATIO_CONVERSIONS: Conversions = {
+RATIO_CONVERSIONS: Conversions = types.MappingProxyType({
     ("percent", "ratio"): 0.01,
     ("ratio", "percent"): 100.0,
     ("bps", "ratio"): 0.0001,
     ("ratio", "bps"): 10000.0,
     ("percent", "bps"): 100.0,
     ("bps", "percent"): 0.01,
-}
+})
 
 #: Also universal. Deliberately does not include months or years, which are not fixed durations.
-TIME_CONVERSIONS: Conversions = {
+TIME_CONVERSIONS: Conversions = types.MappingProxyType({
     ("ms", "s"): 0.001,
     ("s", "ms"): 1000.0,
     ("s", "min"): 1.0 / 60.0,
@@ -84,14 +90,15 @@ TIME_CONVERSIONS: Conversions = {
     ("h", "min"): 60.0,
     ("s", "h"): 1.0 / 3600.0,
     ("h", "s"): 3600.0,
-}
+})
 
 
-class IncompatibleUnits(TypeError):
-    """Two quantities with different units were combined.
+class IncompatibleUnits(InputError):
+    """Two quantities with different units were combined or compared, or a quantity met a bare value.
 
-    A TypeError because it is the same class of mistake as adding a string to an integer: the operation
-    is not defined, and no sensible result exists to return.
+    An InputError: the caller fixes it by converting one side first. It is the same class of mistake
+    as adding a string to an integer -- the operation is not defined, and no sensible result exists
+    to return -- but it is reported as bad input, not as a TypeError (b2 D28).
     """
 
     def __init__(self, operation: str, left: str, right: str) -> None:
@@ -103,11 +110,11 @@ class IncompatibleUnits(TypeError):
         )
 
 
-class NoConversion(KeyError):
+class NoConversion(InputError):
     """No declared factor between two units.
 
     Raised rather than assumed. A converter with a fallback -- same dimension, factor of one -- puts the
-    original bug back with ceremony on top.
+    original bug back with ceremony on top. An InputError: the caller adds the entry to the table.
     """
 
     def __init__(self, frm: str, to: str) -> None:
@@ -119,30 +126,87 @@ class NoConversion(KeyError):
         )
 
 
-class Quantity(NamedTuple):
+def _number(value: Any, what: str) -> Number:
+    """A finite int or float, as given (an int stays an int). A bool, a str, NaN and infinity raise."""
+    require_finite(value, what=what)
+    return value
+
+
+@dataclass(frozen=True, eq=False)
+class Quantity:
     """A number that knows what it measures.
 
     Comparison and arithmetic refuse a different unit, so the mistake surfaces at the operation instead
-    of three steps later inside a total that looks plausible.
+    of three steps later inside a total that looks plausible. It is not a tuple: it does not unpack,
+    and it is never equal to one (b2 D20). The value is a finite int or float and the unit a
+    non-blank str; anything else raises on construction, and so does a result that overflows.
     """
 
     value: Number
     unit: str
 
+    def __post_init__(self) -> None:
+        _number(self.value, "value")
+        if not isinstance(self.unit, str) or not self.unit.strip():
+            raise InputError("unit must be a non-blank str, not %.40r" % (self.unit,))
+
     def __str__(self) -> str:
         return f"{self.value:g} {self.unit}"
 
+    def __hash__(self) -> int:
+        return hash((self.value, self.unit))
+
+    # ---------------------------------------------------------------- comparison
+
+    def _same(self, operation: str, other: Any) -> None:
+        if not isinstance(other, Quantity):
+            raise IncompatibleUnits(operation, self.unit, type(other).__name__)
+        if other.unit != self.unit:
+            raise IncompatibleUnits(operation, self.unit, other.unit)
+
+    def __eq__(self, other: object) -> bool:
+        self._same("compare", other)
+        return self.value == other.value  # type: ignore[union-attr]
+
+    def __lt__(self, other: Any) -> bool:
+        self._same("compare", other)
+        return self.value < other.value
+
+    def __le__(self, other: Any) -> bool:
+        self._same("compare", other)
+        return self.value <= other.value
+
+    def __gt__(self, other: Any) -> bool:
+        self._same("compare", other)
+        return self.value > other.value
+
+    def __ge__(self, other: Any) -> bool:
+        self._same("compare", other)
+        return self.value >= other.value
+
     # ---------------------------------------------------------------- arithmetic
 
-    def __add__(self, other: Any) -> "Quantity":  # type: ignore[override]
+    def _make(self, compute) -> "Quantity":
+        try:
+            return Quantity(compute(), self.unit)
+        except OverflowError:
+            raise NonFinite("the result of the arithmetic is too large to represent")
+
+    def __add__(self, other: Any) -> "Quantity":
         self._same("add", other)
-        return Quantity(self.value + other.value, self.unit)
+        return self._make(lambda: self.value + other.value)
+
+    def __radd__(self, other: Any) -> "Quantity":
+        raise IncompatibleUnits("add", type(other).__name__, self.unit)
 
     def __sub__(self, other: Any) -> "Quantity":
         self._same("subtract", other)
-        return Quantity(self.value - other.value, self.unit)
+        return self._make(lambda: self.value - other.value)
 
-    def __mul__(self, other: Any) -> "Quantity":  # type: ignore[override]
+    def __rsub__(self, other: Any) -> "Quantity":
+        raise IncompatibleUnits("subtract", type(other).__name__, self.unit)
+
+    def __mul__(self, other: Any) -> "Quantity":
         """Multiplication by a plain number only.
 
         Multiplying two quantities produces a new unit -- metres by metres is square metres -- and
@@ -150,20 +214,26 @@ class Quantity(NamedTuple):
         """
         if isinstance(other, Quantity):
             raise IncompatibleUnits("multiply", self.unit, other.unit)
-        return Quantity(self.value * other, self.unit)
+        factor = _number(other, "factor")
+        return self._make(lambda: self.value * factor)
+
+    __rmul__ = __mul__
 
     def __truediv__(self, other: Any) -> Union["Quantity", float]:
         """By a plain number, giving a quantity; by the same unit, giving a plain ratio."""
         if isinstance(other, Quantity):
             self._same("divide", other)
-            return self.value / other.value
-        return Quantity(self.value / other, self.unit)
-
-    def _same(self, operation: str, other: Any) -> None:
-        if not isinstance(other, Quantity):
-            raise IncompatibleUnits(operation, self.unit, type(other).__name__)
-        if other.unit != self.unit:
-            raise IncompatibleUnits(operation, self.unit, other.unit)
+            if other.value == 0:
+                raise InputError("cannot divide by a quantity of zero")
+            try:
+                ratio = self.value / other.value
+            except OverflowError:
+                raise NonFinite("the ratio is too large to represent")
+            return _number(ratio, "ratio")
+        divisor = _number(other, "divisor")
+        if divisor == 0:
+            raise InputError("cannot divide a quantity by zero")
+        return self._make(lambda: self.value / divisor)
 
     # ---------------------------------------------------------------- conversion
 
@@ -172,10 +242,19 @@ class Quantity(NamedTuple):
 
         Converting to the same unit is a no-op and needs no table entry -- that one is not a guess.
         """
+        if not isinstance(unit, str) or not unit.strip():
+            raise InputError("unit must be a non-blank str, not %.40r" % (unit,))
         if unit == self.unit:
             return self
+        if not isinstance(conversions, Mapping):
+            raise InputError("conversions must be a mapping of (from, to) to factor, not a %s"
+                             % type(conversions).__name__)
         try:
             factor = conversions[(self.unit, unit)]
         except KeyError:
             raise NoConversion(self.unit, unit) from None
-        return Quantity(self.value * factor, unit)
+        factor = _number(factor, "conversion factor")
+        try:
+            return Quantity(self.value * factor, unit)
+        except OverflowError:
+            raise NonFinite("the converted value is too large to represent")

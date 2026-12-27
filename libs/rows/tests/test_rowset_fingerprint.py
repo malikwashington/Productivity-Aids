@@ -5,17 +5,14 @@ false mismatch between two engines), row order must not change the answer (other
 and gets dismissed as flaky), and a mismatch must localise to buckets (otherwise the result is
 unactionable). A suite that only hashed a tidy list would pass against `hash(tuple(rows))`.
 
-    python3 -m unittest discover -s new-v3/capabilities/tests -t .
+    python3 -B -m unittest discover -s libs/rows/tests -t libs/rows
 """
 from __future__ import annotations
 
-import sys
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-import rowset_fingerprint as rf  # noqa: E402
+import _libpath  # noqa: F401
+from rows import rowset_fingerprint as rf
 
 
 class TestNullAndEmptyAgree(unittest.TestCase):
@@ -194,6 +191,122 @@ class TestInjectableDigest(unittest.TestCase):
         got = rf.fingerprint([["a"], ["b"]], digest=sha)
         self.assertEqual(got.row_count, 2)
         self.assertNotEqual(got.digest, rf.fingerprint([["a"], ["b"]]).digest)
+
+
+class TestTextRuleIsPinned(unittest.TestCase):
+    """Folds Task 28 mirrors this text rule in SQL: every literal here is a contract with it."""
+
+    def test_normalise_goldens(self):
+        # (value, text): None and "" are the sentinel; a literal tilde is escaped as backslash-tilde.
+        for value, text in [(None, "~"), ("", "~"), ("~", "\\~"), ("a~b", "a\\~b"), ("~~", "\\~\\~"),
+                            ("\\", "\\"), ("a|b", "a|b"), ("0", "0"), (0, "0"), (True, "true"),
+                            (False, "false"), (1.5, "1.5")]:
+            with self.subTest(value=value):
+                self.assertEqual(rf.normalise(value), text)
+
+    def test_row_digest_goldens(self):
+        # The joined text each row hashes, then its MD5. Backslash and pipe are escaped after the tilde.
+        for values, joined, digest in [
+            (["a", "b"], "a|b", "d0726241020676b14aa6298ce6a18b21"),
+            ([None], "~", "4c761f170e016836ff84498202b99827"),
+            ([""], "~", "4c761f170e016836ff84498202b99827"),
+            (["~"], "\\\\~", "467a63d4eb0f1e03f3011fb2570ff7f5"),
+            (["a|b", "c"], "a\\|b|c", "2f4cdcb48b071961205bf7924603ac7d"),
+            (["\\"], "\\\\", "7f8137798425a7fed2b8c5703b70d078"),
+            (["\\|"], "\\\\\\|", "dbd9108b2282dd53c09b6be5db5ac5a0"),
+            (["\\~"], "\\\\\\\\~", "d344a0fba98d4feae2f028b48c082afb"),
+            (["x", None, ""], "x|~|~", "e5a89615d6d6a2798d0252da71cb65cc"),
+        ]:
+            with self.subTest(values=values):
+                self.assertEqual(rf.md5_hex(joined), digest)
+                self.assertEqual(rf.row_digest(values), digest)
+
+    def test_a_literal_tilde_is_not_the_sentinel(self):
+        self.assertNotEqual(rf.row_digest(["~"]), rf.row_digest([None]))
+        self.assertNotEqual(rf.row_digest(["~"]), rf.row_digest([""]))
+
+    def test_tilde_is_escaped_before_backslash(self):
+        """The order is part of the contract: "~" gives two backslashes and a tilde, not one."""
+        self.assertEqual(rf.md5_hex("\\\\~"), rf.row_digest(["~"]))
+        self.assertNotEqual(rf.md5_hex("\\~"), rf.row_digest(["~"]))
+
+    def test_the_default_digest_is_md5_hex(self):
+        self.assertEqual(rf.md5_hex("a|b"), "d0726241020676b14aa6298ce6a18b21")
+
+
+class TestDefects(unittest.TestCase):
+    def test_b3_4_pipe_inside_a_value_cannot_move_a_field_boundary(self):
+        self.assertNotEqual(rf.row_digest(["a|b", "c"]), rf.row_digest(["a", "b|c"]))
+        self.assertNotEqual(rf.row_digest(["a|", "b"]), rf.row_digest(["a", "|b"]))
+
+    def test_b3_4_backslash_inside_a_value_cannot_forge_an_escape(self):
+        self.assertNotEqual(rf.row_digest(["a\\", "|b"]), rf.row_digest(["a\\|b"]))
+        self.assertNotEqual(rf.row_digest(["a\\|b", "c"]), rf.row_digest(["a\\", "b|c"]))
+
+    def test_b3_4_tilde_inside_a_value_cannot_become_the_sentinel(self):
+        self.assertNotEqual(rf.row_digest(["~", "x"]), rf.row_digest([None, "x"]))
+        self.assertNotEqual(rf.normalise("~"), rf.normalise(None))
+
+    def test_b3_5_bucket_sums_do_not_depend_on_row_order(self):
+        import random
+
+        values = [0.1, 0.2, 0.3, 1e8, 0.7, 1e-3, 123456.789, 0.1, 0.2, 0.3] * 30
+        rows = [["k%d" % (i % 7), value] for i, value in enumerate(values)]
+        forward = rf.fingerprint(rows, metric=1, width=1)
+        for seed in range(8):
+            shuffled = list(rows)
+            random.Random(seed).shuffle(shuffled)
+            other = rf.fingerprint(shuffled, metric=1, width=1)
+            self.assertEqual(other.digest, forward.digest)
+            self.assertEqual(other.metric_sum, forward.metric_sum)
+            self.assertEqual(other.buckets, forward.buckets)
+
+    def test_b3_5_the_sum_is_exact_at_the_stated_places(self):
+        got = rf.fingerprint([["a", 0.1], ["b", 0.2], ["c", 0.3]], metric=1, places=6)
+        self.assertEqual(got.metric_sum, rf.Decimal("0.600000"))
+
+    def test_b3_6_a_non_finite_metric_raises_and_names_the_row(self):
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(bad=bad):
+                with self.assertRaises(rf.NonFinite) as caught:
+                    rf.fingerprint([["a", 1], ["b", bad]], metric=1)
+                self.assertIn("row 1", str(caught.exception))
+
+    def test_b3_6_a_bool_or_text_metric_is_refused(self):
+        for bad in (True, "abc"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(rf.InputError):
+                    rf.fingerprint([["a", bad]], metric=1)
+
+
+class TestFingerprintInputs(unittest.TestCase):
+    def test_a_lone_string_is_not_a_row(self):
+        with self.assertRaises(rf.InputError):
+            rf.row_digest("abc")
+        with self.assertRaises(rf.InputError):
+            rf.fingerprint(["abc"])
+
+    def test_negative_zero_renders_as_zero(self):
+        self.assertEqual(rf.fixed(-0.0, 2), "0.00")
+        self.assertEqual(rf.fixed(-0.0004, 2), "0.00")
+
+    def test_fixed_refuses_non_finite_and_bool(self):
+        for bad in (float("nan"), float("inf"), True):
+            with self.subTest(bad=bad):
+                with self.assertRaises(rf.InputError):
+                    rf.fixed(bad, 2)
+
+    def test_two_empty_fingerprints_are_not_a_match(self):
+        with self.assertRaises(rf.InputError):
+            rf.differing_buckets(rf.fingerprint([]), rf.fingerprint([]))
+
+    def test_an_empty_side_against_a_full_one_differs_in_every_bucket(self):
+        full = rf.fingerprint([["a"], ["b"]])
+        self.assertEqual(rf.differing_buckets(rf.fingerprint([]), full), sorted(full.buckets))
+
+    def test_differing_buckets_wants_fingerprints(self):
+        with self.assertRaises(rf.InputError):
+            rf.differing_buckets(None, rf.fingerprint([["a"]]))
 
 
 if __name__ == "__main__":

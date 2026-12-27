@@ -1,0 +1,12 @@
+{
+  "name": "rows",
+  "exports": {
+    "rowset_fingerprint": "rows/rowset_fingerprint.py",
+    "key_fitness": "rows/key_fitness.py",
+    "batch_envelope": "rows/batch_envelope.py",
+    "keyed_random": "rows/keyed_random.py",
+    "quantity": "rows/quantity.py"
+  },
+  "depends_on": ["ground-rules"],
+  "optional_depends_on": []
+}

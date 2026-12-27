@@ -667,6 +667,20 @@
       "optional_depends_on": [],
       "path": "reports/root-cause"
     },
+    "rows": {
+      "depends_on": [
+        "ground-rules"
+      ],
+      "exports": {
+        "batch_envelope": "rows/batch_envelope.py",
+        "key_fitness": "rows/key_fitness.py",
+        "keyed_random": "rows/keyed_random.py",
+        "quantity": "rows/quantity.py",
+        "rowset_fingerprint": "rows/rowset_fingerprint.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/rows"
+    },
     "safe-extract": {
       "depends_on": [
         "column-actions",

@@ -1,9 +1,13 @@
 import unittest
 
-from key_fitness import (
+import _libpath  # noqa: F401
+from ground_rules.errors import DuplicateName, InputError, LoneString, Unsatisfied
+from ground_rules.verdict import FAIL, INCONCLUSIVE, PASS
+from rows.key_fitness import (
     DUPLICATE_KEY,
     MISSING_KEY_COLUMN,
     NULL_KEY_PART,
+    VERDICT_OF,
     assert_fit,
     check,
 )
@@ -44,9 +48,10 @@ class UniquenessIsCheckedOnTheInput(unittest.TestCase):
         )
         self.assertFalse(report.ok)
 
-    def test_an_empty_input_is_trivially_fit(self):
+    def test_b2_D23_an_empty_input_is_undersampled_not_fit(self):
         report = check([], key_columns=("region",), declared_by=STATEMENT)
-        self.assertTrue(report.ok)
+        self.assertFalse(report.ok)
+        self.assertEqual(report.verdict, INCONCLUSIVE)
         self.assertEqual(report.rows, 0)
 
 
@@ -122,7 +127,7 @@ class NothingIsDeduplicated(unittest.TestCase):
 
 class AssertFit(unittest.TestCase):
     def test_raises_with_the_statement_and_the_duplicate(self):
-        with self.assertRaises(ValueError) as caught:
+        with self.assertRaises(Unsatisfied) as caught:
             assert_fit(
                 rows(("a", 1), ("a", 1)),
                 key_columns=("region", "period"),
@@ -136,6 +141,111 @@ class AssertFit(unittest.TestCase):
         assert_fit(
             rows(("a", 1), ("b", 1)), key_columns=("region", "period"), declared_by=STATEMENT
         )
+
+
+class Verdict(unittest.TestCase):
+    def test_a_fit_key_passes(self):
+        report = check(rows(("a", 1), ("b", 1)), key_columns=("region", "period"), declared_by=STATEMENT)
+        self.assertEqual(report.verdict, PASS)
+        self.assertTrue(report.ok)
+
+    def test_a_duplicate_fails(self):
+        report = check(rows(("a", 1), ("a", 1)), key_columns=("region", "period"), declared_by=STATEMENT)
+        self.assertEqual(report.verdict, FAIL)
+
+    def test_every_defect_kind_maps_to_fail(self):
+        self.assertEqual(VERDICT_OF, {DUPLICATE_KEY: FAIL, MISSING_KEY_COLUMN: FAIL, NULL_KEY_PART: FAIL})
+
+    def test_assert_fit_on_nothing_is_unsatisfied_and_inconclusive(self):
+        with self.assertRaises(Unsatisfied) as caught:
+            assert_fit([], key_columns=("region",), declared_by=STATEMENT)
+        self.assertEqual(caught.exception.verdict, INCONCLUSIVE)
+
+    def test_assert_fit_carries_the_report(self):
+        with self.assertRaises(Unsatisfied) as caught:
+            assert_fit(rows(("a", 1), ("a", 1)), key_columns=("region", "period"), declared_by=STATEMENT)
+        self.assertEqual(caught.exception.verdict, FAIL)
+        self.assertEqual(caught.exception.result.distinct_keys, 1)
+
+
+class KeysAreEncodedNotRendered(unittest.TestCase):
+    def test_b2_D23_one_and_true_are_different_keys(self):
+        data = [{"id": 1}, {"id": True}]
+        report = check(data, key_columns=("id",), declared_by=STATEMENT)
+        self.assertEqual(report.verdict, PASS)
+        self.assertEqual(report.distinct_keys, 2)
+
+    def test_b2_D23_none_and_empty_string_are_different_keys(self):
+        report = check([{"id": ""}, {"id": None}], key_columns=("id",), declared_by=STATEMENT)
+        self.assertEqual(report.distinct_keys, 2)
+
+    def test_b2_D23_one_and_one_point_zero_are_different_keys(self):
+        report = check([{"id": 1}, {"id": 1.0}], key_columns=("id",), declared_by=STATEMENT)
+        self.assertEqual(report.distinct_keys, 2)
+
+    def test_b2_D23_an_unhashable_part_is_counted_not_crashed_on(self):
+        data = [{"id": [1, 2]}, {"id": [1, 2]}, {"id": [3]}]
+        report = check(data, key_columns=("id",), declared_by=STATEMENT)
+        self.assertEqual(report.verdict, FAIL)
+        self.assertEqual(report.of_kind(DUPLICATE_KEY)[0].occurrences, 2)
+        self.assertEqual(report.distinct_keys, 2)
+
+    def test_b2_D23_values_with_one_repr_stay_distinct_when_their_types_differ(self):
+        class Odd:
+            def __init__(self, tag):
+                self.tag = tag
+
+            def __repr__(self):
+                return "same"
+
+        class Other(Odd):
+            pass
+
+        report = check([{"id": Odd(1)}, {"id": Other(2)}], key_columns=("id",), declared_by=STATEMENT)
+        self.assertEqual(report.distinct_keys, 2)
+
+    def test_b2_D23_a_part_whose_repr_raises_is_not_a_crash(self):
+        class Broken:
+            def __repr__(self):
+                raise RuntimeError("no repr")
+
+        report = check([{"id": Broken()}, {"id": Broken()}], key_columns=("id",), declared_by=STATEMENT)
+        self.assertEqual(report.distinct_keys, 2)
+
+    def test_two_columns_cannot_be_shifted_into_each_other(self):
+        data = [{"a": "x|y", "b": "z"}, {"a": "x", "b": "y|z"}, {"a": "x", "b": "y", "c": 1}]
+        report = check(data, key_columns=("a", "b"), declared_by=STATEMENT)
+        self.assertEqual(report.verdict, PASS)
+
+
+class InputsAreChecked(unittest.TestCase):
+    def test_a_lone_string_is_not_the_rows(self):
+        with self.assertRaises(LoneString):
+            check("abc", key_columns=("a",), declared_by=STATEMENT)
+
+    def test_a_lone_string_is_not_the_key_columns(self):
+        with self.assertRaises(InputError):
+            check([{"region": 1}], key_columns="region", declared_by=STATEMENT)
+
+    def test_a_repeated_key_column_is_refused(self):
+        with self.assertRaises(DuplicateName):
+            check([{"region": 1}], key_columns=("region", "region"), declared_by=STATEMENT)
+
+    def test_a_row_that_is_not_a_mapping_is_refused(self):
+        with self.assertRaises(InputError):
+            check([("a", 1)], key_columns=("region",), declared_by=STATEMENT)
+
+    def test_a_blank_statement_is_refused(self):
+        for bad in ("", "  ", None, 3):
+            with self.subTest(bad=bad):
+                with self.assertRaises(InputError):
+                    check([{"region": 1}], key_columns=("region",), declared_by=bad)
+
+    def test_a_non_integer_sample_limit_is_refused(self):
+        for bad in (float("nan"), True, "5", 2.5):
+            with self.subTest(bad=bad):
+                with self.assertRaises(InputError):
+                    check([{"region": 1}], key_columns=("region",), declared_by=STATEMENT, sample_limit=bad)
 
 
 if __name__ == "__main__":

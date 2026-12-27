@@ -1,15 +1,6 @@
 """The shared contract suite (P1 to P11 and the exception bases) over every public function of content-pins."""
-import os
-import sys
 
 import _libpath  # noqa: F401
-
-# The P6 subprocess imports this module as `tests.<name>` from this lib, so this lib's folder must come
-# before ground-rules on the path it inherits: both folders hold a `tests` package.
-_LIB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if _LIB in sys.path:
-    sys.path.remove(_LIB)
-sys.path.insert(0, _LIB)
 import content_pins
 from content_pins import approval as ap
 from content_pins import chain_verify as cv
