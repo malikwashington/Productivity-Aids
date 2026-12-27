@@ -1,13 +1,18 @@
 import unittest
 
-from step_binding import (
+import _libpath  # noqa: F401
+from ground_rules.errors import DuplicateName, EmptyInput, InputError, LoneString, Unsatisfied
+from ground_rules.verdict import FAIL, INCONCLUSIVE, PASS
+from artifacts.step_binding import (
     DIGEST_MISMATCH,
     MISSING,
     OUT_OF_ORDER,
     UNLISTED,
+    VERDICT_OF,
     WRONG_COUNT,
     WRONG_STEP,
     Produced,
+    Report,
     StepSpec,
     require_bound,
     verify,
@@ -126,7 +131,7 @@ class EmptyExpectation(unittest.TestCase):
 
 class RequireBound(unittest.TestCase):
     def test_raises_naming_the_step_and_the_path(self):
-        with self.assertRaises(ValueError) as caught:
+        with self.assertRaises(Unsatisfied) as caught:
             require_bound(SPECS, [GOOD[0]])
         message = str(caught.exception)
         self.assertIn("transform", message)
@@ -135,6 +140,73 @@ class RequireBound(unittest.TestCase):
 
     def test_a_correct_run_does_not_raise(self):
         self.assertTrue(require_bound(SPECS, GOOD).ok)
+
+
+class Verdicts(unittest.TestCase):
+    def test_a_correct_run_is_pass(self):
+        self.assertEqual(verify(SPECS, GOOD).verdict, PASS)
+
+    def test_any_defect_is_fail(self):
+        self.assertEqual(verify(SPECS, [GOOD[0]]).verdict, FAIL)
+
+    def test_a_step_declared_to_produce_nothing_that_produced_nothing_passes(self):
+        """Kept from the old code: count=0 says nothing was expected, so nothing observed is the answer."""
+        report = verify([StepSpec("audit", 1, {}, count=0)], [])
+        self.assertEqual(report.verdict, PASS)
+        self.assertEqual(report.bound, 0)
+
+    def test_a_report_built_by_hand_over_no_steps_is_inconclusive(self):
+        self.assertEqual(Report((), 0).verdict, INCONCLUSIVE)
+
+    def test_every_defect_kind_is_fail(self):
+        self.assertEqual(set(VERDICT_OF), {WRONG_STEP, OUT_OF_ORDER, WRONG_COUNT, UNLISTED, MISSING, DIGEST_MISMATCH})
+        self.assertEqual(set(VERDICT_OF.values()), {FAIL})
+
+    def test_require_bound_carries_the_report_and_its_verdict(self):
+        with self.assertRaises(Unsatisfied) as caught:
+            require_bound(SPECS, [GOOD[0]])
+        self.assertEqual(caught.exception.verdict, "fail")
+        self.assertEqual(caught.exception.result.bound, 1)
+
+
+class BadInput(unittest.TestCase):
+    def test_no_steps_is_empty_input(self):
+        with self.assertRaises(EmptyInput):
+            verify([], GOOD)
+
+    def test_a_lone_string_is_not_a_step_list_or_an_observation_list(self):
+        with self.assertRaises(LoneString):
+            verify("extract", GOOD)
+        with self.assertRaises(LoneString):
+            verify(SPECS, "raw.json")
+
+    def test_repeated_names_and_positions_are_duplicate_names(self):
+        with self.assertRaises(DuplicateName) as caught:
+            verify([StepSpec("a", 1, {}), StepSpec("a", 2, {})], [])
+        self.assertEqual(caught.exception.names, ("a",))
+        with self.assertRaises(DuplicateName):
+            verify([StepSpec("a", 1, {}), StepSpec("b", 1, {})], [])
+
+    def test_items_must_be_the_right_type(self):
+        with self.assertRaises(InputError):
+            verify([("extract", 1, {})], GOOD)
+        with self.assertRaises(InputError):
+            verify(SPECS, [("extract", "raw.json", "d", 1)])
+
+    def test_a_bad_spec_field_is_input_error(self):
+        for bad in (StepSpec("", 1, {}), StepSpec("a", True, {}), StepSpec("a", 1, {"p": 3}),
+                    StepSpec("a", 1, {}, count=-1), StepSpec("a", 1, {}, count=1.5)):
+            with self.subTest(spec=bad):
+                with self.assertRaises(InputError):
+                    verify([bad], [])
+
+    def test_a_non_finite_sequence_is_input_error(self):
+        with self.assertRaises(InputError):
+            verify(SPECS, [Produced("extract", "raw.json", "sha256:aaa", float("nan"))])
+
+    def test_strict_order_must_be_a_bool(self):
+        with self.assertRaises(InputError):
+            verify(SPECS, GOOD, strict_order="no")
 
 
 if __name__ == "__main__":

@@ -29,9 +29,14 @@ Design problem:
 
 Shape:
     Comparison(stale, missing, orphaned, matching)
-      .clean   -> bool
+      .verdict -> PASS / INCONCLUSIVE / FAIL
+      .clean   -> bool (the verdict is PASS)
       .summary -> one line for a CI log
     compare(rendered, present, *, normalise_newlines=True) -> Comparison
+
+    The verdict: any stale, missing or orphaned file is FAIL; no differences and at least one matching
+    file is PASS; nothing compared at all (both surfaces empty) is INCONCLUSIVE, not clean. A check
+    over zero files has not shown that the generator and the tree agree about anything.
 
     Both `rendered` and `present` map a path to its bytes. `present` is every file currently in the
     generator's output surface -- read it by listing that surface, not by looking up `rendered`'s
@@ -57,7 +62,11 @@ Evidence:
 """
 from __future__ import annotations
 
-from typing import Dict, List, Mapping, NamedTuple
+from collections.abc import Mapping
+from typing import Dict, List, NamedTuple
+
+from ground_rules.errors import InputError
+from ground_rules.verdict import FAIL, INCONCLUSIVE, PASS
 
 __all__ = ["Comparison", "compare"]
 
@@ -77,14 +86,22 @@ class Comparison(NamedTuple):
     matching: List[str]
 
     @property
+    def verdict(self) -> str:
+        if self.stale or self.missing or self.orphaned:
+            return FAIL
+        return PASS if self.matching else INCONCLUSIVE
+
+    @property
     def clean(self) -> bool:
-        return not (self.stale or self.missing or self.orphaned)
+        return self.verdict == PASS
 
     @property
     def summary(self) -> str:
         """One line for a CI log, naming counts and then the paths that need action."""
-        if self.clean:
+        if self.verdict == PASS:
             return f"{len(self.matching)} generated file(s) match the source"
+        if self.verdict == INCONCLUSIVE:
+            return "nothing was compared: no generated file and none present"
         parts = []
         for label, paths in (
             ("stale", self.stale),
@@ -110,10 +127,13 @@ def compare(
     deleted. Set it False for a surface where the exact bytes are the contract: anything signed,
     hashed, or compared by digest elsewhere, where a newline really is a difference.
 
-    Paths are returned sorted so a CI log is stable between runs.
+    Paths are returned sorted so a CI log is stable between runs. A surface that is not a mapping of
+    path to bytes, or content that is not bytes, is an InputError (b2 D28).
     """
-    rendered_bytes = _prepare(rendered, normalise_newlines)
-    present_bytes = _prepare(present, normalise_newlines)
+    if not isinstance(normalise_newlines, bool):
+        raise InputError(f"normalise_newlines must be True or False, not {normalise_newlines!r}")
+    rendered_bytes = _prepare(rendered, normalise_newlines, "rendered")
+    present_bytes = _prepare(present, normalise_newlines, "present")
 
     rendered_paths = set(rendered_bytes)
     present_paths = set(present_bytes)
@@ -134,11 +154,15 @@ def compare(
     )
 
 
-def _prepare(files: Mapping[str, bytes], normalise_newlines: bool) -> Dict[str, bytes]:
+def _prepare(files: Mapping[str, bytes], normalise_newlines: bool, what: str) -> Dict[str, bytes]:
+    if not isinstance(files, Mapping):
+        raise InputError(f"{what} must be a mapping of path to bytes, not {type(files).__name__}")
     prepared: Dict[str, bytes] = {}
     for path, content in files.items():
+        if not isinstance(path, str):
+            raise InputError(f"{what}: a path must be a string, not {type(path).__name__}")
         if not isinstance(content, (bytes, bytearray)):
-            raise TypeError(
+            raise InputError(
                 f"{path}: generated content must be bytes, not {type(content).__name__}; "
                 "comparing decoded text hides an encoding difference that a consumer will hit"
             )

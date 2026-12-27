@@ -46,6 +46,21 @@
       "optional_depends_on": [],
       "path": "new-new/artifact-attest"
     },
+    "artifacts": {
+      "depends_on": [
+        "ground-rules"
+      ],
+      "exports": {
+        "artifact_evidence": "artifacts/artifact_evidence.py",
+        "deterministic_archive": "artifacts/deterministic_archive.py",
+        "generated_artifact": "artifacts/generated_artifact.py",
+        "immutable_archive": "artifacts/immutable_archive.py",
+        "set_manifest": "artifacts/set_manifest.py",
+        "step_binding": "artifacts/step_binding.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/artifacts"
+    },
     "backfill-plan": {
       "depends_on": [],
       "exports": {},

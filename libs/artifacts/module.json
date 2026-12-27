@@ -1,0 +1,13 @@
+{
+  "name": "artifacts",
+  "exports": {
+    "artifact_evidence": "artifacts/artifact_evidence.py",
+    "deterministic_archive": "artifacts/deterministic_archive.py",
+    "immutable_archive": "artifacts/immutable_archive.py",
+    "set_manifest": "artifacts/set_manifest.py",
+    "generated_artifact": "artifacts/generated_artifact.py",
+    "step_binding": "artifacts/step_binding.py"
+  },
+  "depends_on": ["ground-rules"],
+  "optional_depends_on": []
+}

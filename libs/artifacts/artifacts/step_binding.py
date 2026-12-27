@@ -29,9 +29,13 @@ Design problem
 Shape
     StepSpec(name, position, artifacts, count)
     verify(specs, observed, *, strict_order=True) -> Report
+    require_bound(specs, observed, *, strict_order=True) -> Report   (raises Unsatisfied on a defect)
 
     ``observed`` is a sequence of ``Produced(step, path, digest, sequence)`` --
     order as actually observed, so the ordering check has something to compare.
+
+    A Report's verdict is FAIL on any defect and PASS when every declared step was checked and none
+    failed.  No declared step is an InputError (EmptyInput), never a pass.
 
 Deliberately not
     Does not hash or read files -- digests are supplied.  Does not fix an
@@ -49,12 +53,22 @@ from __future__ import annotations
 
 from typing import Mapping, NamedTuple, Optional, Sequence, Tuple
 
+from ground_rules.errors import DuplicateName, EmptyInput, InputError, Unsatisfied
+from ground_rules.require import require_count, require_finite, require_sequence_not_str
+from ground_rules.verdict import FAIL, from_counts
+
+__all__ = ["WRONG_STEP", "OUT_OF_ORDER", "WRONG_COUNT", "UNLISTED", "MISSING", "DIGEST_MISMATCH", "VERDICT_OF",
+           "StepSpec", "Produced", "Defect", "Report", "verify", "require_bound"]
+
 WRONG_STEP = "wrong-step"
 OUT_OF_ORDER = "out-of-order"
 WRONG_COUNT = "wrong-count"
 UNLISTED = "unlisted-artifact"
 MISSING = "missing-artifact"
 DIGEST_MISMATCH = "digest-mismatch"
+
+VERDICT_OF = {WRONG_STEP: FAIL, OUT_OF_ORDER: FAIL, WRONG_COUNT: FAIL, UNLISTED: FAIL, MISSING: FAIL,
+              DIGEST_MISMATCH: FAIL}
 
 
 class StepSpec(NamedTuple):
@@ -85,13 +99,52 @@ class Defect(NamedTuple):
 class Report(NamedTuple):
     defects: Tuple[Defect, ...]
     bound: int
+    steps: int = 0  # how many declared steps were checked; a Report built by hand without it is INCONCLUSIVE
+
+    @property
+    def verdict(self) -> str:
+        return from_counts(checked=self.steps, failed=len(self.defects))
 
     @property
     def ok(self) -> bool:
-        return not self.defects
+        return self.verdict == "pass"
 
     def of_kind(self, kind: str) -> Tuple[Defect, ...]:
         return tuple(d for d in self.defects if d.kind == kind)
+
+
+def _specs(items: object) -> Tuple[StepSpec, ...]:
+    """The declared steps, each a StepSpec with usable fields; none declared is EmptyInput."""
+    found = require_sequence_not_str(items, what="specs")
+    if not found:
+        raise EmptyInput(
+            "no steps were declared; a binding check with no expectation passes on "
+            "any set of artifacts"
+        )
+    for spec in found:
+        if not isinstance(spec, StepSpec):
+            raise InputError("specs must hold StepSpec values, not %s" % type(spec).__name__)
+        if not isinstance(spec.name, str) or not spec.name:
+            raise InputError("a step must have a name that is a non-empty string")
+        if isinstance(spec.position, bool) or not isinstance(spec.position, int):
+            raise InputError("step %r: position must be a whole number, not %r" % (spec.name, spec.position))
+        if not isinstance(spec.artifacts, Mapping) or not all(
+                isinstance(k, str) and isinstance(v, str) for k, v in spec.artifacts.items()):
+            raise InputError("step %r: artifacts must map a path to an expected digest, both strings" % spec.name)
+        if spec.count is not None:
+            require_count(spec.count, what="count of step %r" % spec.name)
+    return found
+
+
+def _produced(items: object) -> Tuple[Produced, ...]:
+    found = require_sequence_not_str(items, what="observed")
+    for item in found:
+        if not isinstance(item, Produced):
+            raise InputError("observed must hold Produced values, not %s" % type(item).__name__)
+        if not all(isinstance(value, str) for value in (item.step, item.path, item.digest)):
+            raise InputError("an observed artifact's step, path and digest must be strings")
+        require_finite(item.sequence, what="the sequence of observed %s" % item.path)
+    return found
 
 
 def verify(
@@ -101,19 +154,21 @@ def verify(
     strict_order: bool = True,
 ) -> Report:
     """Check the observed artifacts against the step declarations."""
-    if not specs:
-        raise ValueError(
-            "no steps were declared; a binding check with no expectation passes on "
-            "any set of artifacts"
-        )
+    specs = _specs(specs)
+    observed = _produced(observed)
+    if not isinstance(strict_order, bool):
+        raise InputError("strict_order must be True or False, not %r" % (strict_order,))
 
     positions = [spec.position for spec in specs]
     if len(set(positions)) != len(positions):
-        raise ValueError("two steps declare the same position")
+        raise DuplicateName("two steps declare the same position",
+                            names=[str(p) for p in dict.fromkeys(positions) if positions.count(p) > 1])
 
     by_name = {spec.name: spec for spec in specs}
     if len(by_name) != len(specs):
-        raise ValueError("two steps declare the same name")
+        names = [spec.name for spec in specs]
+        raise DuplicateName("two steps declare the same name",
+                            names=[n for n in dict.fromkeys(names) if names.count(n) > 1])
 
     defects = []
     bound = 0
@@ -211,7 +266,7 @@ def verify(
             last_position = position
             last_step = item.step
 
-    return Report(tuple(defects), bound)
+    return Report(tuple(defects), bound, len(specs))
 
 
 def require_bound(
@@ -222,13 +277,15 @@ def require_bound(
 ) -> Report:
     """Raise unless every artifact is bound to its declared step, in order."""
     report = verify(specs, observed, strict_order=strict_order)
-    if report.defects:
+    if report.verdict != "pass":
         lines = "\n".join(
             "  [%s] %s%s: %s" % (d.kind, d.step, "/" + d.path if d.path else "", d.detail)
             for d in report.defects
         )
-        raise ValueError(
+        raise Unsatisfied(
             "%d binding defect(s), %d artifact(s) correctly bound:\n%s"
-            % (len(report.defects), report.bound, lines)
+            % (len(report.defects), report.bound, lines),
+            verdict=report.verdict,
+            result=report,
         )
     return report

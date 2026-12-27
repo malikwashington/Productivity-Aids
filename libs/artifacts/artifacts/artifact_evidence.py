@@ -13,11 +13,18 @@ Design problem:
     Paths are recorded relative to a caller-supplied root, which also keeps the absolute path of
     whoever ran the generator -- and therefore their account name -- out of the artifact.
 
+    The same rule holds on the way back in. A record is data somebody else may have written, so a
+    path in it is resolved and has to land under the root; one that climbs out (`../../etc/hosts`,
+    an absolute path, a symlink pointing outside) is a problem, never a file to hash.
+
 Shape:
     digest(path)                        -> str (sha256 hex)
     seal(record, paths, root, now)      -> dict (a copy, with an "artifacts" block added)
     verify(record, root)                -> list[str] (mismatches; empty list means still accurate)
     require(record, root)               -> None (raises EvidenceMismatch on any mismatch)
+
+    Verdict, for a caller that maps the list to one: no problems is PASS, the single `UNSEALED`
+    problem is INCONCLUSIVE (a record that certifies nothing), any other problem is FAIL.
 
 Deliberately not:
     - It does not decide the verdict. Whether the sealed record says pass or fail is none of its
@@ -35,42 +42,59 @@ Evidence:
 """
 from __future__ import annotations
 
-import hashlib
+import os
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
-__all__ = ["EvidenceMismatch", "digest", "seal", "verify", "require", "ARTIFACTS_KEY"]
+from ground_rules.canonical import bytes_digest
+from ground_rules.errors import InputError, Unsatisfied
+from ground_rules.require import require_nonempty
+
+__all__ = ["EvidenceMismatch", "digest", "seal", "verify", "require", "ARTIFACTS_KEY", "UNSEALED", "STATES"]
 
 ARTIFACTS_KEY = "artifacts"
-_CHUNK = 65536
+#: The one problem `verify` gives a record with no artifacts block.
+UNSEALED = "record carries no artifacts block, so it certifies nothing"
+#: ARTIFACTS_KEY and UNSEALED are strings, not states of a judgement; see the verdict note above.
+STATES = ()
 
 
-class EvidenceMismatch(Exception):
+class EvidenceMismatch(Unsatisfied):
     """The record no longer describes the bytes on disk."""
 
     def __init__(self, mismatches: List[str]) -> None:
+        super().__init__("; ".join(mismatches), result=list(mismatches))
         self.mismatches = mismatches
-        super().__init__("; ".join(mismatches))
+
+
+def _path(value: object, what: str) -> Path:
+    if not isinstance(value, (str, os.PathLike)):
+        raise InputError("%s must be a path, not %s" % (what, type(value).__name__))
+    return Path(value)
 
 
 def digest(path: Path) -> str:
-    """sha256 of a file, read in chunks so an arbitrarily large artifact costs constant memory."""
-    h = hashlib.sha256()
-    with open(path, "rb") as fh:
-        while True:
-            block = fh.read(_CHUNK)
-            if not block:
-                break
-            h.update(block)
-    return h.hexdigest()
+    """sha256 of a file as bare hex, the form a record stores.
+
+    The bytes are read whole and hashed by `ground_rules.bytes_digest`, the one hashing rule, whose
+    `sha256:` prefix is dropped so a record sealed before the move still verifies. A file is an
+    artifact, not a stream; one too large to hold in memory is out of scope here.
+    """
+    target = _path(path, "path")
+    try:
+        data = target.read_bytes()
+    except OSError as exc:
+        raise InputError("cannot read %s: %s" % (target.name, exc.strerror or exc))
+    return bytes_digest(data).split(":", 1)[1]
 
 
 def _relative(path: Path, root: Path) -> str:
-    """POSIX path relative to root. Raises ValueError if it escapes -- never record an absolute path."""
+    """POSIX path relative to root. Raises InputError if it escapes -- never record an absolute path."""
     try:
         rel = path.resolve().relative_to(root.resolve())
     except ValueError:
-        raise ValueError(
+        raise InputError(
             f"artifact is outside the declared root; record a path under {root} "
             "rather than an absolute path, which would disclose the operator"
         ) from None
@@ -90,18 +114,21 @@ def seal(
     passed in rather than read from the clock so the result is reproducible and testable; omit it to
     record no timestamp at all.
 
-    Raises ValueError on an empty artifact set, because a record sealed over nothing is exactly the
-    silent-success failure this capability exists to prevent.
+    Raises EmptyInput on an empty artifact set, because a record sealed over nothing is exactly the
+    silent-success failure this capability exists to prevent. Every other bad input is an InputError.
     """
-    listed = list(paths)
-    if not listed:
-        raise ValueError("refusing to seal a record over zero artifacts")
+    if not isinstance(record, Mapping):
+        raise InputError("record must be a mapping, not %s" % type(record).__name__)
+    if now is not None and not isinstance(now, str):
+        raise InputError("now must be a string or None, not %s" % type(now).__name__)
+    base = _path(root, "root")
+    listed = [_path(p, "artifact path") for p in require_nonempty(paths, what="artifact paths")]
 
     artifacts: Dict[str, Dict[str, Any]] = {}
     for p in listed:
         if not p.is_file():
-            raise ValueError(f"not a file: {_relative(p, root) if p.exists() else p.name}")
-        rel = _relative(p, root)
+            raise InputError(f"not a file: {_relative(p, base) if p.exists() else p.name}")
+        rel = _relative(p, base)
         artifacts[rel] = {"sha256": digest(p), "bytes": p.stat().st_size}
 
     sealed = dict(record)
@@ -117,14 +144,33 @@ def verify(record: Dict[str, Any], *, root: Path) -> List[str]:
     An empty list means the record still describes these exact bytes. An unsealed record is itself a
     mismatch -- "no artifacts block" is not the same as "nothing changed", and treating it as
     success would reintroduce the defect.
+
+    The record is untrusted. An entry that is not an object, or whose path resolves outside `root`,
+    is a problem and is never opened (b1 D14); the file a record names is read only if it is under
+    the root the caller gave.
     """
+    if not isinstance(record, Mapping):
+        raise InputError("record must be a mapping, not %s" % type(record).__name__)
+    base = _path(root, "root")
     artifacts = record.get(ARTIFACTS_KEY)
-    if not isinstance(artifacts, dict) or not artifacts:
-        return ["record carries no artifacts block, so it certifies nothing"]
+    if not isinstance(artifacts, Mapping) or not artifacts:
+        return [UNSEALED]
 
     problems: List[str] = []
-    for rel, expected in sorted(artifacts.items()):
-        target = root / rel
+    resolved_root = base.resolve()
+    for rel, expected in sorted(artifacts.items(), key=lambda item: str(item[0])):
+        if not isinstance(rel, str) or not rel:
+            problems.append(f"{rel!r}: an artifact path must be a non-empty string")
+            continue
+        if not isinstance(expected, Mapping):
+            problems.append(f"{rel}: the entry is {type(expected).__name__}, not an object with sha256 and bytes")
+            continue
+        try:
+            target = (base / rel).resolve()
+            target.relative_to(resolved_root)
+        except (ValueError, OSError):
+            problems.append(f"{rel}: resolves outside the root, so it is not read")
+            continue
         if not target.is_file():
             problems.append(f"{rel}: listed in the record but missing on disk")
             continue

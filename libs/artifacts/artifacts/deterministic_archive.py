@@ -25,7 +25,9 @@ Design problem:
     - **Path separators.** A backslash in a zip entry name is not a directory separator; it is part of
       the name. A bundle built on Windows unpacks as files called `deploy\\app.py` on Linux.
     - **Line endings.** A checkout with CRLF translation produces different bytes for the same commit,
-      so text entries are normalised to LF.
+      so text entries are normalised to LF. Only the entries the caller names as text: rewriting the
+      bytes of an image or a nested archive corrupts it, and a default that guesses is a default that
+      corrupts (b1 D12).
 
     None of this is exotic; it is just six things that all have to be pinned at once, which is why it
     belongs in one place with the reasons written down rather than being rediscovered per project.
@@ -33,12 +35,16 @@ Design problem:
 Shape:
     ZIP_EPOCH                                     -- (1980, 1, 1, 0, 0, 0)
     MODE_FILE / MODE_EXECUTABLE
-    build(entries, *, executable=()) -> bytes     -- entries: {name: bytes}
-    digest(data) -> str
+    build(entries, *, executable=(), text=()) -> bytes     -- entries: {name: bytes}
+
+    To hash an archive, use `ground_rules.bytes_digest`: the question a reproducible build answers is
+    whether the *artifact* is identical, including its metadata, since that is what gets signed and
+    shipped, so the digest is over the archive bytes.
 
 Deliberately not:
     - It does not touch the filesystem. Reading the sources and writing the output are the caller's,
       which is also what lets the `--check` comparison happen entirely in memory.
+    - It does not hash. `ground_rules.bytes_digest` is the one rule for that.
     - It does not compare against a committed copy. `generated_artifact` already does that, and
       keeping the two apart means a check mode cannot accidentally write.
     - It does not sign or attest. Reproducibility is the precondition for those, not the same job.
@@ -56,12 +62,15 @@ Evidence:
 """
 from __future__ import annotations
 
-import hashlib
 import io
 import zipfile
-from typing import Dict, Iterable, Mapping
+from collections.abc import Mapping
+from typing import Dict, Iterable
 
-__all__ = ["ZIP_EPOCH", "MODE_FILE", "MODE_EXECUTABLE", "UNIX_SYSTEM", "build", "digest"]
+from ground_rules.errors import InputError
+from ground_rules.require import require_sequence_not_str
+
+__all__ = ["ZIP_EPOCH", "MODE_FILE", "MODE_EXECUTABLE", "UNIX_SYSTEM", "build"]
 
 #: The earliest timestamp the zip format can represent. A fixed date is required and this is the
 #: conventional one; "zero" is not representable and raises.
@@ -75,43 +84,55 @@ MODE_EXECUTABLE = 0o100755 << 16
 UNIX_SYSTEM = 3
 
 
+def _names(value: object, what: str, entries: Mapping) -> set:
+    """The names in `value`, each of which must be an entry."""
+    names = require_sequence_not_str(value, what=what)
+    for name in names:
+        if not isinstance(name, str):
+            raise InputError(f"{what} must be entry names, not {type(name).__name__}")
+    unknown = sorted(set(names) - set(entries))
+    if unknown:
+        raise InputError(f"{what} not among the entries: {', '.join(unknown)}")
+    return set(names)
+
+
 def build(
     entries: Mapping[str, bytes],
     *,
     executable: Iterable[str] = (),
-    normalise_newlines: bool = True,
+    text: Iterable[str] = (),
 ) -> bytes:
     """A zip of `entries` ({name: bytes}) whose bytes depend only on the names and contents.
 
     Entries are written in sorted name order, stored uncompressed, stamped with ZIP_EPOCH, and given
     Unix permissions and `create_system`. Names in `executable` get mode 0755; everything else 0644.
 
-    `normalise_newlines` converts CRLF and lone CR to LF in every entry, which is what makes the
-    output stable across checkouts with different line-ending translation. Set it False when any
-    entry is genuinely binary -- an image, an archive, a compiled object -- since rewriting bytes
-    inside one corrupts it.
+    Names in `text` have CRLF and lone CR converted to LF, which is what makes their bytes stable
+    across checkouts with different line-ending translation. Every other entry is stored exactly as
+    given, so an image or a nested archive is never rewritten. A name in `text` or `executable` that
+    is not an entry is an error, because a typo there would silently leave a file unnormalised.
 
-    Raises ValueError for a name containing a backslash, an absolute name, or one with a `..`
+    Raises InputError for a name containing a backslash, an absolute name, or one with a `..`
     segment: a backslash is part of the name rather than a separator, and the other two unpack
-    outside the destination.
+    outside the destination. Content that is not bytes is also an InputError.
     """
+    if not isinstance(entries, Mapping):
+        raise InputError(f"entries must be a mapping of name to bytes, not {type(entries).__name__}")
+    normalised = _names(text, "text names", entries)
+    executable_names = _names(executable, "executable names", entries)
+
     prepared: Dict[str, bytes] = {}
     for name, content in entries.items():
         _check_name(name)
         if not isinstance(content, (bytes, bytearray)):
-            raise TypeError(
+            raise InputError(
                 f"{name}: entry content must be bytes, not {type(content).__name__}; "
                 "encoding at the boundary keeps the encoding out of the digest by accident"
             )
         data = bytes(content)
-        if normalise_newlines:
+        if name in normalised:
             data = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
         prepared[name] = data
-
-    executable_names = set(executable)
-    unknown = sorted(executable_names - set(prepared))
-    if unknown:
-        raise ValueError(f"executable names not among the entries: {', '.join(unknown)}")
 
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as archive:
@@ -124,25 +145,17 @@ def build(
     return buffer.getvalue()
 
 
-def digest(data: bytes) -> str:
-    """The sha256 of the archive, for a manifest or a staleness check.
-
-    Over the archive bytes rather than the contents, deliberately: the question a reproducible build
-    answers is whether the *artifact* is identical, including its metadata, since that is what gets
-    signed and shipped.
-    """
-    return hashlib.sha256(data).hexdigest()
-
-
-def _check_name(name: str) -> None:
+def _check_name(name: object) -> None:
+    if not isinstance(name, str):
+        raise InputError(f"an entry name must be a string, not {type(name).__name__}")
     if not name:
-        raise ValueError("an entry name must not be empty")
+        raise InputError("an entry name must not be empty")
     if "\\" in name:
-        raise ValueError(
+        raise InputError(
             f"{name!r}: a backslash is part of a zip entry name, not a separator; it unpacks as a "
             "file with a backslash in its name. Use forward slashes."
         )
     if name.startswith("/"):
-        raise ValueError(f"{name!r}: an absolute entry name unpacks outside the destination")
+        raise InputError(f"{name!r}: an absolute entry name unpacks outside the destination")
     if any(part == ".." for part in name.split("/")):
-        raise ValueError(f"{name!r}: a '..' segment unpacks outside the destination")
+        raise InputError(f"{name!r}: a '..' segment unpacks outside the destination")

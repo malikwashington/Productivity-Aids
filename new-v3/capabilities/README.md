@@ -55,7 +55,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | Capability | Solves | Failure class |
 |---|---|---|
 | [`verdict_rollup.py`](verdict_rollup.py) | Three-state verdicts, declared bands, worst-wins rollup that is inconclusive on empty input | 1 (silent success), 5 (asserting more than you know) |
-| [`artifact_evidence.py`](artifact_evidence.py) | Bind an evidence record to the bytes it describes, and verify it still does | 3 (evidence that does not describe what shipped), 4 (identity in artifacts) |
+| [`artifact_evidence.py`](../../libs/artifacts/artifacts/artifact_evidence.py) | Bind an evidence record to the bytes it describes, and verify it still does. Moved to artifacts as `artifacts.artifact_evidence` (consolidation Task 4) | 3 (evidence that does not describe what shipped), 4 (identity in artifacts) |
 | [`stable_paging.py`](stable_paging.py) | Collect every page of ONE answer or fail — never stitch two snapshots, never read absence as emptiness | 1 (silent wrong result), 5 (asserting more than you know) |
 | [`endpoint_proof.py`](endpoint_proof.py) | Prove an endpoint is the service before its "not found" is allowed to mean the record does not exist | 5 (asserting more than you know), 1 (silent success) |
 | [`leased_claim.py`](leased_claim.py) | Resolve a refused first-seen claim into acquired / duplicate / busy, never guessing "duplicate"; size a lease against the redelivery window | 1 (silent wrong result — a dropped event) |
@@ -67,7 +67,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`rowset_fingerprint.py`](../../libs/rows/rows/rowset_fingerprint.py) | Engine-independent row-set fingerprint, bucketed so a mismatch says *where* it is. Moved to rows as `rows.rowset_fingerprint` (consolidation Task 20) | 1 (silent wrong result), 3 |
 | [`field_allowlist.py`](field_allowlist.py) | Screen caller-controlled input: reject identity fields outright, record compatibility fields that are not honoured | 6 (trusting a channel that lacks the guarantee) |
 | [`tool_schema.py`](tool_schema.py) | Validate against the schema the pinned tool publishes, with a cache that refuses to serve another version's | 5 (asserting more than you know), 3 |
-| [`generated_artifact.py`](generated_artifact.py) | Prove a committed generated file is still regenerable — including that orphans are gone | 3 |
+| [`generated_artifact.py`](../../libs/artifacts/artifacts/generated_artifact.py) | Prove a committed generated file is still regenerable — including that orphans are gone. Moved to artifacts as `artifacts.generated_artifact` (consolidation Task 4) | 3 |
 | [`address_guard.py`](address_guard.py) | Decide whether a host may be fetched, and return the addresses to dial so the name cannot re-resolve | 6 |
 | [`submission_ledger.py`](submission_ledger.py) | Idempotence against a non-idempotent, read-gated remote; an unknown outcome is never retried | 1, 5 |
 | [`review_hash.py`](../../libs/content-pins/content_pins/approval.py) | Bind an approval to what a document means, not its bytes, and scope it so it cannot be transplanted. Moved to content-pins as `content_pins.approval` (consolidation Task 8) | 3 |
@@ -83,7 +83,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`remote_command.py`](remote_command.py) | Allow-list then quote every value reaching a shell; quoted heredocs for payloads; the precondition runs remotely | 6 |
 | [`parameter_registry.py`](parameter_registry.py) | Resolve every externalised business parameter up front, typed, scoped and as-of — all faults at once, before any write | 1, 5 |
 | [`public_projection.py`](public_projection.py) | Project an internal record onto a public surface by whitelist, recursively, with text scrubbing and a not-yet-public gate | 4 |
-| [`deterministic_archive.py`](deterministic_archive.py) | A zip whose bytes depend only on its contents: fixed epoch, sorted entries, stored, pinned permissions, LF | 3 |
+| [`deterministic_archive.py`](../../libs/artifacts/artifacts/deterministic_archive.py) | A zip whose bytes depend only on its contents: fixed epoch, sorted entries, stored, pinned permissions, LF. Moved to artifacts as `artifacts.deterministic_archive` (consolidation Task 4) | 3 |
 | [`test_report_gate.py`](test_report_gate.py) | Judge a test run by what actually ran — zero collected and any skip are failures, whatever the exit status | 1 |
 | [`template_params.py`](template_params.py) | Reconcile a deployment payload against the parameters its template declares, before the deploy | 5, 1 |
 | [`batch_envelope.py`](../../libs/rows/rows/batch_envelope.py) | Pack rows into messages bounded by count *and* measured serialized size; row ids from identity, not position. Moved to rows as `rows.batch_envelope` (consolidation Task 20) | 1, 2 |
@@ -103,7 +103,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`suppression_hygiene.py`](../../libs/temporaries/temporaries/suppression_hygiene.py) | A waiver that dies with the line it excuses; an unused one reports itself. Moved to temporaries as `temporaries.suppression_hygiene` (consolidation Task 17) | 2, 5 |
 | [`quantity.py`](../../libs/rows/rows/quantity.py) | The unit travels with the value, and the converter refuses a conversion it was not told how to make. Moved to rows as `rows.quantity` (consolidation Task 20) | 1 |
 | [`segment_prefix.py`](segment_prefix.py) | Whole-segment prefix matching, so `billing` never matches `billing_admin` | 6 |
-| [`immutable_archive.py`](immutable_archive.py) | Refuse to republish a name with different bytes; an identical retry is a silent no-op | 3 |
+| [`immutable_archive.py`](../../libs/artifacts/artifacts/immutable_archive.py) | Refuse to republish a name with different bytes; an identical retry is a silent no-op. Moved to artifacts as `artifacts.immutable_archive` (consolidation Task 4) | 3 |
 | [`oracle_independence.py`](oracle_independence.py) | Prove an answer key was not computed by the thing it judges | 5 |
 | [`deferral_markers.py`](../../libs/temporaries/temporaries/deferral_markers.py) | Every parked thing cites an open row, in both directions, with a parse floor. Moved to temporaries as `temporaries.deferral_markers` (consolidation Task 17) | 5 |
 | [`blind_scanner.py`](blind_scanner.py) | A negative assertion must plant a canary and find it, or it proves nothing | 1, 5 |
@@ -137,7 +137,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`intent_pin.py`](../../libs/content-pins/content_pins/intent_pin.py) | Structural equality with placeholder masking, so a redacted record proves identical to its filled copy. Moved to content-pins as `content_pins.intent_pin` (consolidation Task 8) | 3, 6 |
 | [`unfilled_slot.py`](unfilled_slot.py) | Whole-tree placeholder sweep with no extension exemption; a leftover template is itself a finding | 1, 3 |
 | [`witness_quorum.py`](witness_quorum.py) | Independent witnesses of different kinds agreeing about one named subject; one failure outranks any number of successes | 6, 3 |
-| [`set_manifest.py`](set_manifest.py) | A set-level record beside N archives, so a missing or extra member is visible though each verifies | 3 |
+| [`set_manifest.py`](../../libs/artifacts/artifacts/set_manifest.py) | A set-level record beside N archives, so a missing or extra member is visible though each verifies. Moved to artifacts as `artifacts.set_manifest` (consolidation Task 4) | 3 |
 | [`router_reachability.py`](router_reachability.py) | Every routing entry resolves or carries a status from a closed set; prose is not a status | 2, 6 |
 | [`propagation_diff.py`](propagation_diff.py) | From a diff alone: content changed with a stalled currency date, a new file absent from its index, an unanswered reference | 3, 1 |
 | [`doc_claims.py`](doc_claims.py) | Resolve a document's path references and recompute the counts it declares, now | 3 |
@@ -162,7 +162,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`dead_definition.py`](dead_definition.py) | Exports with no shipping importer, separating test-only from unused, honouring a declared interface | 3 |
 | [`stale_comment.py`](stale_comment.py) | A comment stating a number the code beside it no longer uses | 3 |
 | [`history_sweep.py`](history_sweep.py) | Coverage over the declared revision range, with any unreadable object a hard failure, path and kind only | 4, 3 |
-| [`step_binding.py`](step_binding.py) | Each artifact bound to its declared step, in order, at the declared count, with nothing unlisted | 3 |
+| [`step_binding.py`](../../libs/artifacts/artifacts/step_binding.py) | Each artifact bound to its declared step, in order, at the declared count, with nothing unlisted. Moved to artifacts as `artifacts.step_binding` (consolidation Task 4) | 3 |
 | [`secret_sink.py`](secret_sink.py) | Mask at a log sink, raise at every other sink, naming the secret by key and never by value | 4, 6 |
 | [`nested_budget.py`](../../libs/budgets/budgets/nested_budget.py) | An outer budget must exceed its children's worst case, counting retries and the per-child misreading. Moved to budgets as `budgets.nested_budget` (consolidation Task 13) | 2 |
 | [`path_budget.py`](path_budget.py) | A hash-shortened name within a length budget, or an error — never a clamp | 1, 2 |

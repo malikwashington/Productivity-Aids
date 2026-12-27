@@ -5,17 +5,16 @@ only iterates over what the generator currently emits cannot see it, which is wh
 the tree for years being read as current. The newline case is the second one that matters -- it is
 the usual reason a check like this gets deleted rather than fixed.
 
-    python3 -m unittest discover -s new-v3/capabilities/tests -t .
+    python3 -B -m unittest discover -s libs/artifacts/tests -t libs/artifacts
 """
 from __future__ import annotations
 
-import sys
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-import generated_artifact as ga  # noqa: E402
+import _libpath  # noqa: F401
+from artifacts import generated_artifact as ga
+from ground_rules.errors import InputError
+from ground_rules.verdict import FAIL, INCONCLUSIVE, PASS
 
 
 class TestOrphansAreFound(unittest.TestCase):
@@ -74,8 +73,10 @@ class TestCleanRun(unittest.TestCase):
         self.assertIn("1 generated file(s) match", got.summary)
 
     def test_two_empty_surfaces_are_clean(self):
+        """Nothing compared is not clean: a check over zero files has shown nothing (section 1.4, R61)."""
         got = ga.compare({}, {})
-        self.assertTrue(got.clean)
+        self.assertFalse(got.clean)
+        self.assertEqual(got.verdict, INCONCLUSIVE)
 
 
 class TestNewlineHandling(unittest.TestCase):
@@ -105,7 +106,7 @@ class TestNewlineHandling(unittest.TestCase):
 class TestTypeDiscipline(unittest.TestCase):
     def test_text_instead_of_bytes_is_refused(self):
         """Comparing decoded text hides an encoding difference a consumer will hit."""
-        with self.assertRaises(TypeError) as caught:
+        with self.assertRaises(InputError) as caught:
             ga.compare({"a.yaml": "text"}, {})
         self.assertIn("a.yaml", str(caught.exception))
 
@@ -122,6 +123,52 @@ class TestStableOrdering(unittest.TestCase):
     def test_paths_come_back_sorted(self):
         got = ga.compare({"z.yaml": b"1", "a.yaml": b"1"}, {})
         self.assertEqual(got.missing, ["a.yaml", "z.yaml"])
+
+
+class TestVerdict(unittest.TestCase):
+    def test_matching_files_only_is_pass(self):
+        self.assertEqual(ga.compare({"a": b"x"}, {"a": b"x"}).verdict, PASS)
+
+    def test_stale_missing_or_orphaned_is_fail(self):
+        self.assertEqual(ga.compare({"a": b"x"}, {"a": b"y"}).verdict, FAIL)
+        self.assertEqual(ga.compare({"a": b"x"}, {}).verdict, FAIL)
+        self.assertEqual(ga.compare({}, {"a": b"x"}).verdict, FAIL)
+
+    def test_one_difference_among_matches_is_still_fail(self):
+        got = ga.compare({"a": b"1", "b": b"2"}, {"a": b"1", "b": b"3"})
+        self.assertEqual(got.verdict, FAIL)
+        self.assertEqual(got.matching, ["a"])
+
+    def test_nothing_compared_is_inconclusive_and_says_so(self):
+        got = ga.compare({}, {})
+        self.assertEqual(got.verdict, INCONCLUSIVE)
+        self.assertIn("nothing was compared", got.summary)
+
+
+class TestBadInput(unittest.TestCase):
+    def test_a_surface_that_is_not_a_mapping_is_input_error(self):
+        for bad in ([("a", b"x")], None, "a", 3):
+            with self.subTest(surface=bad):
+                with self.assertRaises(InputError):
+                    ga.compare(bad, {})
+                with self.assertRaises(InputError):
+                    ga.compare({}, bad)
+
+    def test_b2_D28_non_bytes_content_is_input_error_on_either_side(self):
+        for bad in ("text", None, 3, ["x"]):
+            with self.subTest(content=bad):
+                with self.assertRaises(InputError):
+                    ga.compare({"a": bad}, {})
+                with self.assertRaises(InputError):
+                    ga.compare({}, {"a": bad})
+
+    def test_a_path_that_is_not_a_string_is_input_error(self):
+        with self.assertRaises(InputError):
+            ga.compare({1: b"x"}, {})
+
+    def test_the_newline_flag_must_be_a_bool(self):
+        with self.assertRaises(InputError):
+            ga.compare({"a": b"x"}, {"a": b"x"}, normalise_newlines="no")
 
 
 if __name__ == "__main__":
