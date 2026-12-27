@@ -3,6 +3,7 @@ import os
 import random
 import tempfile
 import unittest
+from decimal import Decimal
 from fractions import Fraction
 
 import _libpath  # noqa: F401
@@ -273,6 +274,13 @@ class LlmClientUsageTest(unittest.TestCase):
         self.assertEqual(pricing.cost({"input_tokens": 1000, "output_tokens": 500,
                                        "cache_read": 2000}, LLM_PRICE), "0.011100")
 
+    def test_llm_client_bad_cache_count_is_unpriced(self):
+        for bad in ("x", -5, None, True, 1.5):
+            for key in ("cache_read", "cache_write"):
+                usage = {"input_tokens": 1, "output_tokens": 1, key: bad}
+                self.assertIsNone(pricing.cost(usage, dict(LLM_PRICE, cache_write="3.75")),
+                                  (key, bad))
+
     def test_other_shapes_still_read_as_before(self):
         # no cache_read/cache_write key: the Responses reading, cached inside the total
         usage = {"input_tokens": 3000, "output_tokens": 500,
@@ -301,6 +309,27 @@ class EstimateMaxTest(unittest.TestCase):
         self.assertEqual(pricing.estimate_max(dict(self.RATES, cache_write="3.75"),
                                               prompt_bytes=1000, max_tokens=500,
                                               cache=True), "0.011250")
+
+    def test_upper_bound_for_the_1h_write_tier(self):
+        price = dict(PRICE, input="3.00", cached_input="0.30", output="15.00",
+                     cache_write="3.75", cache_write_1h="6.00")
+        usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0,
+                 "cache_creation_input_tokens": 1000,
+                 "cache_creation": {"ephemeral_1h_input_tokens": 1000}}
+        real = pricing.cost(usage, price)
+        est = pricing.estimate_max(price, prompt_bytes=1000, max_tokens=0, cache=True)
+        self.assertEqual((real, est), ("0.006000", "0.006000"))
+        usage["output_tokens"] = 150
+        est = pricing.estimate_max(price, prompt_bytes=1000, max_tokens=150, cache=True)
+        self.assertGreaterEqual(Decimal(est), Decimal(pricing.cost(usage, price)))
+
+    def test_upper_bound_when_cached_input_costs_more(self):
+        price = dict(PRICE, input="3.00", cached_input="9.00", output="15.00")
+        usage = {"input_tokens": 0, "output_tokens": 0, "cache_read": 1000}
+        real = pricing.cost(usage, price)
+        est = pricing.estimate_max(price, prompt_bytes=1000, max_tokens=0)
+        self.assertEqual(real, "0.009000")
+        self.assertGreaterEqual(Decimal(est), Decimal(real))
 
     def test_bad_rate_raises(self):
         with self.assertRaises(ValueError):

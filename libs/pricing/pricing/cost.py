@@ -130,8 +130,13 @@ def _breakdown(usage) -> tuple | None:
         output = _count(usage.get("output_tokens"))
         if fresh is None or output is None:
             return None
-        return (fresh, _count(usage.get("cache_read")) or 0,
-                _count(usage.get("cache_write")) or 0, 0, output)
+        # A cache key that is present but not a count is not read as 0: that would
+        # undershoot, so the usage is left unpriced.
+        read = _count(usage["cache_read"]) if "cache_read" in usage else 0
+        written = _count(usage["cache_write"]) if "cache_write" in usage else 0
+        if read is None or written is None:
+            return None
+        return fresh, read, written, 0, output
     if "cache_read_input_tokens" in usage or "cache_creation_input_tokens" in usage:
         # Anthropic: input_tokens is only the uncached remainder; reads and writes are
         # reported beside it, not inside it.
@@ -232,23 +237,26 @@ def cost(counts, price: dict) -> str | None:
 def estimate_max(price: dict, *, prompt_bytes: int, max_tokens: int,
                  cache: bool = False) -> str | None:
     """An upper bound on one call's cost before it is made, as a decimal string rounded
-    up to the micro-dollar: `prompt_bytes` at the `input` rate plus `max_tokens` at the
-    `output` rate. A byte is never fewer than a token's worth of text, so counting bytes
-    as tokens errs high. With `cache=True` the prompt may be written to the cache, so it
-    is priced at the higher of `input` and `cache_write`; None when the entry has no
-    `cache_write`. Raises ValueError for a malformed rate."""
+    up to the micro-dollar: the prompt at its highest possible rate plus `max_tokens` at
+    the `output` rate. The bound holds for any split of the same tokens: the prompt is
+    priced at the highest of `input` and `cached_input` and, with `cache=True`, of
+    `cache_write` and `cache_write_1h` too (whichever the entry has). A byte is never
+    fewer than a token's worth of text, so counting bytes as tokens errs high. None when
+    `cache=True` and the entry has no `cache_write`. Raises ValueError for a malformed
+    rate."""
     if not isinstance(price, dict):
         raise ValueError(f"price: expected an object, got {type(price).__name__}")
-    needed = ("input", "output") + (("cache_write",) if cache else ())
-    errors = [err for field in needed if field != "cache_write" or field in price
-              for err in [_rate_problem(field, price.get(field))] if err]
+    fields = ["input", "cached_input", "output"] if "cached_input" in price \
+        else ["input", "output"]
+    if cache:
+        fields += [f for f in CACHE_WRITE_FIELDS if f in price]
+    errors = [err for field in fields for err in [_rate_problem(field, price.get(field))]
+              if err]
     if errors:
         raise ValueError("price: " + "; ".join(errors))
     if cache and "cache_write" not in price:
         return None
-    prompt_rate = Decimal(price["input"])
-    if cache:
-        prompt_rate = max(prompt_rate, Decimal(price["cache_write"]))
+    prompt_rate = max(Decimal(price[f]) for f in fields if f != "output")
     return _micro_dollars([(int(prompt_bytes), prompt_rate),
                            (int(max_tokens), Decimal(price["output"]))],
                           rounding=ROUND_CEILING)
