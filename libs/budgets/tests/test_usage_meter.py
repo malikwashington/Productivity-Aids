@@ -9,13 +9,11 @@ against `sum(r["tokens"] for r in records)`.
 """
 from __future__ import annotations
 
-import sys
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-import usage_meter as um  # noqa: E402
+import _libpath  # noqa: F401
+from ground_rules.errors import DuplicateName, EmptyInput, InputError, LoneString
+from budgets import usage_meter as um  # noqa: E402
 
 COUNTERS = ["input", "output", "cache_read", "cache_creation"]
 
@@ -162,6 +160,28 @@ class TestNoPricing(unittest.TestCase):
                 any(forbidden in name.lower() for name in dir(um)),
                 f"{forbidden!r} should not appear in this capability's surface",
             )
+
+
+class CountersAreANameList(unittest.TestCase):
+    def test_a_lone_string_of_counters_is_refused_not_split_into_letters(self):
+        with self.assertRaises(LoneString):
+            um.Meter("input")
+
+    def test_a_repeated_counter_is_refused(self):
+        with self.assertRaises(DuplicateName):
+            um.Meter(["input", "input"])
+
+    def test_no_counters_is_empty_input(self):
+        with self.assertRaises(EmptyInput):
+            um.Meter([])
+
+    def test_an_unhashable_record_id_is_bad_input(self):
+        with self.assertRaises(InputError):
+            um.Meter(COUNTERS).add(["msg-1"], {"input": 1})
+
+    def test_a_malformed_record_in_extend_is_bad_input(self):
+        with self.assertRaises(InputError):
+            um.Meter(COUNTERS).extend([{"counters": {"input": 1}}])
 
 
 if __name__ == "__main__":

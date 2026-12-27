@@ -45,11 +45,21 @@ from __future__ import annotations
 
 from typing import FrozenSet, NamedTuple, Optional, Sequence
 
+from ground_rules.errors import EmptyInput, Unsatisfied
+from ground_rules.require import require_count, require_sequence_not_str
+from ground_rules.verdict import UNREADABLE
+
+__all__ = ["PERMITTED", "ALREADY_DONE", "REFUSED_BUDGET", "REFUSED_LATCHED", "REFUSED_UNREADABLE", "PERMISSIVE",
+           "State", "Decision", "UnreadableLedger", "open_budget", "charge"]
+
 PERMITTED = "permitted"
 ALREADY_DONE = "already-done"
 REFUSED_BUDGET = "refused-budget-exhausted"
 REFUSED_LATCHED = "refused-latched"
 REFUSED_UNREADABLE = "refused-unreadable-ledger"
+
+# Re-performing an effect the run already did is not a second effect, so it may proceed.
+PERMISSIVE = frozenset({PERMITTED, ALREADY_DONE})
 
 
 class State(NamedTuple):
@@ -77,8 +87,11 @@ class Decision(NamedTuple):
         return self.outcome == PERMITTED
 
 
-class UnreadableLedger(ValueError):
+class UnreadableLedger(Unsatisfied):
     """Prior work could not be counted, so the run is refused."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, verdict=UNREADABLE)
 
 
 def open_budget(
@@ -90,20 +103,19 @@ def open_budget(
     that cannot be counted is not zero, and treating it as zero lets every retry
     believe it is the first attempt.
     """
-    if not run_id:
-        raise ValueError(
+    if not isinstance(run_id, str) or not run_id:
+        raise EmptyInput(
             "a budget needs a logical run id that a retry reuses; an id minted per "
             "attempt resets the budget every time"
         )
-    if limit < 1:
-        raise ValueError("the limit must be at least 1")
+    limit = require_count(limit, what="limit", minimum=1)
     if prior is None:
         raise UnreadableLedger(
             "the prior-work ledger for run %r could not be read; refusing the run "
             "rather than assuming no prior attempts" % run_id
         )
 
-    done = frozenset(prior)
+    done = frozenset(require_sequence_not_str(prior, what="prior"))
     if len(done) > limit:
         return State(
             run_id,
@@ -122,8 +134,8 @@ def charge(state: State, effect_id: str) -> "tuple[State, Decision]":
     Effects are counted by identity: re-performing ``effect_id`` after a retry is
     not a second effect, and charging it twice refuses work that should proceed.
     """
-    if not effect_id:
-        raise ValueError("an effect must be identified, or it cannot be counted once")
+    if not isinstance(effect_id, str) or not effect_id:
+        raise EmptyInput("an effect must be identified, or it cannot be counted once")
 
     if state.latched:
         return state, Decision(

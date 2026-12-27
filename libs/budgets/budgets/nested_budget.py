@@ -49,12 +49,22 @@ Evidence
 
 from __future__ import annotations
 
-from typing import NamedTuple, Optional, Sequence, Tuple
+from typing import NamedTuple, Optional, Tuple
+
+from ground_rules.errors import InputError, Unsatisfied
+from ground_rules.require import require_count, require_finite, require_finite_or_none
+from ground_rules.verdict import FAIL, from_counts
+
+__all__ = ["UNBOUNDED", "OVERRUN", "PER_CHILD_BUDGET", "NO_MARGIN", "VERDICT_OF", "Budget", "Finding",
+           "Report", "NotNested", "worst_case", "audit", "assert_nested"]
 
 UNBOUNDED = "unbounded"
 OVERRUN = "overrun"
 PER_CHILD_BUDGET = "per-child-budget"
 NO_MARGIN = "no-margin"
+
+# Every finding kind is a bound that does not bind.
+VERDICT_OF = {UNBOUNDED: FAIL, OVERRUN: FAIL, PER_CHILD_BUDGET: FAIL, NO_MARGIN: FAIL}
 
 
 class Budget(NamedTuple):
@@ -76,6 +86,11 @@ class Finding(NamedTuple):
 
 class Report(NamedTuple):
     findings: Tuple[Finding, ...]
+    checked: int = 0  # levels walked; a report that walked none judges nothing
+
+    @property
+    def verdict(self) -> str:
+        return from_counts(checked=self.checked, failed=len(self.findings))
 
     @property
     def ok(self) -> bool:
@@ -85,6 +100,10 @@ class Report(NamedTuple):
         return tuple(f for f in self.findings if f.kind == kind)
 
 
+class NotNested(Unsatisfied):
+    """An outer budget does not bound its children. `.result` is the Report."""
+
+
 def worst_case(budget: Budget) -> float:
     """The longest this level can actually run, counting repeats and children.
 
@@ -92,8 +111,12 @@ def worst_case(budget: Budget) -> float:
     children is its own declared budget times its repeats; a level with no
     declared budget contributes what its children demand.
     """
-    if budget.repeats < 1:
-        raise ValueError("%s declares %d repeats; at least one attempt must run" % (budget.name, budget.repeats))
+    repeats = require_count(budget.repeats, what="%s repeats" % budget.name)
+    if repeats < 1:
+        raise InputError("%s declares %d repeats; at least one attempt must run" % (budget.name, repeats))
+    seconds = require_finite_or_none(budget.seconds, what="%s seconds" % budget.name)
+    if seconds is not None and seconds < 0:
+        raise InputError("%s declares %g seconds; a budget must not be negative" % (budget.name, seconds))
 
     if budget.children:
         each = [worst_case(child) for child in budget.children]
@@ -101,11 +124,11 @@ def worst_case(budget: Budget) -> float:
     else:
         inner = 0.0
 
-    own = budget.seconds if budget.seconds is not None else inner
+    own = seconds if seconds is not None else inner
     if budget.children:
-        own = max(own, inner) if budget.seconds is not None else inner
+        own = max(own, inner) if seconds is not None else inner
 
-    return own * budget.repeats
+    return own * repeats
 
 
 def _children_demand(budget: Budget) -> float:
@@ -122,12 +145,16 @@ def audit(budget: Budget, *, margin_seconds: float = 0.0) -> Report:
     and its worst inner case.  It defaults to zero so an exactly-equal pair is
     visible as its own finding rather than being quietly accepted.
     """
+    margin_seconds = require_finite(margin_seconds, what="margin_seconds")
     if margin_seconds < 0:
-        raise ValueError("the margin must not be negative")
+        raise InputError("the margin must not be negative")
+    worst_case(budget)  # refuses a NaN, infinite or negative bound anywhere in the nest
 
     findings = []
+    walked = [0]
 
     def walk(level: Budget) -> None:
+        walked[0] += 1
         demand = _children_demand(level)
 
         if level.seconds is None:
@@ -168,7 +195,7 @@ def audit(budget: Budget, *, margin_seconds: float = 0.0) -> Report:
                         % (level.seconds, demand),
                     )
                 )
-            elif level.seconds < demand + margin_seconds:
+            elif level.seconds <= demand or level.seconds < demand + margin_seconds:
                 findings.append(
                     Finding(
                         NO_MARGIN,
@@ -184,7 +211,7 @@ def audit(budget: Budget, *, margin_seconds: float = 0.0) -> Report:
             walk(child)
 
     walk(budget)
-    return Report(tuple(findings))
+    return Report(tuple(findings), walked[0])
 
 
 def assert_nested(budget: Budget, *, margin_seconds: float = 0.0) -> Report:
@@ -192,8 +219,9 @@ def assert_nested(budget: Budget, *, margin_seconds: float = 0.0) -> Report:
     report = audit(budget, margin_seconds=margin_seconds)
     if report.findings:
         lines = "\n".join("  [%s] %s: %s" % (f.kind, f.level, f.detail) for f in report.findings)
-        raise ValueError(
+        raise NotNested(
             "%d budget(s) do not bind (worst case %.0fs):\n%s"
-            % (len(report.findings), worst_case(budget), lines)
+            % (len(report.findings), worst_case(budget), lines),
+            result=report,
         )
     return report

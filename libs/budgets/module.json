@@ -1,0 +1,15 @@
+{
+  "name": "budgets",
+  "exports": {
+    "sub_deadline": "budgets/sub_deadline.py",
+    "nested_budget": "budgets/nested_budget.py",
+    "deadline_read": "budgets/deadline_read.py",
+    "headroom": "budgets/headroom.py",
+    "threshold_margin": "budgets/threshold_margin.py",
+    "capacity_preflight": "budgets/capacity_preflight.py",
+    "run_budget": "budgets/run_budget.py",
+    "usage_meter": "budgets/usage_meter.py"
+  },
+  "depends_on": ["ground-rules"],
+  "optional_depends_on": []
+}

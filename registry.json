@@ -52,6 +52,23 @@
       "optional_depends_on": [],
       "path": "new-new/backfill-plan"
     },
+    "budgets": {
+      "depends_on": [
+        "ground-rules"
+      ],
+      "exports": {
+        "capacity_preflight": "budgets/capacity_preflight.py",
+        "deadline_read": "budgets/deadline_read.py",
+        "headroom": "budgets/headroom.py",
+        "nested_budget": "budgets/nested_budget.py",
+        "run_budget": "budgets/run_budget.py",
+        "sub_deadline": "budgets/sub_deadline.py",
+        "threshold_margin": "budgets/threshold_margin.py",
+        "usage_meter": "budgets/usage_meter.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/budgets"
+    },
     "catalog-comments": {
       "depends_on": [],
       "exports": {},

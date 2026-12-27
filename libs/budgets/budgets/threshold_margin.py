@@ -1,8 +1,8 @@
-"""Load thresholds that refuse a margin of one, an empty table, or a code default.
+"""Load thresholds that refuse a margin that is no margin, an empty table, or a code default.
 
 Capability
     Load a table of named thresholds with their margins, refusing a margin at or
-    below 1, an empty table, and any fall-back to an unvalidated default in code;
+    below `min_margin`, an empty table, and any fall-back to an unvalidated default in code;
     and offer a propose-to-review path for a change rather than applying one.
 
 Design problem
@@ -29,7 +29,7 @@ Design problem
 
 Shape
     Threshold(name, value, margin)
-    load(table) -> {name: Threshold}
+    load(table, *, min_margin=0.0) -> {name: Threshold}
     evaluate(value, threshold) -> Evaluation
     propose(current, name, new_value, *, reason, by) -> Proposal
 
@@ -48,11 +48,22 @@ Evidence
 
 from __future__ import annotations
 
+from collections.abc import Mapping as _Mapping
 from typing import Any, Mapping, NamedTuple, Optional
+
+from ground_rules.errors import EmptyInput, InputError
+from ground_rules.require import require_finite
+from ground_rules.verdict import FAIL, INCONCLUSIVE, PASS
+
+__all__ = ["WITHIN", "IN_MARGIN", "BREACHED", "VERDICT_OF", "Threshold", "Evaluation", "Proposal", "load",
+           "get", "evaluate", "propose"]
 
 WITHIN = "within"
 IN_MARGIN = "in-margin"
 BREACHED = "breached"
+
+# In the margin the result is not stable enough to act on, so it is neither a pass nor a failure.
+VERDICT_OF = {WITHIN: PASS, IN_MARGIN: INCONCLUSIVE, BREACHED: FAIL}
 
 
 class Threshold(NamedTuple):
@@ -70,6 +81,10 @@ class Evaluation(NamedTuple):
     @property
     def ok(self) -> bool:
         return self.state == WITHIN
+
+    @property
+    def verdict(self) -> str:
+        return VERDICT_OF[self.state]
 
     @property
     def decisive(self) -> bool:
@@ -96,40 +111,54 @@ class Proposal(NamedTuple):
         )
 
 
-def load(table: Mapping[str, Mapping[str, Any]]) -> Mapping[str, Threshold]:
+def load(table: Mapping[str, Mapping[str, Any]], *, min_margin: float = 0.0) -> Mapping[str, Threshold]:
     """Load and validate a threshold table.
 
-    Refuses an empty table and any margin at or below 1.  There is no fall-back
-    to a default in code: the configured value and the effective value must be
-    the same thing, because the configured one is what everybody reads.
+    Refuses an empty table, a non-finite value or margin, a margin that is not above `min_margin`,
+    and a margin as large as its value's magnitude. `min_margin` is the smallest difference that
+    still excludes the adjacent value: 1.0 on an integer quantity, the default 0.0 for a continuous
+    one, where a margin of 0.5 is a real margin. There is no fall-back to a default in code: the
+    configured value and the effective value must be the same thing, because the configured one is
+    what everybody reads.
     """
+    least = require_finite(min_margin, what="min_margin")
+    if least < 0:
+        raise InputError("min_margin must not be negative, got %g" % least)
+    if not isinstance(table, _Mapping):
+        raise InputError("the threshold table must be a mapping of name to {value, margin}, not %s"
+                         % type(table).__name__)
     if not table:
-        raise ValueError(
+        raise EmptyInput(
             "the threshold table is empty; nothing is bounded, and every check "
             "passes vacuously"
         )
 
     loaded = {}
-    for name in sorted(table):
+    for name in sorted(table, key=str):
         entry = table[name]
+        if not isinstance(name, str) or not name.strip():
+            raise InputError("threshold names must be non-blank strings, not %r" % (name,))
+        if not isinstance(entry, _Mapping):
+            raise InputError("threshold %r must be a mapping of value and margin, not %s"
+                             % (name, type(entry).__name__))
         if "value" not in entry:
-            raise ValueError("threshold %r declares no value" % name)
+            raise InputError("threshold %r declares no value" % name)
         if "margin" not in entry:
-            raise ValueError(
+            raise InputError(
                 "threshold %r declares no margin; a bound without one produces "
                 "alternating verdicts on unchanged data" % name
             )
-        value = float(entry["value"])
-        margin = float(entry["margin"])
-        if margin <= 1:
-            raise ValueError(
-                "threshold %r declares a margin of %g; a margin of 1 or less is the "
-                "smallest possible difference on an integer quantity, so it admits the "
-                "adjacent value -- which is the case a margin exists to exclude"
-                % (name, margin)
+        value = require_finite(entry["value"], what="threshold %r value" % name)
+        margin = require_finite(entry["margin"], what="threshold %r margin" % name)
+        if margin <= least:
+            raise InputError(
+                "threshold %r declares a margin of %g, which must be above %g; a margin of 1 on an "
+                "integer quantity is the smallest possible difference, so it admits the adjacent "
+                "value -- which is the case a margin exists to exclude (raise min_margin to say so)"
+                % (name, margin, least)
             )
-        if margin >= abs(value) and value != 0:
-            raise ValueError(
+        if margin >= abs(value):
+            raise InputError(
                 "threshold %r has a margin (%g) as large as its value (%g); the margin "
                 "has swallowed the bound" % (name, margin, value)
             )
@@ -141,8 +170,8 @@ def get(thresholds: Mapping[str, Threshold], name: str) -> Threshold:
     """Fetch a threshold, raising rather than falling back to a literal."""
     try:
         return thresholds[name]
-    except KeyError:
-        raise ValueError(
+    except (KeyError, TypeError):
+        raise InputError(
             "threshold %r is not configured; refusing to fall back to a value in code, "
             "because then the configured value and the effective value differ and the "
             "configured one is what everybody reads" % name
@@ -150,7 +179,12 @@ def get(thresholds: Mapping[str, Threshold], name: str) -> Threshold:
 
 
 def evaluate(observed: float, threshold: Threshold) -> Evaluation:
-    """Compare an observation against a threshold and its margin."""
+    """Compare an observation against a threshold and its margin.
+
+    A non-finite observation raises NonFinite: NaN is neither above nor below anything, so it
+    would otherwise read as WITHIN and the check would fail open.
+    """
+    observed = require_finite(observed, what="observed")
     if observed > threshold.value + threshold.margin:
         return Evaluation(
             BREACHED,
@@ -190,10 +224,11 @@ def propose(
     A threshold quietly updated by a tool is a threshold nobody agreed to.
     """
     current = get(thresholds, name)
-    if not reason.strip():
-        raise ValueError("a threshold change must state why")
-    if not by.strip():
-        raise ValueError("a threshold change must name who proposed it")
+    new_value = require_finite(new_value, what="new_value")
+    if not isinstance(reason, str) or not reason.strip():
+        raise InputError("a threshold change must state why")
+    if not isinstance(by, str) or not by.strip():
+        raise InputError("a threshold change must name who proposed it")
     if new_value == current.value:
-        raise ValueError("the proposed value equals the current one")
-    return Proposal(name, current.value, float(new_value), reason.strip(), by.strip())
+        raise InputError("the proposed value equals the current one")
+    return Proposal(name, current.value, new_value, reason.strip(), by.strip())

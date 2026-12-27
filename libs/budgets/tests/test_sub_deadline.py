@@ -9,14 +9,12 @@ which is the behaviour this improves on.
 """
 from __future__ import annotations
 
-import sys
 import time
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-import sub_deadline as sd  # noqa: E402
+import _libpath  # noqa: F401
+from ground_rules.errors import NonFinite
+from budgets import sub_deadline as sd  # noqa: E402
 
 
 class FakeClock:
@@ -182,6 +180,36 @@ class TestRealisticLadder(unittest.TestCase):
 
         self.assertEqual(skipped, ["publish"])
         self.assertGreater(deadline.left(), 0.0, "the margin survived for the closing work")
+
+
+class NonFiniteBoundsAreRefused(unittest.TestCase):
+    """A NaN or infinite bound never refuses anything, so it is refused instead."""
+
+    BAD = (float("nan"), float("inf"), float("-inf"), True, "5")
+
+    def test_a_deadline_of_non_finite_seconds_raises(self):
+        for bad in self.BAD:
+            with self.subTest(seconds=bad):
+                with self.assertRaises(NonFinite):
+                    sd.Deadline(bad, clock=FakeClock())
+
+    def test_budget_refuses_non_finite_arguments(self):
+        deadline = sd.Deadline(60, clock=FakeClock())
+        for bad in self.BAD:
+            for arg in ("want", "margin", "floor"):
+                kwargs = dict(want=10.0, margin=1.0, floor=1.0)
+                kwargs[arg] = bad
+                with self.subTest(arg=arg, bad=bad):
+                    with self.assertRaises(NonFinite):
+                        deadline.budget(**kwargs)
+
+    def test_capped_refuses_non_finite_arguments(self):
+        for bad in self.BAD:
+            with self.subTest(bad=bad):
+                with self.assertRaises(NonFinite):
+                    sd.capped(bad, server_cap=30.0)
+                with self.assertRaises(NonFinite):
+                    sd.capped(10.0, server_cap=bad)
 
 
 if __name__ == "__main__":

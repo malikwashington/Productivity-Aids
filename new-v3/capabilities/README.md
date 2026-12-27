@@ -59,7 +59,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`stable_paging.py`](stable_paging.py) | Collect every page of ONE answer or fail — never stitch two snapshots, never read absence as emptiness | 1 (silent wrong result), 5 (asserting more than you know) |
 | [`endpoint_proof.py`](endpoint_proof.py) | Prove an endpoint is the service before its "not found" is allowed to mean the record does not exist | 5 (asserting more than you know), 1 (silent success) |
 | [`leased_claim.py`](leased_claim.py) | Resolve a refused first-seen claim into acquired / duplicate / busy, never guessing "duplicate"; size a lease against the redelivery window | 1 (silent wrong result — a dropped event) |
-| [`deadline_read.py`](deadline_read.py) | Bound a chunked read by total elapsed time rather than per-operation timeout, without discarding an answer that finished late | 2 (a bound that does not bind) |
+| [`deadline_read.py`](../../libs/budgets/budgets/deadline_read.py) | Bound a chunked read by total elapsed time rather than per-operation timeout, without discarding an answer that finished late. Moved to budgets as `budgets.deadline_read` (consolidation Task 13) | 2 (a bound that does not bind) |
 | [`opaque_failure.py`](opaque_failure.py) | Report a failure by the shape of the operation, not the identifier it was attempted on, and prove the identifier did not escape | 4 (identity in artifacts that outlive their access controls) |
 | [`parent_forest.py`](parent_forest.py) | Roots, chains and cycles from parent pointers in one pass; a cycle has no root and a chain through one raises | 1 (silent wrong result) |
 | [`accepted_baseline.py`](accepted_baseline.py) | Compare against the last *accepted* state, so one bad run cannot become the standard that certifies the next | 1 (a check that certifies what it exists to catch) |
@@ -75,7 +75,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`decision_merge.py`](decision_merge.py) | Merge machine proposals into human decisions without overwriting them, and without versioning unreviewed fields | 1, 4 (destroying human work) |
 | [`revision_guard.py`](revision_guard.py) | Optimistic concurrency: refuse a write built on a stale revision, and tell a conflict from a missing document | 4 |
 | [`scope_stamp.py`](scope_stamp.py) | Stamp every row with the scope it was produced under, so a partial run cannot claim completeness | 5, 3 |
-| [`usage_meter.py`](usage_meter.py) | Total metered usage without double-counting repeated reports, and without dropping what cannot be attributed | 1 |
+| [`usage_meter.py`](../../libs/budgets/budgets/usage_meter.py) | Total metered usage without double-counting repeated reports, and without dropping what cannot be attributed. Moved to budgets as `budgets.usage_meter` (consolidation Task 13) | 1 |
 | [`link_graph.py`](link_graph.py) | Reconcile a registry against the tree: ghosts (declared, unbuilt), dangling links, orphans (built, unindexed) | 3, 1 |
 | [`step_outcome.py`](step_outcome.py) | Run a step after a SKIPPED dependency but not a FAILED one, and never report green for work that was skipped | 1 |
 | [`freshness_window.py`](freshness_window.py) | Five-state freshness: ready / stale / still-arriving / empty / unreadable, with a cursor and a stability window | 1, 5 |
@@ -91,7 +91,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`lazy_dependency.py`](lazy_dependency.py) | Import a heavy or optional dependency at point of use, failing with what is missing and how to install it | 2 |
 | [`refusal.py`](refusal.py) | A refusal carries facts and a closed reason code, never prose; each surface renders its own sentence | 4, 1 |
 | [`checked_population.py`](checked_population.py) | A floor so a check that discovered too little fails, and a census so a NEW subject forces a decision | 1, 5 |
-| [`sub_deadline.py`](sub_deadline.py) | Nested budgets: refuse a sub-step that cannot finish before starting it, and reserve a margin for closing work | 2 |
+| [`sub_deadline.py`](../../libs/budgets/budgets/sub_deadline.py) | Nested budgets: refuse a sub-step that cannot finish before starting it, and reserve a margin for closing work. Moved to budgets as `budgets.sub_deadline` (consolidation Task 13) | 2 |
 | [`redact_or_fail.py`](redact_or_fail.py) | Redact, then re-scan the result — a transform that no-ops must refuse, not ship | 4 |
 | [`verified_escalation.py`](verified_escalation.py) | Escalate until the goal is observed; reaching it only via a degraded rung fails rather than passing silently | 1 |
 | [`carry_forward.py`](carry_forward.py) | A prior blocking finding survives at its original severity unless positively disproved; absence is not disproof | 5, 1 |
@@ -112,7 +112,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`coverage_denominator.py`](coverage_denominator.py) | A coverage figure that states its denominator and counts what it never observed | 5 |
 | [`hook_liveness.py`](hook_liveness.py) | A guard's health signal independent of what it guards, so a guard that stopped cannot report clean | 1 |
 | [`landed_assertion.py`](landed_assertion.py) | Read the remote back and compare identity; an idempotent no-op is not a publication | 1 |
-| [`capacity_preflight.py`](capacity_preflight.py) | Assert consumable capacity before the first write, summing every pending demand | 2 |
+| [`capacity_preflight.py`](../../libs/budgets/budgets/capacity_preflight.py) | Assert consumable capacity before the first write, summing every pending demand. Moved to budgets as `budgets.capacity_preflight` (consolidation Task 13) | 2 |
 | [`approval_digest.py`](approval_digest.py) | An approval invalidated by content change AND by upstream movement, with defaults omitted | 3 |
 | [`stream_reducer.py`](stream_reducer.py) | Fold frames absorbingly: ignore everything after terminal, count what was dropped | 1 |
 | [`spec_loader.py`](spec_loader.py) | Id equals file stem, no duplicate ids, non-finite refused at the parse boundary, inert keys rejected | 1, 3 |
@@ -128,7 +128,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`clause_sync.py`](clause_sync.py) | Keep N copies of one instruction in step by clause rather than by bytes, so wording may differ | 2, 6 |
 | [`supersession_sweep.py`](supersession_sweep.py) | Stop retired terminology spreading without flagging the dated records that must keep it | 2, 3 |
 | [`prefilter_parity.py`](prefilter_parity.py) | Prove a cheap pre-filter admits every positive the expensive gate would find, on a declared sample | 2, 3 |
-| [`headroom.py`](headroom.py) | Banded distance to a ceiling on every observation, with projected exhaustion from a supplied previous reading | 2, 1 |
+| [`headroom.py`](../../libs/budgets/budgets/headroom.py) | Banded distance to a ceiling on every observation, with projected exhaustion from a supplied previous reading. Moved to budgets as `budgets.headroom` (consolidation Task 13) | 2, 1 |
 | [`refutation.py`](refutation.py) | A claim stands only if a refutation ran and failed; the default for "could not test" is declared in advance | 5, 1 |
 | [`attested_verdict.py`](attested_verdict.py) | A verdict carrying the population it was reached over; empty, incomplete and inconsistent are their own statuses | 1, 3 |
 | [`suite_floor.py`](suite_floor.py) | Per-group floors on executed cases, so a suite cannot shrink behind a flat total; a raise is proposed, not applied | 1, 2 |
@@ -164,12 +164,12 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`history_sweep.py`](history_sweep.py) | Coverage over the declared revision range, with any unreadable object a hard failure, path and kind only | 4, 3 |
 | [`step_binding.py`](step_binding.py) | Each artifact bound to its declared step, in order, at the declared count, with nothing unlisted | 3 |
 | [`secret_sink.py`](secret_sink.py) | Mask at a log sink, raise at every other sink, naming the secret by key and never by value | 4, 6 |
-| [`nested_budget.py`](nested_budget.py) | An outer budget must exceed its children's worst case, counting retries and the per-child misreading | 2 |
+| [`nested_budget.py`](../../libs/budgets/budgets/nested_budget.py) | An outer budget must exceed its children's worst case, counting retries and the per-child misreading. Moved to budgets as `budgets.nested_budget` (consolidation Task 13) | 2 |
 | [`path_budget.py`](path_budget.py) | A hash-shortened name within a length budget, or an error — never a clamp | 1, 2 |
 | [`absence_verdict.py`](absence_verdict.py) | Present / proven-absent / could-not-read, freshness taken as the oldest source's, with a lookup witness | 5, 1 |
 | [`held_removal.py`](held_removal.py) | A destructive decision held until the same set is confirmed repeatedly from complete reads; a flap resets | 4, 1 |
 | [`blast_radius.py`](blast_radius.py) | Fraction, floor and cap together, refusing a configuration whose cap can never bind | 2 |
-| [`run_budget.py`](run_budget.py) | A side-effect cap scoped to the logical run, latching on breach, refusing when prior work cannot be read | 2 |
+| [`run_budget.py`](../../libs/budgets/budgets/run_budget.py) | A side-effect cap scoped to the logical run, latching on breach, refusing when prior work cannot be read. Moved to budgets as `budgets.run_budget` (consolidation Task 13) | 2 |
 | [`may_have_landed.py`](may_have_landed.py) | Landed / not-landed / may-have-landed, where only a proven pre-effect failure is safe to retry | 1, 5 |
 | [`evaluated_scope.py`](evaluated_scope.py) | Pass / fail / unevaluated with operand counts, ran-of-registered summaries, and a non-zero code for incomplete coverage | 1, 3 |
 | [`vouched_freshness.py`](vouched_freshness.py) | Fresh / stale-ok / refuse from two windows, a future timestamp as a clock fault, and a marker expiry aligned to its data | 1, 2 |
@@ -186,7 +186,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`one_way_verb.py`](one_way_verb.py) | A larger quorum for a one-way step, withheld by name on a shortfall, with gates re-checked after a cooling window | 4, 3 |
 | [`destructive_replace.py`](destructive_replace.py) | Four barriers before a replace: every unit reported, weights equal, scope equal in both directions, written equals reported | 4, 1 |
 | [`evidence_rollup.py`](evidence_rollup.py) | Weighted noisy-OR with contest detection, declared keys forced to review, and review state derived rather than stored | 5 |
-| [`threshold_margin.py`](threshold_margin.py) | Thresholds refusing a margin of one, an empty table and a code default, with a propose-to-review path | 2 |
+| [`threshold_margin.py`](../../libs/budgets/budgets/threshold_margin.py) | Thresholds refusing a margin of one, an empty table and a code default, with a propose-to-review path. Moved to budgets as `budgets.threshold_margin` (consolidation Task 13) | 2 |
 | [`shrink_ratchet.py`](shrink_ratchet.py) | A set that may only shrink by membership, with the parsed set proved equal to the one in force | 2 |
 | [`chain_verify.py`](chain_verify.py) | Verify before append, a null link only at index zero, a sealer separate from the writer, anchored verification | 3, 4 |
 | [`gate_harness.py`](gate_harness.py) | Drive a gate from synthetic input with its own path overridable, so the suite can be proved to fail | 3 |

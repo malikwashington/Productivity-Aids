@@ -53,7 +53,11 @@ from __future__ import annotations
 
 from typing import Dict, Iterable, List, NamedTuple, Sequence
 
-__all__ = ["Pool", "Demand", "Shortfall", "OverCapacity", "preflight", "ensure"]
+from ground_rules.errors import InputError, Unsatisfied
+from ground_rules.require import require_count, require_sequence_not_str, require_unique_names
+from ground_rules.verdict import from_counts
+
+__all__ = ["Pool", "Demand", "Shortfall", "OverCapacity", "preflight", "ensure", "verdict"]
 
 
 class Pool(NamedTuple):
@@ -106,7 +110,7 @@ class Shortfall(NamedTuple):
         )
 
 
-class OverCapacity(Exception):
+class OverCapacity(Unsatisfied):
     """The pending work does not fit. `.shortfalls` says by how much, per pool."""
 
     def __init__(self, shortfalls: Sequence[Shortfall]) -> None:
@@ -123,29 +127,31 @@ def preflight(pools: Iterable[Pool], demands: Iterable[Demand]) -> List[Shortfal
     Demands against one pool are summed before comparing, which is the part a per-operation preflight
     misses: each change is individually within budget and together they are not.
 
-    Raises ValueError for a demand naming a pool that was not declared. An undeclared pool is the
+    Raises InputError for a demand naming a pool that was not declared. An undeclared pool is the
     dangerous case -- it has no ceiling to check against, so skipping it silently is precisely how a
     preflight passes and the operation fails.
     """
+    declared = require_unique_names(pools, what="pools", name_of=lambda pool: pool.name)
     by_name: Dict[str, Pool] = {}
-    for pool in pools:
-        if pool.name in by_name:
-            raise ValueError(f"pool {pool.name!r} declared twice; its ceiling is ambiguous")
-        if pool.limit < 0 or pool.used < 0:
-            raise ValueError(f"pool {pool.name!r}: limit and used must not be negative")
+    for pool in declared:
+        if not isinstance(pool, Pool):
+            raise InputError(f"pools must hold Pool entries, not {type(pool).__name__}")
+        require_count(pool.limit, what=f"pool {pool.name!r} limit")
+        require_count(pool.used, what=f"pool {pool.name!r} used")
         by_name[pool.name] = pool
 
     totals: Dict[str, int] = {}
     who: Dict[str, List[str]] = {}
-    for demand in demands:
+    for demand in require_sequence_not_str(demands, what="demands"):
+        if not isinstance(demand, Demand) or not isinstance(demand.pool, str):
+            raise InputError(f"demands must hold Demand entries, not {type(demand).__name__}")
         if demand.pool not in by_name:
-            raise ValueError(
+            raise InputError(
                 f"demand on undeclared pool {demand.pool!r}; without a declared ceiling there is "
                 "nothing to check it against, and skipping it is how a preflight passes and the "
                 "operation fails"
             )
-        if demand.amount < 0:
-            raise ValueError(f"demand on {demand.pool!r} must not be negative")
+        require_count(demand.amount, what=f"demand on {demand.pool!r}")
         totals[demand.pool] = totals.get(demand.pool, 0) + demand.amount
         if demand.by:
             who.setdefault(demand.pool, []).append(demand.by)
@@ -179,3 +185,14 @@ def ensure(pools: Iterable[Pool], demands: Iterable[Demand]) -> None:
     shortfalls = preflight(pools, demands)
     if shortfalls:
         raise OverCapacity(shortfalls)
+
+
+def verdict(pools: Iterable[Pool], demands: Iterable[Demand]) -> str:
+    """The preflight as one verdict: FAIL when any pool would be exceeded, PASS when every demand fits.
+
+    No demands is INCONCLUSIVE, not PASS: nothing was checked, so nothing fits yet.
+    """
+    declared = require_unique_names(pools, what="pools", name_of=lambda pool: pool.name)
+    asked = require_sequence_not_str(demands, what="demands")
+    found = preflight(declared, asked)
+    return from_counts(checked=len(asked), failed=len(found))

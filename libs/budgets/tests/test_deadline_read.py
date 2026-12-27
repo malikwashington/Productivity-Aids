@@ -10,13 +10,12 @@ duplicate side effects.
 """
 from __future__ import annotations
 
-import sys
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-import deadline_read as dr  # noqa: E402
+import _libpath  # noqa: F401
+from ground_rules.verdict import FAIL
+from ground_rules.errors import InputError, NonFinite, Unsatisfied
+from budgets import deadline_read as dr  # noqa: E402
 
 
 class FakeClock:
@@ -143,6 +142,27 @@ class TestArgumentGuards(unittest.TestCase):
     def test_zero_chunk_raises(self):
         with self.assertRaises(ValueError):
             dr.read_within(reader([b"a"]), deadline=1.0, chunk=0)
+
+
+class FailedRequirementsAreUnsatisfied(unittest.TestCase):
+    def test_the_breach_is_an_unsatisfied_and_still_a_timeout(self):
+        err = dr.ReadDeadlineExceeded("late")
+        self.assertIsInstance(err, Unsatisfied)
+        self.assertIsInstance(err, TimeoutError)
+        self.assertNotIsInstance(err, ValueError)
+        self.assertEqual(err.verdict, FAIL)
+
+    def test_a_non_finite_deadline_is_refused_because_it_would_never_pass(self):
+        for bad in (float("nan"), float("inf"), None, "9"):
+            with self.subTest(deadline=bad):
+                with self.assertRaises(NonFinite):
+                    dr.read_within(lambda _n: b"", deadline=bad)
+
+    def test_a_non_whole_chunk_is_refused(self):
+        for bad in (float("nan"), 2.5, True):
+            with self.subTest(chunk=bad):
+                with self.assertRaises(InputError):
+                    dr.read_within(lambda _n: b"", deadline=1.0, chunk=bad)
 
 
 if __name__ == "__main__":

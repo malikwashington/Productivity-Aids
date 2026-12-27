@@ -58,7 +58,13 @@ from __future__ import annotations
 
 from typing import Any, Dict, Hashable, Iterable, List, Mapping, NamedTuple, Optional, Sequence
 
+from ground_rules.errors import EmptyInput, InputError
+from ground_rules.require import require_names
+
 __all__ = ["UNATTRIBUTED", "Usage", "Meter"]
+
+# UNATTRIBUTED is an owner key, not a judgement state, so it maps to no verdict.
+STATES = ()
 
 #: Owner key for usage that arrived with nothing to attribute it to. A named bucket rather than a
 #: silent discard, so an under-report is visible as a number instead of as an absence.
@@ -105,9 +111,7 @@ class Meter:
     """
 
     def __init__(self, counters: Sequence[str]) -> None:
-        if not counters:
-            raise ValueError("declare at least one counter to meter")
-        self._counters: List[str] = list(counters)
+        self._counters: List[str] = list(require_names(counters, what="counters"))
         self._totals: Dict[str, Dict[Hashable, int]] = {name: {} for name in self._counters}
         self._seen: set = set()
         self._records = 0
@@ -130,29 +134,33 @@ class Meter:
         `owner` is whatever the usage is attributed to -- a turn, a ticket, a user, a job. None sends
         it to the UNATTRIBUTED bucket, which is counted and reported, never dropped.
 
-        Raises ValueError for an undeclared counter name, a non-integer value, or a negative one:
+        Raises InputError for an undeclared counter name, a non-integer value, or a negative one:
         metered usage does not go down, and a negative almost always means a subtraction happened
         upstream that should not have.
         """
         if record_id is None:
-            raise ValueError(
+            raise EmptyInput(
                 "record_id must be the provider's own id for this unit of work; without one, "
                 "repeated reports cannot be told apart from genuine additional usage"
             )
-        if record_id in self._seen:
+        try:
+            seen_before = record_id in self._seen
+        except TypeError:
+            raise InputError(f"record_id must be hashable, got {type(record_id).__name__}") from None
+        if seen_before:
             self._duplicates += 1
             return False
 
         unknown = sorted(set(counters) - set(self._counters))
         if unknown:
-            raise ValueError(
+            raise InputError(
                 f"undeclared counter(s): {', '.join(unknown)}; declared: {', '.join(self._counters)}"
             )
         for name, value in counters.items():
             if isinstance(value, bool) or not isinstance(value, int):
-                raise ValueError(f"counter {name!r} must be an integer, got {value!r}")
+                raise InputError(f"counter {name!r} must be an integer, got {value!r}")
             if value < 0:
-                raise ValueError(f"counter {name!r} must not be negative, got {value}")
+                raise InputError(f"counter {name!r} must not be negative, got {value}")
 
         key: Hashable = UNATTRIBUTED if owner is None else owner
         if owner is None:
@@ -174,7 +182,11 @@ class Meter:
         """
         counted = 0
         for record in records:
-            if self.add(record["id"], record.get("counters", {}), record.get("owner")):
+            try:
+                record_id, counters, owner = record["id"], record.get("counters", {}), record.get("owner")
+            except (KeyError, TypeError, AttributeError):
+                raise InputError(f"a record needs an id and counters, got {record!r}") from None
+            if self.add(record_id, counters, owner):
                 counted += 1
         return counted
 

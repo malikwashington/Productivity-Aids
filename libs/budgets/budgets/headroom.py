@@ -49,12 +49,23 @@ from __future__ import annotations
 
 from typing import NamedTuple, Optional
 
+from ground_rules.errors import InputError
+from ground_rules.require import require_finite, require_finite_or_none
+from ground_rules.verdict import FAIL, PASS
+
+__all__ = ["OK", "WARN", "CRITICAL", "EXCEEDED", "VERDICT_OF", "Bands", "Reading", "validate_bands",
+           "measure", "describe"]
+
 OK = "ok"
 WARN = "warn"
 CRITICAL = "critical"
 EXCEEDED = "exceeded"
 
 _ORDER = (OK, WARN, CRITICAL, EXCEEDED)
+
+# The band carries the distance; the verdict says only whether the ceiling was crossed. Warn and
+# critical still pass because the value is inside its ceiling: the band is what a caller alerts on.
+VERDICT_OF = {OK: PASS, WARN: PASS, CRITICAL: PASS, EXCEEDED: FAIL}
 
 
 class Bands(NamedTuple):
@@ -75,6 +86,10 @@ class Reading(NamedTuple):
     def ok(self) -> bool:
         return self.band == OK
 
+    @property
+    def verdict(self) -> str:
+        return VERDICT_OF[self.band]
+
     def at_least(self, band: str) -> bool:
         """True when this reading is in ``band`` or worse."""
         return _ORDER.index(self.band) >= _ORDER.index(band)
@@ -82,8 +97,10 @@ class Reading(NamedTuple):
 
 def validate_bands(bands: Bands) -> None:
     """Raise on bands that cannot order a reading."""
-    if not 0 < bands.warn < bands.critical <= 1:
-        raise ValueError(
+    warn = require_finite(bands.warn, what="bands.warn")
+    critical = require_finite(bands.critical, what="bands.critical")
+    if not 0 < warn < critical <= 1:
+        raise InputError(
             "bands must satisfy 0 < warn < critical <= 1, got warn=%r critical=%r"
             % (bands.warn, bands.critical)
         )
@@ -102,12 +119,15 @@ def measure(
     and treating an absent one as unlimited is how a bound stops binding.
     """
     validate_bands(bands)
+    used = require_finite(used, what="used")
+    ceiling = require_finite(ceiling, what="ceiling")
+    previous_used = require_finite_or_none(previous_used, what="previous_used")
     if ceiling <= 0:
-        raise ValueError(
+        raise InputError(
             "ceiling must be positive; an absent ceiling is not an unlimited one"
         )
     if used < 0:
-        raise ValueError("used must not be negative, got %r" % (used,))
+        raise InputError("used must not be negative, got %r" % (used,))
 
     fraction = used / ceiling
     if fraction > 1:

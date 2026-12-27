@@ -56,6 +56,9 @@ from __future__ import annotations
 import time
 from typing import Callable, Optional
 
+from ground_rules.errors import InputError
+from ground_rules.require import require_finite
+
 __all__ = ["Deadline", "capped"]
 
 
@@ -67,8 +70,9 @@ class Deadline:
     """
 
     def __init__(self, seconds: float, *, clock: Callable[[], float] = time.monotonic) -> None:
+        seconds = require_finite(seconds, what="seconds")
         if seconds < 0:
-            raise ValueError(f"seconds must not be negative, got {seconds}")
+            raise InputError(f"seconds must not be negative, got {seconds}")
         self._clock = clock
         self._ends_at = clock() + seconds
 
@@ -91,15 +95,18 @@ class Deadline:
         enrichment" and "the enrichment timed out", which look identical in a log and have completely
         different causes.
 
-        Raises ValueError for a floor of zero or less: without a positive floor this degrades to
+        Raises InputError for a floor of zero or less: without a positive floor this degrades to
         refusing only at exactly zero remaining, which is the behaviour it exists to improve on.
         """
+        want = require_finite(want, what="want")
+        margin = require_finite(margin, what="margin")
+        floor = require_finite(floor, what="floor")
         if want <= 0:
-            raise ValueError(f"want must be positive, got {want}")
+            raise InputError(f"want must be positive, got {want}")
         if margin < 0:
-            raise ValueError(f"margin must not be negative, got {margin}")
+            raise InputError(f"margin must not be negative, got {margin}")
         if floor <= 0:
-            raise ValueError(
+            raise InputError(
                 f"floor must be positive, got {floor}; without one this only refuses at zero "
                 "remaining, so a sub-step with no hope of finishing is still started"
             )
@@ -128,8 +135,10 @@ def capped(want: float, *, server_cap: float) -> float:
     discovered -- it is in the dependency's documentation, and writing it at the call site is what
     makes the inversion visible in review.
     """
+    want = require_finite(want, what="want")
+    server_cap = require_finite(server_cap, what="server_cap")
     if want <= 0:
-        raise ValueError(f"want must be positive, got {want}")
+        raise InputError(f"want must be positive, got {want}")
     if server_cap <= 0:
-        raise ValueError(f"server_cap must be positive, got {server_cap}")
+        raise InputError(f"server_cap must be positive, got {server_cap}")
     return min(want, server_cap)

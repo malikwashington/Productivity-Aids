@@ -8,13 +8,13 @@ skipped — skipping is exactly how a preflight passes and the operation fails.
 """
 from __future__ import annotations
 
-import sys
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-import capacity_preflight as cp  # noqa: E402
+import _libpath  # noqa: F401
+from ground_rules.verdict import FAIL, INCONCLUSIVE, PASS
+from ground_rules.errors import InputError, LoneString, Unsatisfied
+from ground_rules.errors import DuplicateName
+from budgets import capacity_preflight as cp  # noqa: E402
 
 POOLS = [cp.Pool("rule_slots", limit=100, used=96), cp.Pool("ip_addresses", limit=256, used=10)]
 
@@ -70,9 +70,9 @@ class TestPools(unittest.TestCase):
         self.assertEqual(cp.Pool("p", limit=10, used=15).free, 0)
 
     def test_a_duplicate_pool_is_refused(self):
-        with self.assertRaises(ValueError) as caught:
+        with self.assertRaises(DuplicateName) as caught:
             cp.preflight([cp.Pool("p", 10), cp.Pool("p", 20)], [])
-        self.assertIn("ambiguous", str(caught.exception))
+        self.assertEqual(caught.exception.names, ("p",))
 
     def test_negative_pool_numbers_are_refused(self):
         with self.assertRaises(ValueError):
@@ -126,6 +126,45 @@ class TestUpdatePathIsCoveredByConstruction(unittest.TestCase):
         create = cp.preflight(POOLS, [cp.Demand("rule_slots", 10, by="create")])
         update = cp.preflight(POOLS, [cp.Demand("rule_slots", 10, by="update")])
         self.assertEqual(create[0].over_by, update[0].over_by)
+
+
+class TestVerdict(unittest.TestCase):
+    def test_demands_that_fit_pass(self):
+        self.assertEqual(cp.verdict(POOLS, [cp.Demand("rule_slots", 4)]), PASS)
+
+    def test_a_shortfall_fails(self):
+        self.assertEqual(cp.verdict(POOLS, [cp.Demand("rule_slots", 5)]), FAIL)
+
+    def test_no_demands_is_inconclusive_not_a_pass(self):
+        self.assertEqual(cp.verdict(POOLS, []), INCONCLUSIVE)
+
+    def test_an_undeclared_pool_is_refused_not_skipped(self):
+        with self.assertRaises(InputError):
+            cp.verdict(POOLS, [cp.Demand("nope", 1)])
+
+    def test_a_lone_string_of_demands_is_refused(self):
+        with self.assertRaises(LoneString):
+            cp.verdict(POOLS, "rule_slots")
+
+    def test_entries_that_are_not_pools_or_demands_are_refused(self):
+        with self.assertRaises(InputError):
+            cp.verdict(["rule_slots"], [])
+        with self.assertRaises(InputError):
+            cp.verdict(POOLS, ["rule_slots"])
+
+    def test_non_finite_and_fractional_counts_are_refused(self):
+        for bad in (float("nan"), float("inf"), True, 2.5):
+            with self.subTest(bad=bad):
+                with self.assertRaises(InputError):
+                    cp.verdict([cp.Pool("p", bad, 0)], [cp.Demand("p", 1)])
+                with self.assertRaises(InputError):
+                    cp.verdict([cp.Pool("p", 10, 0)], [cp.Demand("p", bad)])
+
+    def test_over_capacity_is_unsatisfied_not_bad_input(self):
+        with self.assertRaises(cp.OverCapacity) as caught:
+            cp.ensure(POOLS, [cp.Demand("rule_slots", 10)])
+        self.assertIsInstance(caught.exception, Unsatisfied)
+        self.assertNotIsInstance(caught.exception, ValueError)
 
 
 if __name__ == "__main__":

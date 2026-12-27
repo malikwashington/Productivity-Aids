@@ -61,14 +61,17 @@ from __future__ import annotations
 import time
 from typing import Callable, List, Optional
 
+from ground_rules.errors import Unsatisfied
+from ground_rules.require import require_count, require_finite
+
 __all__ = ["ReadDeadlineExceeded", "read_within"]
 
 
-class ReadDeadlineExceeded(TimeoutError):
+class ReadDeadlineExceeded(Unsatisfied, TimeoutError):
     """The stream was still delivering data after the total deadline passed.
 
-    A TimeoutError subclass, so callers that already classify timeouts as retryable keep working
-    without knowing about this capability.
+    An Unsatisfied (a failed requirement, exit 1) and still a TimeoutError, so callers that already
+    classify timeouts as retryable keep working without knowing about this capability.
     """
 
 
@@ -93,8 +96,9 @@ def read_within(
     returns its bytes. When `is_complete` is given and returns True, the stream has delivered
     everything it promised and the bytes are returned however late they are.
     """
-    if chunk < 1:
-        raise ValueError(f"chunk must be at least 1 byte, got {chunk}")
+    require_count(chunk, what="chunk", minimum=1)
+    # A NaN deadline is never passed, so the check below would never fire: the unbounded read it exists to stop.
+    require_finite(deadline, what="deadline")
 
     chunks: List[bytes] = []
     while True:

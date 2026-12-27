@@ -1,6 +1,10 @@
 import unittest
 
-from headroom import CRITICAL, EXCEEDED, OK, WARN, Bands, describe, measure, validate_bands
+import _libpath  # noqa: F401
+from ground_rules.verdict import FAIL, PASS
+from ground_rules.errors import NonFinite
+
+from budgets.headroom import CRITICAL, EXCEEDED, OK, WARN, Bands, describe, measure, validate_bands
 
 BANDS = Bands(warn=0.75, critical=0.9)
 
@@ -121,6 +125,32 @@ class Describe(unittest.TestCase):
 
     def test_not_growing_is_said_rather_than_left_blank(self):
         self.assertIn("not growing", describe(measure(40, 100, bands=BANDS, previous_used=40)))
+
+
+class DefectsB2D1(unittest.TestCase):
+    """b2 D1: NaN and infinity went through the band comparisons as 'ok'."""
+
+    def test_b2_D1_nan_used_is_refused(self):
+        with self.assertRaises(NonFinite):
+            measure(float("nan"), 100, bands=BANDS)
+
+    def test_b2_D1_infinite_ceiling_is_refused(self):
+        # inf is positive, so the old ceiling check let it through and every reading was 0% used.
+        with self.assertRaises(NonFinite):
+            measure(50, float("inf"), bands=BANDS)
+
+    def test_b2_D1_infinite_used_is_refused(self):
+        with self.assertRaises(NonFinite):
+            measure(float("inf"), 100, bands=BANDS)
+
+    def test_b2_D1_nan_previous_used_is_refused(self):
+        with self.assertRaises(NonFinite):
+            measure(50, 100, bands=BANDS, previous_used=float("nan"))
+
+    def test_the_verdict_follows_the_band(self):
+        self.assertEqual(measure(50, 100, bands=BANDS).verdict, PASS)
+        self.assertEqual(measure(95, 100, bands=BANDS).verdict, PASS)
+        self.assertEqual(measure(101, 100, bands=BANDS).verdict, FAIL)
 
 
 if __name__ == "__main__":
