@@ -2,13 +2,10 @@
 
 No subject returns a digest, so P6 to P8 have nothing to compare here.
 """
-import json
-
 import _libpath  # noqa: F401
 import evidence
 from ground_rules.contract import Param, Subject, contract_tests
 from ground_rules.verdict import INCONCLUSIVE, PASS
-from evidence import engine_attestation as ea
 from evidence import evidence_rollup as er
 from evidence import prefilter_parity as pp
 from evidence import provenance_origin as po
@@ -19,7 +16,6 @@ from evidence import witness_quorum as wq
 SUBJECT = "sha256:abc123"
 WITNESSES = [wq.Witness(kind, SUBJECT, wq.SUCCESS, "ok") for kind in wq.DEFAULT_REQUIRED_KINDS]
 CLAIM = rf.Claim(id="c-1", statement="the bound holds", default=rf.FALLS)
-LINES = [json.dumps({"type": "init", "model": "engine-a"}), json.dumps({"type": "result", "billed_model": "engine-a"})]
 ITEMS = ["a.py", "b.py", "c.md"]
 ORDER = ("allow", "ask", "deny")
 
@@ -79,15 +75,6 @@ SUBJECTS = [
     Subject("provenance_origin.resolve", call=lambda candidates: po.resolve(candidates),
             valid=dict(candidates=[po.Sourced("x", po.DECLARED, "a")]), params={"candidates": Param("population")},
             permissive=lambda sourced: sourced.is_claim),
-    # engine_attestation
-    Subject("engine_attestation.audit_engine", call=lambda event_lines: ea.audit_engine(event_lines, want_model="engine-a"),
-            valid=dict(event_lines=LINES), params={"event_lines": Param("population")},
-            judge=lambda found: ea.verdict(*found)),
-    Subject("engine_attestation.served_engine", call=lambda event_lines: ea.served_engine(event_lines),
-            valid=dict(event_lines=LINES), params={"event_lines": Param("population")},
-            permissive=lambda served: served is not None),
-    Subject("engine_attestation.verdict", call=lambda exit_code: ea.verdict(exit_code, []),
-            valid=dict(exit_code=ea.PROVEN), params={"exit_code": Param("number")}, judge=lambda verdict: verdict),
     # prefilter_parity
     Subject("prefilter_parity.check_parity",
             call=lambda items, min_sample: pp.check_parity(items, prefilter=_flags_py, gate=_flags_py,

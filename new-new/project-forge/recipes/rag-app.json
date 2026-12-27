@@ -193,6 +193,10 @@
         {
           "from": "llm_eval.py",
           "to": "tools/llm-eval/llm_eval.py"
+        },
+        {
+          "from": "engine_attestation.py",
+          "to": "tools/llm-eval/engine_attestation.py"
         }
       ]
     },

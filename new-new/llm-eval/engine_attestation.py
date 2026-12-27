@@ -54,7 +54,19 @@ Evidence
 from __future__ import annotations
 
 import json
+import sys
+from pathlib import Path
 from typing import Iterable, List, Mapping, Optional, Sequence, Tuple
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from _kitpath import resolve  # noqa: E402
+
+_GROUND_RULES = str(resolve("ground-rules", start=HERE))
+if _GROUND_RULES not in sys.path:
+    # Appended, not first: ground-rules has a `tests` package, and a consumer with its own must keep it.
+    sys.path.append(_GROUND_RULES)
 
 from ground_rules.errors import InputError, LoneString
 from ground_rules.require import require_names, require_sequence_not_str

@@ -1,10 +1,10 @@
 """evidence: weigh independent sources and judges; one failure outranks agreement.
 
 Depends on ground-rules, found by name through `_kitpath`. Submodules: evidence_rollup, witness_quorum,
-refutation, provenance_origin, engine_attestation, prefilter_parity, verdict_tripwire.
+refutation, provenance_origin, prefilter_parity, verdict_tripwire.
 
-Every judgement carries a verdict from ground-rules' four: a Verdict, Settlement, Ruling, Report or
-audit result maps its states in the submodule's `VERDICT_OF`, and none maps to PASS on empty input.
+Every judgement carries a verdict from ground-rules' four: a Verdict, Settlement, Ruling or Report
+maps its states in the submodule's `VERDICT_OF`, and none maps to PASS on empty input.
 Whatever raises is an `InputError` (the input is wrong, exit 2) or an `Unsatisfied` (the world is not as
 required, exit 1). provenance_origin ranks authority and is not a verdict.
 """
@@ -27,10 +27,10 @@ if _dep not in sys.path:
 
 from ground_rules.errors import InputError, Unsatisfied  # noqa: E402
 
-from . import (engine_attestation, evidence_rollup, prefilter_parity,  # noqa: E402
-               provenance_origin, refutation, verdict_tripwire, witness_quorum)
+from . import (evidence_rollup, prefilter_parity, provenance_origin,  # noqa: E402
+               refutation, verdict_tripwire, witness_quorum)
 
-__all__ = ["evidence_rollup", "witness_quorum", "refutation", "provenance_origin", "engine_attestation",
+__all__ = ["evidence_rollup", "witness_quorum", "refutation", "provenance_origin",
            "prefilter_parity", "verdict_tripwire"]
 
 # Read by the contract suite's test_exception_bases.

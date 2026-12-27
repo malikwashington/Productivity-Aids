@@ -2,7 +2,7 @@
 
 Regression-gated evaluation for prompts and models. Cases go in, a pass/fail gate comes out, and CI enforces it without calling a model on every pull request.
 
-**Technology:** Python 3.9+ standard library only. Uses `../llm-client`, `../structured-output` and `../prompt-registry` when they are present.
+**Technology:** Python 3.9+ standard library only. Uses `../ground-rules` (found by name) for `engine_attestation`. Uses `../llm-client`, `../structured-output` and `../prompt-registry` when they are present.
 
 ## Why
 
@@ -75,3 +75,12 @@ Exit codes: 0 ok or gate passed; 1 the gate failed, or calibration fell below `-
 - `--mark-evaluated` passes the prompt sha recorded **at run time** as `--sha` to the registry. If someone edits the prompt between the run and the gate, marking is refused (exit 1). The registry also checks the run itself: it is given the folder holding the gated `results.jsonl` (so `run.json` must sit beside it; with `--mark-evaluated`, a `--results` file not named `results.jsonl` or without `run.json` beside it is refused, exit 2, before the gate runs), and refuses unless the results hash matches `run.json` and every case for that prompt passed.
 - `--mock-responses` is a scripted client for demos and tests that needs no `llm-client`. Judge answers are keyed `judge:<case id>`. The example includes one sample with a fabricated quote, to show it being rejected.
 - The GitHub Actions SHAs are written from known release tags. Verify each one against its tag before adopting, as for any pin.
+
+## engine_attestation
+
+`engine_attestation.py` (exported as `engine_attestation`; moved here from `libs/evidence` in folds Task 32) proves a run was served by the engine that was asked for, from the runner's own event stream and never from the model's reply.
+
+- `audit_engine(event_lines, want_plugins=(), want_command=None, want_model=None)` returns `(exit_code, problems)`: 0 proven, 1 a finding, 2 no usable metadata. The first `init` record and the last `result` record win; an undecodable line is skipped; lines are read once and never held.
+- A stream with an `init` record and no `result` record is the finding `no-result` (b1 D16). The served engine matches the wanted one exactly, or followed by one of `- @ : . _ [`, so `engine-a` does not match `engine-ab` (R92). An `init` record whose `plugins` is not a list is a finding, malformed record (R93).
+- `verdict(code, problems)` maps the result through `VERDICT_OF`: proven is PASS, no metadata is INCONCLUSIVE, a finding is FAIL unless the only finding is the missing result record, which is INCONCLUSIVE. `served_engine(event_lines)` returns the billed or reported engine, or None.
+- No kit runner emits `init`/`result` stream records yet, so nothing calls it; it is opt-in and `llm_eval.py` does not run it (Open question 13).

@@ -303,7 +303,6 @@
         "ground-rules"
       ],
       "exports": {
-        "engine_attestation": "evidence/engine_attestation.py",
         "evidence_rollup": "evidence/evidence_rollup.py",
         "prefilter_parity": "evidence/prefilter_parity.py",
         "provenance_origin": "evidence/provenance_origin.py",
@@ -458,8 +457,12 @@
       "path": "new-new/llm-client"
     },
     "llm-eval": {
-      "depends_on": [],
-      "exports": {},
+      "depends_on": [
+        "ground-rules"
+      ],
+      "exports": {
+        "engine_attestation": "engine_attestation.py"
+      },
       "optional_depends_on": [
         "llm-client",
         "prompt-registry",

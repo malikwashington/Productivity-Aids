@@ -1,11 +1,13 @@
 import io
 import json
+import sys
 import unittest
+from pathlib import Path
 
-import _libpath  # noqa: F401
-from ground_rules.errors import InputError, LoneString
-from ground_rules.verdict import FAIL, INCONCLUSIVE, PASS
-from evidence.engine_attestation import (
+MOD = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(MOD))
+from _kitpath import resolve  # noqa: E402
+from engine_attestation import (  # noqa: E402
     FINDING,
     NO_METADATA,
     NO_RESULT,
@@ -14,6 +16,8 @@ from evidence.engine_attestation import (
     served_engine,
     verdict,
 )
+from ground_rules.errors import InputError, LoneString  # noqa: E402
+from ground_rules.verdict import FAIL, INCONCLUSIVE, PASS  # noqa: E402
 
 
 RESULT_A = {"type": "result", "billed_model": "engine-a"}
@@ -21,6 +25,15 @@ RESULT_A = {"type": "result", "billed_model": "engine-a"}
 
 def lines(*events):
     return [json.dumps(event) for event in events]
+
+
+class WhereItLives(unittest.TestCase):
+    def test_engine_attestation_lives_in_llm_eval(self):
+        path = resolve("llm-eval", "engine_attestation", start=MOD)
+        self.assertTrue(path.is_file())
+        self.assertIn("def audit_engine", path.read_text(encoding="utf-8"))
+        with self.assertRaises(LookupError):
+            resolve("evidence", "engine_attestation", start=MOD)
 
 
 class AbsentMetadataIsNotAPass(unittest.TestCase):
