@@ -100,6 +100,13 @@ class TestExpiry(unittest.TestCase):
         got = tl.audit({"f": tl.Temporary(owner="team", expires="soon")}, today=TODAY)
         self.assertTrue(of_kind(got, tl.BAD_EXPIRY)[0].fatal)
 
+    def test_only_yyyy_mm_dd_is_an_expiry_on_every_python(self):
+        """I1(b): 3.11+ fromisoformat also reads 20270101 and week dates; 3.9 does not."""
+        for odd in ("20270101", "2027-W01-1", "2027-001", "2027-01-01T00:00"):
+            got = tl.audit({"f": tl.Temporary(owner="team", expires=odd)}, today=TODAY)
+            self.assertEqual(kinds(got), {tl.BAD_EXPIRY}, odd)
+        self.assertFalse(tl.audit({"f": tl.Temporary(owner="team", expires=" 2027-06-01 ")}, today=TODAY))
+
     def test_expiring_today_is_not_yet_expired(self):
         got = tl.audit({"f": tl.Temporary(owner="team", expires="2026-12-23")}, today=TODAY)
         self.assertIn(tl.EXPIRING, kinds(got))

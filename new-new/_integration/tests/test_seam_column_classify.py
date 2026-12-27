@@ -70,7 +70,8 @@ class ColumnClassifySeam(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.d = Path(cls.tmp.name)
         (cls.d / "catalog.csv").write_text(CATALOG, encoding="utf-8")
-        (cls.d / "customer.csv").write_text(DATA, encoding="utf-8", newline="\n")
+        with open((cls.d / "customer.csv"), "w", encoding="utf-8", newline="\n") as fh:  # write_text(newline=) is 3.10+
+            fh.write(DATA)
         # column-classify refuses to run without DDL, so the fixture carries one (ungated) view.
         (cls.d / "ddl").mkdir()
         (cls.d / "ddl" / "sales.customer.sql").write_text(DDL, encoding="utf-8")
@@ -153,7 +154,8 @@ class ColumnClassifySeam(unittest.TestCase):
         self.assertEqual({e["strategy"] for e in plan["entries"]}, {"hmac"})   # the dev_copy rule
         src, tgt = self.d / "src", self.d / "tgt"
         src.mkdir(exist_ok=True)
-        (src / "customer.csv").write_text(DATA, encoding="utf-8", newline="\n")
+        with open((src / "customer.csv"), "w", encoding="utf-8", newline="\n") as fh:  # write_text(newline=) is 3.10+
+            fh.write(DATA)
         env = {"MASK_CLONE_KEY": KEY}
         rc, out = run(MASK, "run", "--classes", "column_classes.csv", "--policy", "policy.json",
                       "--config", "mask-clone.json",
@@ -227,7 +229,8 @@ class ColumnClassifySeam(unittest.TestCase):
         (self.d / "mask-same.json").write_text(json.dumps(cfg), encoding="utf-8")
         src, tgt = self.d / "src-same", self.d / "tgt-same"
         src.mkdir(exist_ok=True)
-        (src / "customer.csv").write_text(DATA, encoding="utf-8", newline="\n")
+        with open((src / "customer.csv"), "w", encoding="utf-8", newline="\n") as fh:  # write_text(newline=) is 3.10+
+            fh.write(DATA)
         rc, out = run(MASK, "run", "--classes", "column_classes.csv", "--policy", "policy.json",
                       "--config", "mask-same.json", "--source-dir", src, "--target-dir", tgt, "--apply",
                       "--source-env", "prod", "--target-env", "dev", "--manifest", "mask-same-manifest.json",

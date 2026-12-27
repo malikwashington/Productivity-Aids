@@ -141,6 +141,22 @@ class TestGroundRulesChanges(unittest.TestCase):
 
 
 
+class TestIntDigitLimit(unittest.TestCase):
+    """I1(a): the 4300-digit limit is the kit's, not the interpreter's, so every Python agrees."""
+
+    def test_limit_is_explicit_whatever_the_interpreter(self):
+        edge = 10 ** 4300 - 1                           # 4300 digits: allowed
+        for n in (edge, -edge):
+            self.assertEqual(len(cj.encode(n)), len(str(n)))
+            self.assertTrue(cj.encode_parts([n]))
+            self.assertTrue(cj.encode({"n": [n]}))
+        for n in (edge + 1, -(edge + 1), 10 ** 5000):   # 4301 digits and more: refused
+            for call in (lambda: cj.encode(n), lambda: cj.encode({"n": n}), lambda: cj.encode_parts([n]),
+                         lambda: cj.encode({n: 1})):
+                with self.assertRaisesRegex(cj.InputError, "4300 digits"):
+                    call()
+
+
 class TestIntegralFloats(unittest.TestCase):
     """X1 (Malik, 2026-12-26): a contract value's type is part of the value, so 1.0 is not 1 unless the
     caller passes unify_numbers=True."""

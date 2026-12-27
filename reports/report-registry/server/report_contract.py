@@ -46,6 +46,13 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+# fromisoformat reads far more on 3.11+ (20270101, week dates, ...) than on 3.9, the kit's
+# minimum; only these shapes are parsed, so a value means the same on every interpreter.
+ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+ISO_TIMESTAMP = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}(?::[0-9]{2}(?::[0-9]{2}(?:\.(?:[0-9]{3}|[0-9]{6}))?)?)?"
+    r"(?:[+-][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{6})?)?)?)?")
+
 STATUSES = ("draft", "certified", "blocked")
 OPERATORS = ("=", "!=", "<>", ">", ">=", "<", "<=", "IN", "NOT IN", "LIKE", "BETWEEN", "IS NULL")
 STRING_TYPES = ("STRING", "VARCHAR", "CHAR", "TEXT")
@@ -120,13 +127,18 @@ def _type_ok(value, declared: str) -> bool:
             return False
     if base in DATE_TYPES:
         try:
+            if not ISO_DATE.fullmatch(str(value)):
+                return False
             dt.date.fromisoformat(str(value))
             return True
         except ValueError:
             return False
     if base in TS_TYPES:
         try:
-            dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            text = str(value).replace("Z", "+00:00")
+            if not ISO_TIMESTAMP.fullmatch(text):
+                return False
+            dt.datetime.fromisoformat(text)
             return True
         except ValueError:
             return False

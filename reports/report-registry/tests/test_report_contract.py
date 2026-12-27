@@ -37,6 +37,16 @@ class ReportContractTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("ad hoc: variant of RPT-001", out)
 
+    def test_dates_and_timestamps_read_alike_on_every_python(self):
+        """I1(b): 3.11+ fromisoformat also reads 20270101, week dates and more; 3.9 does not."""
+        ok = report_contract._type_ok
+        self.assertTrue(ok("2027-01-01", "DATE"))
+        self.assertTrue(ok("2027-01-01 10:30:00.123", "TIMESTAMP"))
+        self.assertTrue(ok("2027-01-01T10:30:00Z", "TIMESTAMP"))
+        for odd, kind in (("20270101", "DATE"), ("2027-W01-1", "DATE"), ("20270101T103000", "TIMESTAMP"),
+                          ("2027-01-01T10:30:00.1", "TIMESTAMP"), ("2027-01-01T10:30+0100", "TIMESTAMP")):
+            self.assertFalse(ok(odd, kind), odd)
+
     def test_help_and_example_run(self):
         code, _, _ = run("--help")
         self.assertEqual(code, 0)

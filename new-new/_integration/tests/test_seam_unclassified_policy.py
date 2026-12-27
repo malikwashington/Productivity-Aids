@@ -61,7 +61,8 @@ class UnclassifiedPolicySeam(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.d = Path(self.tmp.name)
         (self.d / "catalog.csv").write_text(CATALOG, encoding="utf-8")
-        (self.d / "customer.csv").write_text(DATA, encoding="utf-8", newline="\n")
+        with open((self.d / "customer.csv"), "w", encoding="utf-8", newline="\n") as fh:  # write_text(newline=) is 3.10+
+            fh.write(DATA)
         (self.d / "ddl").mkdir()
         (self.d / "ddl" / "sales.customer.sql").write_text(DDL, encoding="utf-8")
         (self.d / "redact.json").write_text(json.dumps({"default_profile": "p", "profiles": {"p": {

@@ -171,12 +171,15 @@ class TestLint(unittest.TestCase):
         "unreferenced  b                                defined but never referenced in scanned code",
         "no-expiry     c                                expires '2027-13-40' is not YYYY-MM-DD",
         "unreferenced  c                                defined but never referenced in scanned code",
+        "no-expiry     d                                expires '20270101' is not YYYY-MM-DD",
         "unreferenced  d                                defined but never referenced in scanned code",
         "unreferenced  e                                defined but never referenced in scanned code",
-        "warn:expiring d                                expires 2027-01-01 (in 7d)",
         "warn:expiring e                                expires 2026-12-25 (in 0d)",
-        "flags_lint: 5 flag(s), 0 referenced name(s), 9 finding(s), 2 warning(s)",
+        "flags_lint: 5 flag(s), 0 referenced name(s), 10 finding(s), 1 warning(s)",
     ]
+    # Re-recorded for I1(b) (final review): flag d, "expires": 20270101, was an expiring warning on
+    # 3.11+ only, because fromisoformat there reads basic-format dates; on 3.9 it was no-expiry. Only
+    # YYYY-MM-DD is a date now, on every interpreter.
 
     def test_finding_lines_unchanged(self):
         src = str(FIX / "src")

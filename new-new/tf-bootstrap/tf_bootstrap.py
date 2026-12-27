@@ -353,7 +353,8 @@ def write_all(files: Dict[str, str], out: Path) -> None:
     for rel, text in files.items():
         p = out / rel
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text, encoding="utf-8", newline="\n")
+        with open(p, "w", encoding="utf-8", newline="\n") as fh:  # write_text(newline=) is 3.10+
+            fh.write(text)
         print(f"wrote {p}")
 
 

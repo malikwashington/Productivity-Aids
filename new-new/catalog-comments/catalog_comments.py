@@ -329,7 +329,8 @@ def generate(a) -> int:
             stmts = ["BEGIN;"] + stmts + ["COMMIT;"]
         text = "\n".join(head + stmts) + "\n"
     if a.out:
-        Path(a.out).write_text(text, encoding="utf-8", newline="\n")
+        with open(Path(a.out), "w", encoding="utf-8", newline="\n") as fh:  # write_text(newline=) is 3.10+
+            fh.write(text)
         print(f"wrote {a.out} ({len(entries)} entries)", file=sys.stderr)
     else:
         sys.stdout.write(text)

@@ -48,6 +48,13 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+# fromisoformat reads far more on 3.11+ (20270101, week dates, ...) than on 3.9, the kit's
+# minimum; only these shapes are parsed, so a value means the same on every interpreter.
+ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+ISO_TIMESTAMP = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}(?::[0-9]{2}(?::[0-9]{2}(?:\.(?:[0-9]{3}|[0-9]{6}))?)?)?"
+    r"(?:[+-][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{6})?)?)?)?")
+
 GROUP_RE = re.compile(r"^\s*:(\w+)\s+IS\s+NULL\s+OR\s+(.+?)\s*$", re.IGNORECASE | re.DOTALL)
 CONNECTOR_BEFORE = re.compile(r"(?:\b(AND|OR)\b)\s*$", re.IGNORECASE)
 CONNECTOR_AFTER = re.compile(r"^\s*\b(AND|OR)\b", re.IGNORECASE)
@@ -173,12 +180,17 @@ def literal(value, declared: str = "STRING") -> str:
             raise TemplateError(f"{value!r} is not a {base}.")
     if base == "DATE":
         try:
+            if not ISO_DATE.fullmatch(str(value)):
+                raise ValueError(value)
             return f"DATE '{dt.date.fromisoformat(str(value)).isoformat()}'"
         except ValueError:
             raise TemplateError(f"{value!r} is not a DATE (use YYYY-MM-DD).")
     if base in ("TIMESTAMP", "DATETIME", "TIMESTAMP_NTZ"):
         try:
-            stamp = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            text = str(value).replace("Z", "+00:00")
+            if not ISO_TIMESTAMP.fullmatch(text):
+                raise ValueError(value)
+            stamp = dt.datetime.fromisoformat(text)
         except ValueError:
             raise TemplateError(f"{value!r} is not a TIMESTAMP.")
         return f"TIMESTAMP '{stamp.isoformat(sep=' ')}'"

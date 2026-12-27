@@ -53,7 +53,7 @@ class TestCauseChainIsSevered(unittest.TestCase):
             except RuntimeError:
                 of.clean_raise(Retryable, SHAPE, "network error")
         except Retryable as exc:
-            rendered = "".join(traceback.format_exception(exc))
+            rendered = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
             of.free_of(rendered, [PERSON])  # must not raise
         else:  # pragma: no cover
             self.fail("clean_raise did not raise")

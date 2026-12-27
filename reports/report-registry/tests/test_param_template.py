@@ -41,6 +41,16 @@ class ParamTemplateTests(unittest.TestCase):
         self.assertIn("g.region = 'EU'", out.sql)
         self.assertIn("g.region_code = 'E1' OR g.region = 'E1'", out.sql)
 
+    def test_dates_and_timestamps_read_alike_on_every_python(self):
+        """I1(b): 3.11+ fromisoformat also reads 20270101, week dates and more; 3.9 does not."""
+        self.assertEqual(param_template.literal("2027-01-01", "DATE"), "DATE '2027-01-01'")
+        self.assertEqual(param_template.literal("2027-01-01T10:30:00Z", "TIMESTAMP"),
+                         "TIMESTAMP '2027-01-01 10:30:00+00:00'")
+        for odd, kind in (("20270101", "DATE"), ("2027-W01-1", "DATE"), ("20270101T103000", "TIMESTAMP"),
+                          ("2027-01-01T10:30:00.1", "TIMESTAMP"), ("2027-01-01T10:30+0100", "TIMESTAMP")):
+            with self.assertRaises(param_template.TemplateError, msg=odd):
+                param_template.literal(odd, kind)
+
     def test_help_and_example_run(self):
         # this module ships no example config; --help only
         p = subprocess.run([sys.executable, "-B", str(ROOT / "param_template.py"), "--help"],

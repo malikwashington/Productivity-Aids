@@ -215,6 +215,8 @@ def check(
             )
         else:
             try:
+                if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", declaration.date):
+                    raise ValueError(declaration.date)   # 3.11+ fromisoformat reads more than 3.9's
                 dated = _dt.date.fromisoformat(declaration.date)
             except ValueError:
                 findings.append(

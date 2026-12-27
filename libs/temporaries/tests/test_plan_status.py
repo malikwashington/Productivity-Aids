@@ -83,6 +83,12 @@ class Dates(unittest.TestCase):
         )
         self.assertEqual(len(report.of_kind(FUTURE_DATE)), 1)
 
+    def test_only_yyyy_mm_dd_is_a_date_on_every_python(self):
+        """I1(b): 3.11+ fromisoformat also reads 20261201 and week dates; 3.9 does not."""
+        for odd in ("20261201", "2026-W49-1"):
+            report = check({"a.md": "status: open\ndate: %s\n" % odd}, resolves=resolves, today=TODAY)
+            self.assertEqual(len(report.of_kind(MISSING_DATE)), 1, odd)
+
     def test_today_is_supplied_not_sampled(self):
         files = {"a.md": "status: open\ndate: 2027-01-01\n"}
         self.assertTrue(check(files, resolves=resolves, today=dt.date(2027, 6, 1)).ok)

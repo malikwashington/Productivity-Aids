@@ -53,12 +53,17 @@ Evidence:
 from __future__ import annotations
 
 import datetime as _dt
+import re as _re
 from collections.abc import Mapping as _Mapping
 from typing import Iterable, List, Mapping, NamedTuple, Optional, Sequence
 
 from ground_rules.errors import InputError
 from ground_rules.require import require_count
 from ground_rules.verdict import FAIL, PASS, from_counts
+
+# fromisoformat reads far more on 3.11+ (20270101, week dates, ...) than on 3.9, the kit's
+# minimum; only these shapes are parsed, so a value means the same on every interpreter.
+_ISO_DATE = _re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 __all__ = ["NO_OWNER", "NO_EXPIRY", "BAD_EXPIRY", "EXPIRED", "EXPIRING", "TICKET_CLOSED",
            "RETIRED_STILL_SET", "UNDEFINED", "KINDS", "VERDICT_OF", "Temporary", "Finding", "audit",
@@ -164,7 +169,10 @@ def audit(
             )
         else:
             try:
-                when = _dt.date.fromisoformat(str(spec.expires).strip())
+                text = str(spec.expires).strip()
+                if not _ISO_DATE.fullmatch(text):
+                    raise ValueError(text)
+                when = _dt.date.fromisoformat(text)
             except ValueError:
                 found.append(Finding(BAD_EXPIRY, key, True, f"{spec.expires!r} is not an ISO date"))
 

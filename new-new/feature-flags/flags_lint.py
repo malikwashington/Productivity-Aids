@@ -49,6 +49,17 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Set
 
+# fromisoformat reads far more on 3.11+ (20270101, week dates, ...) than on 3.9, the kit's
+# minimum; only these shapes are parsed, so a value means the same on every interpreter.
+ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def iso_date(raw) -> dt.date:
+    text = str(raw)
+    if not ISO_DATE.fullmatch(text):
+        raise ValueError(f"{text!r} is not YYYY-MM-DD")
+    return dt.date.fromisoformat(text)
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from flags import validate  # noqa: E402  (sibling file in this module)
 from _kitpath import resolve  # noqa: E402  (registry bootstrap, copied; see README)
@@ -148,13 +159,13 @@ def _judge(doc: dict, refs: Dict[str, List[str]], today: dt.date, warn_days: int
                 else:
                     continue
             elif f.kind == tl.EXPIRED:
-                exp = dt.date.fromisoformat(str(raw))
+                exp = iso_date(raw)
                 findings.append({"kind": "expired", "flag": name,
                                  "detail": f"expired {exp.isoformat()} ({(today - exp).days}d ago); remove flag and dead branch"})
             elif f.kind == tl.EXPIRING:
                 if warn_days < 0:
                     continue
-                exp = dt.date.fromisoformat(str(raw))
+                exp = iso_date(raw)
                 warnings.append({"kind": "expiring", "flag": name,
                                  "detail": f"expires {exp.isoformat()} (in {(exp - today).days}d)"})
             shown.append(f)

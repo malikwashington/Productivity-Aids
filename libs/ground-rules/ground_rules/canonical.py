@@ -53,7 +53,8 @@ Changes from new-v3's canonical_json (they change its digests; it had no consume
       the hash seed.
     - `drop` removes cosmetic keys at any depth.
     - An integral float stays a float unless `unify_numbers=True` (X1); canonical_json always unified.
-    - Every input problem is an InputError (b2 D28), including ints too long to print.
+    - Every input problem is an InputError (b2 D28), including an int of more than 4300 digits
+      (the kit's limit, the same on every interpreter).
 
 Deliberately not:
     - It does not hide the hash. Every digest is prefixed with its algorithm, so the algorithm travels
@@ -131,6 +132,8 @@ def _key(key: Any, unify: bool) -> str:
             raise NotCanonical("mapping key %r is not representable in JSON" % key)
         if unify and key == int(key):
             return str(int(key))
+    if isinstance(key, int):
+        _int_ok(key, "mapping key")
     if key is None or isinstance(key, (str, int, float)):
         return str(key)
     raise NotCanonical(
@@ -138,11 +141,24 @@ def _key(key: Any, unify: bool) -> str:
         % type(key).__name__)
 
 
+MAX_INT_DIGITS = 4300
+_INT_LIMIT = 10 ** MAX_INT_DIGITS
+
+
+def _int_ok(number: int, what: str = "int") -> int:
+    """Refuse an int of more than MAX_INT_DIGITS digits. The limit is the kit's own: the
+    interpreter's int-to-str limit exists only on 3.9.14+/3.10.7+, so relying on it would make the
+    same input digest on one Python and be refused on another."""
+    if not isinstance(number, bool) and abs(number) >= _INT_LIMIT:
+        raise NotCanonical("%s is longer than %d digits" % (what, MAX_INT_DIGITS))
+    return number
+
+
 def _canonical(value: Any, dropped: frozenset, unify: bool) -> Any:
     if value is None or isinstance(value, (str, bool)):
         return value
     if isinstance(value, int):
-        return value
+        return _int_ok(value)
     if isinstance(value, float):
         if math.isnan(value) or math.isinf(value):
             raise NotCanonical(
@@ -273,6 +289,7 @@ def encode_parts(parts: Sequence[object]) -> bytes:
 
 
 def _int_bytes(number: int) -> bytes:
+    _int_ok(number, "int part")
     try:
         return str(number).encode("ascii")
     except ValueError as exc:  # longer than sys.get_int_max_str_digits()
