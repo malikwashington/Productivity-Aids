@@ -236,37 +236,45 @@ def _add(left: dict, right: dict) -> dict:
     return {name: left[name] + right[name] for name in left}
 
 
-def _walk(element, label: str, contradictions: List[str]):
+def _walk(element, label: str, contradictions: List[str], ignore_root_errors: bool, is_root: bool = False):
     """(counted, worst) outcome totals under `element`, each case once.
 
     `counted` is what the cases show. `worst` raises failed and errors to what a suite or the root
-    declares, as extra cases, so declared failures are never lost. Every suite (and the root
-    `testsuites`) is reconciled against all the cases beneath it, nested suites included.
+    declares, as extra cases, so declared failures are never lost, and counts declared tests and skips
+    beyond the cases as skipped. Every suite (and the root `testsuites`) is reconciled against all the
+    cases beneath it, nested suites included. A testcase inside a testcase is malformed (InputError).
+    `ignore_root_errors` leaves the root `testsuites@errors` attribute out of all of this.
     """
     counted = {"passed": 0, "failed": 0, "errors": 0, "skipped": 0}
     worst = dict(counted)
     for child in element:
         if child.tag == "testcase":
+            if child.find(".//testcase") is not None:
+                raise InputError("report %s nests a testcase inside a testcase, so the inner case has no "
+                                 "outcome of its own; it was not read" % label)
             counted[_outcome(child)] += 1
             worst[_outcome(child)] += 1
         else:
-            c, w = _walk(child, label, contradictions)
+            c, w = _walk(child, label, contradictions, ignore_root_errors, element.tag == "report")
             counted, worst = _add(counted, c), _add(worst, w)
     if element.tag in ("testsuite", "testsuites"):
         shown = dict(counted, tests=sum(counted.values()))
         for key, attr in _KEYS:
             value = _declared(element, attr)
-            if value is None:
+            if value is None or (ignore_root_errors and is_root and element.tag == "testsuites" and key == "errors"):
                 continue
             if value != shown[key]:
                 contradictions.append("%s: %s %r declares %s=%d and holds %d" % (
                     label, element.tag, element.get("name", ""), attr, value, shown[key]))
-            if key in ("failed", "errors") and value > worst[key]:
+            if key in ("failed", "errors", "skipped") and value > worst[key]:
                 worst[key] = value
+        declared_tests = _declared(element, "tests")
+        if declared_tests is not None and declared_tests > sum(worst.values()):
+            worst["skipped"] += declared_tests - sum(worst.values())
     return counted, worst
 
 
-def _read(report_texts: object, declared_totals: str) -> Tuple[Counts, List[str]]:
+def _read(report_texts: object, declared_totals: str, ignore_root_errors: bool = False) -> Tuple[Counts, List[str]]:
     """The counts of every case once, and each place a declared total disagrees with its cases."""
     if declared_totals not in ("reconcile", "worst"):
         raise InputError("declared_totals is 'reconcile' or 'worst', not %r" % (declared_totals,))
@@ -278,7 +286,7 @@ def _read(report_texts: object, declared_totals: str) -> Tuple[Counts, List[str]
         root = _parse(str(label), report_texts[label])
         holder = ElementTree.Element("report")
         holder.append(root)
-        _, worst = _walk(holder, str(label), contradictions)
+        _, worst = _walk(holder, str(label), contradictions, ignore_root_errors)
         totals = _add(totals, worst)
     if declared_totals == "worst":
         contradictions = []
@@ -318,7 +326,8 @@ def read_reports(
     return found
 
 
-def counts_of(report_texts: Mapping[str, str], *, declared_totals: str = "reconcile") -> Counts:
+def counts_of(report_texts: Mapping[str, str], *, declared_totals: str = "reconcile",
+              ignore_root_errors: bool = False) -> Counts:
     """The totals of every case in every report, once: a nested suite's cases are not counted twice.
 
     `collected` is the number of cases; the others split it by outcome. An empty mapping gives all
@@ -328,10 +337,13 @@ def counts_of(report_texts: Mapping[str, str], *, declared_totals: str = "reconc
 
     `declared_totals` says what a suite's declared tests/failures/errors/skipped mean against its
     cases. "reconcile" (the default) raises `Contradictory` when they disagree; `audit` reports the
-    same as CONTRADICTORY. "worst" does not raise, and takes failures and errors as the larger of the
-    declared and the counted, so a declared failure is never turned into a pass.
+    same as CONTRADICTORY. "worst" does not raise, and takes failures, errors and skips as the larger of
+    the declared and the counted, and declared tests beyond the cases as skipped, so a declared failure
+    is never turned into a pass and missing cases fall under the skip budget.
+    `ignore_root_errors=True` leaves only the root `testsuites@errors` out (gotestsum counts stray
+    stderr lines there); root failures and every suite's totals stay checked.
     """
-    counts, contradictions = _read(report_texts, declared_totals)
+    counts, contradictions = _read(report_texts, declared_totals, ignore_root_errors)
     if contradictions:
         raise Contradictory("the report's own totals do not reconcile: %s" % "; ".join(contradictions))
     return counts
@@ -342,6 +354,7 @@ def audit(
     *,
     gate: Gate = Gate(),
     declared_totals: str = "reconcile",
+    ignore_root_errors: bool = False,
 ) -> Result:
     """Total the reports and return the verdict `gate` gives them.
 
@@ -349,7 +362,7 @@ def audit(
     """
     if not isinstance(gate, Gate):
         raise InputError("gate must be a report_gate.Gate, not %s" % type(gate).__name__)
-    counts, contradictions = _read(report_texts, declared_totals)
+    counts, contradictions = _read(report_texts, declared_totals, ignore_root_errors)
     tests = counts.collected
     executed = tests - counts.skipped
 

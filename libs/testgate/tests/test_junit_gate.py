@@ -392,5 +392,47 @@ class DeclaredTotalsPolicy(unittest.TestCase):
             audit({}, declared_totals="ignore")
 
 
+class RoundTwo(unittest.TestCase):
+    GOTESTSUM = '<testsuites tests="2" failures="0" errors="2">%s</testsuites>' % CLEAN_CHILD
+
+    def test_r80_a_testcase_nested_in_a_testcase_is_malformed(self):
+        document = '<testsuite><testcase name="a"><testcase name="b"><failure/></testcase></testcase></testsuite>'
+        for mode in ("reconcile", "worst"):
+            with self.subTest(mode=mode):
+                with self.assertRaises(InputError) as caught:
+                    audit({"a.xml": document}, declared_totals=mode)
+                self.assertIn("inside a testcase", str(caught.exception))
+
+    def test_r81_root_errors_with_no_case_behind_them_are_contradictory_by_default(self):
+        self.assertEqual(audit({"a.xml": self.GOTESTSUM}).status, CONTRADICTORY)
+        self.assertEqual(audit({"a.xml": self.GOTESTSUM}, declared_totals="worst").status, FAIL)
+
+    def test_r81_the_gotestsum_setting_leaves_only_root_errors_out(self):
+        result = audit({"a.xml": self.GOTESTSUM}, ignore_root_errors=True)
+        self.assertEqual((result.status, result.errors), (PASS, 0))
+        self.assertEqual(counts_of({"a.xml": self.GOTESTSUM}, ignore_root_errors=True).collected, 2)
+
+    def test_r81_root_failures_and_suite_totals_stay_caught_with_it_set(self):
+        root_failures = '<testsuites tests="2" failures="2" errors="2">%s</testsuites>' % CLEAN_CHILD
+        self.assertEqual(audit({"a.xml": root_failures}, ignore_root_errors=True).status, CONTRADICTORY)
+        suite_errors = ('<testsuites errors="2"><testsuite name="c" tests="2" errors="1">%s</testsuite></testsuites>'
+                        % cases("", ""))
+        self.assertEqual(audit({"a.xml": suite_errors}, ignore_root_errors=True).status, CONTRADICTORY)
+        with self.assertRaises(Contradictory):
+            counts_of({"a.xml": root_failures}, ignore_root_errors=True)
+
+    def test_r81_a_testsuite_root_is_not_a_gotestsum_root(self):
+        document = '<testsuite name="s" tests="1" errors="1">%s</testsuite>' % cases("")
+        self.assertEqual(audit({"a.xml": document}, ignore_root_errors=True).status, CONTRADICTORY)
+
+    def test_r82_worst_counts_declared_tests_and_skips_beyond_the_cases_as_skipped(self):
+        document = '<testsuite name="s" tests="10" skipped="8" failures="0">%s</testsuite>' % cases("", "")
+        self.assertEqual(audit({"a.xml": document}).status, CONTRADICTORY)
+        worst = audit({"a.xml": document}, declared_totals="worst")
+        self.assertEqual((worst.tests, worst.skipped, worst.status), (10, 8, OVER_SKIP_BUDGET))
+        bare = '<testsuite name="s" tests="5">%s</testsuite>' % cases("", "")
+        self.assertEqual(counts_of({"a.xml": bare}, declared_totals="worst").skipped, 3)
+
+
 if __name__ == "__main__":
     unittest.main()
