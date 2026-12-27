@@ -59,7 +59,8 @@ sys.path.insert(0, str(_resolve("column-actions", start=HERE)))
 sys.path.insert(0, str(_resolve("data-classes", start=HERE)))
 from column_actions.actions import ActionError, normalise  # noqa: E402
 from column_actions.resolve import Override, Resolution, resolve  # noqa: E402
-from data_classes.policy import DESTINATIONS, Policy, PolicyError, load_policy, rules_for, validate_decision  # noqa: E402
+from data_classes.policy import (DESTINATIONS, Policy, PolicyError, load_policy, rule_for_unclassified,  # noqa: E402
+                                 rules_for, validate_decision)
 
 CSV_FIELDS = ["object", "column", "data_classes", "extends", "overrides", "severity", "matched_on",
               "gated", "gate", "finding", "definition", "policy_version", "policy_sha256"]
@@ -358,9 +359,15 @@ def require_policy(c: Classifications, policy: Policy) -> None:
 
 
 def resolve_for(row: Classification, policy: Policy, destination: str) -> Resolution:
-    """The action this column gets for `destination`. A class the policy lacks raises PolicyError."""
+    """The action this column gets for `destination`. A class the policy lacks raises PolicyError.
+    A row with no class gets the policy's `unclassified` rule for `destination` (keep without one)."""
     return resolve(rules_for(policy, row.classes, destination), destination=destination,
-                   overrides=row.overrides)
+                   overrides=row.overrides, unclassified=rule_for_unclassified(policy, destination))
+
+
+def resolve_unclassified(policy: Policy, destination: str) -> Resolution:
+    """The action for a column that has no row in column_classes.csv: the same as a row with no class."""
+    return resolve({}, destination=destination, unclassified=rule_for_unclassified(policy, destination))
 
 
 def main(argv=None) -> int:

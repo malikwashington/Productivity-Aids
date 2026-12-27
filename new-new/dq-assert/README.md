@@ -55,7 +55,7 @@ The suite is a JSON file; copy `dq-assert.example.json` to start. Every check ha
 | `--sqlite` | the reference adapter. A `REGEXP` function is registered for it. |
 | `--connect` / `--connect-env` | a DB-API module, imported lazily, and the **name** of an env var holding the `connect()` kwargs as JSON. The value is never printed. |
 | `--constraints` | `table_schema, table_name, constraint_type, column_name, ref_table_schema, ref_table_name, ref_column_name`. This is `information_schema.key_column_usage` joined to its constraints. |
-| `--classified` | `column_classes.csv` from `new stuff/column-classify/column_classify.py`, read through its `load_classes` (a file in the old shape exits 2). A classified column's checks become `error` and gain a format check; the classes of every object naming the same table and column are unioned. Classes only steer severity here, so no policy is read. |
+| `--classified` | `column_classes.csv` from `new stuff/column-classify/column_classify.py`, read through its `load_classes` (a file in the old shape exits 2). A classified column's checks become `error` and gain a format check; the classes of every object naming the same table and column are unioned. Classes only steer severity here, so no policy is read and the policy's optional `unclassified` rule does not apply. |
 
 ## Output
 

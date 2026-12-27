@@ -131,5 +131,64 @@ class TestPolicy(unittest.TestCase):
         self.assertEqual((r.action["action"], r.gaps), ("drop", ("nope",)))
 
 
+class TestUnclassified(unittest.TestCase):
+    """The optional top-level `unclassified` field: the rule for a column with no class."""
+
+    def test_absent_field_keeps_every_destination(self):
+        p = policy.parse_policy(doc())
+        self.assertEqual(p.unclassified, {})
+        for dest in policy.DESTINATIONS:
+            self.assertEqual(policy.rule_for_unclassified(p, dest), {"action": "keep"})
+
+    def test_set_field_gives_the_rule_per_destination(self):
+        d = doc()
+        d["unclassified"] = {"release": "drop", "llm": {"action": "redact"}, "dev_copy": "keep"}
+        p = policy.parse_policy(d)
+        self.assertEqual(policy.rule_for_unclassified(p, "release"), {"action": "drop"})
+        self.assertEqual(policy.rule_for_unclassified(p, "llm"), {"action": "redact"})
+        self.assertEqual(policy.rule_for_unclassified(p, "dev_copy"), {"action": "keep"})
+        self.assertEqual(policy.rule_for_unclassified(p, "message"), {"action": "keep"})   # left out: keep
+
+    def test_rule_for_unclassified_refuses_unknown_destination(self):
+        with self.assertRaisesRegex(policy.PolicyError, "warehouse"):
+            policy.rule_for_unclassified(policy.parse_policy(doc()), "warehouse")
+
+    def test_bad_destination_rule_or_shape_refused(self):
+        for bad in ({"warehouse": "drop"}, {"release": "shred"}, {"release": None},
+                    {"release": {"action": "mask", "keep_last": -1}}, ["drop"], "drop", None):
+            d = doc()
+            d["unclassified"] = bad
+            with self.assertRaises(policy.PolicyError, msg=repr(bad)):
+                policy.parse_policy(d)
+
+    def test_needs_no_decision(self):
+        d = doc()
+        d["unclassified"] = {"release": "drop"}
+        self.assertEqual(policy.parse_policy(d).unclassified, {"release": {"action": "drop"}})
+
+    def test_hash_changes_only_when_the_field_is_present(self):
+        plain = policy.parse_policy(doc()).sha256
+        self.assertEqual(plain, policy._hash(doc()))
+        d = doc()
+        d["unclassified"] = {"release": "drop"}
+        self.assertNotEqual(policy.parse_policy(d).sha256, plain)
+
+    def test_hash_golden_without_the_field(self):
+        # recorded before the field existed: a policy without it hashes exactly as before
+        self.assertEqual(policy.parse_policy(doc()).sha256,
+                         "sha256:079949cc28df09861355783c355cf653de7300670638695716552acc968b0d1a")
+
+    def test_example_documents_the_field(self):
+        p = policy.load_policy(EXAMPLE)
+        self.assertEqual(policy.rule_for_unclassified(p, "release"), {"action": "drop"})
+
+    def test_unclassified_rule_reaches_resolve(self):
+        d = doc()
+        d["unclassified"] = {"release": "drop"}
+        p = policy.parse_policy(d)
+        r = resolve.resolve({}, destination="release", unclassified=policy.rule_for_unclassified(p, "release"))
+        self.assertEqual((r.action, r.source, r.gaps), ({"action": "drop"}, "unclassified", ()))
+
+
 if __name__ == "__main__":
     unittest.main()

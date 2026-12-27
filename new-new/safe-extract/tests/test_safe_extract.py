@@ -349,6 +349,38 @@ class PolicyTests(Base):
         self.assertEqual(code, 2, text)
         self.assertIn("safe-extract does not support action fake", text)
 
+    def unclassified_plan(self, rule, member_ref=None):
+        doc = dict(policy_doc(self.rules), unclassified={"release": rule})
+        cfg = dict(self.cfg, column_actions={"member_ref": member_ref} if member_ref else {})
+        plan, _, _, _ = se.plan_columns(HEADER, cfg, None, parse_policy(doc))
+        return plan
+
+    def test_unclassified_rule_applies_to_columns_nothing_classified(self):
+        plan = self.unclassified_plan("drop")
+        self.assertEqual((plan["region"].action, plan["region"].source), ({"action": "drop"}, "unclassified"))
+        self.assertEqual(plan["contact_email"].source, "class:person_identifier")   # config `classified`
+        plan = self.unclassified_plan("keep")
+        self.assertEqual((plan["region"].action, plan["region"].source), ({"action": "keep"}, "unclassified"))
+
+    def test_config_action_and_unclassified_rule_stricter_wins(self):
+        plan = self.unclassified_plan("redact", member_ref={"action": "mask", "keep_last": 4})
+        self.assertEqual((plan["member_ref"].action, plan["member_ref"].source), ({"action": "redact"}, "unclassified"))
+        plan = self.unclassified_plan({"action": "generalize", "how": "prefix", "n": 2},
+                                      member_ref={"action": "mask", "keep_last": 4})
+        self.assertEqual((plan["member_ref"].action, plan["member_ref"].source),
+                         ({"action": "mask", "keep_last": 4}, "config:column_actions"))
+        with self.assertRaisesRegex(se.ConfigError, "equally strict"):
+            self.unclassified_plan({"action": "mask", "keep_last": 2}, member_ref={"action": "mask", "keep_last": 4})
+
+    def test_unclassified_rule_safe_extract_cannot_apply_is_exit_2(self):
+        self.policy_path.write_text(json.dumps(dict(policy_doc(self.rules), unclassified={"release": "fake"})),
+                                    encoding="utf-8")
+        code, text = run(self.args())
+        self.assertEqual(code, 2, text)
+        self.assertIn("unclassified", text)
+        self.assertIn("safe-extract does not support action fake", text)
+        self.assertFalse(self.out.exists())
+
     def test_manifest_records_policy(self):
         code, text = run(self.args())
         self.assertEqual(code, 0, text)

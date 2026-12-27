@@ -150,8 +150,8 @@ def build_plan(classes, policy):
     found = {}
     for row in classes.rows:
         res = column_classify.resolve_for(row, policy, DESTINATION)
-        if res.source == "unclassified":
-            continue
+        if res.source == "unclassified" and res.action["action"] == "keep":
+            continue                       # the policy's unclassified dev_copy rule is keep (or unset)
         label = res.action.get("label") or (row.classes[0] if row.classes else row.column).upper()
         found.setdefault((table_of(row.object), row.column), []).append((row, res, label))
     entries, gaps = [], []

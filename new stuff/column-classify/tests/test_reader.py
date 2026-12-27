@@ -111,6 +111,24 @@ class ReaderTests(unittest.TestCase):
         res = cc.resolve_for(row, self.v1, "release")
         self.assertEqual((res.action["action"], res.source), ("keep", "unclassified"))
 
+    def test_unmatched_column_takes_the_policy_unclassified_rule(self):
+        doc = {"version": "v4", "unclassified": {"release": "drop", "llm": {"action": "redact"}},
+               "classes": {"person_identifier": {"severity": "high", "decision": DECISION,
+                                                 "rules": {"release": "keep", "dev_copy": "drop"}}}}
+        policy = parse_policy(doc)
+        write_csv(self.p, policy)
+        rows = {r.column: r for r in cc.load_classes(self.p).rows}
+        res = cc.resolve_for(rows["status"], policy, "release")
+        self.assertEqual((res.action, res.source, res.gaps), ({"action": "drop"}, "unclassified", ()))
+        self.assertEqual(cc.resolve_for(rows["status"], policy, "llm").action, {"action": "redact"})
+        self.assertEqual(cc.resolve_for(rows["status"], policy, "dev_copy").action, {"action": "keep"})
+        # classified columns and overrides are untouched
+        self.assertEqual(cc.resolve_for(rows["customer_email"], policy, "release").source, "class:person_identifier")
+        self.assertEqual(cc.resolve_for(rows["contact_email"], policy, "release").source, "override:privacy-officer")
+        # the shared answer for a column with no row in the file at all
+        self.assertEqual(cc.resolve_unclassified(policy, "release"), res)
+        self.assertEqual(cc.resolve_unclassified(self.v1, "release").action, {"action": "keep"})
+
     def test_blank_class_never_resolves_to_keep(self):
         # a blank entry in a list, and a blank cell on a row that has a match recorded
         write_csv(self.p, self.v2, rows=[

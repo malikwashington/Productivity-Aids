@@ -3,16 +3,21 @@
 A class has a severity, a recorded decision (who decided, why, what it covers) and one rule per
 destination. A destination with no rule comes back as None, so the failure happens where the rule
 is needed (column_actions.resolve counts None as `drop` and reports a gap).
+
+The optional top-level `unclassified` maps a destination to the rule for a column with no class.
+It is a default, not a decision about data anyone has looked at, so it needs no decision. Without
+it, or for a destination it leaves out, such a column is kept.
 """
 import hashlib
 import json
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Dict, Iterable, Mapping, NamedTuple, Optional
 
 from column_actions.actions import ActionError, normalise
 
 __all__ = ["DESTINATIONS", "SEVERITIES", "MIN_JUSTIFICATION", "PolicyError", "DataClass", "Policy",
-           "parse_policy", "load_policy", "rules_for", "validate_decision"]
+           "parse_policy", "load_policy", "rules_for", "rule_for_unclassified", "validate_decision"]
 
 DESTINATIONS = ("dev_copy", "release", "message", "llm")
 SEVERITIES = ("low", "medium", "high")
@@ -34,6 +39,7 @@ class Policy(NamedTuple):
     version: str
     sha256: str
     classes: Mapping[str, DataClass]
+    unclassified: Mapping[str, dict] = MappingProxyType({})
 
 
 def _hash(doc: Mapping) -> str:
@@ -54,6 +60,23 @@ def validate_decision(name: str, decision: Any) -> dict:
             or not all(isinstance(c, str) and c.strip() for c in covers)):
         raise PolicyError(f"class {name}: decision.covers needs at least one scope")
     return dict(decision)
+
+
+def _rule(spec: Any, where: str) -> dict:
+    try:
+        return normalise(spec, where=where)
+    except ActionError as exc:
+        raise PolicyError(str(exc)) from exc
+
+
+def _unclassified(doc: Mapping) -> Dict[str, dict]:
+    raw = doc.get("unclassified", {})
+    if not isinstance(raw, dict):
+        raise PolicyError("unclassified must be an object mapping a destination to a rule")
+    for dest in raw:
+        if dest not in DESTINATIONS:
+            raise PolicyError(f"unclassified: unknown destination {dest!r}; use one of {', '.join(DESTINATIONS)}")
+    return {dest: _rule(spec, f"unclassified, destination {dest}") for dest, spec in raw.items()}
 
 
 def parse_policy(doc: Mapping) -> Policy:
@@ -82,12 +105,9 @@ def parse_policy(doc: Mapping) -> Policy:
                 raise PolicyError(f"class {name}: unknown destination {dest!r}; use one of {', '.join(DESTINATIONS)}")
             if spec is None:
                 continue
-            try:
-                rules[dest] = normalise(spec, where=f"class {name}, destination {dest}")
-            except ActionError as exc:
-                raise PolicyError(str(exc)) from exc
+            rules[dest] = _rule(spec, f"class {name}, destination {dest}")
         classes[name] = DataClass(name, severity, decision, rules)
-    return Policy(version, _hash(doc), classes)
+    return Policy(version, _hash(doc), classes, _unclassified(doc))
 
 
 def load_policy(path) -> Policy:
@@ -112,3 +132,10 @@ def rules_for(policy: Policy, class_names: Iterable[str], destination: str) -> D
             raise PolicyError(f"unknown class {name!r}; the policy defines {', '.join(sorted(policy.classes)) or 'none'}")
         out[name] = policy.classes[name].rules[destination]
     return out
+
+
+def rule_for_unclassified(policy: Policy, destination: str) -> dict:
+    """The rule for a column with no class: the policy's `unclassified` entry, else keep."""
+    if destination not in DESTINATIONS:
+        raise PolicyError(f"unknown destination {destination!r}; use one of {', '.join(DESTINATIONS)}")
+    return dict(policy.unclassified.get(destination) or {"action": "keep"})

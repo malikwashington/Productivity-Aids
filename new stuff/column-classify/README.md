@@ -74,7 +74,10 @@ This module owns the file and is its only reader. Load the module through `_kitp
   written under a different policy.
 - `resolve_for(row, policy, destination)` returns the `column_actions` resolution. A class the policy
   does not define raises `PolicyError`; it is never dropped from the call. A row no pattern matched has
-  no classes and resolves to `keep` (`unclassified`), as `column_actions.resolve` defines.
+  no classes and resolves to the policy's optional `unclassified` rule for the destination, or `keep`
+  without one (source `unclassified` either way).
+- `resolve_unclassified(policy, destination)` is the same answer for a column with no row in the file;
+  redact and safe-extract use it so every tool treats such a column alike.
 
 ## Copied files
 

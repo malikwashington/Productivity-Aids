@@ -195,9 +195,11 @@ def plan_columns(header, cfg, classes, policy):
 
     plan: {column: Resolution}. A column gets the release rule of its classes (from `classes`, the
     column_classes.csv rows, plus config `classified`) or its recorded override; a column nothing
-    classified takes its config `column_actions` entry, or is kept. A classified column may not also
-    have a config action (ConfigError): its action is the policy's. A column name under several
-    objects must resolve to the same action and token label under each, or ConfigError names them.
+    classified takes the policy's `unclassified` release rule (keep without one), or its config
+    `column_actions` entry where that is stricter; the two at one rank but different raise
+    ConfigError. A classified column may not also have a config action (ConfigError): its action
+    is the policy's. A column name under several objects must resolve to the same action and token
+    label under each, or ConfigError names them.
     failures: one line per column whose class has no release rule (such a column resolves to drop).
     """
     explicit = {c: config_action(c, a) for c, a in (cfg.get("column_actions") or {}).items()}
@@ -217,7 +219,7 @@ def plan_columns(header, cfg, classes, policy):
         cls = list(dict.fromkeys(c for r in rows for c in r.classes))
         if cls:
             classified[col] = cls
-        res, label = Resolution({"action": "keep"}, "unclassified", ()), col.upper()
+        res, label = column_classify.resolve_unclassified(policy, DESTINATION), col.upper()
         missing = sorted({g for _, x in found for g in x.gaps})
         if missing:
             failures.append(f"classified: column {col} ({';'.join(cls)}) has no {DESTINATION} rule for class "
@@ -236,7 +238,13 @@ def plan_columns(header, cfg, classes, policy):
                 raise ConfigError(f"column_actions.{col}: column {col} is classified ({res.source}); its action "
                                   f"is the policy's {DESTINATION} rule, or an override in column-classify "
                                   f"(columns.<object>.<column>.overrides)")
-            res = Resolution(explicit[col], "config:column_actions", ())
+            mine = explicit[col]
+            if actions.rank(mine) == actions.rank(res.action) and mine != res.action:
+                raise ConfigError(f"column_actions.{col}: {json.dumps(mine, sort_keys=True)} and the policy's "
+                                  f"unclassified {DESTINATION} rule {json.dumps(res.action, sort_keys=True)} "
+                                  f"are equally strict; make them agree")
+            if actions.stricter(mine, res.action) is mine:
+                res = Resolution(mine, "config:column_actions", ())
         actions.require_supported(res.action, SAFE_EXTRACT_SUPPORTS, tool="safe-extract",
                                   where=f"column {col} ({res.source}, destination {DESTINATION})")
         plan[col], labels[col] = res, label

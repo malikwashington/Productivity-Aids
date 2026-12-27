@@ -7,7 +7,8 @@ A column has parent classes; each class has a rule per destination, or none. The
      (mask keep_last vs keep_domain, generalize year vs month), neither is safe for the other's
      data, so the column gets the constant `redact` with source `tie:<class>,<class>`; identical
      actions merge;
-  3. a column with no parents is kept.
+  3. a column with no parents gets `unclassified`, the client policy's rule for such a column,
+     and is kept when there is none.
 """
 from typing import Any, Mapping, NamedTuple, Optional, Sequence, Tuple
 
@@ -28,7 +29,7 @@ class Resolution(NamedTuple):
 
 
 def resolve(parents: Mapping[str, Optional[Mapping]], *, destination: str,
-            overrides: Sequence[Override] = ()) -> Resolution:
+            overrides: Sequence[Override] = (), unclassified: Optional[Mapping] = None) -> Resolution:
     """Resolve one column. `parents` maps each class to its rule for `destination`, or None.
 
     An override leaves no gaps: it is a recorded decision for exactly this column and destination.
@@ -43,7 +44,10 @@ def resolve(parents: Mapping[str, Optional[Mapping]], *, destination: str,
         action = normalise(mine[0].action, where=f"override for destination {destination}")
         return Resolution(action, f"override:{by}", ())
     if not parents:
-        return Resolution({"action": "keep"}, "unclassified", ())
+        if unclassified is None:
+            return Resolution({"action": "keep"}, "unclassified", ())
+        return Resolution(normalise(unclassified, where=f"unclassified, destination {destination}"),
+                          "unclassified", ())
     candidates, gaps = [], []
     for name in sorted(parents):
         rule = parents[name]

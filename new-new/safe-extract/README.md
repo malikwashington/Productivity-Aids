@@ -69,8 +69,11 @@ Actions are column-actions' action objects: `keep`, `drop`, `null`, `redact`, `h
 `****0101`; `keep_domain`), and `generalize` (`how`: year, month, zip3, prefix, bucket; `n`).
 safe-extract refuses `fake` and `date_shift` (exit 2, naming the column, the class and the tool).
 
-A classified column's action is the policy's. Config `column_actions` gives an action to a column
-nothing classified, for example `{"action": "mask", "keep_last": 4}` or `"drop"`. A `column_actions`
+A classified column's action is the policy's. A column nothing classified gets the policy's optional
+`unclassified` release rule (keep without one). Config `column_actions` gives an action to a column
+nothing classified, for example `{"action": "mask", "keep_last": 4}` or `"drop"`; where the policy
+also sets an `unclassified` rule the stricter of the two applies, and two different actions of the
+same strictness exit 2. A `column_actions`
 entry for a classified column exits 2: record an override in column-classify instead. The old string
 forms (`mask:4`, `generalize:year`) exit 2 with the action object to write.
 

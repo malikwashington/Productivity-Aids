@@ -1,5 +1,6 @@
 {
   "version": "2026-12-25.1",
+  "unclassified": {"release": "drop", "llm": {"action": "redact"}, "dev_copy": "keep", "message": "drop"},
   "classes": {
     "person_identifier": {
       "severity": "high",

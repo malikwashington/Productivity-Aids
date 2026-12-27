@@ -71,6 +71,27 @@ class TestResolve(unittest.TestCase):
         r = resolve.resolve({}, destination="release")
         self.assertEqual((r.action, r.source, r.gaps), ({"action": "keep"}, "unclassified", ()))
 
+    def test_no_parents_takes_the_unclassified_rule(self):
+        r = resolve.resolve({}, destination="release", unclassified="drop")
+        self.assertEqual((r.action, r.source, r.gaps), ({"action": "drop"}, "unclassified", ()))
+        r = resolve.resolve({}, destination="release", unclassified={"action": "mask", "keep_last": 2})
+        self.assertEqual((r.action, r.source), ({"action": "mask", "keep_last": 2}, "unclassified"))
+        r = resolve.resolve({}, destination="release", unclassified=None)
+        self.assertEqual((r.action, r.source), ({"action": "keep"}, "unclassified"))
+
+    def test_unclassified_rule_is_normalised(self):
+        with self.assertRaisesRegex(ActionError, "unclassified"):
+            resolve.resolve({}, destination="release", unclassified={"action": "shred"})
+
+    def test_unclassified_rule_does_not_touch_classes_or_overrides(self):
+        r = resolve.resolve({"a": {"action": "keep"}}, destination="release", unclassified="drop")
+        self.assertEqual((r.action, r.source), ({"action": "keep"}, "class:a"))
+        r = resolve.resolve({"a": None}, destination="release", unclassified="keep")
+        self.assertEqual((r.action["action"], r.gaps), ("drop", ("a",)))
+        o = resolve.Override("release", {"action": "keep"}, "reviewed", {"by": "dpo"})
+        r = resolve.resolve({}, destination="release", overrides=[o], unclassified="drop")
+        self.assertEqual((r.action, r.source), ({"action": "keep"}, "override:dpo"))
+
     def test_explain(self):
         r = resolve.resolve({"internal": {"action": "keep"}, "financial": None, "health": None}, destination="release")
         self.assertEqual(resolve.explain(r, column="salary"),

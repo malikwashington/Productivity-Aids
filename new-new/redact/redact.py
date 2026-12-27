@@ -79,7 +79,7 @@ sys.path.insert(0, str(resolve("column-actions", start=HERE)))
 sys.path.insert(0, str(resolve("data-classes", start=HERE)))
 from column_actions import actions, manifest, tokenizer  # noqa: E402
 from column_actions.actions import VOCABULARY, ActionError  # noqa: E402
-from column_actions.resolve import Resolution, explain  # noqa: E402
+from column_actions.resolve import explain  # noqa: E402
 from data_classes.policy import DESTINATIONS, PolicyError, load_policy, parse_policy, rules_for  # noqa: E402,F401
 
 _spec = importlib.util.spec_from_file_location("column_classify",
@@ -540,9 +540,9 @@ def scan(paths, profile, ignore=()):
 def plan_columns(header, classes, policy, destination: str):
     """Return ({column: Resolution}, gaps) for one destination.
 
-    A column with no row in `classes` resolves with no classes (kept, `unclassified`). A column name
-    under several objects must resolve to the same action under each, or RedactError names them
-    (narrow the file with --object). Gaps are `explain` lines for the columns where a class had no
+    A column with no row in `classes` resolves like a row with no class: the policy's `unclassified`
+    rule for the destination, kept without one. A column name under several objects must resolve to
+    the same action under each, or RedactError names them (narrow the file with --object). Gaps are `explain` lines for the columns where a class had no
     rule; such a column resolves to drop.
     """
     rows = {}
@@ -552,7 +552,7 @@ def plan_columns(header, classes, policy, destination: str):
     for col in header:
         found = [column_classify.resolve_for(r, policy, destination) for r in rows.get(col, ())]
         if not found:
-            res = Resolution({"action": "keep"}, "unclassified", ())
+            res = column_classify.resolve_unclassified(policy, destination)
         else:
             if any(r.action != found[0].action for r in found[1:]):
                 objects = ", ".join(f"{row.object} ({json.dumps(r.action, sort_keys=True)} from {r.source})"

@@ -123,7 +123,8 @@ How an action is chosen for each column, for `--destination`:
    action (and params) under each; if not, the run exits 2 naming the objects.
 4. A class with no rule for the destination is a **gap**: it counts as `drop`, and the run exits 1
    and writes nothing. A class the policy does not define exits 2.
-5. A column no pattern classified is kept.
+5. A column no pattern classified, or with no row in `--classes`, gets the policy's optional
+   `unclassified` rule for the destination (data-classes README), and is kept without one.
 
 The old profile keys `class_actions`, `columns` and `default_action` exit 2, naming where each moved.
 

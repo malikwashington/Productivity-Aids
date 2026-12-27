@@ -363,6 +363,27 @@ class DerivedMasks(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("ELSE NULL END AS amount", table_block(sql, "app.orders"))
 
+    def unclassified_policy(self, rule):
+        doc = dict(POLICY, unclassified={"release": rule})
+        self.policy.write_text(json.dumps(doc), encoding="utf-8")
+        write_classes(self.classes, ORDERS_CLASSES, doc)
+
+    def test_unclassified_release_drop_renders_as_null(self):
+        self.unclassified_policy("drop")
+        code, sql, err = self.generate()
+        self.assertEqual(code, 0, err)
+        self.assertIn("ELSE NULL END AS order_id", table_block(sql, "app.orders"))
+
+    def test_unclassified_rule_the_engines_cannot_apply_is_exit_2_naming_it(self):
+        for rule, named in (("hmac", "hmac"), ({"action": "mask", "keep_last": 2}, '"keep_last": 2')):
+            with self.subTest(rule=rule):
+                self.unclassified_policy(rule)
+                code, out, err = self.generate()
+                self.assertEqual(code, 2, err)
+                self.assertEqual(out, "")
+                self.assertIn(named, err)
+                self.assertIn("order_id", err)
+
     def test_classified_column_missing_from_the_columns_list_is_exit_2(self):
         write_classes(self.classes, [("app.orders", "ssn", ["secret"])], POLICY)
         code, _, err = self.generate()
