@@ -25,6 +25,14 @@ Steps 1 to 5 are `normalise`. The literal value `~` renders as `\~` and the sent
 
 The text carries no types, so these fold by design: `None` and `""`, `1` and `"1"`, `True` and `"true"` each hash alike. `fixed(None, n)` is `""`, so a NULL numeric column hashes as NULL. Escaping is done by `normalise` (not `escape_join`, which cannot escape the tilde); a mirror applies it per field.
 
+### Optional: keep NULL distinct from the empty string
+
+The fold in rule 1 is the default and the contract (Ruling R71). A reconciliation that has to catch a loader turning NULL into `""`, or the reverse, can opt out of it with the keyword-only `null_distinct_from_empty=True`, accepted by `normalise`, `fixed`, `row_digest` and `fingerprint`. Both sides must use the same setting. Only rule 1 changes:
+
+1'. `None` renders as `~`; `""` renders as the empty string.
+
+An empty field then joins as nothing between two separators (`["a", "", "c"]` is `a||c`, `["a", None, "c"]` is `a|~|c`), and the digests differ. The rendering is still injective: a real `~` is `\~`, so only a NULL is a bare `~`. Still folded in this mode: `1` and `"1"`, `True` and `"true"`. `fixed(None, n, null_distinct_from_empty=True)` is `None` rather than `""`, so a NULL numeric column stays NULL. The lib trims nothing; a whitespace-only string is its own value (recon's strings are trimmed in SQL before the rule applies, so there `"  "` becomes `""`, not NULL). In SQL the mode is `COALESCE(v, '~')` instead of `COALESCE(NULLIF(v, ''), '~')`; an engine where `''` is NULL (Oracle) cannot mirror it.
+
 Pinned by literal goldens in `tests/test_rowset_fingerprint.py` (`test_row_digest_goldens` and `test_normalise_goldens`), which include values with `~`, `\`, `|`, an empty string and `None`.
 
 ```

@@ -40,12 +40,14 @@ Design problem:
 
 Shape:
     SENTINEL                                  -- what NULL and "" both become
-    normalise(value) -> str
-    fixed(value, places) -> str               -- for the numeric columns whose rendering must be pinned
-    row_digest(values, *, digest=md5_hex) -> str
+    normalise(value, *, null_distinct_from_empty=False) -> str
+    fixed(value, places, *, null_distinct_from_empty=False) -> Optional[str]
+                                              -- for the numeric columns whose rendering must be pinned
+    row_digest(values, *, digest=md5_hex, null_distinct_from_empty=False) -> str
     Bucket(rows, metric_sum, distinct_digests)
     Fingerprint(digest, row_count, metric_sum, bucket_count, buckets)
-    fingerprint(rows, *, metric=None, width=2, places=6, digest=md5_hex) -> Fingerprint
+    fingerprint(rows, *, metric=None, width=2, places=6, digest=md5_hex,
+                null_distinct_from_empty=False) -> Fingerprint
     differing_buckets(left, right) -> list[str]
 
 The text rule (pinned, Ruling R66; recon's SQL mirrors it character for character):
@@ -63,6 +65,22 @@ The text rule (pinned, Ruling R66; recon's SQL mirrors it character for characte
     Folds are part of the contract, because the text carries no types: None and "" are one value;
     1 and "1" are one value; True and "true" are one value. Escaping lives in `normalise` (not in
     `escape_join`, which cannot escape the tilde), and a mirror must apply it per field.
+
+The opt-in mode (`null_distinct_from_empty=True`; the default False is the contract above, Ruling R71):
+    Folding None and "" is the default because most migrations want a loader's NULL-to-blank change
+    ignored. A reconciliation that must catch exactly that change turns the option on, on BOTH sides
+    (it is part of the rule, so a side that does not set it computes a different digest). Only rule 1
+    changes:
+    1'. None renders as ~ (SENTINEL) and "" renders as the empty string. So a "" field joins as nothing
+        between two separators, and a NULL field as ~; the two digests differ. The rendering stays
+        injective: "~" is still escaped to \~, so only a NULL is ever a bare ~, and only an empty
+        value is ever an empty field.
+    Rules 2 to 6 are unchanged. Still folded in this mode: 1 and "1", True and "true". `fixed` then
+    keeps a None as None (rather than "") so a NULL numeric column still hashes as NULL. Nothing in
+    this module trims; a whitespace-only string is its own value here. A caller that trims (recon
+    does, for strings) folds whitespace-only into "" before the rule applies, and not into NULL.
+    In SQL the mode is COALESCE(v, '~') in place of COALESCE(NULLIF(v, ''), '~'). It cannot be
+    mirrored on an engine where '' is NULL (Oracle).
 
 Deliberately not:
     - It does not connect to anything or generate SQL. The per-engine query is the caller's, because
@@ -141,7 +159,7 @@ def md5_hex(text: str) -> str:
         return hashlib.md5(data).hexdigest()  # noqa: S324 - not security
 
 
-def normalise(value: Any) -> str:
+def normalise(value: Any, *, null_distinct_from_empty: bool = False) -> str:
     r"""Render one value as the text both engines must agree on (rules 1 to 5 of the text rule).
 
     None and the empty string both become SENTINEL, which is the single most important rule here: it
@@ -149,6 +167,10 @@ def normalise(value: Any) -> str:
     about whether `''` is NULL. In any other value, backslash is escaped first (`\` becomes `\\`),
     then the tilde (`~` becomes `\~`), then the separator (`|` becomes `\|`), so the text "~" is
     never the sentinel and a field can never contain an unescaped separator.
+
+    With `null_distinct_from_empty=True` only None becomes SENTINEL; the empty string renders as the
+    empty string, so NULL and "" stay different (see "The opt-in mode" in the module docstring). It is
+    keyword-only and False by default, which is the folding contract (R71), byte for byte.
 
     A bool renders as "true"/"false" rather than Python's "True"/"False", because that is what SQL
     engines emit. Everything else goes through `str`.
@@ -165,12 +187,12 @@ def normalise(value: Any) -> str:
         return "true" if value else "false"
     text = str(value)
     if text == "":
-        return SENTINEL
+        return "" if null_distinct_from_empty else SENTINEL
     return (text.replace(ESCAPE, ESCAPE + ESCAPE).replace(SENTINEL, ESCAPE + SENTINEL)
             .replace(SEPARATOR, ESCAPE + SEPARATOR))
 
 
-def fixed(value: Any, places: int) -> str:
+def fixed(value: Any, places: int, *, null_distinct_from_empty: bool = False) -> Optional[str]:
     """Render a number to exactly `places` decimals, so an int and a float of equal value agree.
 
     The fix for the int/float mismatch `normalise` cannot resolve on its own: pick the number of
@@ -180,11 +202,16 @@ def fixed(value: Any, places: int) -> str:
     are formatted exactly, however large; a float, or a numeric str, goes through float. A result that rounds to zero is "0.00", never "-0.00", because engines disagree on
     the sign of a negative zero.
 
+    With `null_distinct_from_empty=True` a None gives None (not ""), so `normalise(..., null_distinct_from_empty=True)`
+    still renders it as NULL; "" gives "" and renders as empty. The result is then Optional[str].
+
     Raises InputError on a value that is not a number (a bool is not one), and NonFinite on NaN or
     an infinity, rather than falling back to `str` -- a numeric column holding text or a NaN is a
     finding, not something to hash quietly.
     """
     places = require_count(places, what="places")
+    if value is None and null_distinct_from_empty:
+        return None
     if value is None or (isinstance(value, str) and value == ""):
         return ""
     if isinstance(value, bool):
@@ -213,7 +240,12 @@ def fixed(value: Any, places: int) -> str:
     return text
 
 
-def row_digest(values: Iterable[Any], *, digest: Callable[[str], str] = md5_hex) -> str:
+def row_digest(
+    values: Iterable[Any],
+    *,
+    digest: Callable[[str], str] = md5_hex,
+    null_distinct_from_empty: bool = False,
+) -> str:
     r"""The digest of one row: its values normalised, escaped, joined with "|", hashed.
 
     The fields are `normalise(value)`, already escaped, joined with "|", so a `|` or `\` inside a
@@ -221,8 +253,11 @@ def row_digest(values: Iterable[Any], *, digest: Callable[[str], str] = md5_hex)
 
     Column order is the caller's and must be identical on both sides. It is not sorted here, because
     two different columns holding the same value would then make two different rows identical.
+
+    `null_distinct_from_empty` is passed to `normalise` for every field; both sides of a comparison
+    must use the same setting.
     """
-    fields = [normalise(value) for value in require_sequence_not_str(values, what="values")]
+    fields = [normalise(value, null_distinct_from_empty=null_distinct_from_empty) for value in require_sequence_not_str(values, what="values")]
     if not fields:
         raise EmptyInput("a row needs at least one value")
     return digest(SEPARATOR.join(fields))
@@ -281,6 +316,7 @@ def fingerprint(
     width: int = 2,
     places: int = 6,
     digest: Callable[[str], str] = md5_hex,
+    null_distinct_from_empty: bool = False,
 ) -> Fingerprint:
     """Fingerprint `rows`, bucketed by the first `width` characters of each row's own digest.
 
@@ -293,6 +329,9 @@ def fingerprint(
     `width` sets the number of buckets: 1 gives 16, 2 gives 256, 3 gives 4096. Two is the usual
     choice; it localises a mismatch to well under half a percent of the table while keeping the
     per-bucket summary small enough to ship in a report.
+
+    `null_distinct_from_empty` is passed to `row_digest`, so it changes which bucket a row with a NULL or
+    empty field lands in. Use the same value on both sides.
 
     The final digest comes from the per-bucket summaries *sorted by bucket id*, so the order rows
     arrive in cannot change it. An empty row set gets the digest of nothing, a row count of zero and
@@ -310,7 +349,7 @@ def fingerprint(
     seen: Dict[str, set] = {}
 
     for index, row in enumerate(materialised):
-        row_hash = row_digest(row, digest=digest)
+        row_hash = row_digest(row, digest=digest, null_distinct_from_empty=null_distinct_from_empty)
         bucket = row_hash[:width]
         counts[bucket] = counts.get(bucket, 0) + 1
         seen.setdefault(bucket, set()).add(row_hash)

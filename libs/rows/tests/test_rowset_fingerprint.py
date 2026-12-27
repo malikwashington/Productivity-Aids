@@ -366,5 +366,71 @@ class TestReviewFixes(unittest.TestCase):
         self.assertEqual(rf.row_digest([None]), rf.row_digest([""]))
 
 
+class TestNullDistinctFromEmpty(unittest.TestCase):
+    """The opt-in mode: NULL is ~, "" is empty, and the rendering stays injective."""
+
+    def n(self, value):
+        return rf.normalise(value, null_distinct_from_empty=True)
+
+    def test_default_is_the_fold_and_is_unchanged(self):
+        self.assertEqual(rf.normalise(None, null_distinct_from_empty=False), "~")
+        self.assertEqual(rf.normalise("", null_distinct_from_empty=False), "~")
+        self.assertEqual(rf.row_digest(["a", None]), rf.row_digest(["a", ""], null_distinct_from_empty=False))
+        self.assertEqual(rf.row_digest(["a", "b"]), "d0726241020676b14aa6298ce6a18b21")
+        self.assertEqual(rf.row_digest([None]), "4c761f170e016836ff84498202b99827")
+
+    def test_null_and_empty_are_distinct(self):
+        self.assertEqual((self.n(None), self.n("")), ("~", ""))
+        self.assertNotEqual(rf.row_digest(["a", None, "c"], null_distinct_from_empty=True),
+                            rf.row_digest(["a", "", "c"], null_distinct_from_empty=True))
+
+    def test_empty_field_joins_as_nothing(self):
+        fields = [self.n(v) for v in ("a", "", "c")]
+        self.assertEqual("|".join(fields), "a||c")
+        self.assertEqual(rf.row_digest(["a", "", "c"], null_distinct_from_empty=True), rf.md5_hex("a||c"))
+        self.assertEqual(rf.row_digest([""], null_distinct_from_empty=True), rf.md5_hex(""))
+
+    def test_whitespace_is_its_own_value_not_null(self):
+        self.assertEqual(self.n(" "), " ")
+        self.assertNotEqual(self.n(" "), self.n(None))
+        self.assertNotEqual(self.n(" "), self.n(""))
+
+    def test_other_rules_unchanged(self):
+        for value in ("~", "\\~", "a|b", "x", 1, True, "\\"):
+            self.assertEqual(self.n(value), rf.normalise(value), value)
+        self.assertEqual(self.n(1), self.n("1"))
+        self.assertEqual(self.n(True), self.n("true"))
+
+    def test_injective(self):
+        values = [None, "", " ", "~", "\\~", "a|b", "\\", "|", "~~"]
+        rendered = [self.n(v) for v in values]
+        self.assertEqual(len(set(rendered)), len(values))
+        rows = [[a, b] for a in values for b in values]
+        texts = ["|".join(self.n(v) for v in row) for row in rows]
+        self.assertEqual(len(set(texts)), len(rows))
+        triples = [[a, b, c] for a in (None, "") for b in (None, "") for c in (None, "")]
+        self.assertEqual(len({"|".join(self.n(v) for v in t) for t in triples}), 8)
+        self.assertEqual(len({rf.row_digest(t, null_distinct_from_empty=True) for t in triples}), 8)
+
+    def test_adjacent_empty_fields(self):
+        self.assertNotEqual(rf.row_digest(["", "", "a"], null_distinct_from_empty=True),
+                            rf.row_digest(["", "a", ""], null_distinct_from_empty=True))
+        self.assertNotEqual(rf.row_digest(["", ""], null_distinct_from_empty=True),
+                            rf.row_digest([""], null_distinct_from_empty=True))
+
+    def test_fixed_keeps_null_as_null_only_in_the_mode(self):
+        self.assertEqual(rf.fixed(None, 2), "")
+        self.assertIsNone(rf.fixed(None, 2, null_distinct_from_empty=True))
+        self.assertEqual(rf.fixed("", 2, null_distinct_from_empty=True), "")
+        self.assertEqual(rf.fixed(3, 2, null_distinct_from_empty=True), "3.00")
+
+    def test_fingerprint_threads_the_option(self):
+        a = rf.fingerprint([("k", None)], null_distinct_from_empty=True)
+        b = rf.fingerprint([("k", "")], null_distinct_from_empty=True)
+        self.assertNotEqual(a.digest, b.digest)
+        self.assertEqual(rf.fingerprint([("k", None)]).digest, rf.fingerprint([("k", "")]).digest)
+        self.assertEqual(rf.differing_buckets(a, b) != [], True)
+
+
 if __name__ == "__main__":
     unittest.main()

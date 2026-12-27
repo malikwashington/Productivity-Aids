@@ -11,6 +11,7 @@
   "hex8_int": "TO_NUMBER(SUBSTR({hex}, 1, 8), 'XXXXXXXX')",
   "mod": "MOD({a}, {n})",
   "limit": "{sql} FETCH FIRST {n} ROWS ONLY",
+  "empty_is_null": true,
   "sqlglot": "oracle",
-  "notes": "Oracle treats '' as NULL. The rows text rule renders both as ~, so row and key texts still match other engines, and a NULL key hashes like any other. STANDARD_HASH needs 12c+."
+  "notes": "Oracle treats '' as NULL. The rows text rule renders both as ~, so row and key texts still match other engines, and a NULL key hashes like any other. STANDARD_HASH needs 12c+. \"empty_is_null\" makes recon refuse the null_distinct_from_empty setting for this dialect (exit 2)."
 }

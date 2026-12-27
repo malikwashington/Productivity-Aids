@@ -27,7 +27,9 @@ Usage:
 
 Inputs:
     --config        recon JSON (copy recon.example.json): source / target tables (each with optional
-                    where and dialect), key, columns with types, measures, bucket, drill_cap, hash
+                    where and dialect), key, columns with types, measures, bucket, drill_cap, hash,
+                    null_distinct_from_empty (default false; see README: keeps NULL apart from '',
+                    refused for oracle with exit 2)
     dialects        sqlite built in; postgres, snowflake, databricks, redshift, oracle, sqlserver
                     from <dialect>/dialect.json beside this script
     compile         writes the bucket SQL (and a drill template) per side; nothing is executed.
@@ -87,6 +89,8 @@ def guardrail_path():
     return resolve("sql-and-write-gates", "sql_guardrail", start=HERE, optional=True,
                    fallback="using the built-in read-only check")
 
+#: How a NULL is shown in a value difference when null_distinct_from_empty keeps it apart from ''.
+NULL_SHOWN = "<NULL>"
 FIELDS = ["kind", "key", "column", "actual", "reference", "classification", "note"]
 CLASSES = ("logic", "timing", "data")
 IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*$")
@@ -215,9 +219,19 @@ def load_dialect(name: str) -> dict:
     return d
 
 
+def distinct_mode(cfg: dict) -> bool:
+    """True when the config asks to keep NULL distinct from '' (the lib's null_distinct_from_empty)."""
+    return bool(cfg.get("null_distinct_from_empty", False))
+
+
 class Side:
     def __init__(self, cfg: dict, side: dict, dialect: dict):
         self.cfg, self.side, self.d = cfg, side, dialect
+        self.distinct = distinct_mode(cfg)
+        if self.distinct and dialect.get("empty_is_null"):
+            raise SystemExit("null_distinct_from_empty cannot be used with this dialect: it stores '' as NULL, so "
+                             "NULL and '' cannot be told apart and the setting would silently fold them. "
+                             "Leave the setting off (NULL and '' then hash alike on every engine)")
         self.table = self.ident(side["table"])
 
     def ident(self, name: str) -> str:
@@ -241,13 +255,18 @@ class Side:
         return " || ".join(parts)
 
     def field(self, col: dict) -> str:
-        """rows.rowset_fingerprint.normalise in SQL: escape backslash, then ~, then |; NULL and '' become ~."""
+        """rows.rowset_fingerprint.normalise in SQL: escape backslash, then ~, then |; NULL and '' become ~.
+
+        With null_distinct_from_empty only NULL becomes ~ and '' stays '' (COALESCE without the NULLIF).
+        """
         b = self.d["backslash"]
         e = self.value(col)
         e = f"REPLACE({e}, {b}, {self.cat(b, b)})"
         for ch in (SENTINEL, SEPARATOR):
             lit = "'" + ch + "'"
             e = f"REPLACE({e}, {lit}, {self.cat(b, lit)})"
+        if self.distinct:
+            return f"COALESCE({e}, '{SENTINEL}')"
         return f"COALESCE(NULLIF({e}, ''), '{SENTINEL}')"
 
     def text(self, cols: list) -> str:
@@ -335,6 +354,8 @@ def load_config(path: Path) -> dict:
     if b.get("by") not in ("date", "hash") or (b["by"] == "hash" and not b.get("buckets")) \
             or (b["by"] == "date" and not b.get("column")):
         raise SystemExit("bucket needs {\"by\": \"hash\", \"buckets\": N} or {\"by\": \"date\", \"column\": c}")
+    if not isinstance(cfg.get("null_distinct_from_empty", False), bool):
+        raise SystemExit("null_distinct_from_empty must be true or false")
     cfg.setdefault("drill_cap", 1000)
     if cfg.get("hash", "md5") not in ("md5", "sha256"):
         raise SystemExit("hash must be md5 or sha256")
@@ -346,7 +367,7 @@ def make_sides(cfg: dict):
     return {name: Side(cfg, cfg[name], load_dialect(cfg[name].get("dialect", top))) for name in ("source", "target")}
 
 
-def query(conn, sql: str, dialect: dict) -> list:
+def query(conn, sql: str, dialect: dict, keep_null: bool = False) -> list:
     try:
         readonly_check(sql, dialect.get("sqlglot", ""))
     except ValueError as e:
@@ -354,7 +375,8 @@ def query(conn, sql: str, dialect: dict) -> list:
     cur = conn.cursor()
     cur.execute(sql)
     cols = [d[0].lower() for d in cur.description]
-    return [dict(zip(cols, ["" if v is None else str(v).strip() for v in r])) for r in cur.fetchall()]
+    blank = None if keep_null else ""
+    return [dict(zip(cols, [blank if v is None else str(v).strip() for v in r])) for r in cur.fetchall()]
 
 
 # --- comparing ------------------------------------------------------------------------------------
@@ -397,13 +419,17 @@ def compare_buckets(src: list, tgt: list, measures: list):
 def compare_rows(src: list, tgt: list, cfg: dict) -> list:
     names = [c["name"] for c in cfg["columns"]]
     kidx = [names.index(k) for k in cfg["key"]]
+    distinct = distinct_mode(cfg)
     diffs = []
+
+    def shown(v):
+        return NULL_SHOWN if v is None else v
 
     def index(rows, side):
         out, dup = {}, Counter()
         for r in rows:
             vals = [r[f"c{i}"] for i in range(len(names))]
-            k = SEPARATOR.join(normalise(vals[i]) for i in kidx)
+            k = SEPARATOR.join(normalise(vals[i], null_distinct_from_empty=distinct) for i in kidx)
             if k in out:
                 dup[k] += 1
             out.setdefault(k, vals)
@@ -418,7 +444,10 @@ def compare_rows(src: list, tgt: list, cfg: dict) -> list:
     for k in sorted(s.keys() & t.keys()):
         for i, name in enumerate(names):
             if i not in kidx and s[k][i] != t[k][i]:
-                diffs.append({"kind": "value", "key": k, "column": name, "actual": t[k][i], "reference": s[k][i]})
+                d = {"kind": "value", "key": k, "column": name, "actual": shown(t[k][i]), "reference": shown(s[k][i])}
+                if None in (s[k][i], t[k][i]):
+                    d["note"] = "NULL on one side only (null_distinct_from_empty)"
+                diffs.append(d)
     return diffs
 
 
@@ -473,7 +502,8 @@ def run(cfg: dict, conns: dict, out: Path, classified) -> int:
     diffs, bad = compare_buckets(rows["source"], rows["target"], cfg.get("measures", []))
     if bad:
         cap = int(cfg["drill_cap"])
-        drilled = {n: query(conns[n], sides[n].drill_sql(bad, cap), sides[n].d) for n in sides}
+        drilled = {n: query(conns[n], sides[n].drill_sql(bad, cap), sides[n].d, keep_null=distinct_mode(cfg))
+                   for n in sides}
         capped = [n for n in drilled if len(drilled[n]) > cap]
         for n in capped:
             drilled[n] = drilled[n][:cap]
@@ -487,8 +517,9 @@ def run(cfg: dict, conns: dict, out: Path, classified) -> int:
 
 
 def compile_out(cfg: dict, out: Path) -> None:
+    sides = make_sides(cfg)
     out.mkdir(parents=True, exist_ok=True)
-    for name, side in make_sides(cfg).items():
+    for name, side in sides.items():
         sql = side.buckets_sql()
         readonly_check(sql, side.d.get("sqlglot", ""))
         (out / f"{name}_buckets.sql").write_text(

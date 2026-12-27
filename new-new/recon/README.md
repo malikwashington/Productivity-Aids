@@ -34,6 +34,17 @@ The backslash is written as a character code (`CHR(92)`, or `CHAR(92)` in SQL Se
 
 The rule folds as the lib does, because the text carries no types: NULL and `''` hash alike, as do `1` and `'1'`, and a boolean the engine renders as `true` and the text `'true'`.
 
+### Optional: NULL distinct from the empty string
+
+By default NULL and `''` hash alike (Ruling R71), so a loader that turns NULL into `''`, or the reverse, goes unnoticed. Set `"null_distinct_from_empty": true` in the config to catch it. It is one setting for the whole config, so both sides use it, and it mirrors the lib's `null_distinct_from_empty=True` option.
+
+- Field SQL becomes `COALESCE(v, '~')` (no `NULLIF`): NULL is `~`, `''` is the empty string, so an empty field joins as nothing between two `|`. Escaping is unchanged. With md5 the row hash equals `row_digest(values, null_distinct_from_empty=True)`.
+- Drill-down keys use the same mode, and drilled values keep NULL as NULL: a NULL against `''` is reported as a `value` difference with the NULL shown as `<NULL>` and the note "NULL on one side only (null_distinct_from_empty)".
+- Default output is byte-identical to before; the setting only changes SQL and keys when it is true.
+- **Oracle is refused** (exit 2, nothing written): it stores `''` as NULL, so the two cannot be told apart and the setting would silently fold them. This applies when either side is Oracle. The Oracle `dialect.json` carries `"empty_is_null": true`; a custom dialect for an engine with the same behaviour should set it too.
+- **Still folded in this mode:** leading and trailing whitespace in strings is trimmed in SQL (`TRIM`, or `LTRIM(RTRIM())` in SQL Server), so `'  '` becomes `''` and is equal to `''` (not to NULL). Only the trimmed blank and `''` fold with each other; NULL is separate. Also still folded: `1` and `'1'`, and `true` and `'true'`. Numeric and date columns never hold `''` on a real engine; SQLite's templates read a `''` there as NULL.
+- Changing the setting changes every row hash and every hash bucket, so regenerate both sides' bucket CSVs together.
+
 ### Behaviour change: the text rule (F4)
 
 Before, NULL became an empty string and fields were joined with `|` unescaped, so `("a|b", "c")` and `("a", "b|c")` collided. Now recon follows the lib's rule. So:
@@ -81,6 +92,7 @@ The config is a JSON file; copy `recon.example.json` to start. Its keys are:
 | `measures` | int/decimal columns to sum, min and max per bucket |
 | `bucket` | `{"by": "date", "column": c, "grain": "day"\|"month"}` or `{"by": "hash", "buckets": N}` |
 | `hash` | `md5` (default) or `sha256` |
+| `null_distinct_from_empty` | `true` keeps NULL distinct from `''` (default `false`: they fold, R71). Refused for Oracle. See above. |
 | `drill_cap` | maximum rows fetched per side from the mismatched buckets (default 1000) |
 
 For connections, use `--sqlite` for both sides, or `--source-sqlite` / `--target-sqlite`. For any other DB-API driver, use `--connect` plus `--connect-env`, or the per-side `--source-connect` / `--target-connect` flags. The env var holds the `connect()` kwargs as JSON, and its value is never printed.
