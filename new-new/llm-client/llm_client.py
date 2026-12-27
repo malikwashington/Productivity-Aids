@@ -98,6 +98,11 @@ DEFAULTS = {
     "privacy": None,
 }
 SENDING_MODES = ("live", "record")
+# Under a privacy policy: the content blocks that can be redacted, the keys of a block that are
+# structure rather than content, and the Request.extra keys that would replace the redacted fields.
+REDACTABLE_BLOCKS = frozenset({"text", "tool_use", "tool_result", "document", "search_result"})
+BLOCK_STRUCTURE = frozenset({"type", "id", "tool_use_id", "name", "cache_control", "is_error"})
+PRIVACY_FIELDS = frozenset({"messages", "system", "tools"})
 
 
 class LLMError(Exception):
@@ -590,46 +595,76 @@ class Client:
         return resp
 
     def _privacy_pre_send(self, req: Request) -> Request:
-        """The built-in pre-send step, before any user hook: every text block of `system` and
-        `messages` rewritten with redact's rule for destination llm (unless the config opted out),
-        and the approval_ref and per-label counts put in the metadata for the audit event. The
-        caller's Request is not changed."""
+        """The built-in pre-send step, before any user hook. Unless the config opted out, every
+        string leaf of every content block in `system` and `messages` is rewritten with redact's rule
+        for destination llm: text, tool_use inputs, tool_result contents (nested blocks included),
+        text documents and search results. A block that cannot be redacted (an image, a base64 or
+        URL document, an unknown type) and an `extra` that would replace the redacted fields are
+        refused with ConfigError. The approval_ref, the per-label counts and the policy's identity go
+        in the metadata for the audit event. The caller's Request is not changed."""
         md = dict(req.metadata or {}, approval_ref=self.privacy["approval_ref"])
         if self.privacy["policy"] is None:
             return dataclasses.replace(req, metadata=md)
+        overrides = sorted(PRIVACY_FIELDS.intersection(req.extra or {}))
+        if overrides:
+            raise ConfigError(f"privacy: Request.extra sets {', '.join(overrides)}, which the adapter would "
+                              "send in place of the redacted fields; refusing")
         counts: Dict[str, int] = {}
 
-        def clean(text):
-            if not isinstance(text, str):
-                return text
+        def clean(text: str) -> str:
             out, found = self.privacy["redact"].redact_for(text, policy=self.privacy["policy"],
                                                            destination="llm")
             for label, n in found.items():
                 counts[label] = counts.get(label, 0) + n
             return out
 
-        def blocks(content):
-            if isinstance(content, str):
-                return clean(content)
-            if not isinstance(content, list):
-                return content
-            for b in content:
-                if not isinstance(b, dict):
-                    continue
-                if b.get("type") == "text":
-                    b["text"] = clean(b.get("text"))
-                elif b.get("type") == "tool_result":
-                    b["content"] = blocks(b.get("content"))
-            return content
+        def leaves(value, skip=()):
+            """Every string in `value` redacted; dict keys and the keys in `skip` left as they are."""
+            if isinstance(value, str):
+                return clean(value)
+            if isinstance(value, list):
+                return [leaves(v) for v in value]
+            if isinstance(value, dict):
+                return {k: v if k in skip else leaves(v) for k, v in value.items()}
+            return value
 
-        system = blocks(copy.deepcopy(req.system))
-        messages = copy.deepcopy(req.messages)
-        for m in messages:
-            if isinstance(m, dict):
-                m["content"] = blocks(m.get("content"))
+        def content(value):
+            if isinstance(value, str):
+                return clean(value)
+            if isinstance(value, list):
+                return [block(b) for b in value]
+            if value is None:
+                return value
+            raise ConfigError(f"privacy: cannot redact message content of type {type(value).__name__}")
+
+        def block(b):
+            kind = b.get("type") if isinstance(b, dict) else None
+            if kind not in REDACTABLE_BLOCKS:
+                raise ConfigError(f"privacy: cannot redact a {kind or type(b).__name__!s} content block; "
+                                  f"only {', '.join(sorted(REDACTABLE_BLOCKS))} can be sent under a policy")
+            if kind == "document":
+                source = b.get("source") if isinstance(b.get("source"), dict) else {}
+                if source.get("type") not in ("text", "content"):
+                    raise ConfigError(f"privacy: cannot redact a document with a {source.get('type')!r} "
+                                      "source; send its text instead")
+            out = {}
+            for k, v in b.items():
+                if k in BLOCK_STRUCTURE:
+                    out[k] = v
+                elif k == "content":
+                    out[k] = content(v)
+                elif k == "source" and kind == "document":
+                    out[k] = {sk: content(sv) if sk == "content" else
+                              sv if sk in ("type", "media_type") else leaves(sv) for sk, sv in v.items()}
+                else:
+                    out[k] = leaves(v)
+            return out
+
+        system = content(copy.deepcopy(req.system))
+        messages = [dict(m, content=content(m.get("content"))) if isinstance(m, dict) else m
+                    for m in copy.deepcopy(req.messages)]
         md["redaction_counts"] = counts
-        md.setdefault("redaction_profile", f"policy {self.privacy['policy'].version} "
-                                           f"{self.privacy['policy'].sha256}")
+        md["redaction_profile"] = f"policy {self.privacy['policy'].version} {self.privacy['policy'].sha256}"
         return dataclasses.replace(req, system=system, messages=messages, metadata=md)
 
     def runner(self, model: Optional[str] = None, *, system: Any = None, max_tokens: int = 1024,

@@ -127,7 +127,7 @@ def _breakdown(usage) -> tuple | None:
         # are reported beside it. Checked first: without it this shape reads as the
         # Responses one below, where cache reads are never found and bill at nothing.
         # cache_write counts every write; cache_write_1h, when reported, is the 1-hour
-        # part of it.
+        # part of it, so never larger.
         fresh = _count(usage.get("input_tokens"))
         output = _count(usage.get("output_tokens"))
         if fresh is None or output is None:
@@ -137,9 +137,10 @@ def _breakdown(usage) -> tuple | None:
         read = _count(usage["cache_read"]) if "cache_read" in usage else 0
         written = _count(usage["cache_write"]) if "cache_write" in usage else 0
         hour = _count(usage["cache_write_1h"]) if "cache_write_1h" in usage else 0
-        if read is None or written is None or hour is None:
+        # A 1-hour part larger than the writes it is part of is a corrupt count, and capping
+        # it would bill those writes at nothing: unpriced.
+        if read is None or written is None or hour is None or hour > written:
             return None
-        hour = min(hour, written)
         return fresh, read, written - hour, hour, output
     if "cache_read_input_tokens" in usage or "cache_creation_input_tokens" in usage:
         # Anthropic: input_tokens is only the uncached remainder; reads and writes are

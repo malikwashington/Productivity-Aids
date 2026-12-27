@@ -260,6 +260,7 @@ class CostAndBudget(unittest.TestCase):
         outs = [p.communicate(timeout=30) for p in procs]
         self.assertEqual(sorted(o.strip() for o, _ in outs), ["refused", "refused", "sent", "sent"], outs)
         self.assertLessEqual(spend_ledger().ledger_total(self.d / "ledger.jsonl"), Decimal(budget))
+        self.assertLessEqual(spend_ledger().ledger_committed(self.d / "ledger.jsonl"), Decimal(budget))
 
 
 class ReserveRecovery(unittest.TestCase):
@@ -400,6 +401,71 @@ class Privacy(unittest.TestCase):
         self.assertEqual(sent.messages[2]["content"][0]["content"], "card [CARD]")
         self.assertEqual(sent.metadata["redaction_counts"], {"CARD": 3})
         self.assertEqual(original[0]["content"][0]["text"], "pay 4111111111111111")   # caller's copy untouched
+
+    def privacy_client(self, seen, **cfg):
+        base = {"mode": "mock", "privacy": {"policy": str(POLICY), "approval_ref": "D-1"}}
+        base.update(cfg)
+        return lc.Client(base, mock_responder=lambda r, sha: seen.append(r) or {"text": ""})
+
+    def test_privacy_redacts_every_string_leaf_of_every_block(self):
+        cards = ["4111111111111111", "5555555555554444", "378282246310005", "4012888888881881",
+                 "6011111111111117"]
+        seen, events = [], []
+        c = self.privacy_client(seen)
+        c.audit = events.append
+        doc = {"type": "document", "source": {"type": "text", "media_type": "text/plain",
+                                              "data": f"invoice card {cards[0]}"}, "title": "inv"}
+        nested = {"type": "document", "source": {"type": "text", "media_type": "text/plain",
+                                                 "data": f"stored {cards[1]}"}}
+        search = {"type": "search_result", "source": "https://example.com/r", "title": "r",
+                  "content": [{"type": "text", "text": f"result {cards[4]}"}]}
+        messages = [
+            {"role": "user", "content": [doc, search]},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "charge",
+                                               "input": {"card": cards[2], "items": [{"note": f"or {cards[3]}"}]}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": [nested]}]}]
+        c.call(lc.Request("m", messages))
+        sent = lc.canonical(seen[0].messages)
+        for card in cards:
+            self.assertNotIn(card, sent)
+        self.assertEqual(seen[0].messages[1]["content"][0]["input"]["card"], "[CARD]")
+        self.assertEqual(seen[0].messages[1]["content"][0]["id"], "t1")      # structure kept
+        self.assertEqual(events[0]["redaction_counts"], {"CARD": 5})
+        # on openai-compatible the tool_use input becomes function.arguments: redacted there too
+        _, _, body = lc.load_adapter("openai-compatible").build_request(seen[0], {"base_url": "https://gw.example.com/v1"})
+        self.assertNotIn(cards[2], lc.canonical(body))
+
+    def test_privacy_refuses_blocks_it_cannot_redact(self):
+        c = self.privacy_client([])
+        image = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBO"}}
+        pdf = {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": "JVBE"}}
+        url_doc = {"type": "document", "source": {"type": "url", "url": "https://example.com/a.pdf"}}
+        for block in (image, pdf, url_doc, {"type": "mystery", "text": "x"}):
+            for content in ([block], [{"type": "tool_result", "tool_use_id": "t", "content": [block]}]):
+                with self.assertRaises(lc.ConfigError, msg=(block, content)) as cm:
+                    c.call(lc.Request("m", [{"role": "user", "content": content}]))
+                self.assertIn("privacy", str(cm.exception))
+
+    def test_privacy_refuses_extra_that_overrides_redacted_fields(self):
+        seen = []
+        c = self.privacy_client(seen)
+        for key in ("messages", "system", "tools"):
+            with self.assertRaises(lc.ConfigError) as cm:
+                c.call(lc.Request("m", [{"role": "user", "content": "hi"}],
+                                  extra={key: [{"role": "user", "content": "card 4111111111111111"}]}))
+            self.assertIn(key, str(cm.exception))
+        self.assertEqual(seen, [])
+        c.call(lc.Request("m", [{"role": "user", "content": "hi"}], extra={"tool_choice": {"type": "auto"}}))
+        self.assertEqual(len(seen), 1)
+
+    def test_redaction_profile_comes_from_the_policy(self):
+        events = []
+        c = self.privacy_client([])
+        c.audit = events.append
+        c.call(lc.Request("m", [{"role": "user", "content": "hi"}], metadata={"redaction_profile": "none, trust me"}))
+        policy = c.privacy["policy"]
+        self.assertEqual(events[0]["redaction_profile"], f"policy {policy.version} {policy.sha256}")
+        self.assertIn("llm-client-test.1", events[0]["redaction_profile"])
 
     def test_live_without_privacy_is_exit_2(self):
         for mode in ("live", "record"):
