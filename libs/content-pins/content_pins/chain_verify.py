@@ -84,8 +84,8 @@ class Report(NamedTuple):
 
     @property
     def ok(self) -> bool:
-        """Nothing is broken. An empty chain is ok to append to; `verdict` still reads it INCONCLUSIVE."""
-        return self.status in (INTACT, EMPTY)
+        """The chain is intact. An empty chain is not ok (verdict INCONCLUSIVE); `link` still appends to it."""
+        return self.status == INTACT
 
     @property
     def verdict(self) -> str:
@@ -230,7 +230,7 @@ def link(
     """
     found = _require_records(records)
     report = verify(found, digest_of=digest_of, from_checkpoint=from_checkpoint)
-    if not report.ok:
+    if report.status == BROKEN:
         raise ChainBroken(
             "refusing to append: the chain breaks at index %d (%s)"
             % (report.breaks[0].index, report.breaks[0].detail),
@@ -272,7 +272,7 @@ def seal(
         raise ChainBroken("refusing to seal an empty chain", verdict=INCONCLUSIVE)
 
     report = verify(found, digest_of=digest_of, from_checkpoint=from_checkpoint)
-    if not report.ok:
+    if report.status == BROKEN:
         raise ChainBroken(
             "refusing to seal: the chain breaks at index %d" % report.breaks[0].index,
             result=report,

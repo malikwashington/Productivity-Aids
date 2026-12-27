@@ -59,7 +59,7 @@ class ByteIdentity(unittest.TestCase):
         self.assertTrue(report.ok)
         self.assertEqual(report.local_digest, report.remote_digest)
 
-    def test_a_differing_field_reports_both_values(self):
+    def test_a_differing_field_reports_both_digests(self):
         remote = dict(LOCAL, replicas=5)
         report = compare(
             LOCAL, remote, reference="tag:v1.2.3", artifacts_present=artifacts_present

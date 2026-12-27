@@ -4,8 +4,8 @@ Depends on ground-rules, found by name through `_kitpath`. Submodules: approval,
 descriptor_identity, intent_pin, version_lock, chain_verify.
 
 Each submodule that exports state constants declares how they read: `VERDICT_OF` for a judgement
-(approval, descriptor_identity, version_lock, chain_verify). `config_cache_key` and `intent_pin`
-export constants that are not states and declare `STATES = ()`.
+(approval, descriptor_identity, intent_pin, version_lock, chain_verify). `config_cache_key` exports
+`MASK`, which is not a state, and declares `STATES = ()`.
 """
 import sys
 from pathlib import Path

@@ -164,6 +164,13 @@ class Defects(unittest.TestCase):
         self.assertEqual(report.verdict, "inconclusive")
         self.assertEqual(len(report.of_kind(REMOVED)), 3)
 
+    def test_r61_an_empty_current_against_an_empty_lock_is_inconclusive(self):
+        report = check({}, {})
+        self.assertFalse(report.ok)
+        self.assertEqual(report.verdict, "inconclusive")
+        with self.assertRaises(Unsatisfied):
+            assert_locked({}, {})
+
     def test_b3_13_assert_locked_raises_for_an_empty_current(self):
         with self.assertRaises(Unsatisfied) as caught:
             assert_locked({}, locked())

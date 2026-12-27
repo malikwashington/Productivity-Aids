@@ -49,9 +49,15 @@ class VerificationHappensBeforeTheAppend(unittest.TestCase):
         self.assertIsNone(first.previous_digest)
 
     def test_an_empty_chain_verifies_as_empty(self):
+        """R62: empty is not intact, so it is not ok."""
         report = verify([], digest_of=digest_of)
         self.assertEqual(report.status, EMPTY)
-        self.assertTrue(report.ok)
+        self.assertFalse(report.ok)
+        self.assertEqual(report.verdict, "inconclusive")
+
+    def test_r62_appending_to_an_empty_chain_still_works(self):
+        first = link([], "payload-0", digest_of=digest_of)
+        self.assertEqual(verify([first], digest_of=digest_of).status, INTACT)
 
 
 class ANullLinkIsPermittedOnce(unittest.TestCase):

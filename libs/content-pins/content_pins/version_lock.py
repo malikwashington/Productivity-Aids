@@ -27,14 +27,14 @@ Design problem
     has to be resolved rather than absorbed.
 
 Shape
-    lock_entries(items, *, digest_of=ground_rules.digest) -> {entry_id: digest}
+    lock_entries(items, *, digest_of=ground_rules.digest) -> {entry_id: digest}   (an entry id is an encode_parts string)
     check(current, locked) -> Report
     updated(current, locked) -> {key@version: digest}   (raises on an in-place change)
 
     An entry id is built with `ground_rules.encode_parts` over (key, version), so key `a@1` with
     version `2` and key `a` with version `1@2` are different entries.
-    An empty `current` against a non-empty lock reads nothing, and "everything was removed" is not a
-    pass: the report is INCONCLUSIVE.
+    An empty `current` reads nothing, so it is INCONCLUSIVE whatever the lock holds: "everything was
+    removed" and "nothing to check" are not a pass.
     A Report separates changed-in-place, added and removed entries, because only
     the first is an error and conflating them is how the check gets disabled.
 
@@ -174,8 +174,8 @@ def check(
     removals are reported in their own classes, because lumping them in makes
     every ordinary change look like a violation and gets the check turned off.
 
-    An empty `current` against a lock that holds entries is INCONCLUSIVE, not clean: nothing was
-    read, so every locked entry reads as removed (b3 13).
+    An empty `current` is INCONCLUSIVE, not clean: nothing was read, so every locked entry reads as
+    removed (b3 13), and with an empty lock there was nothing to check at all.
     """
     current = _digests(current, "current")
     locked = _digests(locked, "locked")
@@ -219,7 +219,7 @@ def check(
                     "new identity, not yet locked",
                 )
             )
-    return Report(tuple(changes), unchanged, inconclusive=bool(locked) and not current)
+    return Report(tuple(changes), unchanged, inconclusive=not current)
 
 
 def updated(

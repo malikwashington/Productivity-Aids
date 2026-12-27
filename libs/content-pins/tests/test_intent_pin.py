@@ -93,7 +93,7 @@ class Sequences(unittest.TestCase):
 
 
 class ShapeOutput(unittest.TestCase):
-    def test_nested_paths_are_dotted(self):
+    def test_nested_paths_are_kept_apart(self):
         reduced = shape(INTENT)
         self.assertEqual(reduced[at("auth", "scheme")], "str")
         self.assertEqual(reduced[at("auth")], "map")

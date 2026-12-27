@@ -54,9 +54,10 @@ from typing import Any, Dict, List, Mapping, NamedTuple, Sequence, Tuple
 
 from ground_rules import canonical as _canonical
 from ground_rules.errors import InputError, Unsatisfied
+from ground_rules.verdict import FAIL, PASS
 from ground_rules.require import require_sequence_not_str
 
-__all__ = ["DEFAULT_PLACEHOLDERS", "MASKED", "Difference", "path_key", "shape", "shape_hash",
+__all__ = ["DEFAULT_PLACEHOLDERS", "MASKED", "SAME", "DIFFERS", "VERDICT_OF", "Difference", "path_key", "shape", "shape_hash",
            "differences", "assert_same_shape"]
 
 # A scalar whose text matches one of these is a placeholder and compares equal to
@@ -71,8 +72,11 @@ DEFAULT_PLACEHOLDERS: Tuple[str, ...] = (
 )
 
 MASKED = "masked"
+SAME = "no-differences"
+DIFFERS = "differences"
 # MASKED is a kind token, not a verdict state.
-STATES = ()
+STATES = (SAME, DIFFERS)
+VERDICT_OF = {SAME: PASS, DIFFERS: FAIL}
 
 
 class Difference(NamedTuple):

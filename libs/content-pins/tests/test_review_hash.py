@@ -166,8 +166,8 @@ class TestCanonicalForm(unittest.TestCase):
         self.assertEqual(rh.review_digest("  a \n b  ", scope="s"), rh.review_digest("a b", scope="s"))
 
     def test_non_string_scalars_pass_through(self):
-        digests = {rh.review_digest({"n": value}, scope="s") for value in (1, 1.5, True, None, "", "x")}
-        self.assertEqual(len(digests), 6)
+        digests = {rh.review_digest({"n": value}, scope="s") for value in (1, "1", 1.5, True, None, "", "x")}
+        self.assertEqual(len(digests), 7)
 
     def test_int_and_float_are_unified(self):
         """b3 9: the canonical form is ground_rules.canonical, which reads an integral float as the

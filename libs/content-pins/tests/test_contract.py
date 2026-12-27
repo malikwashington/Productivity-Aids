@@ -109,6 +109,8 @@ SUBJECTS = [
     # version_lock
     Subject("version_lock.check", call=lambda current: vl.check(current, LOCK), valid=dict(current=dict(LOCK)),
             params={"current": Param("population")}, judge=lambda report: report.verdict),
+    Subject("version_lock.check", call=lambda current: vl.check(current, {}), valid=dict(current=dict(LOCK)),
+            params={"current": Param("population")}, judge=lambda report: report.verdict),
     Subject("version_lock.assert_locked", call=lambda current: vl.assert_locked(current, LOCK),
             valid=dict(current=dict(LOCK)), params={"current": Param("population")},
             judge=lambda report: report.verdict),
