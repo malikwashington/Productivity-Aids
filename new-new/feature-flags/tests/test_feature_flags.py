@@ -154,6 +154,104 @@ class TestLint(unittest.TestCase):
         self.assertEqual(self.lint("--pattern", "flag")[0], 2)
         self.assertEqual(run(flags_lint.main, ["--flags", str(FIX / "flags.json"), "--src", "nope-dir"])[0], 2)
 
+    # Golden lines recorded from ac55867, before flags_lint moved to temporary_lifecycle.
+    GOLDEN_FIXTURE = [
+        "expired       old-banner                       expired 2026-01-01 (358d ago); remove flag and dead branch",
+        "no-owner      orphan                           set owner to a team or role",
+        "unreferenced  orphan                           defined but never referenced in scanned code",
+        "undefined     new-chekout                      referenced at {src}/ui.js:3; evaluates off",
+        "warn:expiring soon                             expires 2027-01-05 (in 11d)",
+        "flags_lint: 5 flag(s), 5 referenced name(s), 4 finding(s), 1 warning(s)",
+    ]
+    GOLDEN_ODD = [
+        "no-expiry     a                                expires ' 2027-01-01' is not YYYY-MM-DD",
+        "unreferenced  a                                defined but never referenced in scanned code",
+        "no-owner      b                                set owner to a team or role",
+        "no-expiry     b                                expires '  ' is not YYYY-MM-DD",
+        "unreferenced  b                                defined but never referenced in scanned code",
+        "no-expiry     c                                expires '2027-13-40' is not YYYY-MM-DD",
+        "unreferenced  c                                defined but never referenced in scanned code",
+        "unreferenced  d                                defined but never referenced in scanned code",
+        "unreferenced  e                                defined but never referenced in scanned code",
+        "warn:expiring d                                expires 2027-01-01 (in 7d)",
+        "warn:expiring e                                expires 2026-12-25 (in 0d)",
+        "flags_lint: 5 flag(s), 0 referenced name(s), 9 finding(s), 2 warning(s)",
+    ]
+
+    def test_finding_lines_unchanged(self):
+        src = str(FIX / "src")
+        code, out, _ = run(flags_lint.main, ["--flags", str(FIX / "flags.json"), "--src", src, "--today", self.TODAY])
+        self.assertEqual(code, 1)
+        self.assertEqual(out.splitlines(), [l.format(src=src) for l in self.GOLDEN_FIXTURE])
+
+    def test_odd_expiry_and_owner_values_unchanged(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            doc = {"flags": {"a": {"owner": "o", "expires": " 2027-01-01"}, "b": {"owner": " ", "expires": "  "},
+                             "c": {"owner": "o", "expires": "2027-13-40"}, "d": {"owner": "o", "expires": 20270101},
+                             "e": {"owner": "o", "expires": "2026-12-25"}}}
+            (p / "f.json").write_text(json.dumps(doc))
+            (p / "src").mkdir()
+            args = ["--flags", str(p / "f.json"), "--src", str(p / "src"), "--today", self.TODAY]
+            for extra in ([], ["--no-require-expiry"]):
+                code, out, _ = run(flags_lint.main, args + extra)
+                self.assertEqual(code, 1)
+                self.assertEqual(out.splitlines(), self.GOLDEN_ODD)
+
+    def test_negative_warn_days_never_warns(self):
+        doc = {"flags": {"a": {"owner": "o", "expires": "2026-12-25"}}}
+        res = flags_lint.lint(doc, {"a": ["x:1"]}, dt.date(2026, 12, 25), warn_days=-1)
+        self.assertEqual(res, {"findings": [], "warnings": []})
+
+    def test_empty_flags_file_exits_zero_with_a_note(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            (p / "f.json").write_text('{"flags": {}}')
+            (p / "src").mkdir()
+            code, out, err = run(flags_lint.main, ["--flags", str(p / "f.json"), "--src", str(p / "src"), "--today", self.TODAY])
+            self.assertEqual(code, 0)
+            self.assertEqual(out, "flags_lint: 0 flag(s), 0 referenced name(s), 0 finding(s), 0 warning(s)\n")
+            self.assertIn("nothing to lint", err)
+            (p / "f.json").write_text('{}')
+            self.assertEqual(run(flags_lint.main, ["--flags", str(p / "f.json"), "--src", str(p / "src")])[0], 1)
+
+    def test_uses_temporary_lifecycle(self):
+        tl = flags_lint._lifecycle()
+        self.assertEqual(tl.__name__, "temporaries.temporary_lifecycle")
+        seen = []
+        real = tl.audit
+
+        def spy(defined, **kw):
+            seen.append((dict(defined), kw))
+            return [tl.Finding(tl.NO_OWNER, "a", True, "stubbed")]
+
+        tl.audit = spy
+        try:
+            res = flags_lint.lint({"flags": {"a": {"owner": "o", "expires": "2027-06-01"}}}, {"a": ["x:1"]},
+                                  dt.date(2026, 12, 25))
+        finally:
+            tl.audit = real
+        self.assertEqual([f["kind"] for f in res["findings"]], ["no-owner"])
+        self.assertEqual(seen[0][0], {"a": tl.Temporary("o", "2027-06-01")})
+        self.assertEqual(seen[0][1]["today"], dt.date(2026, 12, 25))
+
+    def test_missing_temporaries_exits_two(self):
+        real = flags_lint._LIB.pop("lifecycle", None)
+        real_resolve = flags_lint.resolve
+
+        def gone(name, *a, **kw):
+            raise LookupError("unknown module '%s'" % name)
+
+        flags_lint.resolve = gone
+        try:
+            code, _, err = self.lint()
+        finally:
+            flags_lint.resolve = real_resolve
+            if real is not None:
+                flags_lint._LIB["lifecycle"] = real
+        self.assertEqual(code, 2)
+        self.assertIn("temporaries", err)
+
     def test_invalid_flags_file_is_a_finding(self):
         res = flags_lint.lint({"flags": {"a": {"rollout_percent": 500}}}, {}, dt.date(2026, 1, 1))
         self.assertEqual(res["findings"][0]["kind"], "invalid")

@@ -289,7 +289,9 @@
       "path": "evidence-fetchers"
     },
     "feature-flags": {
-      "depends_on": [],
+      "depends_on": [
+        "temporaries"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/feature-flags"

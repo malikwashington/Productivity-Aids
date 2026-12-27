@@ -117,3 +117,6 @@ Exit codes: `flags.py eval` exits 0 when the flag is on, 1 when off, 2 on bad co
 - Reference scanning is a regex, not a parser. A flag name built at runtime (`flag(prefix + "x")`) cannot be seen, so the lint reports it as `unreferenced`. Keep flag names literal.
 - `js/flags.js` needs Node's `crypto` module. For browsers, evaluate on the server and send the decisions down, which also keeps the allowlist out of the client.
 - Changing the bucket rule reshuffles every rollout. Change it in both `flags.py` and `js/flags.js`, or in neither.
+- **Lifecycle rules.** `flags_lint.py` judges owner, expiry, overdue, expiring and undefined flags through `temporary_lifecycle` in `temporaries` (found by name through `_kitpath`, loaded on first use). The lint keeps its own lines, kinds and order, and adds `invalid` and `unreferenced` itself. A missing `temporaries` exits 2.
+- An empty flags file with nothing referenced still exits 0 with the same summary line. The lib reads that as inconclusive, so the lint also prints a note on stderr.
+- `_kitpath.py` is a copy of `guardrails/registry/_kitpath.py` (drift group `kitpath`), the registry bootstrap that finds `temporaries`.

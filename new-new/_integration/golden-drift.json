@@ -29,6 +29,7 @@
                  "agent-loop:_kitpath.py",
                  "project-forge:_kitpath.py",
                  "prompt-registry:_kitpath.py",
+                 "feature-flags:_kitpath.py",
                  "artifact-attest:_kitpath.py",
                  "change-detect:_kitpath.py",
                  "catalog-diff:_kitpath.py",
