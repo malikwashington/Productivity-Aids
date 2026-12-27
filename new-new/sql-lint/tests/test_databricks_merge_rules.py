@@ -37,27 +37,29 @@ BARE_MERGE = "MERGE INTO t USING s ON 1=1 WHEN MATCHED THEN DELETE"
 NEW_RULES = {ARM, AUTHORITY, OVERWRITE}
 
 
-def run(files):
-    """`files` maps a file name to SQL text. Returns (exit code, findings) from the real command line."""
+def run(files, enable=(ARM,)):
+    """`files` maps a file name to SQL text. Returns (exit code, findings) from the real command line.
+
+    missing-by-source-arm is opt-in, so it is enabled here unless a test says otherwise."""
     with tempfile.TemporaryDirectory() as t:
         for name, text in files.items():
             (Path(t) / name).write_text(text, encoding="utf-8")
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
-            rc = sl.main(["--pack", "databricks", "--format", "json", t])
+            rc = sl.main(["--pack", "databricks", "--format", "json"] + ["--enable=" + r for r in enable] + [t])
     findings = json.loads(out.getvalue())["findings"]
     for f in findings:
         f["path"] = Path(f["path"]).name
     return rc, findings
 
 
-def found(sql):
+def found(sql, enable=(ARM,)):
     """The new rules' findings for one statement text, as (rule, line)."""
-    return [(f["rule"], f["line"]) for f in run({"a.sql": sql})[1] if f["rule"] in NEW_RULES]
+    return [(f["rule"], f["line"]) for f in run({"a.sql": sql}, enable)[1] if f["rule"] in NEW_RULES]
 
 
-def ids(sql):
-    return [rule for rule, _ in found(sql)]
+def ids(sql, enable=(ARM,)):
+    return [rule for rule, _ in found(sql, enable)]
 
 
 class MissingBySourceArm(unittest.TestCase):
@@ -83,11 +85,62 @@ class MissingBySourceArm(unittest.TestCase):
         self.assertEqual(ids("UPDATE target SET v = 1 WHERE id = 2"), [])
 
 
+class OptIn(unittest.TestCase):
+    """R88: a correct upsert has no by-source arm, so missing-by-source-arm is off unless asked for."""
+
+    def test_a_plain_upsert_is_clean_by_default(self):
+        self.assertEqual(run({"upsert.sql": UPSERT_ONLY}, enable=()), (0, []))
+
+    def test_the_same_upsert_is_flagged_with_the_option(self):
+        self.assertEqual(ids(UPSERT_ONLY, enable=(ARM,)), [ARM])
+
+    def test_an_authority_claim_without_an_arm_fires_by_default(self):
+        self.assertEqual(ids("-- mirror of s\n" + BARE_MERGE, enable=()), [AUTHORITY])
+
+    def test_an_unknown_or_non_opt_in_rule_is_exit_2(self):
+        for rule in ("no-such-rule", OVERWRITE):
+            with self.subTest(rule=rule):
+                err = io.StringIO()
+                with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                    rc = sl.main(["--pack", "databricks", "--enable", rule, "x.sql"])
+                self.assertEqual(rc, 2)
+                self.assertIn(rule, err.getvalue())
+
+    def test_enable_without_its_pack_is_exit_2(self):
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(sl.main(["--enable", ARM, "x.sql"]), 2)
+
+    def test_list_rules_marks_it_opt_in(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            sl.main(["--list-rules", "--pack", "databricks"])
+        lines = {ln.split()[0]: ln for ln in out.getvalue().splitlines()}
+        self.assertIn("opt-in", lines[ARM])
+        self.assertNotIn("opt-in", lines[OVERWRITE])
+
+    def test_the_config_key_enable_turns_it_on(self):
+        with tempfile.TemporaryDirectory() as t:
+            cfg = Path(t) / "c.json"
+            cfg.write_text('{"enable": ["%s"]}' % ARM, encoding="utf-8")
+            (Path(t) / "a.sql").write_text(BARE_MERGE, encoding="utf-8")
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                rc = sl.main(["--pack", "databricks", "--config", str(cfg), "--format", "json", str(Path(t) / "a.sql")])
+        self.assertEqual((rc, [f["rule"] for f in json.loads(out.getvalue())["findings"]]), (1, [ARM]))
+
+
 class OverwriteWithoutColumns(unittest.TestCase):
     def test_an_overwrite_with_no_column_list_is_flagged(self):
         rc, findings = run({"load.sql": "INSERT OVERWRITE TABLE target SELECT a, b FROM src"})
         self.assertEqual([f["rule"] for f in findings if f["rule"] in NEW_RULES], [OVERWRITE])
         self.assertIn("shifts every value one place", findings[-1]["message"])
+
+    def test_a_directory_export_has_no_column_list(self):
+        for sql in ("INSERT OVERWRITE DIRECTORY '/tmp/o' USING parquet SELECT a FROM s",
+                    "INSERT OVERWRITE LOCAL DIRECTORY '/tmp/o' SELECT a FROM s"):
+            with self.subTest(sql=sql):
+                self.assertEqual(ids(sql), [])
+        self.assertEqual(ids("INSERT OVERWRITE TABLE t SELECT a FROM s"), [OVERWRITE])
 
     def test_an_overwrite_with_a_column_list_is_clean(self):
         self.assertEqual(ids("INSERT OVERWRITE TABLE target (a, b) SELECT a, b FROM src"), [])
@@ -219,6 +272,7 @@ class NoiseIsStrippedInOnePass(unittest.TestCase):
         self.assertEqual(ids(sql), [ARM])
 
     def test_a_comment_belongs_to_its_own_statement(self):
+        # An authority claim reaches only its own statement, not the ones after it.
         sql = "-- mirror\n" + FULL_MERGE.strip() + ";\n" + BARE_MERGE + ";\n"
         self.assertEqual(found(sql), [(ARM, 6)])
         sql = BARE_MERGE + "; -- mirror of s\n" + BARE_MERGE + ";\n"

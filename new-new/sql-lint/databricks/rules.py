@@ -8,14 +8,17 @@ vacuum-short-retention    VACUUM ... RETAIN n HOURS below 168 (7 days) removes f
                           and time travel still need.
 transaction-statement     BEGIN / COMMIT / ROLLBACK: no multi-statement transactions here; each statement
                           is atomic on its own, so the script is not the unit you think it is.
-missing-by-source-arm     a top-level MERGE with no WHEN NOT MATCHED BY SOURCE arm. Target-only rows are left
-                          as they were, so the target becomes the union of every version it has held.
+missing-by-source-arm     OPT-IN (--enable missing-by-source-arm). A top-level MERGE with no WHEN NOT MATCHED BY
+                          SOURCE arm. Off by default because a correct upsert has no such arm: it would fail
+                          every one. Turn it on for a job that claims to mirror its source.
 merge-authority-without-by-source
                           the same omission, when a comment in the statement claims authority over the
                           target ("full refresh", "mirror", "replace", "authoritative", "source of truth",
-                          as whole words): the omission contradicts the stated intent. It replaces
-                          missing-by-source-arm for that statement (one finding, never both), and is
-                          suppressed or disabled under its own id.
+                          as whole words): the omission contradicts the stated intent. On by default. The
+                          claim is read from the statement's own comments only (those before it or inside
+                          it), never a neighbour's. With missing-by-source-arm enabled it replaces that
+                          rule for the statement (one finding, never both); it is suppressed or disabled
+                          under its own id.
 overwrite-without-column-list
                           INSERT OVERWRITE [TABLE] <target> (or OVERWRITE INTO <target>) not followed by a
                           column list, so the insert depends on positional correspondence with the select.
@@ -131,6 +134,8 @@ def overwrite_columns(ctx, s):
             j += 1
         if s.up(j) == "TABLE" and s.t[j + 1:j + 2] and s.t[j + 1].kind in ("word", "qident"):
             j += 1
+        if s.up(j) == "LOCAL" and s.up(j + 1) == "DIRECTORY" or s.up(j) == "DIRECTORY":
+            continue  # a directory export has no column list
         name, after = s.name_at(j)
         if name is None or _column_list_follows(s, after):
             continue
@@ -139,6 +144,8 @@ def overwrite_columns(ctx, s):
                "with the select; inserting a column upstream shifts every value one place, and the types "
                "usually still match")
 
+
+OPT_IN = {"missing-by-source-arm"}
 
 RULES = {
     "insert-overwrite-all": ("INSERT OVERWRITE without PARTITION / REPLACE WHERE", insert_overwrite),
