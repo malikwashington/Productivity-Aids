@@ -5,17 +5,32 @@ bulk, which is worse than no gate), a substantive edit must revoke it, and an ap
 transplantable to another scope. A suite that only hashed the bytes would pass against
 `sha256(json.dumps(doc))`, which is the version a formatter breaks.
 
-    python3 -m unittest discover -s new-v3/capabilities/tests -t .
+    python3 -B -m unittest discover -s libs/content-pins/tests -t libs/content-pins
+
+review_hash was merged into content_pins.approval: the review digest is `digest_of(...,
+collapse_whitespace=True)` and `unchanged` is a state_of comparison, so `rh` below maps the old calls.
 """
 from __future__ import annotations
 
-import sys
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import _libpath  # noqa: F401
+from content_pins import approval as _approval
 
-import review_hash as rh  # noqa: E402
+
+class rh:
+    """review_hash's two calls over the merged approval module."""
+
+    @staticmethod
+    def review_digest(content, *, scope, drop=()):
+        return _approval.digest_of(content, scope=scope, drop=drop, collapse_whitespace=True)
+
+    @staticmethod
+    def unchanged(digest, content, *, scope, drop=()):
+        state = _approval.state_of(_approval.Mark(digest), content, scope=scope, drop=drop,
+                                   collapse_whitespace=True)
+        return state.state == _approval.APPROVED
+
 
 CONTRACT = {
     "name": "orders",
@@ -58,7 +73,9 @@ class TestCosmeticChangesDoNotRevoke(unittest.TestCase):
             "b": [{"keep": 2, "note": "y"}],
         }
         clean = {"a": {"keep": 1}, "b": [{"keep": 2}]}
-        self.assertEqual(rh.canonical(nested, drop=["note"]), clean)
+        self.assertEqual(
+            rh.review_digest(nested, scope="s", drop=["note"]), rh.review_digest(clean, scope="s")
+        )
 
 
 class TestSubstantiveChangesRevoke(unittest.TestCase):
@@ -140,21 +157,22 @@ class TestNoApproval(unittest.TestCase):
 
 class TestCanonicalForm(unittest.TestCase):
     def test_mapping_keys_are_sorted(self):
-        self.assertEqual(list(rh.canonical({"b": 1, "a": 2})), ["a", "b"])
+        self.assertEqual(rh.review_digest({"b": 1, "a": 2}, scope="s"), rh.review_digest({"a": 2, "b": 1}, scope="s"))
 
     def test_list_order_is_preserved(self):
-        self.assertEqual(rh.canonical([3, 1, 2]), [3, 1, 2])
+        self.assertNotEqual(rh.review_digest([3, 1, 2], scope="s"), rh.review_digest([1, 2, 3], scope="s"))
 
     def test_strings_are_whitespace_normalised(self):
-        self.assertEqual(rh.canonical("  a \n b  "), "a b")
+        self.assertEqual(rh.review_digest("  a \n b  ", scope="s"), rh.review_digest("a b", scope="s"))
 
     def test_non_string_scalars_pass_through(self):
-        self.assertEqual(rh.canonical({"n": 1, "f": 1.5, "b": True, "z": None}),
-                         {"b": True, "f": 1.5, "n": 1, "z": None})
+        digests = {rh.review_digest({"n": value}, scope="s") for value in (1, 1.5, True, None, "", "x")}
+        self.assertEqual(len(digests), 6)
 
-    def test_int_and_float_are_not_unified(self):
-        """For a contract, the declared type is part of the meaning."""
-        self.assertNotEqual(
+    def test_int_and_float_are_unified(self):
+        """b3 9: the canonical form is ground_rules.canonical, which reads an integral float as the
+        int, so 1 and 1.0 digest alike. A contract that must tell them apart declares the type."""
+        self.assertEqual(
             rh.review_digest({"v": 1}, scope="s"), rh.review_digest({"v": 1.0}, scope="s")
         )
 

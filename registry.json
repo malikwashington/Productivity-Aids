@@ -168,6 +168,21 @@
       "optional_depends_on": [],
       "path": "new-new/container-kit"
     },
+    "content-pins": {
+      "depends_on": [
+        "ground-rules"
+      ],
+      "exports": {
+        "approval": "content_pins/approval.py",
+        "chain_verify": "content_pins/chain_verify.py",
+        "config_cache_key": "content_pins/config_cache_key.py",
+        "descriptor_identity": "content_pins/descriptor_identity.py",
+        "intent_pin": "content_pins/intent_pin.py",
+        "version_lock": "content_pins/version_lock.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/content-pins"
+    },
     "contract-check": {
       "depends_on": [],
       "exports": {},

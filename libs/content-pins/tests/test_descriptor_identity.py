@@ -1,12 +1,17 @@
 import unittest
 
-from descriptor_identity import (
+import _libpath  # noqa: F401
+from ground_rules import canonical
+from ground_rules.errors import EmptyInput, InputError, LoneString, Unsatisfied
+from content_pins.descriptor_identity import (
     ARTIFACT_ABSENT,
     DESCRIPTOR_DIFFERS,
     FETCH_FAILED,
     MASK,
     SECRET_ABSENT,
     SECRET_DIFFERS,
+    EQUAL,
+    VERDICT_OF,
     compare,
     digest,
     require_identical,
@@ -61,8 +66,9 @@ class ByteIdentity(unittest.TestCase):
         )
         defect = report.of_kind(DESCRIPTOR_DIFFERS)[0]
         self.assertEqual(defect.subject, "replicas")
-        self.assertIn("3", defect.detail)
-        self.assertIn("5", defect.detail)
+        # S3: the key and both digests, never the values.
+        self.assertIn(canonical.digest(3), defect.detail)
+        self.assertIn(canonical.digest(5), defect.detail)
 
     def test_a_field_present_on_one_side_only_is_reported(self):
         remote = dict(LOCAL)
@@ -108,7 +114,7 @@ class ArtifactsResolveOnTheReference(unittest.TestCase):
         self.assertEqual(report.artifacts_checked, 1)
 
     def test_a_reference_is_required(self):
-        with self.assertRaises(ValueError) as caught:
+        with self.assertRaises(InputError) as caught:
             compare(LOCAL, dict(LOCAL), reference="", artifacts_present=artifacts_present)
         self.assertIn("whatever is newest", str(caught.exception))
 
@@ -158,7 +164,7 @@ class SecretsAreComparedNotPrinted(unittest.TestCase):
 
 class RequireIdentical(unittest.TestCase):
     def test_raises_naming_the_reference_and_both_digests(self):
-        with self.assertRaises(ValueError) as caught:
+        with self.assertRaises(Unsatisfied) as caught:
             require_identical(
                 LOCAL,
                 dict(LOCAL, replicas=5),
@@ -170,7 +176,7 @@ class RequireIdentical(unittest.TestCase):
         self.assertIn("replicas", message)
 
     def test_says_unfetched_rather_than_printing_a_missing_digest(self):
-        with self.assertRaises(ValueError) as caught:
+        with self.assertRaises(Unsatisfied) as caught:
             require_identical(
                 LOCAL, None, reference="r", artifacts_present=artifacts_present
             )
@@ -180,6 +186,49 @@ class RequireIdentical(unittest.TestCase):
         require_identical(
             LOCAL, dict(LOCAL), reference="r", artifacts_present=artifacts_present
         )
+
+
+class Hardening(unittest.TestCase):
+    def test_s3_a_changed_value_is_never_printed_even_when_not_declared_secret(self):
+        remote = dict(LOCAL, image="registry.example.com/app:hunter2")
+        report = compare(LOCAL, remote, reference="r", artifacts_present=artifacts_present)
+        defect = report.of_kind(DESCRIPTOR_DIFFERS)[0]
+        self.assertNotIn("hunter2", defect.detail)
+        self.assertNotIn("1.2.3", defect.detail)
+
+    def test_s3_require_identical_does_not_print_the_values_either(self):
+        with self.assertRaises(Unsatisfied) as caught:
+            require_identical(LOCAL, dict(LOCAL, image="app:hunter2"), reference="r",
+                              artifacts_present=artifacts_present)
+        self.assertNotIn("hunter2", str(caught.exception))
+
+    def test_the_verdicts_of_each_defect_kind(self):
+        report = compare(LOCAL, None, reference="r", artifacts_present=artifacts_present)
+        self.assertEqual(report.verdict, "unreadable")
+        same = compare(LOCAL, dict(LOCAL), reference="r", artifacts_present=artifacts_present)
+        self.assertEqual((same.verdict, VERDICT_OF[EQUAL]), ("pass", "pass"))
+        differing = compare(LOCAL, dict(LOCAL, replicas=9), reference="r", artifacts_present=artifacts_present)
+        self.assertEqual(differing.verdict, "fail")
+
+    def test_an_unfetched_remote_raises_unreadable(self):
+        with self.assertRaises(Unsatisfied) as caught:
+            require_identical(LOCAL, None, reference="r", artifacts_present=artifacts_present)
+        self.assertEqual(caught.exception.verdict, "unreadable")
+
+    def test_an_empty_local_descriptor_is_refused(self):
+        with self.assertRaises(EmptyInput):
+            compare({}, {}, reference="r", artifacts_present=artifacts_present)
+
+    def test_a_non_mapping_remote_is_an_input_error(self):
+        with self.assertRaises(InputError):
+            compare(LOCAL, ["not", "a", "mapping"], reference="r", artifacts_present=artifacts_present)
+
+    def test_a_bare_string_of_secret_keys_is_refused(self):
+        with self.assertRaises(LoneString):
+            digest({"token": "a"}, secret_keys="token")
+
+    def test_the_digest_does_not_follow_set_order(self):
+        self.assertEqual(digest({"s": {"a", "b"}}), digest({"s": ["a", "b"]}))
 
 
 if __name__ == "__main__":

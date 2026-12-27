@@ -25,9 +25,14 @@ Design problem
 
 Shape
     Record(index, payload_digest, previous_digest, digest)
-    verify(records, *, from_checkpoint=None) -> Report
-    link(records, payload_digest, *, digest_of) -> Record  (verifies first)
-    seal(records, *, sealer, writer) -> Seal               (refuses writer == sealer)
+    verify(records, *, digest_of, from_checkpoint=None) -> Report   (recomputes every digest)
+    link(records, payload_digest, *, digest_of) -> Record           (verifies first)
+    seal(records, *, sealer, writer, digest_of) -> Seal             (refuses writer == sealer)
+
+    `digest_of(index, payload_digest, previous_digest)` is the caller's, and `verify` calls it for every
+    record it checks: a chain whose links agree but whose digests were never recomputed lets a changed
+    payload through (b1 D1). A checkpoint past the last record raises rather than verifying nothing,
+    and an empty chain is EMPTY, which reads INCONCLUSIVE.
 
 Deliberately not
     Does not compute payload digests -- that function is injected.  Does not
@@ -45,9 +50,18 @@ from __future__ import annotations
 
 from typing import Callable, NamedTuple, Optional, Sequence, Tuple
 
+from ground_rules.errors import InputError, Unsatisfied
+from ground_rules.require import require_count, require_sequence_not_str
+from ground_rules.verdict import FAIL, INCONCLUSIVE, PASS
+
+__all__ = ["INTACT", "BROKEN", "EMPTY", "VERDICT_OF", "Record", "Break", "Report", "Seal", "ChainBroken",
+           "verify", "link", "seal"]
+
 INTACT = "intact"
 BROKEN = "broken"
 EMPTY = "empty"
+
+VERDICT_OF = {INTACT: PASS, BROKEN: FAIL, EMPTY: INCONCLUSIVE}
 
 
 class Record(NamedTuple):
@@ -70,7 +84,12 @@ class Report(NamedTuple):
 
     @property
     def ok(self) -> bool:
+        """Nothing is broken. An empty chain is ok to append to; `verdict` still reads it INCONCLUSIVE."""
         return self.status in (INTACT, EMPTY)
+
+    @property
+    def verdict(self) -> str:
+        return VERDICT_OF[self.status]
 
     @property
     def last_intact_index(self) -> Optional[int]:
@@ -85,30 +104,54 @@ class Seal(NamedTuple):
     sealer: str
 
 
-class ChainBroken(ValueError):
+class ChainBroken(Unsatisfied):
     """An append or a seal was attempted over a chain that does not verify."""
 
 
+def _require_records(records: Sequence[Record]) -> Tuple[Record, ...]:
+    found = require_sequence_not_str(records, what="records")
+    for record in found:
+        if not isinstance(record, Record):
+            raise InputError("every record is a Record, not %s" % type(record).__name__)
+        if isinstance(record.index, bool) or not isinstance(record.index, int):
+            raise InputError("a record index is a whole number, not %.80r" % (record.index,))
+    return found
+
+
+def _require_digest_of(digest_of: Callable[[int, str, Optional[str]], str]) -> None:
+    if not callable(digest_of):
+        raise InputError("digest_of must be callable with (index, payload_digest, previous_digest)")
+
+
 def verify(
-    records: Sequence[Record], *, from_checkpoint: Optional[int] = None
+    records: Sequence[Record],
+    *,
+    digest_of: Callable[[int, str, Optional[str]], str],
+    from_checkpoint: Optional[int] = None,
 ) -> Report:
     """Verify the chain, optionally anchored at a known-intact index.
 
-    Anchoring keeps verification cheap, which is what keeps it running.  The
-    anchor must be an index the caller has independently established as intact --
-    typically the last seal.
+    Every record checked has its digest recomputed with `digest_of`. Anchoring keeps verification
+    cheap, which is what keeps it running.  The anchor must be an index the caller has independently
+    established as intact -- typically the last seal -- and must not be past the last record.
     """
-    if not records:
+    _require_digest_of(digest_of)
+    found = _require_records(records)
+    if from_checkpoint is not None:
+        from_checkpoint = require_count(from_checkpoint, what="from_checkpoint")
+    if not found:
         return Report(EMPTY, (), 0, 0)
 
-    ordered = sorted(records, key=lambda record: record.index)
+    ordered = sorted(found, key=lambda record: record.index)
     start = 0
     if from_checkpoint is not None:
-        if from_checkpoint < 0:
-            raise ValueError("the checkpoint index must not be negative")
+        if from_checkpoint > ordered[-1].index:
+            raise InputError(
+                "the checkpoint index %d is past the last record (%d); nothing would be verified"
+                % (from_checkpoint, ordered[-1].index)
+            )
         start = next(
-            (position for position, record in enumerate(ordered) if record.index >= from_checkpoint),
-            len(ordered),
+            position for position, record in enumerate(ordered) if record.index >= from_checkpoint
         )
 
     breaks = []
@@ -153,12 +196,22 @@ def verify(
                     )
                 )
 
+        recomputed = digest_of(record.index, record.payload_digest, record.previous_digest)
+        if recomputed != record.digest:
+            breaks.append(
+                Break(
+                    record.index,
+                    "the record's digest is %s, but recomputing it from its index, payload and "
+                    "link gives %s" % (record.digest, recomputed),
+                )
+            )
+
         previous = record
 
     return Report(
         BROKEN if breaks else INTACT,
         tuple(breaks),
-        ordered[start].index if start < len(ordered) else 0,
+        ordered[start].index,
         ordered[-1].index,
     )
 
@@ -175,17 +228,19 @@ def link(
     Raises ``ChainBroken`` rather than appending over a chain that does not
     verify: one more valid-looking record on top makes the break harder to date.
     """
-    report = verify(records, from_checkpoint=from_checkpoint)
+    found = _require_records(records)
+    report = verify(found, digest_of=digest_of, from_checkpoint=from_checkpoint)
     if not report.ok:
         raise ChainBroken(
             "refusing to append: the chain breaks at index %d (%s)"
-            % (report.breaks[0].index, report.breaks[0].detail)
+            % (report.breaks[0].index, report.breaks[0].detail),
+            result=report,
         )
 
-    if not records:
+    if not found:
         index, previous_digest = 0, None
     else:
-        head = max(records, key=lambda record: record.index)
+        head = max(found, key=lambda record: record.index)
         index, previous_digest = head.index + 1, head.digest
 
     return Record(index, payload_digest, previous_digest, digest_of(index, payload_digest, previous_digest))
@@ -196,28 +251,32 @@ def seal(
     *,
     sealer: str,
     writer: str,
+    digest_of: Callable[[int, str, Optional[str]], str],
     from_checkpoint: Optional[int] = None,
 ) -> Seal:
     """Seal the chain at its head, refusing when the sealer is also the writer.
 
     A component that can both append and seal can rewrite and re-seal, and the
-    seal then attests only that the sealer was willing.
+    seal then attests only that the sealer was willing. The chain is verified first, with
+    `digest_of` recomputing every digest.
     """
-    if not sealer or not writer:
-        raise ValueError("both the sealer and the writer must be named")
+    if not sealer or not writer or not isinstance(sealer, str) or not isinstance(writer, str):
+        raise InputError("both the sealer and the writer must be named")
     if sealer == writer:
-        raise ValueError(
+        raise InputError(
             "the sealer and the writer are the same identity (%r); a component that "
             "can both append and seal can rewrite and re-seal" % sealer
         )
-    if not records:
-        raise ChainBroken("refusing to seal an empty chain")
+    found = _require_records(records)
+    if not found:
+        raise ChainBroken("refusing to seal an empty chain", verdict=INCONCLUSIVE)
 
-    report = verify(records, from_checkpoint=from_checkpoint)
+    report = verify(found, digest_of=digest_of, from_checkpoint=from_checkpoint)
     if not report.ok:
         raise ChainBroken(
-            "refusing to seal: the chain breaks at index %d" % report.breaks[0].index
+            "refusing to seal: the chain breaks at index %d" % report.breaks[0].index,
+            result=report,
         )
 
-    head = max(records, key=lambda record: record.index)
+    head = max(found, key=lambda record: record.index)
     return Seal(head.index, head.digest, sealer)

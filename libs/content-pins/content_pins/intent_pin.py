@@ -49,9 +49,15 @@ Evidence
 
 from __future__ import annotations
 
-import hashlib
 import re
 from typing import Any, Dict, List, Mapping, NamedTuple, Sequence, Tuple
+
+from ground_rules import canonical as _canonical
+from ground_rules.errors import InputError, Unsatisfied
+from ground_rules.require import require_sequence_not_str
+
+__all__ = ["DEFAULT_PLACEHOLDERS", "MASKED", "Difference", "path_key", "shape", "shape_hash",
+           "differences", "assert_same_shape"]
 
 # A scalar whose text matches one of these is a placeholder and compares equal to
 # any scalar of the same kind.
@@ -65,6 +71,8 @@ DEFAULT_PLACEHOLDERS: Tuple[str, ...] = (
 )
 
 MASKED = "masked"
+# MASKED is a kind token, not a verdict state.
+STATES = ()
 
 
 class Difference(NamedTuple):
@@ -72,6 +80,32 @@ class Difference(NamedTuple):
     left: Any
     right: Any
     detail: str
+
+
+# A path step is ("key", k) for a mapping key or ("index", n) for a list element.
+Step = Tuple[str, Any]
+
+
+def path_key(steps: Sequence[Step]) -> str:
+    """The shape key for a path: each step's tag and value, through encode_parts."""
+    parts: List[Any] = []
+    for step in require_sequence_not_str(steps, what="steps"):
+        if not (isinstance(step, tuple) and len(step) == 2 and step[0] in ("key", "index")):
+            raise InputError("a step is ('key', name) or ('index', n), not %.80r" % (step,))
+        parts.extend(step)
+    return _canonical.encode_parts(parts).decode("utf-8")
+
+
+def _display(steps: Sequence[Step]) -> str:
+    if not steps:
+        return "$"
+    out = ""
+    for tag, value in steps:
+        if tag == "index":
+            out = "%s[%d]" % (out or "$", value)
+        else:
+            out = "%s.%s" % (out, value) if out else str(value)
+    return out
 
 
 def _kind(value: Any, matchers: Sequence[Any]) -> str:
@@ -91,28 +125,47 @@ def _kind(value: Any, matchers: Sequence[Any]) -> str:
     return type(value).__name__
 
 
-def _walk(value: Any, prefix: str, matchers, into: Dict[str, str]) -> None:
+def _walk(value: Any, steps: Tuple[Step, ...], matchers, into: Dict[str, Tuple[Tuple[Step, ...], str]]) -> None:
+    key = path_key(steps)
     if isinstance(value, Mapping):
-        into[prefix or "$"] = "map"
-        for key in sorted(value, key=str):
-            child = "%s.%s" % (prefix, key) if prefix else str(key)
-            _walk(value[key], child, matchers, into)
+        into[key] = (steps, "map")
+        for name in sorted(value, key=lambda item: (type(item).__name__, str(item))):
+            _walk(value[name], steps + (("key", name),), matchers, into)
     elif isinstance(value, (list, tuple)):
-        into[prefix or "$"] = "list"
+        into[key] = (steps, "list")
         for index, item in enumerate(value):
-            _walk(item, "%s[%d]" % (prefix or "$", index), matchers, into)
+            _walk(item, steps + (("index", index),), matchers, into)
     else:
-        into[prefix or "$"] = _kind(value, matchers)
+        into[key] = (steps, _kind(value, matchers))
+
+
+def _matchers(placeholders: Sequence[str]) -> List[Any]:
+    out = []
+    for pattern in require_sequence_not_str(placeholders, what="placeholders"):
+        if not isinstance(pattern, str):
+            raise InputError("a placeholder is a regular expression str, not %s" % type(pattern).__name__)
+        try:
+            out.append(re.compile(pattern))
+        except re.error as exc:
+            raise InputError("placeholder %r is not a regular expression: %s" % (pattern, exc))
+    return out
+
+
+def _paths(value: Any, placeholders: Sequence[str]) -> Dict[str, Tuple[Tuple[Step, ...], str]]:
+    into: Dict[str, Tuple[Tuple[Step, ...], str]] = {}
+    _walk(value, (), _matchers(placeholders), into)
+    return into
 
 
 def shape(
     value: Any, *, placeholders: Sequence[str] = DEFAULT_PLACEHOLDERS
 ) -> Dict[str, str]:
-    """Reduce a structure to key path -> kind, with placeholder scalars masked."""
-    matchers = [re.compile(pattern) for pattern in placeholders]
-    into: Dict[str, str] = {}
-    _walk(value, "", matchers, into)
-    return into
+    """Reduce a structure to path -> kind, with placeholder scalars masked.
+
+    The keys are `path_key` strings, which are unambiguous but not meant to be read; the root is the
+    empty string.
+    """
+    return {key: kind for key, (_, kind) in _paths(value, placeholders).items()}
 
 
 def shape_hash(
@@ -142,8 +195,10 @@ def shape_hash(
             path: kind if kind in ("map", "list") else "scalar"
             for path, kind in reduced.items()
         }
-    body = "\n".join("%s=%s" % (path, reduced[path]) for path in sorted(reduced))
-    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+    parts: List[Any] = []
+    for path in sorted(reduced):
+        parts.extend((path, reduced[path]))
+    return _canonical.parts_digest(parts)
 
 
 def differences(
@@ -152,46 +207,32 @@ def differences(
     *,
     placeholders: Sequence[str] = DEFAULT_PLACEHOLDERS,
 ) -> List[Difference]:
-    """Report every key path where the two shapes disagree.
+    """Report every path where the two shapes disagree.
 
     A masked scalar on either side matches any scalar kind on the other, which is
     the whole relation this capability adds.  It does not match a map or a list:
     a placeholder standing where a structure should be is a shape change.
     """
-    left_shape = shape(left, placeholders=placeholders)
-    right_shape = shape(right, placeholders=placeholders)
-
+    left_paths = _paths(left, placeholders)
+    right_paths = _paths(right, placeholders)
     found: List[Difference] = []
     structural = {"map", "list"}
-
-    for path in sorted(set(left_shape) | set(right_shape)):
-        in_left = path in left_shape
-        in_right = path in right_shape
-        if not in_left:
-            found.append(
-                Difference(path, None, right_shape[path], "present on the right only")
-            )
+    for key in sorted(set(left_paths) | set(right_paths)):
+        if key not in left_paths:
+            steps, kind = right_paths[key]
+            found.append(Difference(_display(steps), None, kind, "present on the right only"))
             continue
-        if not in_right:
-            found.append(
-                Difference(path, left_shape[path], None, "present on the left only")
-            )
+        if key not in right_paths:
+            steps, kind = left_paths[key]
+            found.append(Difference(_display(steps), kind, None, "present on the left only"))
             continue
-
-        a, b = left_shape[path], right_shape[path]
+        steps, a = left_paths[key]
+        b = right_paths[key][1]
         if a == b:
             continue
         if MASKED in (a, b) and a not in structural and b not in structural:
             continue  # a placeholder compares equal to any scalar
-        found.append(
-            Difference(
-                path,
-                a,
-                b,
-                "the left is %s and the right is %s" % (a, b),
-            )
-        )
-
+        found.append(Difference(_display(steps), a, b, "the left is %s and the right is %s" % (a, b)))
     return found
 
 
@@ -201,8 +242,8 @@ def assert_same_shape(
     *,
     placeholders: Sequence[str] = DEFAULT_PLACEHOLDERS,
 ) -> None:
-    """Raise when the two structures do not share a shape."""
+    """Raise Unsatisfied when the two structures do not share a shape; `.result` is the differences."""
     found = differences(left, right, placeholders=placeholders)
     if found:
         lines = "\n".join("  %s: %s" % (d.path, d.detail) for d in found)
-        raise ValueError("shapes differ at %d key path(s):\n%s" % (len(found), lines))
+        raise Unsatisfied("shapes differ at %d key path(s):\n%s" % (len(found), lines), result=found)

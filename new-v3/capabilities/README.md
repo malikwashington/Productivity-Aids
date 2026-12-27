@@ -70,7 +70,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`generated_artifact.py`](generated_artifact.py) | Prove a committed generated file is still regenerable — including that orphans are gone | 3 |
 | [`address_guard.py`](address_guard.py) | Decide whether a host may be fetched, and return the addresses to dial so the name cannot re-resolve | 6 |
 | [`submission_ledger.py`](submission_ledger.py) | Idempotence against a non-idempotent, read-gated remote; an unknown outcome is never retried | 1, 5 |
-| [`review_hash.py`](review_hash.py) | Bind an approval to what a document means, not its bytes, and scope it so it cannot be transplanted | 3 |
+| [`review_hash.py`](../../libs/content-pins/content_pins/approval.py) | Bind an approval to what a document means, not its bytes, and scope it so it cannot be transplanted. Moved to content-pins as `content_pins.approval` (consolidation Task 8) | 3 |
 | [`qualified_name.py`](qualified_name.py) | Compare prefixed identifiers by what they denote; an unresolvable prefix raises rather than matching nothing | 1 |
 | [`decision_merge.py`](decision_merge.py) | Merge machine proposals into human decisions without overwriting them, and without versioning unreviewed fields | 1, 4 (destroying human work) |
 | [`revision_guard.py`](revision_guard.py) | Optimistic concurrency: refuse a write built on a stale revision, and tell a conflict from a missing document | 4 |
@@ -113,7 +113,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`hook_liveness.py`](hook_liveness.py) | A guard's health signal independent of what it guards, so a guard that stopped cannot report clean | 1 |
 | [`landed_assertion.py`](landed_assertion.py) | Read the remote back and compare identity; an idempotent no-op is not a publication | 1 |
 | [`capacity_preflight.py`](../../libs/budgets/budgets/capacity_preflight.py) | Assert consumable capacity before the first write, summing every pending demand. Moved to budgets as `budgets.capacity_preflight` (consolidation Task 13) | 2 |
-| [`approval_digest.py`](approval_digest.py) | An approval invalidated by content change AND by upstream movement, with defaults omitted | 3 |
+| [`approval_digest.py`](../../libs/content-pins/content_pins/approval.py) | An approval invalidated by content change AND by upstream movement, with defaults omitted. Moved to content-pins as `content_pins.approval` (consolidation Task 8) | 3 |
 | [`stream_reducer.py`](stream_reducer.py) | Fold frames absorbingly: ignore everything after terminal, count what was dropped | 1 |
 | [`spec_loader.py`](spec_loader.py) | Id equals file stem, no duplicate ids, non-finite refused at the parse boundary, inert keys rejected | 1, 3 |
 | [`keyed_random.py`](keyed_random.py) | Per-entity streams from a stable key, so adding an entity reshuffles nothing; algorithm recorded | 3 |
@@ -134,7 +134,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`suite_floor.py`](suite_floor.py) | Per-group floors on executed cases, so a suite cannot shrink behind a flat total; a raise is proposed, not applied | 1, 2 |
 | [`gap_register.py`](gap_register.py) | Monotonic never-reused identifiers and an answer against a closed id that writes nothing | 4, 1 |
 | [`catalog_parity.py`](catalog_parity.py) | Join a manifest against its catalog row in both directions, counting the rows that cannot be checked | 3 |
-| [`intent_pin.py`](intent_pin.py) | Structural equality with placeholder masking, so a redacted record proves identical to its filled copy | 3, 6 |
+| [`intent_pin.py`](../../libs/content-pins/content_pins/intent_pin.py) | Structural equality with placeholder masking, so a redacted record proves identical to its filled copy. Moved to content-pins as `content_pins.intent_pin` (consolidation Task 8) | 3, 6 |
 | [`unfilled_slot.py`](unfilled_slot.py) | Whole-tree placeholder sweep with no extension exemption; a leftover template is itself a finding | 1, 3 |
 | [`witness_quorum.py`](witness_quorum.py) | Independent witnesses of different kinds agreeing about one named subject; one failure outranks any number of successes | 6, 3 |
 | [`set_manifest.py`](set_manifest.py) | A set-level record beside N archives, so a missing or extra member is visible though each verifies | 3 |
@@ -153,10 +153,10 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`owner_sweep.py`](owner_sweep.py) | Sweep by owner-process liveness rather than age, and return leaks as a named failure | 4, 1 |
 | [`experiment_quarantine.py`](experiment_quarantine.py) | Isolation as a test: every import of a quarantined module, with its line, and no exemption for tests | 5 |
 | [`parameter_contract.py`](parameter_contract.py) | Supplied values against a declared schema; a placeholder is fatal for the stage about to run and reported for the rest | 1, 2 |
-| [`descriptor_identity.py`](descriptor_identity.py) | The reviewed descriptor against the copy at the reference, artifacts resolved on that reference, secrets compared masked, a failed fetch fatal | 3, 6 |
+| [`descriptor_identity.py`](../../libs/content-pins/content_pins/descriptor_identity.py) | The reviewed descriptor against the copy at the reference, artifacts resolved on that reference, secrets compared masked, a failed fetch fatal. Moved to content-pins as `content_pins.descriptor_identity` (consolidation Task 8) | 3, 6 |
 | [`version_skew.py`](version_skew.py) | Load today's content with the deployed revision's code; skew, regression and content error as separate classes | 6, 3 |
 | [`pointer_publish.py`](pointer_publish.py) | Revision-addressed prefix, pointer last, previous set retained, and a refused publish returned as an observable value | 1, 6 |
-| [`version_lock.py`](version_lock.py) | `key@version` pinned to its content digest; an in-place change is an error and additions are not | 3, 2 |
+| [`version_lock.py`](../../libs/content-pins/content_pins/version_lock.py) | `key@version` pinned to its content digest; an in-place change is an error and additions are not. Moved to content-pins as `content_pins.version_lock` (consolidation Task 8) | 3, 2 |
 | [`unfalsifiable_test.py`](unfalsifiable_test.py) | Tests that cannot fail: no assertion, a swallowed exception, a discarded comparison — and an empty collection | 1 |
 | [`dead_flag.py`](dead_flag.py) | Configuration keys written and never read, with the key's own tests excluded from the read side | 2, 1 |
 | [`dead_definition.py`](dead_definition.py) | Exports with no shipping importer, separating test-only from unused, honouring a declared interface | 3 |
@@ -188,7 +188,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`evidence_rollup.py`](evidence_rollup.py) | Weighted noisy-OR with contest detection, declared keys forced to review, and review state derived rather than stored | 5 |
 | [`threshold_margin.py`](../../libs/budgets/budgets/threshold_margin.py) | Thresholds refusing a margin of one, an empty table and a code default, with a propose-to-review path. Moved to budgets as `budgets.threshold_margin` (consolidation Task 13) | 2 |
 | [`shrink_ratchet.py`](shrink_ratchet.py) | A set that may only shrink by membership, with the parsed set proved equal to the one in force | 2 |
-| [`chain_verify.py`](chain_verify.py) | Verify before append, a null link only at index zero, a sealer separate from the writer, anchored verification | 3, 4 |
+| [`chain_verify.py`](../../libs/content-pins/content_pins/chain_verify.py) | Verify before append, a null link only at index zero, a sealer separate from the writer, anchored verification. Moved to content-pins as `content_pins.chain_verify` (consolidation Task 8) | 3, 4 |
 | [`gate_harness.py`](gate_harness.py) | Drive a gate from synthetic input with its own path overridable, so the suite can be proved to fail | 3 |
 | [`harness_reachability.py`](harness_reachability.py) | Tracked, not ignore-listed, and carrying no home-rooted path | 6 |
 | [`refusal_registry.py`](refusal_registry.py) | One refusal interface across every fake, one shared clock, and an unconsumed injection failing at teardown | 1 |
@@ -197,7 +197,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`privacy_scan.py`](privacy_scan.py) | Allowlist by field name AND value shape, then rescan the assembled output | 4 |
 | [`decide_number.py`](decide_number.py) | Land-time allocation with branch reservations, visible collisions, and a churn signal | 4 |
 | [`monolith_pin.py`](monolith_pin.py) | Per-definition AST digests and a control-flow-keyed module digest, for a file that cannot be imported | 3 |
-| [`config_cache_key.py`](config_cache_key.py) | The whole resolved contract in the key, with identifying values hashed so none appears in the key text | 1, 4 |
+| [`config_cache_key.py`](../../libs/content-pins/content_pins/config_cache_key.py) | The whole resolved contract in the key, with identifying values hashed so none appears in the key text. Moved to content-pins as `content_pins.config_cache_key` (consolidation Task 8) | 1, 4 |
 | [`fitness_envelope.py`](fitness_envelope.py) | An unreadable response as a row with an explicit no-claim value, capped envelope and named exception | 1, 3 |
 | [`partial_batch.py`](partial_batch.py) | A ledger row for every planned action, blocked classes included, so a partial batch reconstructs from the ledger | 3, 1 |
 | [`escalate_once.py`](escalate_once.py) | Alert on what is new, never on recovery, and never remind on a breach that declared itself unclearable | 2 |

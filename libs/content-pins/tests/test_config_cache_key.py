@@ -1,6 +1,18 @@
+import os
+import sys
 import unittest
 
-from config_cache_key import MASK, differs, explain, key
+import _libpath  # noqa: F401
+
+# The P6 subprocess imports this module as `tests.<name>` from this lib, so this lib's folder must come
+# before ground-rules on the path it inherits: both folders hold a `tests` package.
+_LIB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _LIB in sys.path:
+    sys.path.remove(_LIB)
+sys.path.insert(0, _LIB)
+from ground_rules.contract import Param, Subject, seed_digests
+from ground_rules.errors import EmptyInput, InputError, LoneString
+from content_pins.config_cache_key import MASK, differs, explain, key
 
 CONTRACT = {
     "query": "monthly-rollup",
@@ -41,7 +53,7 @@ class TheWholeContractGoesIn(unittest.TestCase):
         )
 
     def test_an_empty_contract_is_refused(self):
-        with self.assertRaises(ValueError) as caught:
+        with self.assertRaises(EmptyInput) as caught:
             key({})
         self.assertIn("no configuration change", str(caught.exception))
 
@@ -111,6 +123,39 @@ class ExplainingACacheMiss(unittest.TestCase):
         other = dict(CONTRACT)
         del other["threshold"]
         self.assertTrue(any("threshold" in item for item in differs(CONTRACT, other)))
+
+
+SET_SUBJECT = Subject("config_cache_key.key", call=lambda contract: key(contract),
+                      valid=dict(contract={"k": 1}), params={"contract": Param("parts")})
+
+
+class Defects(unittest.TestCase):
+    def test_b1_D8_a_set_valued_setting_gives_the_same_key_in_every_process(self):
+        """default=str stringified a set in hash order, so the key changed per process."""
+        value = {"tags": {"alpha", "beta", "gamma", "delta"}, "k": 1}
+        self.assertEqual(len(seed_digests(SET_SUBJECT, value)), 1)
+
+    def test_b1_D8_a_set_keys_the_same_as_its_sorted_list(self):
+        self.assertEqual(key({"tags": {"b", "a"}}), key({"tags": ["a", "b"]}))
+
+    def test_b1_D8_a_non_json_value_is_refused_not_stringified(self):
+        with self.assertRaises(InputError):
+            key({"when": object()})
+
+    def test_identifying_as_a_bare_string_is_refused(self):
+        with self.assertRaises(LoneString):
+            key(CONTRACT, identifying="account")
+
+    def test_a_length_past_the_digest_is_refused(self):
+        with self.assertRaises(InputError):
+            key(CONTRACT, length=65)
+
+    def test_explain_refuses_an_empty_contract(self):
+        with self.assertRaises(EmptyInput):
+            explain({})
+
+    def test_differs_does_not_show_a_set_in_hash_order(self):
+        self.assertEqual(differs({"t": {"a", "b"}}, {"t": ["a", "b"]}), ())
 
 
 if __name__ == "__main__":

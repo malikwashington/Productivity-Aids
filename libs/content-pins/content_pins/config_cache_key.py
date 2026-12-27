@@ -24,8 +24,12 @@ Design problem
     without disclosing them, which is what lets the whole contract go in.
 
 Shape
-    key(contract, *, identifying=(), prefix="") -> str
+    key(contract, *, identifying=(), prefix="", length=32) -> str
     explain(contract, *, identifying=()) -> {field: contribution}
+    differs(left, right, *, identifying=()) -> (description, ...)
+
+    Every value is put in canonical form by `ground_rules.canonical` and every digest goes through it,
+    so a set-valued setting gives the same key in every process (b1 D8).
 
 Deliberately not
     Does not store or look up anything -- it computes the key.  Does not omit a
@@ -41,26 +45,35 @@ Evidence
 
 from __future__ import annotations
 
-import hashlib
-import json
-from typing import Any, Iterable, Mapping, Tuple
+from collections.abc import Mapping
+from typing import Any, Iterable, Tuple
+
+from ground_rules import canonical as _canonical
+from ground_rules.errors import EmptyInput, InputError
+from ground_rules.require import require_count, require_names
+
+__all__ = ["MASK", "key", "explain", "differs"]
 
 MASK = "#"
+# MASK is a prefix, not a verdict state.
+STATES = ()
+
+_MAX_LENGTH = 64  # hex characters in a sha256 digest
 
 
-def _canonical(value: Any) -> str:
-    """A stable text form for any JSON-shaped value.
-
-    Sorted keys and no insignificant whitespace, so two equal contracts built in
-    different orders produce the same key.
-    """
-    return json.dumps(
-        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
-    )
+def _text(value: Any) -> str:
+    """The canonical text of a value: sorted keys, sorted sets, compact, UTF-8 characters."""
+    return _canonical.encode(value).decode("utf-8")
 
 
 def _digest(text: str, length: int = 16) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:length]
+    return _canonical.bytes_digest(text.encode("utf-8")).split(":", 1)[1][:length]
+
+
+def _fields(contract: Any, what: str) -> dict:
+    if not isinstance(contract, Mapping):
+        raise InputError("%s must be a mapping of setting to value, not %s" % (what, type(contract).__name__))
+    return _canonical.canonical(contract)
 
 
 def explain(
@@ -72,14 +85,14 @@ def explain(
     canonical text.  Useful for showing that a setting was included without
     showing what it was.
     """
-    sensitive = frozenset(identifying)
+    fields = _fields(contract, "contract")
+    if not fields:
+        raise EmptyInput("the contract is empty; there is nothing to explain")
+    sensitive = frozenset(require_names(identifying, what="identifying", allow_empty=True))
     contributions = {}
-    for field in sorted(contract):
-        canonical = _canonical(contract[field])
-        if field in sensitive:
-            contributions[field] = "%s%s" % (MASK, _digest(canonical))
-        else:
-            contributions[field] = canonical
+    for field in fields:
+        text = _text(fields[field])
+        contributions[field] = "%s%s" % (MASK, _digest(text)) if field in sensitive else text
     return contributions
 
 
@@ -96,26 +109,30 @@ def key(
     mistake this exists to prevent -- the bug it produces reproduces only on a
     cold cache.
     """
-    if not contract:
-        raise ValueError(
+    fields = _fields(contract, "contract")
+    if not fields:
+        raise EmptyInput(
             "the contract is empty; a key over no settings is invalidated by no "
             "configuration change"
         )
-    if length < 8:
-        raise ValueError("the key length must be at least 8 characters")
+    length = require_count(length, what="length", minimum=8)
+    if length > _MAX_LENGTH:
+        raise InputError("the key length must be at most %d characters, got %d" % (_MAX_LENGTH, length))
+    if not isinstance(prefix, str):
+        raise InputError("prefix must be a str, not %s" % type(prefix).__name__)
 
-    missing = sorted(set(identifying) - set(contract))
+    sensitive = require_names(identifying, what="identifying", allow_empty=True)
+    missing = sorted(set(sensitive) - set(fields))
     if missing:
-        raise ValueError(
+        raise InputError(
             "identifying field(s) %s are not in the contract; a field named as "
             "identifying and then absent means the key is not what the caller thinks"
             % ", ".join(missing)
         )
 
-    contributions = explain(contract, identifying=identifying)
+    contributions = explain(contract, identifying=sensitive)
     body = "\n".join("%s=%s" % (field, contributions[field]) for field in sorted(contributions))
-    digest = _digest(body, length)
-    return "%s%s" % (prefix, digest) if prefix else digest
+    return "%s%s" % (prefix, _digest(body, length))
 
 
 def differs(
@@ -128,15 +145,16 @@ def differs(
 
     Identifying fields are reported by name only; their values are not shown.
     """
-    sensitive = frozenset(identifying)
+    left_fields = _fields(left, "left")
+    right_fields = _fields(right, "right")
+    sensitive = frozenset(require_names(identifying, what="identifying", allow_empty=True))
     changed = []
-    for field in sorted(set(left) | set(right)):
-        if _canonical(left.get(field)) != _canonical(right.get(field)):
+    for field in sorted(set(left_fields) | set(right_fields)):
+        was = _text(left_fields.get(field))
+        now = _text(right_fields.get(field))
+        if was != now:
             if field in sensitive:
                 changed.append("%s (identifying; values not shown)" % field)
             else:
-                changed.append(
-                    "%s: %s -> %s"
-                    % (field, _canonical(left.get(field)), _canonical(right.get(field)))
-                )
+                changed.append("%s: %s -> %s" % (field, was, now))
     return tuple(changed)

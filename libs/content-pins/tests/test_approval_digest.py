@@ -4,19 +4,39 @@ The defining behaviour: an approval dies when the CONTENT changes and also when 
 moves — the second is invisible to a content digest, because the content really is unchanged. A suite
 over content alone would pass against the hash-the-record approach this extends.
 
-    python3 -m unittest discover -s new-v3/capabilities/tests -t .
+    python3 -B -m unittest discover -s libs/content-pins/tests -t libs/content-pins
 """
 from __future__ import annotations
 
+import os
 import sys
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import _libpath  # noqa: F401
 
-import approval_digest as ad  # noqa: E402
+# The P6 subprocess imports this module as `tests.<name>` from this lib, so this lib's folder must come
+# before ground-rules on the path it inherits: both folders hold a `tests` package.
+_LIB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _LIB in sys.path:
+    sys.path.remove(_LIB)
+sys.path.insert(0, _LIB)
+from content_pins import approval as _approval
+from ground_rules.contract import Param, Subject, seed_digests
+from ground_rules.errors import InputError, LoneString, NotCanonical
 
 PLAN = {"amount": 100, "scope": "eu"}
+SCOPE = "prod"
+
+
+class ad:
+    """The approval module with the scope these tests share filled in (the scope is mandatory)."""
+
+    APPROVED, CHANGED = _approval.APPROVED, _approval.CHANGED
+    STALE_UPSTREAM, UNAPPROVED = _approval.STALE_UPSTREAM, _approval.UNAPPROVED
+    Mark = _approval.Mark
+    unresolved = staticmethod(_approval.unresolved)
+    digest_of = staticmethod(lambda item, **kw: _approval.digest_of(item, scope=SCOPE, **kw))
+    state_of = staticmethod(lambda mark, item, **kw: _approval.state_of(mark, item, scope=SCOPE, **kw))
 
 
 def mark(item=None, upstream=None, by="reviewer", defaults=None):
@@ -24,6 +44,7 @@ def mark(item=None, upstream=None, by="reviewer", defaults=None):
         digest=ad.digest_of(PLAN if item is None else item, defaults=defaults),
         by=by,
         at="2026-12-01",
+        scope=SCOPE,
         upstream=upstream or {},
     )
 
@@ -94,9 +115,13 @@ class TestUpstreamChange(unittest.TestCase):
         )
         self.assertEqual(got.state, ad.CHANGED)
 
-    def test_omitting_upstream_skips_the_check(self):
+    def test_b1_D5_omitting_upstream_cannot_approve_a_mark_that_recorded_upstream(self):
+        """b1 D5: the caller did not say whether the inputs moved, so it is not approved."""
         got = ad.state_of(mark(upstream={"a": "1"}), PLAN)
-        self.assertEqual(got.state, ad.APPROVED)
+        self.assertEqual(got.state, ad.STALE_UPSTREAM)
+
+    def test_omitting_upstream_is_fine_when_the_mark_recorded_none(self):
+        self.assertEqual(ad.state_of(mark(), PLAN).state, ad.APPROVED)
 
 
 class TestDefaultsPreserveApprovals(unittest.TestCase):
@@ -135,6 +160,51 @@ class TestReporting(unittest.TestCase):
         self.assertEqual(
             len({ad.APPROVED, ad.CHANGED, ad.STALE_UPSTREAM, ad.UNAPPROVED}), 4
         )
+
+
+SET_SUBJECT = Subject("approval.digest_of", call=lambda item: _approval.digest_of(item, scope="prod"),
+                      valid=dict(item=PLAN), params={"item": Param("parts")})
+SET_VALUE = {"s": {"b", "a", "c", "zz", "yy"}, "n": 1}
+
+
+class TestDefects(unittest.TestCase):
+    def test_b3_9_set_values_digest_the_same_in_every_process(self):
+        """review_hash stringified a set in hash order, so a pinned approval failed the next day."""
+        self.assertEqual(len(seed_digests(SET_SUBJECT, SET_VALUE)), 1)
+
+    def test_b3_9_a_set_digests_the_same_as_its_sorted_list(self):
+        self.assertEqual(ad.digest_of({"s": {"b", "a"}}), ad.digest_of({"s": ["a", "b"]}))
+
+    def test_a_blank_scope_is_refused(self):
+        with self.assertRaises(InputError):
+            _approval.digest_of(PLAN, scope="   ")
+
+    def test_the_scope_is_part_of_the_digest(self):
+        self.assertNotEqual(_approval.digest_of(PLAN, scope="dev"), _approval.digest_of(PLAN, scope="prod"))
+
+    def test_whitespace_is_only_collapsed_when_asked(self):
+        loose, tight = {"d": "a   b"}, {"d": "a b"}
+        self.assertNotEqual(_approval.digest_of(loose, scope="s"), _approval.digest_of(tight, scope="s"))
+        self.assertEqual(_approval.digest_of(loose, scope="s", collapse_whitespace=True),
+                         _approval.digest_of(tight, scope="s", collapse_whitespace=True))
+
+    def test_a_lone_string_of_lapsed_upstreams_is_refused(self):
+        with self.assertRaises(LoneString):
+            ad.state_of(mark(), PLAN, upstream_unapproved="step_a")
+
+    def test_a_non_finite_value_is_an_input_error_not_a_digest(self):
+        with self.assertRaises(NotCanonical):
+            ad.digest_of({"amount": float("nan")})
+
+    def test_upstream_must_be_a_mapping(self):
+        with self.assertRaises(InputError):
+            ad.state_of(mark(upstream={"a": "1"}), PLAN, upstream=["a"])
+
+    def test_every_state_has_a_verdict(self):
+        verdicts = {state: _approval.State(state, "", "").verdict
+                    for state in (ad.APPROVED, ad.CHANGED, ad.STALE_UPSTREAM, ad.UNAPPROVED)}
+        self.assertEqual(verdicts, {"approved": "pass", "changed": "fail", "stale-upstream": "fail",
+                                    "unapproved": "inconclusive"})
 
 
 if __name__ == "__main__":
