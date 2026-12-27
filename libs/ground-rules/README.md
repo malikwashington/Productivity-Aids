@@ -37,7 +37,7 @@ Cross-interpreter run (P6 and P7 only). A named interpreter that is missing fail
 
 ```sh
 cd libs/ground-rules && python3 -m ground_rules.contract --interpreters python3.9 python3.14 --lib <name>
-python3 -m ground_rules.contract --interpreters python3.9 --all   # ground-rules and every lib depending on it
+python3 -m ground_rules.contract --interpreters python3.9 --all   # ground-rules and every lib depending on it that has tests/test_contract.py
 ```
 
 ## Tests and the copied bootstrap

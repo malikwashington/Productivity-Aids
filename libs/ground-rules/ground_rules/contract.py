@@ -543,6 +543,15 @@ def _registry(start: Path) -> Tuple[Path, Dict[str, dict]]:
     raise InputError("no registry.json at or above %s" % start)
 
 
+def all_contract_libs(root: Path, modules: Dict[str, dict]) -> List[str]:
+    """What --all runs: ground-rules and every module depending on it that carries
+    tests/test_contract.py. A tool that merely depends on ground-rules has no contract suite, and
+    picking it would fail every run."""
+    return sorted(n for n, m in modules.items()
+                  if (n == "ground-rules" or "ground-rules" in m["depends_on"])
+                  and (root / m["path"] / "tests" / "test_contract.py").is_file())
+
+
 def _run_under(interpreter: str, lib_dir: Path) -> Tuple[bool, str]:
     tests = lib_dir / "tests"
     if not (tests / "test_contract.py").is_file():
@@ -564,7 +573,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--interpreters", nargs="+", required=True, metavar="PYTHON")
     which = parser.add_mutually_exclusive_group(required=True)
     which.add_argument("--lib", nargs="+", metavar="NAME", help="registered lib names")
-    which.add_argument("--all", action="store_true", help="ground-rules and every lib that depends on it")
+    which.add_argument("--all", action="store_true", help="ground-rules and every lib that depends on it and has tests/test_contract.py")
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:
@@ -575,7 +584,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print("error: %s" % exc, file=sys.stderr)
         return 2
     if args.all:
-        names = sorted(n for n, m in modules.items() if n == "ground-rules" or "ground-rules" in m["depends_on"])
+        names = all_contract_libs(root, modules)
     else:
         names = list(args.lib)
         unknown = [n for n in names if n not in modules]

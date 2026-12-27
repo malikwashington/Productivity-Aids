@@ -265,6 +265,19 @@ class TestHarnessCanFail(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("python-that-is-not-installed-9.9", out.getvalue() + err.getvalue())
 
+    def test_all_selects_only_libs_with_a_contract_suite(self):
+        """I6: --all once picked every module depending on ground-rules, tools included, so it could never
+        pass; it now picks those that carry tests/test_contract.py."""
+        from pathlib import Path
+        from ground_rules import contract
+        root, modules = contract._registry(Path(contract.__file__).resolve().parent)
+        names = contract.all_contract_libs(root, modules)
+        self.assertIn("ground-rules", names)
+        self.assertNotIn("llm-eval", names)
+        for name in names:
+            self.assertTrue((root / modules[name]["path"] / "tests" / "test_contract.py").is_file(), name)
+        self.assertEqual(names, sorted(names))
+
     def test_valid_call_must_pass(self):
         """A Subject whose known-good call does not judge PASS would make every property vacuous."""
         failures = _failures([Subject("m.sound_check", call=sound_check,

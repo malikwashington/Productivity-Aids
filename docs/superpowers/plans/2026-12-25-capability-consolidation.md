@@ -24,6 +24,27 @@
 - **Branch:** `refactor/capability-consolidation`, off master.
 - **Before Part C:** this plan creates libs directly in `libs/`, so Part C has nothing of new-v3 left to move.
 
+## Tasks already run on `refactor/folds` (Ruling R1)
+
+The folds plan (`2026-12-25-folds`) needed nine of these tasks before its own, so they ran on its branch, `refactor/folds`, each just before the first folds task that used it (Ruling R1 in that run's `progress.md`). This plan's run must skip them and account for them at T26. The ranges below are from that `progress.md`:
+
+| Task | Commits (BASE..last fix) |
+|---|---|
+| T1 `ground-rules` | 9563855..36fb245 |
+| T4 | 6d1ae48..06bcbde |
+| T5 | f173b66..bf2332f |
+| T8 | 658508a..ce8613f |
+| T10 | c9bdec9..102ffe6 |
+| T13 | 945e187..82674e2 |
+| T17 | 2df8585..ac55867 |
+| T20 | 605749c..cff8272 |
+| T24 | d18336f..15d100a |
+
+Carried to T26 (close-out) from that run:
+- Ruling R8: the optional cross-interpreter step in `check_all.py` (spec §3.3) belongs to T26.
+- Delete `libs/ground-rules/tests/test_v3_ledger.py` together with the ledger.
+- The folds run once recorded that Python 3.9 was "checked by reading only". That is superseded: its final review ran every lib and tool suite under `/usr/bin/python3` (3.9.6), and `python3 -B -m ground_rules.contract --interpreters python3 /usr/bin/python3 --all` exits 0 (it now selects only libs that carry `tests/test_contract.py`).
+
 ## Global Constraints
 
 - Stdlib Python 3.9+ only. No third-party import, ever.
