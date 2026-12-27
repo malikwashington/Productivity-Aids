@@ -4,17 +4,15 @@ The defining behaviour: a code loader or a dynamic eval is a fault regardless of
 what it loads is not statically knowable — which is the premise of a static check. A suite that only
 checked the import list would pass against an oracle that reaches its subject through importlib.
 
-    python3 -m unittest discover -s new-v3/capabilities/tests -t .
+    python3 -B -m unittest discover -s libs/static-scan/tests -t libs/static-scan
 """
 from __future__ import annotations
 
-import sys
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-import oracle_independence as oi  # noqa: E402
+import _libpath  # noqa: F401
+from ground_rules.errors import EmptyInput, InputError
+from static_scan import oracle_independence as oi
 
 STDLIB = frozenset({"json", "math", "decimal", "datetime"})
 
@@ -109,7 +107,7 @@ class TestReporting(unittest.TestCase):
 class TestUnparseableSource(unittest.TestCase):
     def test_it_raises_rather_than_reporting_clean(self):
         """An oracle that does not parse has not been shown to be independent."""
-        with self.assertRaises(SyntaxError):
+        with self.assertRaises(InputError):
             oi.faults("def broken(:\n", allowed_top_level=STDLIB)
 
 
@@ -129,6 +127,85 @@ class TestAllowlist(unittest.TestCase):
         found = oi.faults("import decimal\nimport numeric_lib\n",
                           allowed_top_level=STDLIB | {"numeric_lib"})
         self.assertEqual(found, [])
+
+
+class TestSysThroughAnotherDoor(unittest.TestCase):
+    """b2 D14: only the literal `sys.path` was seen."""
+
+    def found(self, source, allowed=STDLIB | {"sys", "os", "subprocess"}):
+        return {(fault.kind, fault.line) for fault in oi.faults(source, allowed_top_level=allowed)}
+
+    def test_b2_D14_from_sys_import_a_path_name_is_a_fault(self):
+        for name in ("path", "modules", "meta_path", "path_hooks"):
+            with self.subTest(name=name):
+                self.assertEqual(self.found("from sys import %s\n" % name), {(oi.SYS_MANIPULATION, 1)})
+
+    def test_b2_D14_from_sys_import_other_names_is_clean(self):
+        self.assertEqual(self.found("from sys import version_info, argv\n"), set())
+
+    def test_b2_D14_a_star_import_of_sys_is_a_fault(self):
+        self.assertEqual(self.found("from sys import *\n"), {(oi.SYS_MANIPULATION, 1)})
+
+    def test_b2_D14_an_aliased_sys_is_followed(self):
+        self.assertEqual(self.found("import sys as s\ns.path.insert(0, 'x')\n"), {(oi.SYS_MANIPULATION, 2)})
+        self.assertEqual(self.found("import sys as s\nt = s\nt.modules['m'] = 1\n"),
+                         {(oi.SYS_MANIPULATION, 2), (oi.SYS_MANIPULATION, 3)})
+
+    def test_b2_D14_sys_used_as_a_value_is_a_fault(self):
+        self.assertEqual(self.found("import sys\nprint(getattr(sys, 'path'))\n"), {(oi.SYS_MANIPULATION, 2)})
+        self.assertEqual(self.found("import sys\nvars(sys)\n"), {(oi.SYS_MANIPULATION, 2)})
+
+    def test_b2_D14_reading_a_harmless_sys_attribute_is_clean(self):
+        self.assertEqual(self.found("import sys\nx = sys.version_info\ny = sys.argv\n"), set())
+
+    def test_b2_D14_a_name_that_is_not_sys_is_not_followed(self):
+        self.assertEqual(self.found("class sysish:\n    path = 1\nprint(sysish.path)\n"), set())
+
+
+class TestProcessSpawn(unittest.TestCase):
+    """b2 D14: subprocess, ctypes and os spawn functions run code this check cannot read."""
+
+    def found(self, source, allowed=STDLIB | {"subprocess", "ctypes", "os"}):
+        return {(fault.kind, fault.line) for fault in oi.faults(source, allowed_top_level=allowed)}
+
+    def test_b2_D14_importing_subprocess_or_ctypes_is_a_fault_even_when_allowed(self):
+        self.assertEqual(self.found("import subprocess\n"), {(oi.PROCESS_SPAWN, 1)})
+        self.assertEqual(self.found("import ctypes.util\n"), {(oi.PROCESS_SPAWN, 1)})
+        self.assertEqual(self.found("from subprocess import run\n"), {(oi.PROCESS_SPAWN, 1)})
+
+    def test_b2_D14_an_os_spawn_function_is_a_fault_through_import_and_through_the_module(self):
+        for source in ("from os import system\n", "import os\nos.system('x')\n", "import os as o\no.popen('x')\n",
+                       "import os\nos.execvp('a', [])\n", "import os\nos.spawnl(0, 'a')\n",
+                       "from os import posix_spawn\n", "import os\nos.fork()\n"):
+            with self.subTest(source=source):
+                self.assertEqual({kind for kind, _ in self.found(source)}, {oi.PROCESS_SPAWN})
+
+    def test_b2_D14_ordinary_os_use_is_clean(self):
+        self.assertEqual(self.found("import os\nx = os.path.join('a', 'b')\ny = os.sep\n"), set())
+        self.assertEqual(self.found("from os import path, sep\n"), set())
+
+    def test_b2_D14_a_faulted_spawner_is_a_fault_when_it_is_not_allowed_too(self):
+        kinds = {kind for kind, _ in self.found("import subprocess\n", allowed=STDLIB)}
+        self.assertEqual(kinds, {oi.PROCESS_SPAWN})
+
+
+class TestNothingToJudge(unittest.TestCase):
+    def test_an_empty_oracle_is_refused_rather_than_clean(self):
+        for source in ("", "   \n", "# only a comment\n"):
+            with self.subTest(source=source):
+                with self.assertRaises(EmptyInput):
+                    oi.faults(source, allowed_top_level=STDLIB)
+
+    def test_a_source_that_is_not_text_is_refused(self):
+        with self.assertRaises(InputError):
+            oi.faults(None, allowed_top_level=STDLIB)
+
+    def test_an_allowlist_that_is_a_lone_string_is_refused(self):
+        with self.assertRaises(InputError):
+            oi.faults("import json\n", allowed_top_level="json")
+
+    def test_an_empty_allowlist_makes_every_import_a_fault(self):
+        self.assertEqual([f.kind for f in oi.faults("import json\n", allowed_top_level=())], [oi.NON_STDLIB])
 
 
 if __name__ == "__main__":

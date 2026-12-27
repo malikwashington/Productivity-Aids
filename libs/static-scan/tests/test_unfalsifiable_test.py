@@ -1,10 +1,15 @@
 import unittest
 
-from unfalsifiable_test import (
+import _libpath  # noqa: F401
+from ground_rules.errors import EmptyInput, InputError
+from ground_rules.verdict import FAIL, INCONCLUSIVE, PASS, UNREADABLE
+from static_scan.unfalsifiable_test import (
     DISCARDED_COMPARISON,
     NO_ASSERTION,
     NO_TESTS,
     SWALLOWED_EXCEPTION,
+    UNPARSEABLE,
+    Unfalsifiable,
     assert_falsifiable,
     audit,
 )
@@ -141,7 +146,7 @@ class Counting(unittest.TestCase):
 
 class AssertFalsifiable(unittest.TestCase):
     def test_raises_naming_the_test_and_the_line(self):
-        with self.assertRaises(ValueError) as caught:
+        with self.assertRaises(Unfalsifiable) as caught:
             assert_falsifiable({"tests/t.py": "def test_gutted():\n    run()\n"})
         message = str(caught.exception)
         self.assertIn("test_gutted", message)
@@ -149,6 +154,86 @@ class AssertFalsifiable(unittest.TestCase):
 
     def test_a_sound_suite_does_not_raise(self):
         assert_falsifiable(GOOD)
+
+
+def audit_body(body, **kwargs):
+    source = "def test_x():\n" + "".join("    %s\n" % line for line in body.splitlines())
+    return audit({"t.py": source}, **kwargs)
+
+
+class MoreAssertionForms(unittest.TestCase):
+    """b3 16: assertions the default list did not know were reported as no assertion."""
+
+    def test_b3_16_each_added_assertion_counts(self):
+        for call in ("self.assertIsInstance(x, int)", "self.assertRegex(x, 'a')", "self.assertLessEqual(1, 2)",
+                     "self.assertGreaterEqual(2, 1)", "self.assertSequenceEqual([1], [1])",
+                     "self.assertNotIsInstance(x, str)", "self.assertNotRegex(x, 'b')",
+                     "self.assertTupleEqual((1,), (1,))", "self.assertMultiLineEqual('a', 'a')"):
+            with self.subTest(call=call):
+                self.assertEqual(audit_body(call).of_kind(NO_ASSERTION), ())
+
+    def test_b3_16_pytest_raises_counts_as_an_assertion(self):
+        report = audit_body("with pytest.raises(ValueError):\n    run()")
+        self.assertEqual(report.findings, ())
+        self.assertEqual(audit_body("pytest.raises(ValueError, run)").findings, ())
+
+    def test_b3_16_an_async_with_raises_counts_as_an_assertion(self):
+        source = "async def test_x():\n    async with pytest.raises(ValueError):\n        await run()\n"
+        self.assertEqual(audit({"t.py": source}).findings, ())
+
+    def test_b3_16_pytest_warns_and_fail_count(self):
+        self.assertEqual(audit_body("with pytest.warns(UserWarning):\n    run()").findings, ())
+        self.assertEqual(audit_body("pytest.fail('no')").findings, ())
+
+    def test_b3_16_a_call_that_is_not_an_assertion_still_is_not_one(self):
+        self.assertEqual([f.kind for f in audit_body("assert_that(x)").findings], [NO_ASSERTION])
+
+    def test_b3_16_a_custom_set_of_names_replaces_the_default(self):
+        self.assertEqual(audit_body("check_it(x)", assertion_names=("check_it",)).findings, ())
+        self.assertEqual([f.kind for f in audit_body("self.assertEqual(1, 1)", assertion_names=("check_it",)).findings],
+                         [NO_ASSERTION])
+
+    def test_b3_16_assertion_names_given_as_a_lone_string_are_refused(self):
+        with self.assertRaises(InputError):
+            audit_body("self.assertEqual(1, 1)", assertion_names="assertEqual")
+        with self.assertRaises(EmptyInput):
+            audit_body("self.assertEqual(1, 1)", assertion_names=())
+
+
+class SyntaxErrorsAreFindings(unittest.TestCase):
+    def test_b3_16_a_file_that_does_not_parse_is_a_finding_not_a_skip(self):
+        report = audit({**GOOD, "tests/test_bad.py": "def test_x(:\n    pass\n"})
+        self.assertEqual([f.kind for f in report.findings], [UNPARSEABLE])
+        self.assertEqual(report.findings[0].path, "tests/test_bad.py")
+        self.assertEqual(report.verdict, UNREADABLE)
+        self.assertEqual(report.tests_examined, 1)
+
+    def test_b3_16_nothing_parsed_and_no_test_is_unreadable_not_inconclusive(self):
+        report = audit({"tests/test_bad.py": "def ("})
+        self.assertEqual({f.kind for f in report.findings}, {UNPARSEABLE, NO_TESTS})
+        self.assertEqual(report.verdict, UNREADABLE)
+
+    def test_b3_16_a_falsifiability_assertion_raises_for_an_unparseable_file(self):
+        with self.assertRaises(Unfalsifiable) as caught:
+            assert_falsifiable({**GOOD, "tests/test_bad.py": "def ("})
+        self.assertEqual(caught.exception.verdict, UNREADABLE)
+
+    def test_b3_16_a_failing_body_outranks_an_unparseable_file(self):
+        report = audit({"a.py": "def test_x():\n    run()\n", "b.py": "def ("})
+        self.assertEqual(report.verdict, FAIL)
+
+    def test_a_clean_collection_passes(self):
+        report = audit(GOOD)
+        self.assertEqual((report.verdict, report.ok), (PASS, True))
+
+    def test_no_files_is_inconclusive(self):
+        self.assertEqual(audit({}).verdict, INCONCLUSIVE)
+        with self.assertRaises(Unfalsifiable):
+            assert_falsifiable({})
+
+    def test_a_source_that_is_not_text_is_refused(self):
+        with self.assertRaises(InputError):
+            audit({"a.py": None})
 
 
 if __name__ == "__main__":

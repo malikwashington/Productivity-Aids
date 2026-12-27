@@ -104,7 +104,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`quantity.py`](../../libs/rows/rows/quantity.py) | The unit travels with the value, and the converter refuses a conversion it was not told how to make. Moved to rows as `rows.quantity` (consolidation Task 20) | 1 |
 | [`segment_prefix.py`](segment_prefix.py) | Whole-segment prefix matching, so `billing` never matches `billing_admin` | 6 |
 | [`immutable_archive.py`](../../libs/artifacts/artifacts/immutable_archive.py) | Refuse to republish a name with different bytes; an identical retry is a silent no-op. Moved to artifacts as `artifacts.immutable_archive` (consolidation Task 4) | 3 |
-| [`oracle_independence.py`](oracle_independence.py) | Prove an answer key was not computed by the thing it judges | 5 |
+| [`oracle_independence.py`](../../libs/static-scan/static_scan/oracle_independence.py) | Prove an answer key was not computed by the thing it judges. Moved to static-scan as `static_scan.oracle_independence` (consolidation Task 5) | 5 |
 | [`deferral_markers.py`](../../libs/temporaries/temporaries/deferral_markers.py) | Every parked thing cites an open row, in both directions, with a parse floor. Moved to temporaries as `temporaries.deferral_markers` (consolidation Task 17) | 5 |
 | [`blind_scanner.py`](../../libs/testgate/testgate/blind_scanner.py) | A negative assertion must plant a canary and find it, or it proves nothing. Moved to testgate as `testgate.blind_scanner` (consolidation Task 24) | 1, 5 |
 | [`provenance_origin.py`](provenance_origin.py) | A default that cannot impersonate a claim; absent authority is the lowest, not the highest | 5 |
@@ -121,8 +121,8 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`result_envelope.py`](result_envelope.py) | A result that states what it could not do, separating failed from never-attempted | 1 |
 | [`decay_pin.py`](decay_pin.py) | Knowledge that reports its own age; a stale fact is readable but not assertable | 2, 5 |
 | [`engine_attestation.py`](engine_attestation.py) | Prove a run was served by the engine asked for, from the runner's records — never from the reply, since a denial contains the sentinel | 3, 5 |
-| [`gate_command.py`](gate_command.py) | Lint the command string that registers a gate: unquoted interpolation, bare interpreter, tolerant tail, unbalanced quoting | 2, 1 |
-| [`effect_adjudication.py`](effect_adjudication.py) | Adjudicate by the effect an executable produces, not by a wrapper's name; indirected payloads deny | 2 |
+| [`gate_command.py`](../../libs/static-scan/static_scan/gate_command.py) | Lint the command string that registers a gate: unquoted interpolation, bare interpreter, tolerant tail, unbalanced quoting. Moved to static-scan as `static_scan.gate_command` (consolidation Task 5) | 2, 1 |
+| [`effect_adjudication.py`](../../libs/static-scan/static_scan/effect_adjudication.py) | Adjudicate by the effect an executable produces, not by a wrapper's name; indirected payloads deny. Moved to static-scan as `static_scan.effect_adjudication` (consolidation Task 5) | 2 |
 | [`enumeration_anchor.py`](enumeration_anchor.py) | Recount an artifact's own members from a declared anchor; an unrecognised anchor skips, and columns are declared apart from rows | 3 |
 | [`reciprocity.py`](reciprocity.py) | Edges whose target exists and does not answer back, as a class distinct from dangling | 1, 5 |
 | [`clause_sync.py`](clause_sync.py) | Keep N copies of one instruction in step by clause rather than by bytes, so wording may differ | 2, 6 |
@@ -151,13 +151,13 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`ignore_contract.py`](ignore_contract.py) | The tracked index against the ignore claim, plus secret-shaped names and editor lock files — path and reason only | 4, 2 |
 | [`exception_register.py`](../../libs/temporaries/temporaries/exception_register.py) | A register of exceptions checked in both directions, with exactly one entry per subject. Moved to temporaries as `temporaries.exception_register` (consolidation Task 17) | 3 |
 | [`owner_sweep.py`](../../libs/temporaries/temporaries/owner_sweep.py) | Sweep by owner-process liveness rather than age, and return leaks as a named failure. Moved to temporaries as `temporaries.owner_sweep` (consolidation Task 17) | 4, 1 |
-| [`experiment_quarantine.py`](experiment_quarantine.py) | Isolation as a test: every import of a quarantined module, with its line, and no exemption for tests | 5 |
+| [`experiment_quarantine.py`](../../libs/static-scan/static_scan/experiment_quarantine.py) | Isolation as a test: every import of a quarantined module, with its line, and no exemption for tests. Moved to static-scan as `static_scan.experiment_quarantine` (consolidation Task 5) | 5 |
 | [`parameter_contract.py`](parameter_contract.py) | Supplied values against a declared schema; a placeholder is fatal for the stage about to run and reported for the rest | 1, 2 |
 | [`descriptor_identity.py`](../../libs/content-pins/content_pins/descriptor_identity.py) | The reviewed descriptor against the copy at the reference, artifacts resolved on that reference, secrets compared masked, a failed fetch fatal. Moved to content-pins as `content_pins.descriptor_identity` (consolidation Task 8) | 3, 6 |
 | [`version_skew.py`](version_skew.py) | Load today's content with the deployed revision's code; skew, regression and content error as separate classes | 6, 3 |
 | [`pointer_publish.py`](pointer_publish.py) | Revision-addressed prefix, pointer last, previous set retained, and a refused publish returned as an observable value | 1, 6 |
 | [`version_lock.py`](../../libs/content-pins/content_pins/version_lock.py) | `key` and `version` pinned to their content digest (entry id built with `encode_parts`); an in-place change is an error and additions are not. Moved to content-pins as `content_pins.version_lock` (consolidation Task 8) | 3, 2 |
-| [`unfalsifiable_test.py`](unfalsifiable_test.py) | Tests that cannot fail: no assertion, a swallowed exception, a discarded comparison — and an empty collection | 1 |
+| [`unfalsifiable_test.py`](../../libs/static-scan/static_scan/unfalsifiable_test.py) | Tests that cannot fail: no assertion, a swallowed exception, a discarded comparison — and an empty collection. Moved to static-scan as `static_scan.unfalsifiable_test` (consolidation Task 5) | 1 |
 | [`dead_flag.py`](dead_flag.py) | Configuration keys written and never read, with the key's own tests excluded from the read side | 2, 1 |
 | [`dead_definition.py`](dead_definition.py) | Exports with no shipping importer, separating test-only from unused, honouring a declared interface | 3 |
 | [`stale_comment.py`](stale_comment.py) | A comment stating a number the code beside it no longer uses | 3 |
@@ -178,7 +178,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`deploy_certify.py`](deploy_certify.py) | A settle window plus a changed-since clock, where any transition restarts the clock and unreadable never certifies | 3, 6 |
 | [`check_executed.py`](../../libs/testgate/testgate/check_executed.py) | Each required check completed, non-skipped and non-cancelled, on this exact commit. Moved to testgate as `testgate.check_executed` (consolidation Task 24) | 1, 3 |
 | [`shrink_gate.py`](shrink_gate.py) | Refuse, prove-each or proceed on a vanished share — and an empty live population returned as blind | 1, 4 |
-| [`merge_lint.py`](merge_lint.py) | A merge with no by-source arm and an overwrite with no column list, over comment- and literal-stripped text | 1 |
+| [`merge_lint.py`](../../libs/static-scan/static_scan/merge_lint.py) | A merge with no by-source arm and an overwrite with no column list, over comment- and literal-stripped text. Moved to static-scan as `static_scan.merge_lint` (consolidation Task 5) | 1 |
 | [`key_fitness.py`](../../libs/rows/rows/key_fitness.py) | The declared write key asserted unique on the input, bound to the statement, naming the duplicate values. Moved to rows as `rows.key_fitness` (consolidation Task 20) | 1 |
 | [`watermark_advance.py`](watermark_advance.py) | Advance by maximum with four named outcomes; opaque cursors are replaced, and holds carry their reason | 1 |
 | [`peer_guard.py`](peer_guard.py) | Skip / proceed / refuse on a peer's activity, failing closed on unreadable, with an asymmetric wait | 6 |
@@ -196,7 +196,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`secret_alphabet.py`](secret_alphabet.py) | Size a secret's alphabet against the strictest comparator that will see it, and report the resulting entropy | 5, 2 |
 | [`privacy_scan.py`](privacy_scan.py) | Allowlist by field name AND value shape, then rescan the assembled output | 4 |
 | [`decide_number.py`](decide_number.py) | Land-time allocation with branch reservations, visible collisions, and a churn signal | 4 |
-| [`monolith_pin.py`](monolith_pin.py) | Per-definition AST digests and a control-flow-keyed module digest, for a file that cannot be imported | 3 |
+| [`monolith_pin.py`](../../libs/static-scan/static_scan/monolith_pin.py) | Per-definition AST digests and a control-flow-keyed module digest, for a file that cannot be imported. Moved to static-scan as `static_scan.monolith_pin` (consolidation Task 5) | 3 |
 | [`config_cache_key.py`](../../libs/content-pins/content_pins/config_cache_key.py) | The whole resolved contract in the key, with identifying values hashed so none appears in the key text. Moved to content-pins as `content_pins.config_cache_key` (consolidation Task 8) | 1, 4 |
 | [`fitness_envelope.py`](fitness_envelope.py) | An unreadable response as a row with an explicit no-claim value, capped envelope and named exception | 1, 3 |
 | [`partial_batch.py`](partial_batch.py) | A ledger row for every planned action, blocked classes included, so a partial batch reconstructs from the ledger | 3, 1 |

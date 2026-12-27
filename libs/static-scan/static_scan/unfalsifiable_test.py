@@ -24,10 +24,16 @@ Design problem
 
 Shape
     audit(files, *, assertion_names=...) -> Report
+    assert_falsifiable(files, *, assertion_names=...) -> Report
 
     ``files`` maps a path to Python source.  A Report carries findings with path,
     line and the name of the test, and counts the tests it examined so the result
-    carries its own denominator.
+    carries its own denominator.  A file that does not parse is an `unparseable`
+    finding, never a skip (b3 16), and a call counts as an assertion when its name
+    is in ``assertion_names``: the unittest family including ``assertIsInstance``,
+    ``assertRegex``, the ordering and sequence forms, and pytest's ``raises``,
+    ``warns`` and ``fail``.  The verdict is FAIL for a body that cannot fail,
+    UNREADABLE for an unparseable file, INCONCLUSIVE for no tests at all.
 
 Deliberately not
     Does not run anything.  Does not judge whether an assertion is a *good* one --
@@ -44,12 +50,33 @@ Evidence
 from __future__ import annotations
 
 import ast
-from typing import Mapping, NamedTuple, Sequence, Set, Tuple
+from typing import Mapping, NamedTuple, Optional, Sequence, Set, Tuple
+
+from ground_rules.errors import Unsatisfied
+from ground_rules.require import require_names
+from ground_rules.verdict import FAIL, INCONCLUSIVE, PASS, UNREADABLE, worst
+
+from ._inputs import require_sources
+from ._parse import Unparseable, parse_python
+
+__all__ = ["NO_ASSERTION", "SWALLOWED_EXCEPTION", "DISCARDED_COMPARISON", "NO_TESTS", "UNPARSEABLE",
+           "DEFAULT_ASSERTION_NAMES", "TEST_PREFIX", "VERDICT_OF", "Finding", "Report", "Unfalsifiable",
+           "audit", "assert_falsifiable"]
 
 NO_ASSERTION = "no-assertion"
 SWALLOWED_EXCEPTION = "swallowed-exception"
 DISCARDED_COMPARISON = "discarded-comparison"
 NO_TESTS = "no-tests"
+UNPARSEABLE = "unparseable"
+
+STATES = (NO_ASSERTION, SWALLOWED_EXCEPTION, DISCARDED_COMPARISON, NO_TESTS, UNPARSEABLE)
+VERDICT_OF = {
+    NO_ASSERTION: FAIL,
+    SWALLOWED_EXCEPTION: FAIL,
+    DISCARDED_COMPARISON: FAIL,
+    NO_TESTS: INCONCLUSIVE,
+    UNPARSEABLE: UNREADABLE,
+}
 
 DEFAULT_ASSERTION_NAMES: Tuple[str, ...] = (
     "assertEqual",
@@ -60,20 +87,34 @@ DEFAULT_ASSERTION_NAMES: Tuple[str, ...] = (
     "assertIsNot",
     "assertIsNone",
     "assertIsNotNone",
+    "assertIsInstance",
+    "assertNotIsInstance",
     "assertIn",
     "assertNotIn",
     "assertRaises",
     "assertRaisesRegex",
     "assertAlmostEqual",
+    "assertNotAlmostEqual",
     "assertGreater",
+    "assertGreaterEqual",
     "assertLess",
+    "assertLessEqual",
+    "assertRegex",
+    "assertNotRegex",
     "assertCountEqual",
+    "assertSequenceEqual",
+    "assertListEqual",
+    "assertTupleEqual",
     "assertSetEqual",
     "assertDictEqual",
-    "assertListEqual",
+    "assertMultiLineEqual",
     "assertWarns",
+    "assertWarnsRegex",
     "assertLogs",
+    "assertNoLogs",
     "fail",
+    "raises",
+    "warns",
 )
 
 TEST_PREFIX = "test"
@@ -93,11 +134,20 @@ class Report(NamedTuple):
     files_examined: int
 
     @property
+    def verdict(self) -> str:
+        return worst([PASS] + [VERDICT_OF[f.kind] for f in self.findings]) if self.tests_examined else \
+            worst([INCONCLUSIVE] + [VERDICT_OF[f.kind] for f in self.findings])
+
+    @property
     def ok(self) -> bool:
-        return not self.findings
+        return self.verdict == PASS
 
     def of_kind(self, kind: str) -> Tuple[Finding, ...]:
         return tuple(f for f in self.findings if f.kind == kind)
+
+
+class Unfalsifiable(Unsatisfied):
+    """A test cannot fail, a file was unreadable, or no test was found. `.result` is the Report."""
 
 
 def _is_test(node: ast.AST) -> bool:
@@ -106,24 +156,25 @@ def _is_test(node: ast.AST) -> bool:
     )
 
 
+def _call_name(call: ast.AST) -> Optional[str]:
+    if isinstance(call, ast.Call):
+        func = call.func
+        if isinstance(func, ast.Attribute):
+            return func.attr
+        if isinstance(func, ast.Name):
+            return func.id
+    return None
+
+
 def _called_names(node: ast.AST) -> Set[str]:
     names = set()
     for child in ast.walk(node):
         if isinstance(child, ast.Call):
-            func = child.func
-            if isinstance(func, ast.Attribute):
-                names.add(func.attr)
-            elif isinstance(func, ast.Name):
-                names.add(func.id)
-        elif isinstance(child, ast.With):
+            names.add(_call_name(child))
+        elif isinstance(child, (ast.With, ast.AsyncWith)):
             for item in child.items:
-                expression = item.context_expr
-                if isinstance(expression, ast.Call):
-                    func = expression.func
-                    if isinstance(func, ast.Attribute):
-                        names.add(func.attr)
-                    elif isinstance(func, ast.Name):
-                        names.add(func.id)
+                names.add(_call_name(item.context_expr))
+    names.discard(None)
     return names
 
 
@@ -161,15 +212,17 @@ def audit(
     assertion_names: Sequence[str] = DEFAULT_ASSERTION_NAMES,
 ) -> Report:
     """Scan test sources for bodies that cannot fail."""
+    sources = require_sources(files)
+    names = frozenset(require_names(assertion_names, what="assertion_names"))
     findings = []
     tests = 0
     parsed = 0
 
-    for path in sorted(files):
-        source = files[path] or ""
+    for path in sorted(sources):
         try:
-            tree = ast.parse(source, filename=path)
-        except SyntaxError:
+            tree = parse_python(sources[path], filename=path)
+        except Unparseable as exc:
+            findings.append(Finding(UNPARSEABLE, path, 0, "", "the file does not parse (%s); nothing in it was checked" % exc.detail))
             continue
         parsed += 1
 
@@ -191,9 +244,7 @@ def audit(
                 )
 
             for child in ast.walk(node):
-                if isinstance(child, ast.ExceptHandler) and _handler_swallows(
-                    child, assertion_names
-                ):
+                if isinstance(child, ast.ExceptHandler) and _handler_swallows(child, names):
                     findings.append(
                         Finding(
                             SWALLOWED_EXCEPTION,
@@ -207,7 +258,7 @@ def audit(
 
             if _has_assert_statement(node):
                 continue
-            if _called_names(node) & set(assertion_names):
+            if _called_names(node) & names:
                 continue
             findings.append(
                 Finding(
@@ -227,7 +278,7 @@ def audit(
                 "<collection>",
                 0,
                 "",
-                "no tests were found in %d file(s); a pass over an empty collection "
+                "no tests were found in %d parsed file(s); a pass over an empty collection "
                 "is not a pass" % parsed,
             )
         )
@@ -240,15 +291,15 @@ def assert_falsifiable(
     *,
     assertion_names: Sequence[str] = DEFAULT_ASSERTION_NAMES,
 ) -> Report:
-    """Raise when any test cannot fail."""
+    """Raise `Unfalsifiable` when any test cannot fail, a file did not parse, or no test was found."""
     report = audit(files, assertion_names=assertion_names)
-    if report.findings:
+    if not report.ok:
         lines = "\n".join(
             "  %s:%d [%s] %s: %s" % (f.path, f.line_number, f.kind, f.test_name, f.detail)
             for f in report.findings
         )
-        raise ValueError(
+        raise Unfalsifiable(
             "%d finding(s) across %d test(s):\n%s"
-            % (len(report.findings), report.tests_examined, lines)
-        )
+            % (len(report.findings), report.tests_examined, lines),
+            verdict=report.verdict, result=report)
     return report
