@@ -188,46 +188,7 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(lenient["verdict"], "enough")
 
 
-class SpendTest(unittest.TestCase):
-    def test_bounds_validate(self):
-        for bad in ({"rounds": 0}, {"calls": -1}, {"cost_usd": 1.0}, {"cost_usd": "-1"},
-                    {"seconds": 0}):
-            with self.assertRaises((ValueError, TypeError)):
-                Bounds(**bad)
-
-    def test_reservation_holds_the_ceiling_and_stays_stopped(self):
-        spend = Spend(Bounds(cost_usd="1.00"), clock=Clock())
-        first = spend.reserve("0.60")
-        self.assertEqual(first, Decimal("0.60"))
-        self.assertIsNone(spend.reserve("0.50"))
-        self.assertEqual(spend.stopped, "cost_usd")
-        spend.settle(first, "0.10")
-        self.assertIsNone(spend.reserve("0.01"))     # sticky
-        self.assertEqual(spend.summary()["cost_usd"], "0.100000")
-
-    def test_unknown_cost_is_charged_at_the_estimate(self):
-        spend = Spend(Bounds(), clock=Clock())
-        spend.settle(spend.reserve("0.25"))
-        self.assertEqual(spend.summary()["cost_usd"], "0.250000")
-
-    def test_calls_and_seconds(self):
-        clock = Clock()
-        spend = Spend(Bounds(calls=1, seconds=10), clock=clock)
-        self.assertIsNotNone(spend.reserve())
-        self.assertIsNone(spend.reserve())
-        self.assertEqual(spend.stopped, "calls")
-        timed = Spend(Bounds(seconds=10), clock=clock)
-        clock.t += 10
-        self.assertIsNone(timed.reserve())
-        self.assertEqual(timed.stopped, "seconds")
-
-    def test_float_money_refused(self):
-        spend = Spend(Bounds(), clock=Clock())
-        with self.assertRaises(TypeError):
-            spend.reserve(0.1)
-        with self.assertRaises(ValueError):
-            spend.reserve("NaN")
-
+class EstimateCostTest(unittest.TestCase):
     def test_estimate_cost_rounds_up(self):
         # 7 chars / 3.5 = 2 tokens at $2/M = $0.000004; 1 output token at $8/M.
         self.assertEqual(estimate_cost(7, PRICE), "0.000004")

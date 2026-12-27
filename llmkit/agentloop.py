@@ -13,6 +13,7 @@ paid for against a ceiling that holds even with calls in flight.
   settle_verdict(value, needs, ...)     the model's verdict, kept only where code agrees
   code_verdict(needs, state_of, ...)    the verdict from code alone
   Bounds / Spend                        rounds, calls, dollars and seconds, thread-safe
+                                        (owned by the spend lib, re-exported here)
   estimate_cost(chars, price, ...)      a pre-call dollar estimate from prompt size
   fan_out(jobs, call, spend, ...)       parallel calls, each reserved before it is sent
   run_rounds(round_fn, spend, ...)      the bounded loop and why it stopped
@@ -22,14 +23,14 @@ Money is decimal strings throughout, as in `pricing`; a float is refused.
 from __future__ import annotations
 
 import concurrent.futures
-import threading
-import time
-from dataclasses import dataclass
-from decimal import ROUND_CEILING, Decimal
+from decimal import Decimal
 
 from ._kit import pricing as _pricing
+from ._kit import spend as _spend
 
 pricing = _pricing()
+_spend()
+from spend.memory import Bounds, Spend, _money, _usd  # noqa: E402  (Bounds and Spend are re-exported)
 
 __all__ = ["GRADES", "STATES", "VERDICTS", "STOP_CAUSES", "grade_reply", "admit",
            "admit_rows", "settle_verdict", "code_verdict", "Bounds", "Spend",
@@ -41,23 +42,6 @@ VERDICTS = ("enough", "gather_more", "cannot_answer")
 # Why run_rounds stopped. "bounds" names the bound in the result's `bound` field;
 # a round may also return its own cause (a tool server refusing, say).
 STOP_CAUSES = ("bounds", "enough", "cannot_answer", "nothing_new", "unscored")
-
-_MICRO = Decimal("0.000001")
-
-
-def _money(value) -> Decimal:
-    if isinstance(value, float) or isinstance(value, bool):
-        raise TypeError("money must be a decimal string, Decimal or int, not "
-                        f"{type(value).__name__}")
-    amount = Decimal(value)
-    if not amount.is_finite() or amount < 0:
-        raise ValueError(f"money must be a non-negative amount, got {value!r}")
-    return amount
-
-
-def _usd(amount: Decimal) -> str:
-    return format(amount.quantize(_MICRO, rounding=ROUND_CEILING), "f")
-
 
 def _parse_grades(value, count, grades, flags, max_items):
     if not isinstance(value, dict) or set(value) != {"items", *flags}:
@@ -285,102 +269,6 @@ def code_verdict(needs, state_of, *, enough_when=("met",)) -> dict:
     verdict = "enough" if all(r["state"] in enough_when for r in rows) else "gather_more"
     return {"status": "code", "needs": rows, "verdict": verdict, "model_verdict": None,
             "overridden": False, "dropped": [], "missing": [], "reason": None}
-
-
-@dataclass(frozen=True)
-class Bounds:
-    """Limits for one task. `calls=None` means no cap on model calls."""
-    rounds: int = 3
-    calls: int | None = None
-    cost_usd: str = "1.00"
-    seconds: float = 120.0
-
-    def __post_init__(self):
-        if type(self.rounds) is not int or self.rounds < 1:
-            raise ValueError(f"rounds must be a positive int, got {self.rounds!r}")
-        if self.calls is not None and (type(self.calls) is not int or self.calls < 0):
-            raise ValueError(f"calls must be None or a non-negative int, got {self.calls!r}")
-        _money(self.cost_usd)
-        if not self.seconds > 0:
-            raise ValueError(f"seconds must be positive, got {self.seconds!r}")
-
-
-class Spend:
-    """Calls, dollars and time used against a Bounds, shared by every thread of a task.
-
-    A call is `reserve`d at its estimated cost before it is sent and `settle`d with its
-    real cost after. Reserved money counts against the ceiling, so calls in flight
-    cannot together overshoot it. Once a reservation is refused the task stays stopped,
-    so a cheaper call after an expensive refusal does not slip through."""
-
-    def __init__(self, bounds: Bounds, *, clock=time.monotonic):
-        self.bounds = bounds
-        self.ceiling = _money(bounds.cost_usd)
-        self.clock = clock
-        self.started = clock()
-        self._lock = threading.Lock()
-        self._spent = Decimal(0)
-        self._reserved = Decimal(0)
-        self._calls = 0
-        self.stopped = None          # the bound that stopped the task, once one has
-
-    def _bound_hit(self, estimate: Decimal) -> str | None:
-        if self.clock() - self.started >= self.bounds.seconds:
-            return "seconds"
-        if self.bounds.calls is not None and self._calls >= self.bounds.calls:
-            return "calls"
-        if self._spent + self._reserved + estimate > self.ceiling:
-            return "cost_usd"
-        return None
-
-    def reserve(self, estimate="0", *, stop: bool = True) -> Decimal | None:
-        """Hold `estimate` dollars and one call; the held amount, to pass to `settle`, or
-        None when a bound would be crossed. `stop=False` refuses without stopping the
-        task, for a caller that will wait for calls in flight and try again."""
-        estimate = _money(estimate)
-        with self._lock:
-            if self.stopped is not None:
-                return None
-            hit = self._bound_hit(estimate)
-            if hit is not None:
-                if stop or hit != "cost_usd" or not self._reserved:
-                    self.stopped = hit
-                return None
-            self._reserved += estimate
-            self._calls += 1
-            return estimate
-
-    def settle(self, reserved: Decimal, actual=None) -> None:
-        """Replace a reservation with what the call cost. `actual=None` (a provider that
-        reported no usage, or a call that raised) is charged at the estimate: a call
-        whose cost is unknown is not free."""
-        actual = reserved if actual is None else _money(actual)
-        with self._lock:
-            self._reserved -= reserved
-            self._spent += actual
-
-    def charge(self, amount) -> None:
-        """Add a cost that was not reserved, such as a call made outside `fan_out`."""
-        amount = _money(amount)
-        with self._lock:
-            self._spent += amount
-            self._calls += 1
-
-    def check(self) -> str | None:
-        """Stop the task if time, calls or money have run out; the bound, or None."""
-        with self._lock:
-            if self.stopped is None:
-                hit = self._bound_hit(Decimal(0))
-                if hit is None and self._spent + self._reserved >= self.ceiling:
-                    hit = "cost_usd"
-                self.stopped = hit
-            return self.stopped
-
-    def summary(self) -> dict:
-        with self._lock:
-            return {"calls": self._calls, "cost_usd": _usd(self._spent),
-                    "reserved_usd": _usd(self._reserved),
-                    "seconds": self.clock() - self.started, "stopped": self.stopped}
 
 
 def estimate_cost(prompt_chars: int, price: dict, *, max_output_tokens: int = 0,

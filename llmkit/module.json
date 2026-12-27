@@ -2,6 +2,7 @@
   "name": "llmkit",
   "depends_on": [
     "structured-output",
-    "pricing"
+    "pricing",
+    "spend"
   ]
 }

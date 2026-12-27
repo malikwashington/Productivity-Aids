@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ._kitpath import resolve
 
-__all__ = ["structured_output", "pricing"]
+__all__ = ["structured_output", "pricing", "spend"]
 
 _LOADED: dict = {}
 
@@ -35,3 +35,15 @@ def pricing():
         from pricing import cost
         _LOADED["pricing"] = cost
     return _LOADED["pricing"]
+
+
+def spend():
+    """The spend lib's `memory` module (Bounds, Spend and the money helpers), loaded once. The
+    lib is found by name and put on sys.path, so `from spend.memory import ...` works after."""
+    if "spend" not in _LOADED:
+        lib = str(resolve("spend", start=Path(__file__)))
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from spend import memory
+        _LOADED["spend"] = memory
+    return _LOADED["spend"]

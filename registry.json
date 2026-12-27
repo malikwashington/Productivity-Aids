@@ -410,6 +410,7 @@
     "llmkit": {
       "depends_on": [
         "pricing",
+        "spend",
         "structured-output"
       ],
       "exports": {},
@@ -686,6 +687,19 @@
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/smoke-probe"
+    },
+    "spend": {
+      "depends_on": [
+        "budgets",
+        "holder-lock",
+        "pricing"
+      ],
+      "exports": {
+        "ledger": "spend/ledger.py",
+        "memory": "spend/memory.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/spend"
     },
     "sql-and-write-gates": {
       "depends_on": [],

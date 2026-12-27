@@ -3,7 +3,7 @@ from pathlib import Path
 from unittest import mock
 
 from llmkit import agentloop, anthropic_http, openai_compat
-from llmkit._kit import pricing
+from llmkit._kit import pricing, spend
 from llmkit._kitpath import resolve
 
 LIB = resolve("pricing", start=Path(__file__))
@@ -28,6 +28,23 @@ class PricingOwnerTest(unittest.TestCase):
         with mock.patch.object(pricing(), "validate_price", return_value=["owner says no"]):
             with self.assertRaisesRegex(ValueError, "owner says no"):
                 agentloop.estimate_cost(10, PRICE)
+
+
+class SpendOwnerTest(unittest.TestCase):
+    def test_bounds_spend_and_money_come_from_the_lib(self):
+        memory = spend()
+        self.assertEqual(Path(memory.__file__).resolve(),
+                         Path(resolve("spend", start=Path(__file__)), "spend", "memory.py").resolve())
+        for name in ("Bounds", "Spend", "_money", "_usd"):
+            self.assertIs(getattr(agentloop, name), getattr(memory, name), name)
+
+    def test_agentloop_counts_calls_through_the_owner(self):
+        # A behaviour check: fan_out's Spend counts a repeated call id once, which only the
+        # spend lib's identity-counted cap does.
+        bounded = agentloop.Spend(agentloop.Bounds(calls=1))
+        self.assertIsNotNone(bounded.reserve(call_id="x"))
+        self.assertIsNotNone(bounded.reserve(call_id="x"))
+        self.assertIsNone(bounded.reserve(call_id="y"))
 
 
 if __name__ == "__main__":
