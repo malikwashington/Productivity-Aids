@@ -27,7 +27,9 @@ import time
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, Decimal
 
-from . import pricing
+from ._kit import pricing as _pricing
+
+pricing = _pricing()
 
 __all__ = ["GRADES", "STATES", "VERDICTS", "STOP_CAUSES", "grade_reply", "admit",
            "admit_rows", "settle_verdict", "code_verdict", "Bounds", "Spend",

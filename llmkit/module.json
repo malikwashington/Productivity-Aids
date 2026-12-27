@@ -1,6 +1,7 @@
 {
   "name": "llmkit",
   "depends_on": [
-    "structured-output"
+    "structured-output",
+    "pricing"
   ]
 }

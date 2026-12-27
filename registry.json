@@ -392,6 +392,7 @@
     },
     "llmkit": {
       "depends_on": [
+        "pricing",
         "structured-output"
       ],
       "exports": {},
@@ -477,6 +478,14 @@
       },
       "optional_depends_on": [],
       "path": "new-new/policy-check"
+    },
+    "pricing": {
+      "depends_on": [],
+      "exports": {
+        "cost": "pricing/cost.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/pricing"
     },
     "project-forge": {
       "depends_on": [

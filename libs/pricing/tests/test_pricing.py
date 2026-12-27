@@ -5,7 +5,8 @@ import tempfile
 import unittest
 from fractions import Fraction
 
-from llmkit import pricing
+import _libpath  # noqa: F401
+from pricing import cost as pricing
 
 PRICE = {"input": "1.00", "cached_input": "0.10", "output": "5.00",
          "source": "https://example.com/pricing", "read": "2026-01-31"}
@@ -249,6 +250,62 @@ class RollupTest(unittest.TestCase):
         r = pricing.rollup(dict(parts, judge=None), tracked="1",
                            tracked_parts=["judge"])
         self.assertIsNone(r["mismatch"])
+
+
+LLM_PRICE = dict(PRICE, input="3.00", cached_input="0.30", output="15.00")
+
+
+class LlmClientUsageTest(unittest.TestCase):
+    def test_llm_client_usage_shape_bills_cache_reads(self):
+        usage = {"input_tokens": 1000, "output_tokens": 500, "cache_read": 2000,
+                 "cache_write": 0}
+        self.assertEqual(pricing.cost(usage, LLM_PRICE), "0.011100")
+        self.assertEqual(pricing.token_counts(usage), (3000, 2000, 500))
+
+    def test_llm_client_cache_write_needs_its_rate(self):
+        usage = {"input_tokens": 1000, "output_tokens": 500, "cache_read": 0,
+                 "cache_write": 100}
+        self.assertIsNone(pricing.cost(usage, LLM_PRICE))
+        self.assertEqual(pricing.cost(usage, dict(LLM_PRICE, cache_write="3.75")),
+                         "0.010875")
+
+    def test_llm_client_shape_with_only_one_cache_key(self):
+        self.assertEqual(pricing.cost({"input_tokens": 1000, "output_tokens": 500,
+                                       "cache_read": 2000}, LLM_PRICE), "0.011100")
+
+    def test_other_shapes_still_read_as_before(self):
+        # no cache_read/cache_write key: the Responses reading, cached inside the total
+        usage = {"input_tokens": 3000, "output_tokens": 500,
+                 "input_tokens_details": {"cached_tokens": 2000}}
+        self.assertEqual(pricing.cost(usage, LLM_PRICE), "0.011100")
+        self.assertEqual(pricing.cost({"prompt": 3000, "completion": 500,
+                                       "cache_hit": 2000, "cache_miss": 1000}, LLM_PRICE),
+                         "0.011100")
+
+
+class EstimateMaxTest(unittest.TestCase):
+    RATES = {"input": "3.00", "cached_input": "0.30", "output": "15.00"}
+
+    def test_estimate_max(self):
+        self.assertEqual(pricing.estimate_max(self.RATES, prompt_bytes=1000,
+                                              max_tokens=500), "0.010500")
+
+    def test_rounds_up_to_the_micro_dollar(self):
+        self.assertEqual(pricing.estimate_max(dict(self.RATES, input="0.10"),
+                                              prompt_bytes=1, max_tokens=0), "0.000001")
+
+    def test_cache_needs_a_write_rate(self):
+        self.assertIsNone(pricing.estimate_max(self.RATES, prompt_bytes=1000,
+                                               max_tokens=500, cache=True))
+        # the prompt is priced at the write rate when it is above the input rate
+        self.assertEqual(pricing.estimate_max(dict(self.RATES, cache_write="3.75"),
+                                              prompt_bytes=1000, max_tokens=500,
+                                              cache=True), "0.011250")
+
+    def test_bad_rate_raises(self):
+        with self.assertRaises(ValueError):
+            pricing.estimate_max(dict(self.RATES, output="1e3"), prompt_bytes=1,
+                                 max_tokens=1)
 
 
 if __name__ == "__main__":

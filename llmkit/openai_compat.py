@@ -21,8 +21,11 @@ import time
 import urllib.error
 import urllib.request
 
-from . import fsio, pricing, promptcache
+from . import fsio, promptcache
+from ._kit import pricing as _pricing
 from .runners import RunnerError
+
+pricing = _pricing()
 
 __all__ = ["PROVIDERS", "PREFIX_MARKER", "PrefixChanged", "join_prompt", "split_prompt",
            "normalize_usage", "concurrency_cap", "OpenAICompatRunner", "make_runner"]

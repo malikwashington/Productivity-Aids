@@ -1,0 +1,8 @@
+{
+  "name": "pricing",
+  "exports": {
+    "cost": "pricing/cost.py"
+  },
+  "depends_on": [],
+  "optional_depends_on": []
+}

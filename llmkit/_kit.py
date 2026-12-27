@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ._kitpath import resolve
 
-__all__ = ["structured_output"]
+__all__ = ["structured_output", "pricing"]
 
 _LOADED: dict = {}
 
@@ -23,3 +23,15 @@ def structured_output():
         spec.loader.exec_module(mod)
         _LOADED["structured_output"] = mod
     return _LOADED["structured_output"]
+
+
+def pricing():
+    """The pricing lib's `cost` module (exact call cost from token counts and a dated price
+    table), loaded once. The lib is found by name and put on sys.path."""
+    if "pricing" not in _LOADED:
+        lib = str(resolve("pricing", start=Path(__file__)))
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from pricing import cost
+        _LOADED["pricing"] = cost
+    return _LOADED["pricing"]

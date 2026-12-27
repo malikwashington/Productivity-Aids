@@ -42,9 +42,10 @@ import time
 import urllib.error
 import urllib.request
 
-from llmkit import pricing
-from llmkit._kit import structured_output
+from llmkit._kit import pricing as _pricing, structured_output
 from llmkit.runners import Runner, RunnerError
+
+pricing = _pricing()
 
 __all__ = ["MESSAGES_URL", "API_VERSION", "UNSUPPORTED_KEYWORDS", "check_schema",
            "post_json", "MessagesClient"]

@@ -36,11 +36,11 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
-from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
+from decimal import ROUND_CEILING, ROUND_HALF_EVEN, Context, Decimal, localcontext
 
 __all__ = ["RATE_FIELDS", "CACHE_WRITE_FIELDS", "validate_price", "validate_table",
            "load_prices", "price_for", "token_counts", "cost", "embedding_cost",
-           "sum_costs", "rollup"]
+           "sum_costs", "rollup", "estimate_max"]
 
 RATE_FIELDS = ("input", "cached_input", "output")
 CACHE_WRITE_FIELDS = ("cache_write", "cache_write_1h")
@@ -122,6 +122,16 @@ def _breakdown(usage) -> tuple | None:
     """(uncached input, cached input, 5-minute writes, 1-hour writes, output)."""
     if not isinstance(usage, dict):
         return None
+    if "cache_read" in usage or "cache_write" in usage:
+        # llm-client's normalised usage: input_tokens already excludes cache reads, which
+        # are reported beside it. Checked first: without it this shape reads as the
+        # Responses one below, where cache reads are never found and bill at nothing.
+        fresh = _count(usage.get("input_tokens"))
+        output = _count(usage.get("output_tokens"))
+        if fresh is None or output is None:
+            return None
+        return (fresh, _count(usage.get("cache_read")) or 0,
+                _count(usage.get("cache_write")) or 0, 0, output)
     if "cache_read_input_tokens" in usage or "cache_creation_input_tokens" in usage:
         # Anthropic: input_tokens is only the uncached remainder; reads and writes are
         # reported beside it, not inside it.
@@ -161,10 +171,12 @@ def token_counts(usage) -> tuple | None:
     Accepted: llmkit's normalized shape from `openai_compat.normalize_usage`
     (`prompt`, `completion`, `cache_hit`, `cache_miss`); the OpenAI Responses API
     `usage` (`input_tokens`, `input_tokens_details.cached_tokens`, `output_tokens`); and
+    llm-client's normalised usage (`input_tokens` without the cache reads, `cache_read`,
+    `cache_write`, `output_tokens`), recognised by its `cache_read`/`cache_write` keys;
     the Anthropic Messages `usage` (`input_tokens`, `cache_read_input_tokens`,
     `cache_creation_input_tokens`, `output_tokens`), recognised by its cache fields.
-    For Anthropic, `input` is the sum of all three input counts, so cache writes are
-    inside it here; `cost` bills them at their own rate. Raw Chat Completions usage is
+    For Anthropic and llm-client, `input` is the sum of all the input counts, so cache
+    writes are inside it here; `cost` bills them at their own rate. Raw Chat Completions usage is
     not accepted; normalize it first, since its cache fields differ by provider. An
     unreported cached count is taken as 0, which makes the cost an upper bound. A cached
     count above the input count is capped at it."""
@@ -175,8 +187,9 @@ def token_counts(usage) -> tuple | None:
     return fresh + cached + written + hour, cached, output
 
 
-def _micro_dollars(pairs) -> str:
-    """Sum of count * rate (rate per million) as dollars rounded half-even to 1e-6."""
+def _micro_dollars(pairs, rounding=ROUND_HALF_EVEN) -> str:
+    """Sum of count * rate (rate per million) as dollars rounded to 1e-6, half-even
+    unless `rounding` says otherwise. The one place a call's cost is formatted."""
     rates = [rate for _, rate in pairs]
     # count * rate is micro-dollars. Size the context to hold every digit of every
     # product and of their sum, whatever the rates' scales, so the only rounding is the
@@ -185,7 +198,7 @@ def _micro_dollars(pairs) -> str:
     highest_place = max(0, *(rate.adjusted() for rate in rates))
     count_digits = Decimal(max(count for count, _ in pairs)).adjusted() + 1
     precision = highest_place - lowest_place + count_digits + len(str(len(pairs))) + 1
-    with localcontext(Context(prec=precision, rounding=ROUND_HALF_EVEN)):
+    with localcontext(Context(prec=precision, rounding=rounding)):
         micro = sum(Decimal(count) * rate for count, rate in pairs)
         dollars = micro.quantize(Decimal(1)).scaleb(-6)
     return format(dollars, "f")
@@ -214,6 +227,31 @@ def cost(counts, price: dict) -> str | None:
                 return None
             pairs.append((tokens, Decimal(price[field])))
     return _micro_dollars(pairs)
+
+
+def estimate_max(price: dict, *, prompt_bytes: int, max_tokens: int,
+                 cache: bool = False) -> str | None:
+    """An upper bound on one call's cost before it is made, as a decimal string rounded
+    up to the micro-dollar: `prompt_bytes` at the `input` rate plus `max_tokens` at the
+    `output` rate. A byte is never fewer than a token's worth of text, so counting bytes
+    as tokens errs high. With `cache=True` the prompt may be written to the cache, so it
+    is priced at the higher of `input` and `cache_write`; None when the entry has no
+    `cache_write`. Raises ValueError for a malformed rate."""
+    if not isinstance(price, dict):
+        raise ValueError(f"price: expected an object, got {type(price).__name__}")
+    needed = ("input", "output") + (("cache_write",) if cache else ())
+    errors = [err for field in needed if field != "cache_write" or field in price
+              for err in [_rate_problem(field, price.get(field))] if err]
+    if errors:
+        raise ValueError("price: " + "; ".join(errors))
+    if cache and "cache_write" not in price:
+        return None
+    prompt_rate = Decimal(price["input"])
+    if cache:
+        prompt_rate = max(prompt_rate, Decimal(price["cache_write"]))
+    return _micro_dollars([(int(prompt_bytes), prompt_rate),
+                           (int(max_tokens), Decimal(price["output"]))],
+                          rounding=ROUND_CEILING)
 
 
 def embedding_cost(usage, price: dict) -> str | None:
