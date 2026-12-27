@@ -70,6 +70,7 @@ class CallCapTest(unittest.TestCase):
         self.assertEqual(spend.reserve("0.01", call_id="x"), Decimal("0.01"))
         self.assertEqual(spend.reserve("0.01", call_id="x"), Decimal("0.01"))
         self.assertEqual(spend.summary()["calls"], 1)
+        self.assertEqual(spend.summary()["reserved_usd"], "0.020000")   # each attempt is charged
         self.assertIsNone(spend.stopped)
 
     def test_prior_calls_count_against_the_cap(self):

@@ -17,8 +17,10 @@ older ledgers hold it as a number. What the budget counts (`ledger_committed`) i
 call cost, plus the reserve of a budgeted call whose cost is unknown, plus every reserve neither
 settled nor released (a call in flight, or one whose process died; see `release_reserve`).
 
-A ledger line that is not JSON raises ValueError from every reader: spend that cannot be counted
-is not zero, so the budget refuses rather than reads around it.
+A ledger line that is not JSON raises ValueError from every reader, and a reserve whose
+`reserve_usd` cannot be read raises `budgets.run_budget.UnreadableLedger` (an `Unsatisfied`,
+exit 1): spend that cannot be counted is not zero, so the budget refuses rather than reads
+around it.
 """
 from __future__ import annotations
 
@@ -29,6 +31,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, List, Optional
 
+from budgets.run_budget import UnreadableLedger
 from holder_lock.lock import HolderLock
 from pricing import cost as _pricing
 
@@ -114,7 +117,13 @@ def ledger_committed(path: Path) -> Decimal:
     so does a reserve whose process died before settling or releasing it (see `release_reserve`)."""
     rows = _ledger_rows(path)
     reserves, settled, released = _reserve_state(rows)
-    held = {k: _amount(r.get("reserve_usd")) or Decimal(0) for k, r in reserves.items()}
+    held = {}
+    for k, r in reserves.items():
+        amount = _amount(r.get("reserve_usd"))
+        if amount is None:
+            raise UnreadableLedger(f"reserve {k!r} in {path} has an unreadable reserve_usd "
+                                   f"{r.get('reserve_usd')!r}; refusing rather than counting it as 0")
+        held[k] = amount
     spent = Decimal(0)
     for row in rows:
         if "kind" in row:
@@ -147,18 +156,23 @@ def _age(ts: Any) -> str:
     return f"age {int((dt.datetime.now(dt.timezone.utc) - t).total_seconds())}s"
 
 
+def _open_reserve(path: Path, rid: str) -> dict:
+    """The reserve row `rid`, or ValueError when it is unknown, settled or released."""
+    reserves, settled, released = _reserve_state(_ledger_rows(path))
+    if rid not in reserves:
+        raise ValueError(f"no reserve {rid!r} in {path}")
+    if rid in settled:
+        raise ValueError(f"reserve {rid} is already settled; nothing to release")
+    if rid in released:
+        raise ValueError(f"reserve {rid} is already released")
+    return reserves[rid]
+
+
 def release_reserve(path: Path, rid: str, apply: bool) -> str:
     """Close an open reserve, such as one a crashed process left. Previews unless `apply`.
     Raises ValueError for an unknown, settled or released id."""
     def check():
-        reserves, settled, released = _reserve_state(_ledger_rows(path))
-        if rid not in reserves:
-            raise ValueError(f"no reserve {rid!r} in {path}")
-        if rid in settled:
-            raise ValueError(f"reserve {rid} is already settled; nothing to release")
-        if rid in released:
-            raise ValueError(f"reserve {rid} is already released")
-        return reserves[rid]
+        return _open_reserve(path, rid)
     r = check()
     line = f"reserve {rid} ${_amount(r.get('reserve_usd')) or 0} ({_age(r.get('ts'))})"
     if not apply:
@@ -196,14 +210,21 @@ class LedgerSpend:
         return rid
 
     def release(self, reserve_id: str) -> None:
-        """Close a reserve whose call failed, so its amount no longer counts."""
+        """Close a reserve whose call failed, so its amount no longer counts. Raises ValueError
+        for an unknown, settled or released reserve: releasing a settled one would drop a call
+        settled at unknown cost from the budget."""
         with self._lock():
+            _open_reserve(self.path, reserve_id)
             _write_line(self.path, {"ts": _now(), "kind": "release", "id": reserve_id})
 
     def settle(self, reserve_id: str, row: dict) -> None:
         """Write the finished call's row with `reserve_id`. A `cost_usd` of None keeps the
-        reserve as the call's cost."""
+        reserve as the call's cost. Raises ValueError for a released reserve, whose amount no
+        longer counts, so an unknown cost settled against it would be free."""
         if "kind" in row:
             raise ValueError("a call row has no 'kind'; the ledger would read it as a reserve or release")
         with self._lock():
+            if reserve_id in _reserve_state(_ledger_rows(self.path))[2]:
+                raise ValueError(f"reserve {reserve_id} is already released; settle the call before "
+                                 "releasing, or record it without a reserve")
             _write_line(self.path, dict(row, reserve_id=reserve_id))

@@ -12,7 +12,7 @@ Reserve a call's cost before it is made and settle it after, under one lock, so 
 
 The call cap in `Spend` counts distinct call ids through `budgets.run_budget` (consolidation Ruling 5): a repeated `call_id`, here or in `prior_calls`, is one call; a reservation without a `call_id` always counts. A budget is opened only when `calls` is set, and `calls=0` refuses every reservation. `prior_calls=None` (earlier calls could not be read) raises `run_budget.UnreadableLedger`, an `Unsatisfied` (exit 1), left unconverted.
 
-The ledger format is the one llm-client writes: canonical JSON lines, `kind: reserve` / `kind: release` lines, and call rows without `kind` that carry `reserve_id` when budgeted. `tests/test_ledger.py` pins it with bytes recorded from llm-client. llm-client keeps its own copy of these functions until folds Task 23 switches it to this lib.
+The ledger format is the one llm-client writes: canonical JSON lines, `kind: reserve` / `kind: release` lines, and call rows without `kind` that carry `reserve_id` when budgeted. `tests/test_ledger.py` pins it with bytes recorded from llm-client. `release` refuses a reserve already settled or released, and `settle` one already released (either would let a call settled at unknown cost count as free). A reserve whose `reserve_usd` cannot be read raises `run_budget.UnreadableLedger` rather than counting as 0. llm-client keeps its own copy of these functions until folds Task 23 switches it to this lib.
 
 `memory._money` and `memory._usd` are the money helpers; llmkit's `agentloop` imports them with `Bounds` and `Spend`.
 

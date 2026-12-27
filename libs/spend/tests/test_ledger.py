@@ -11,6 +11,9 @@ from decimal import Decimal
 from pathlib import Path
 from unittest import mock
 
+from budgets.run_budget import UnreadableLedger
+from ground_rules.errors import Unsatisfied
+
 from spend import ledger
 from spend.ledger import BudgetRefused, LedgerSpend
 
@@ -91,6 +94,41 @@ class LedgerFormatTest(Tmp):
         with self.ledger.open("a", encoding="utf-8") as fh:
             fh.write('{"cost_usd":0.5,"model":"m","provider":"p","request_sha256":"b","ts":"x"}\n')
         self.assertEqual(ledger.ledger_committed(self.ledger), Decimal("0.520961"))
+
+    def test_release_refuses_a_settled_or_released_reserve(self):
+        # R48: releasing a reserve settled at unknown cost used to make that call free.
+        s = LedgerSpend(self.ledger, "1")
+        rid = s.reserve(EST, request_sha256=SHA)
+        s.settle(rid, dict(ROW, cost_usd=None))
+        with self.assertRaisesRegex(ValueError, "already settled"):
+            s.release(rid)
+        self.assertEqual(ledger.ledger_committed(self.ledger), EST)
+        gone = s.reserve(EST, request_sha256=SHA)
+        s.release(gone)
+        with self.assertRaisesRegex(ValueError, "already released"):
+            s.release(gone)
+        with self.assertRaisesRegex(ValueError, "no reserve"):
+            s.release("no-such-id")
+
+    def test_settle_refuses_a_released_reserve(self):
+        s = LedgerSpend(self.ledger, "1")
+        rid = s.reserve(EST, request_sha256=SHA)
+        s.release(rid)
+        before = self.ledger.read_bytes()
+        with self.assertRaisesRegex(ValueError, "released"):
+            s.settle(rid, dict(ROW, cost_usd=None))
+        self.assertEqual(self.ledger.read_bytes(), before)
+
+    def test_unreadable_reserve_amount_refuses(self):
+        # R48: an amount that cannot be read is not zero (R46: Unsatisfied, exit 1).
+        for bad in ('"abc"', "null", "true", '"NaN"'):
+            self.ledger.write_text('{"id":"r1","kind":"reserve","request_sha256":"a","reserve_usd":%s,'
+                                   '"ts":"x"}\n' % bad, encoding="utf-8")
+            with self.assertRaises(UnreadableLedger) as caught:
+                ledger.ledger_committed(self.ledger)
+            self.assertIsInstance(caught.exception, Unsatisfied)
+            with self.assertRaises(UnreadableLedger):
+                LedgerSpend(self.ledger, "1").reserve(EST, request_sha256=SHA)
 
     def test_settle_refuses_a_row_with_a_kind(self):
         s = LedgerSpend(self.ledger, "1")
