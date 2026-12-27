@@ -29,9 +29,13 @@ Design problem:
 Shape:
     Blind                                         -- the canary was not found; the scan proves nothing
     Found(where, line, excerpt)
-    verify(scan, *, canary_hits) -> None          -- raises Blind when the canary was not seen
+    verify(*, canary_hits) -> None                -- raises Blind when the canary was not seen
     assert_absent(hits, canary_hits) -> None      -- raises Blind or Present
+    report(hits, canary_hits) -> str              -- the log line, naming both numbers
     Present                                       -- carries .hits
+
+    Both are Unsatisfied: Blind is INCONCLUSIVE (nothing was shown) and Present is FAIL. Hit lists
+    are sequences of Found; a lone string is not one.
 
 Deliberately not:
     - It does not build, walk a tree, or read files. The scan is the caller's; this is the rule that
@@ -53,25 +57,33 @@ from __future__ import annotations
 
 from typing import Iterable, List, NamedTuple, Sequence
 
-__all__ = ["Blind", "Present", "Found", "verify", "assert_absent"]
+from ground_rules.errors import InputError, Unsatisfied
+from ground_rules.require import require_sequence_not_str
+from ground_rules.verdict import FAIL, INCONCLUSIVE
+
+__all__ = ["Blind", "Present", "Found", "verify", "assert_absent", "report"]
 
 
-class Blind(AssertionError):
+class Blind(Unsatisfied):
     """The canary was not found, so the scan proves nothing about the real content.
 
-    An AssertionError because the defect is in the check, not the artifact. The response is to fix the
-    scanner -- its root, its extensions, its pattern, or when it runs -- never to accept the result.
+    Unsatisfied and INCONCLUSIVE because the defect is in the check, not the artifact. The response is
+    to fix the scanner -- its root, its extensions, its pattern, or when it runs -- never to accept the
+    result.
     """
 
+    def __init__(self, message: str) -> None:
+        super().__init__(message, verdict=INCONCLUSIVE)
 
-class Present(AssertionError):
+
+class Present(Unsatisfied):
     """Forbidden content is in the artifact. `.hits` carries where, truncated."""
 
     def __init__(self, hits: Sequence["Found"]) -> None:
         self.hits = list(hits)
         shown = ", ".join(f"{hit.where}:{hit.line}" for hit in self.hits[:3])
         more = f" (+{len(self.hits) - 3} more)" if len(self.hits) > 3 else ""
-        super().__init__(f"{len(self.hits)} forbidden hit(s): {shown}{more}")
+        super().__init__(f"{len(self.hits)} forbidden hit(s): {shown}{more}", verdict=FAIL, result=self.hits)
 
 
 class Found(NamedTuple):
@@ -86,6 +98,15 @@ class Found(NamedTuple):
         return cls(where=where, line=line, excerpt=str(text)[:width])
 
 
+def _hits(value: object, what: str) -> List[Found]:
+    """The hits as a list of Found, or InputError: a lone string iterates into characters, not hits."""
+    found = require_sequence_not_str(value, what=what)
+    for hit in found:
+        if not isinstance(hit, Found):
+            raise InputError("%s holds %s, not Found" % (what, type(hit).__name__))
+    return list(found)
+
+
 def verify(*, canary_hits: Iterable[Found]) -> None:
     """Require that the planted canary was found. Raises Blind when it was not.
 
@@ -93,7 +114,7 @@ def verify(*, canary_hits: Iterable[Found]) -> None:
     nothing there is a scan that would also find nothing if the real forbidden content were present, so
     its negative answer about the real content carries no information.
     """
-    if not list(canary_hits):
+    if not _hits(canary_hits, "canary_hits"):
         raise Blind(
             "the planted canary was not found, so this scan cannot distinguish a clean artifact from "
             "a blind scanner; check the root it scans, its extension list, its pattern, and whether it "
@@ -109,8 +130,9 @@ def assert_absent(hits: Iterable[Found], canary_hits: Iterable[Found]) -> None:
     completely different places, and the blind one is the more urgent of the two because it invalidates
     every previous green run as well as this one.
     """
-    verify(canary_hits=canary_hits)
-    real = list(hits)
+    canary = _hits(canary_hits, "canary_hits")
+    real = _hits(hits, "hits")
+    verify(canary_hits=canary)
     if real:
         raise Present(real)
 
@@ -120,6 +142,7 @@ def report(hits: Sequence[Found], canary_hits: Sequence[Found]) -> str:
 
     "0 forbidden hits" says nothing; "0 forbidden hits, canary found (1 hit)" says the scanner looked.
     """
+    hits, canary_hits = _hits(hits, "hits"), _hits(canary_hits, "canary_hits")
     seen = len(canary_hits)
     if not seen:
         return f"BLIND: {len(hits)} forbidden hit(s), canary NOT found -- the scan proves nothing"

@@ -1,10 +1,14 @@
 import unittest
 
-from gate_harness import (
+import _libpath  # noqa: F401
+from ground_rules.errors import InputError, Unsatisfied
+from ground_rules.verdict import FAIL, INCONCLUSIVE, PASS
+from testgate.gate_harness import (
     BAD_EXIT_CODE,
     CRASHED,
     WRONG_DECISION,
     Case,
+    Report,
     prove_suite_can_fail,
     run_cases,
     sweep_garbage,
@@ -84,7 +88,7 @@ class TheGatePathIsOverridable(unittest.TestCase):
         )
 
     def test_a_suite_that_passes_against_the_broken_copy_is_rejected(self):
-        with self.assertRaises(AssertionError) as caught:
+        with self.assertRaises(Unsatisfied) as caught:
             prove_suite_can_fail(
                 CASES, invoke=real_gate, broken_gate_path="/opt/broken-gate"
             )
@@ -132,6 +136,44 @@ class GarbageSweep(unittest.TestCase):
     def test_no_permitted_codes_is_refused(self):
         with self.assertRaises(ValueError):
             sweep_garbage(["{"], invoke=real_gate, permitted_codes=())
+
+
+class VerdictsAndInputs(unittest.TestCase):
+    def test_the_report_verdict_comes_from_its_counts(self):
+        self.assertEqual(run_cases(CASES, invoke=real_gate).verdict, PASS)
+        self.assertEqual(run_cases(CASES, invoke=broken_gate).verdict, FAIL)
+        self.assertEqual(Report((), 0, None).verdict, INCONCLUSIVE)
+        self.assertFalse(Report((), 0, None).ok)
+
+    def test_a_suite_that_passes_the_broken_copy_is_unsatisfied_with_the_report(self):
+        with self.assertRaises(Unsatisfied) as caught:
+            prove_suite_can_fail(CASES, invoke=real_gate, broken_gate_path="/opt/broken-gate")
+        self.assertEqual(caught.exception.verdict, FAIL)
+        self.assertTrue(caught.exception.result.ok)
+
+    def test_bad_input_is_an_input_error_and_nothing_else(self):
+        for bad in ([], (), "benign", None, {"a": 1}, [("benign", {}, "allow")], [CASES[0], "x"]):
+            with self.subTest(cases=bad):
+                with self.assertRaises(InputError):
+                    run_cases(bad, invoke=real_gate)
+        for bad in ([], "{", None, {"a": 1}):
+            with self.subTest(samples=bad):
+                with self.assertRaises(InputError):
+                    sweep_garbage(bad, invoke=real_gate)
+        with self.assertRaises(InputError):
+            run_cases(CASES, invoke=None)
+        with self.assertRaises(InputError):
+            run_cases([Case("", {}, "allow")], invoke=real_gate)
+
+    def test_permitted_codes_are_whole_non_negative_numbers(self):
+        for bad in ((-1,), (True,), ("2",), (1.5,), "02"):
+            with self.subTest(codes=bad):
+                with self.assertRaises(InputError):
+                    sweep_garbage(["{"], invoke=real_gate, permitted_codes=bad)
+
+    def test_an_invoker_that_returns_the_wrong_shape_is_a_crash_not_a_decision(self):
+        report = run_cases(CASES, invoke=lambda record, gate_path, config_path: "allow")
+        self.assertEqual({f.kind for f in report.failures}, {CRASHED})
 
 
 if __name__ == "__main__":

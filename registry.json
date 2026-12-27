@@ -857,6 +857,22 @@
       "optional_depends_on": [],
       "path": "new-new/tenant-isolation"
     },
+    "testgate": {
+      "depends_on": [
+        "ground-rules"
+      ],
+      "exports": {
+        "blind_scanner": "testgate/blind_scanner.py",
+        "check_executed": "testgate/check_executed.py",
+        "gate_harness": "testgate/gate_harness.py",
+        "junit": "testgate/junit.py",
+        "refusal_registry": "testgate/refusal_registry.py",
+        "report_gate": "testgate/report_gate.py",
+        "suite_floor": "testgate/suite_floor.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/testgate"
+    },
     "tf-bootstrap": {
       "depends_on": [],
       "exports": {

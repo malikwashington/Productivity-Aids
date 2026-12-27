@@ -1,0 +1,14 @@
+{
+  "name": "testgate",
+  "exports": {
+    "report_gate": "testgate/report_gate.py",
+    "junit": "testgate/junit.py",
+    "suite_floor": "testgate/suite_floor.py",
+    "check_executed": "testgate/check_executed.py",
+    "gate_harness": "testgate/gate_harness.py",
+    "refusal_registry": "testgate/refusal_registry.py",
+    "blind_scanner": "testgate/blind_scanner.py"
+  },
+  "depends_on": ["ground-rules"],
+  "optional_depends_on": []
+}

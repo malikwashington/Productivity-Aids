@@ -84,7 +84,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`parameter_registry.py`](parameter_registry.py) | Resolve every externalised business parameter up front, typed, scoped and as-of — all faults at once, before any write | 1, 5 |
 | [`public_projection.py`](public_projection.py) | Project an internal record onto a public surface by whitelist, recursively, with text scrubbing and a not-yet-public gate | 4 |
 | [`deterministic_archive.py`](../../libs/artifacts/artifacts/deterministic_archive.py) | A zip whose bytes depend only on its contents: fixed epoch, sorted entries, stored, pinned permissions, LF. Moved to artifacts as `artifacts.deterministic_archive` (consolidation Task 4) | 3 |
-| [`test_report_gate.py`](test_report_gate.py) | Judge a test run by what actually ran — zero collected and any skip are failures, whatever the exit status | 1 |
+| [`test_report_gate.py`](../../libs/testgate/testgate/report_gate.py) | Judge a test run by what actually ran — zero collected and any skip are failures, whatever the exit status. Moved to testgate as `testgate.report_gate` (consolidation Task 24) | 1 |
 | [`template_params.py`](template_params.py) | Reconcile a deployment payload against the parameters its template declares, before the deploy | 5, 1 |
 | [`batch_envelope.py`](../../libs/rows/rows/batch_envelope.py) | Pack rows into messages bounded by count *and* measured serialized size; row ids from identity, not position. Moved to rows as `rows.batch_envelope` (consolidation Task 20) | 1, 2 |
 | [`sql_identifier.py`](sql_identifier.py) | Identifiers allow-listed then quoted, values bound — the two paths made non-interchangeable | 6 |
@@ -106,7 +106,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`immutable_archive.py`](../../libs/artifacts/artifacts/immutable_archive.py) | Refuse to republish a name with different bytes; an identical retry is a silent no-op. Moved to artifacts as `artifacts.immutable_archive` (consolidation Task 4) | 3 |
 | [`oracle_independence.py`](oracle_independence.py) | Prove an answer key was not computed by the thing it judges | 5 |
 | [`deferral_markers.py`](../../libs/temporaries/temporaries/deferral_markers.py) | Every parked thing cites an open row, in both directions, with a parse floor. Moved to temporaries as `temporaries.deferral_markers` (consolidation Task 17) | 5 |
-| [`blind_scanner.py`](blind_scanner.py) | A negative assertion must plant a canary and find it, or it proves nothing | 1, 5 |
+| [`blind_scanner.py`](../../libs/testgate/testgate/blind_scanner.py) | A negative assertion must plant a canary and find it, or it proves nothing. Moved to testgate as `testgate.blind_scanner` (consolidation Task 24) | 1, 5 |
 | [`provenance_origin.py`](provenance_origin.py) | A default that cannot impersonate a claim; absent authority is the lowest, not the highest | 5 |
 | [`issue_catalogue.py`](issue_catalogue.py) | A closed code registry that is the only constructor; literal wording; three-way reconciliation | 1, 4 |
 | [`coverage_denominator.py`](coverage_denominator.py) | A coverage figure that states its denominator and counts what it never observed | 5 |
@@ -131,7 +131,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`headroom.py`](../../libs/budgets/budgets/headroom.py) | Banded distance to a ceiling on every observation, with projected exhaustion from a supplied previous reading. Moved to budgets as `budgets.headroom` (consolidation Task 13) | 2, 1 |
 | [`refutation.py`](refutation.py) | A claim stands only if a refutation ran and failed; the default for "could not test" is declared in advance | 5, 1 |
 | [`attested_verdict.py`](attested_verdict.py) | A verdict carrying the population it was reached over; empty, incomplete and inconsistent are their own statuses | 1, 3 |
-| [`suite_floor.py`](suite_floor.py) | Per-group floors on executed cases, so a suite cannot shrink behind a flat total; a raise is proposed, not applied | 1, 2 |
+| [`suite_floor.py`](../../libs/testgate/testgate/suite_floor.py) | Per-group floors on executed cases, so a suite cannot shrink behind a flat total; a raise is proposed, not applied. Moved to testgate as `testgate.suite_floor` (consolidation Task 24) | 1, 2 |
 | [`gap_register.py`](gap_register.py) | Monotonic never-reused identifiers and an answer against a closed id that writes nothing | 4, 1 |
 | [`catalog_parity.py`](catalog_parity.py) | Join a manifest against its catalog row in both directions, counting the rows that cannot be checked | 3 |
 | [`intent_pin.py`](../../libs/content-pins/content_pins/intent_pin.py) | Structural equality with placeholder masking, so a redacted record proves identical to its filled copy. Moved to content-pins as `content_pins.intent_pin` (consolidation Task 8) | 3, 6 |
@@ -145,7 +145,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`verdict_tripwire.py`](verdict_tripwire.py) | Prove an optimisation changed no verdict, with loosening and tightening as separate classes | 2 |
 | [`hand_count.py`](hand_count.py) | Byte-identical duplicates under two roots (high confidence) and prose numbers near a recomputable population (low, and said so) | 3 |
 | [`fidelity_ledger.py`](fidelity_ledger.py) | Kept, dropped and altered per unit with a reason from a closed vocabulary, recounted against the output | 3, 1 |
-| [`junit_gate.py`](junit_gate.py) | A vendor runner's report gated on executed cases and a skip budget; an unparseable report raises | 1, 3 |
+| [`junit_gate.py`](../../libs/testgate/testgate/junit.py) | A vendor runner's report gated on executed cases and a skip budget; an unparseable report raises. Moved to testgate as `testgate.junit` (consolidation Task 24) | 1, 3 |
 | [`precondition_ledger.py`](precondition_ledger.py) | Preconditions as data: verified, reused-or-created, owned, reversible, with `unknown` first class | 5, 1 |
 | [`translation_ledger.py`](translation_ledger.py) | Per-element fate and a refusal to emit while anything is unmapped, dropped or guessed | 3, 5 |
 | [`ignore_contract.py`](ignore_contract.py) | The tracked index against the ignore claim, plus secret-shaped names and editor lock files — path and reason only | 4, 2 |
@@ -176,7 +176,7 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`fail_closed_rollup.py`](fail_closed_rollup.py) | Allow only when every expected rule ran and allowed; unknown denies, empty is not-evaluated | 1, 2 |
 | [`three_stage_ladder.py`](three_stage_ladder.py) | Off / parity / on, where parity lets the old path decide and a new-side exception is a disagreement | 2, 1 |
 | [`deploy_certify.py`](deploy_certify.py) | A settle window plus a changed-since clock, where any transition restarts the clock and unreadable never certifies | 3, 6 |
-| [`check_executed.py`](check_executed.py) | Each required check completed, non-skipped and non-cancelled, on this exact commit | 1, 3 |
+| [`check_executed.py`](../../libs/testgate/testgate/check_executed.py) | Each required check completed, non-skipped and non-cancelled, on this exact commit. Moved to testgate as `testgate.check_executed` (consolidation Task 24) | 1, 3 |
 | [`shrink_gate.py`](shrink_gate.py) | Refuse, prove-each or proceed on a vanished share — and an empty live population returned as blind | 1, 4 |
 | [`merge_lint.py`](merge_lint.py) | A merge with no by-source arm and an overwrite with no column list, over comment- and literal-stripped text | 1 |
 | [`key_fitness.py`](../../libs/rows/rows/key_fitness.py) | The declared write key asserted unique on the input, bound to the statement, naming the duplicate values. Moved to rows as `rows.key_fitness` (consolidation Task 20) | 1 |
@@ -189,9 +189,9 @@ forever must be stopped while one that merely finished late must not be thrown a
 | [`threshold_margin.py`](../../libs/budgets/budgets/threshold_margin.py) | Thresholds refusing a margin of one, an empty table and a code default, with a propose-to-review path. Moved to budgets as `budgets.threshold_margin` (consolidation Task 13) | 2 |
 | [`shrink_ratchet.py`](shrink_ratchet.py) | A set that may only shrink by membership, with the parsed set proved equal to the one in force | 2 |
 | [`chain_verify.py`](../../libs/content-pins/content_pins/chain_verify.py) | Verify before append, a null link only at index zero, a sealer separate from the writer, anchored verification. Moved to content-pins as `content_pins.chain_verify` (consolidation Task 8) | 3, 4 |
-| [`gate_harness.py`](gate_harness.py) | Drive a gate from synthetic input with its own path overridable, so the suite can be proved to fail | 3 |
+| [`gate_harness.py`](../../libs/testgate/testgate/gate_harness.py) | Drive a gate from synthetic input with its own path overridable, so the suite can be proved to fail. Moved to testgate as `testgate.gate_harness` (consolidation Task 24) | 3 |
 | [`harness_reachability.py`](harness_reachability.py) | Tracked, not ignore-listed, and carrying no home-rooted path | 6 |
-| [`refusal_registry.py`](refusal_registry.py) | One refusal interface across every fake, one shared clock, and an unconsumed injection failing at teardown | 1 |
+| [`refusal_registry.py`](../../libs/testgate/testgate/refusal_registry.py) | One refusal interface across every fake, one shared clock, and an unconsumed injection failing at teardown. Moved to testgate as `testgate.refusal_registry` (consolidation Task 24) | 1 |
 | [`fixture_provenance.py`](fixture_provenance.py) | Provenance per committed fixture, with a sensitive-shaped one requiring a named voucher | 4, 5 |
 | [`secret_alphabet.py`](secret_alphabet.py) | Size a secret's alphabet against the strictest comparator that will see it, and report the resulting entropy | 5, 2 |
 | [`privacy_scan.py`](privacy_scan.py) | Allowlist by field name AND value shape, then rescan the assembled output | 4 |

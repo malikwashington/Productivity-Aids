@@ -17,7 +17,8 @@
                  "content-pins:tests/_libpath.py",
                  "temporaries:tests/_libpath.py",
                  "rows:tests/_libpath.py",
-                 "artifacts:tests/_libpath.py"]},
+                 "artifacts:tests/_libpath.py",
+                 "testgate:tests/_libpath.py"]},
       {"name": "kitpath", "canonical": "registry:_kitpath.py",
        "files": [
                  "registry:_kitpath.py",
@@ -28,6 +29,7 @@
                  "temporaries:_kitpath.py",
                  "rows:_kitpath.py",
                  "artifacts:_kitpath.py",
+                 "testgate:_kitpath.py",
                  "column-classify:_kitpath.py",
                  "integration:_kitpath.py",
                  "agent-loop:_kitpath.py",

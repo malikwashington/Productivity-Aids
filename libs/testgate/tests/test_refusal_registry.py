@@ -1,6 +1,8 @@
 import unittest
 
-from refusal_registry import (
+import _libpath  # noqa: F401
+from ground_rules.errors import InputError, Unsatisfied
+from testgate.refusal_registry import (
     UnconsumedRefusals,
     assert_consumed,
     consume,
@@ -130,18 +132,48 @@ class SelfTest(unittest.TestCase):
 
     def test_a_fake_that_ignores_refusals_is_caught(self):
         # Every failure test against it is silently a success test.
-        with self.assertRaises(AssertionError) as caught:
+        with self.assertRaises(Unsatisfied) as caught:
             self_test(registry(clock), fakes=("store",), allow=lambda reg, fake: True)
         self.assertIn("silently a success test", str(caught.exception))
 
     def test_a_fake_that_never_allows_is_caught(self):
-        with self.assertRaises(AssertionError) as caught:
+        with self.assertRaises(Unsatisfied) as caught:
             self_test(registry(clock), fakes=("store",), allow=lambda reg, fake: False)
         self.assertIn("does not allow by default", str(caught.exception))
 
     def test_no_fakes_is_refused(self):
         with self.assertRaises(ValueError):
             self_test(registry(clock), fakes=(), allow=lambda reg, fake: True)
+
+
+class InputsAndFailures(unittest.TestCase):
+    def test_bad_input_is_an_input_error_and_nothing_else(self):
+        reg = registry(clock)
+        for call in (lambda: registry(None), lambda: refuse_next([], "store", RuntimeError("x")),
+                     lambda: refuse_next(reg, None, RuntimeError("x")), lambda: refuse_next(reg, "  ", RuntimeError("x")),
+                     lambda: refuse_next(reg, "store", RuntimeError("x"), times=True),
+                     lambda: refuse_next(reg, "store", RuntimeError("x"), times=1.5),
+                     lambda: consume({}, "store"), lambda: consume(reg, 7),
+                     lambda: outstanding(None), lambda: assert_consumed([]),
+                     lambda: self_test(reg, fakes="store", allow=lambda r, f: True),
+                     lambda: self_test(reg, fakes=["store", "store"], allow=lambda r, f: True),
+                     lambda: self_test(reg, fakes=["store"], allow=None)):
+            with self.subTest(call=call):
+                with self.assertRaises(InputError):
+                    call()
+
+    def test_an_unconsumed_refusal_is_unsatisfied_and_fails_with_the_injections(self):
+        reg = refuse_next(registry(clock), "store", RuntimeError("boom"))
+        with self.assertRaises(UnconsumedRefusals) as caught:
+            assert_consumed(reg)
+        self.assertIsInstance(caught.exception, Unsatisfied)
+        self.assertEqual(caught.exception.verdict, "fail")
+        self.assertEqual(caught.exception.result, outstanding(reg))
+
+    def test_a_registry_is_immutable_so_consuming_leaves_the_original_queued(self):
+        reg = refuse_next(registry(clock), "store", RuntimeError("boom"))
+        consume(reg, "store")
+        self.assertEqual(len(outstanding(reg)), 1)
 
 
 if __name__ == "__main__":

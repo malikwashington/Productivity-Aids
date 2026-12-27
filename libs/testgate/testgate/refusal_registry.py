@@ -25,10 +25,14 @@ Design problem
     refusal is a test that proved the opposite of what it claims.
 
 Shape
-    Registry(clock)
-    refuse_next(registry, fake, outcome, times=1, **match) -> registry
-    consume(registry, fake, **call) -> outcome | None
-    assert_consumed(registry) -> None     (call at teardown)
+    registry(clock) -> Registry
+    refuse_next(reg, fake, outcome, *, times=1, **match) -> Registry
+    consume(reg, fake, **call) -> (Registry, outcome | None)
+    outstanding(reg) -> the Injections that still have refusals queued
+    assert_consumed(reg) -> None          (call at teardown; raises UnconsumedRefusals)
+    self_test(reg, *, fakes, allow) -> None
+
+    A Registry is immutable: refuse_next and consume return the next one, and the caller keeps it.
 
 Deliberately not
     Does not implement any fake.  Does not provide a clock -- one is injected and
@@ -44,6 +48,12 @@ Evidence
 from __future__ import annotations
 
 from typing import Any, Callable, Mapping, NamedTuple, Optional, Sequence, Tuple
+
+from ground_rules.errors import InputError, Unsatisfied
+from ground_rules.require import require_count, require_names
+
+__all__ = ["UnconsumedRefusals", "Injection", "Registry", "registry", "refuse_next", "consume",
+           "outstanding", "assert_consumed", "self_test"]
 
 
 class Injection(NamedTuple):
@@ -66,8 +76,20 @@ class Registry(NamedTuple):
     injections: Tuple[Injection, ...] = ()
 
 
-class UnconsumedRefusals(AssertionError):
+class UnconsumedRefusals(Unsatisfied):
     """A queued refusal was never triggered: the test proved the opposite."""
+
+
+def _registry(reg: object) -> Registry:
+    if not isinstance(reg, Registry):
+        raise InputError("expected a Registry from registry(), got %s" % type(reg).__name__)
+    return reg
+
+
+def _fake(fake: object) -> str:
+    if not isinstance(fake, str) or not fake.strip():
+        raise InputError("the fake must be named, got %r" % (fake,))
+    return fake
 
 
 def registry(clock: Callable[[], float]) -> Registry:
@@ -78,7 +100,7 @@ def registry(clock: Callable[[], float]) -> Registry:
     others.
     """
     if not callable(clock):
-        raise ValueError("a callable clock is required")
+        raise InputError("a callable clock is required")
     return Registry(clock, ())
 
 
@@ -86,12 +108,11 @@ def refuse_next(
     reg: Registry, fake: str, outcome: Any, *, times: int = 1, **match: Any
 ) -> Registry:
     """Queue ``times`` refusals for ``fake``, optionally narrowed by call fields."""
-    if not fake:
-        raise ValueError("the fake must be named")
-    if times < 1:
-        raise ValueError("times must be at least 1")
+    reg = _registry(reg)
+    _fake(fake)
+    require_count(times, what="times", minimum=1)
     if outcome is None:
-        raise ValueError(
+        raise InputError(
             "the outcome must not be None; None is what consume() returns for 'no "
             "refusal queued', so a None outcome would be indistinguishable from one"
         )
@@ -102,6 +123,8 @@ def refuse_next(
 
 def consume(reg: Registry, fake: str, **call: Any) -> Tuple[Registry, Optional[Any]]:
     """Take the next matching refusal for ``fake``, or None if there is none."""
+    reg = _registry(reg)
+    _fake(fake)
     updated = list(reg.injections)
     for position, injection in enumerate(updated):
         if injection.fake != fake or injection.remaining <= 0:
@@ -117,7 +140,7 @@ def consume(reg: Registry, fake: str, **call: Any) -> Tuple[Registry, Optional[A
 
 def outstanding(reg: Registry) -> Sequence[Injection]:
     """Injections that still have refusals queued."""
-    return tuple(i for i in reg.injections if i.remaining > 0)
+    return tuple(i for i in _registry(reg).injections if i.remaining > 0)
 
 
 def assert_consumed(reg: Registry) -> None:
@@ -125,7 +148,7 @@ def assert_consumed(reg: Registry) -> None:
 
     A queued-and-unused refusal is a test that proved the opposite of what it
     claims: the caller handled a failure that never arrived, and the suite is
-    green.
+    green. A registry that never queued one has nothing to be unconsumed and passes.
     """
     unused = outstanding(reg)
     if unused:
@@ -137,7 +160,8 @@ def assert_consumed(reg: Registry) -> None:
         raise UnconsumedRefusals(
             "%d injection(s) were queued and not consumed; each is a test that "
             "proved the success path while claiming to cover the failure path:\n%s"
-            % (len(unused), lines)
+            % (len(unused), lines),
+            result=unused,
         )
 
 
@@ -152,14 +176,16 @@ def self_test(
     A fake that cannot be made to refuse silently turns every failure test
     against it into a success test.
     """
-    if not fakes:
-        raise ValueError("no fakes were named")
-    for fake in fakes:
+    reg = _registry(reg)
+    names = require_names(fakes, what="fakes")
+    if not callable(allow):
+        raise InputError("allow must be callable, got %s" % type(allow).__name__)
+    for fake in names:
         if not allow(reg, fake):
-            raise AssertionError("%s does not allow by default" % fake)
+            raise Unsatisfied("%s does not allow by default" % fake)
         armed = refuse_next(reg, fake, RuntimeError("self-test refusal"))
         if allow(armed, fake):
-            raise AssertionError(
+            raise Unsatisfied(
                 "%s still allows while a refusal is queued; every failure test against "
                 "it is silently a success test" % fake
             )

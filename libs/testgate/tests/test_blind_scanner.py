@@ -4,17 +4,16 @@ The defining behaviour: the canary is checked FIRST, so a blind scanner reports 
 clean artifact. The two failures send someone to completely different places, and the blind one
 invalidates every previous green run as well as this one.
 
-    python3 -m unittest discover -s new-v3/capabilities/tests -t .
+    python3 -B -m unittest discover -s libs/testgate/tests -t libs/testgate
 """
 from __future__ import annotations
 
-import sys
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-import blind_scanner as bs  # noqa: E402
+import _libpath  # noqa: F401
+from testgate import blind_scanner as bs
+from ground_rules.errors import InputError, LoneString, Unsatisfied
+from ground_rules.verdict import FAIL, INCONCLUSIVE
 
 HIT = bs.Found(where="dist/app.js", line=12, excerpt="API_KEY=...")
 CANARY = bs.Found(where="dist/_canary.js", line=1, excerpt="API_KEY=canary")
@@ -38,8 +37,11 @@ class TestBlindnessIsCheckedFirst(unittest.TestCase):
         for hint in ("root", "extension", "pattern", "before or after the build"):
             self.assertIn(hint, text)
 
-    def test_it_is_an_assertion_error_so_it_reads_as_a_broken_check(self):
-        self.assertTrue(issubclass(bs.Blind, AssertionError))
+    def test_it_is_unsatisfied_and_inconclusive_so_it_reads_as_a_broken_check(self):
+        self.assertTrue(issubclass(bs.Blind, Unsatisfied))
+        with self.assertRaises(bs.Blind) as caught:
+            bs.verify(canary_hits=[])
+        self.assertEqual(caught.exception.verdict, INCONCLUSIVE)
 
     def test_a_found_canary_satisfies_verify(self):
         self.assertIsNone(bs.verify(canary_hits=[CANARY]))
@@ -96,6 +98,38 @@ class TestReport(unittest.TestCase):
 
     def test_a_failing_report_leads_with_fail(self):
         self.assertTrue(bs.report([HIT], [CANARY]).startswith("FAIL"))
+
+
+class TestInputsAndVerdicts(unittest.TestCase):
+    def test_blind_is_inconclusive_and_present_is_a_failure(self):
+        with self.assertRaises(bs.Blind) as blind:
+            bs.assert_absent([], [])
+        self.assertEqual(blind.exception.verdict, INCONCLUSIVE)
+        with self.assertRaises(bs.Present) as present:
+            bs.assert_absent([HIT], [CANARY])
+        self.assertEqual(present.exception.verdict, FAIL)
+        self.assertEqual(present.exception.result, [HIT])
+        self.assertTrue(issubclass(bs.Present, Unsatisfied))
+
+    def test_a_lone_string_is_not_a_list_of_canary_hits(self):
+        # "canary" would iterate into six characters, and six truthy items would read as a canary found.
+        for call in (lambda: bs.verify(canary_hits="canary"), lambda: bs.assert_absent([], "canary"),
+                     lambda: bs.assert_absent("hit", [CANARY]), lambda: bs.report([], "canary")):
+            with self.subTest(call=call):
+                with self.assertRaises(LoneString):
+                    call()
+
+    def test_hits_must_be_found_records_in_a_sequence(self):
+        for bad in (None, 5, {"a": 1}, ["dist/app.js:12"], [("dist/app.js", 12, "x")]):
+            with self.subTest(bad=bad):
+                with self.assertRaises(InputError):
+                    bs.verify(canary_hits=bad)
+                with self.assertRaises(InputError):
+                    bs.assert_absent(bad, [CANARY])
+
+    def test_a_generator_of_hits_is_read_once(self):
+        self.assertIsNone(bs.verify(canary_hits=(hit for hit in [CANARY])))
+        self.assertTrue(bs.report((h for h in [HIT]), (c for c in [CANARY])).startswith("FAIL"))
 
 
 if __name__ == "__main__":

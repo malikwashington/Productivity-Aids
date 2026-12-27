@@ -28,6 +28,11 @@ Design problem
 Shape
     check(observed, floors, *, allow_new_groups=True) -> Report
     propose_floors(observed, floors) -> dict
+    assert_floor(observed, floors, *, allow_new_groups=True) -> None
+
+    A Report's ``verdict`` is the worst of its findings: shrunk and missing are FAIL,
+    unpinned and empty are INCONCLUSIVE, and no finding is PASS.  Having no floors at
+    all is the EMPTY finding: nothing was held to anything, so nothing was judged.
 
     ``observed`` and ``floors`` map a group name to a count.  A group present in
     the floors and absent from the observations is a MISSING finding, not a zero
@@ -50,9 +55,19 @@ from __future__ import annotations
 
 from typing import Dict, Mapping, NamedTuple, Tuple
 
+from ground_rules.errors import InputError, Unsatisfied
+from ground_rules.require import require_count
+from ground_rules.verdict import FAIL, INCONCLUSIVE, PASS, worst
+
+__all__ = ["SHRUNK", "MISSING", "UNPINNED", "EMPTY", "VERDICT_OF", "Finding", "Report", "check",
+           "propose_floors", "assert_floor"]
+
 SHRUNK = "shrunk"
 MISSING = "missing"
 UNPINNED = "unpinned"
+EMPTY = "empty"
+
+VERDICT_OF = {SHRUNK: FAIL, MISSING: FAIL, UNPINNED: INCONCLUSIVE, EMPTY: INCONCLUSIVE}
 
 
 class Finding(NamedTuple):
@@ -72,8 +87,26 @@ class Report(NamedTuple):
     def ok(self) -> bool:
         return not self.findings
 
+    @property
+    def verdict(self) -> str:
+        if not self.findings:
+            return PASS
+        return worst(VERDICT_OF[f.kind] for f in self.findings)
+
     def of_kind(self, kind: str) -> Tuple[Finding, ...]:
         return tuple(f for f in self.findings if f.kind == kind)
+
+
+def _counts(value: object, *, what: str, minimum: int) -> Dict[str, int]:
+    """A mapping of group name to a whole count, or InputError."""
+    if not isinstance(value, Mapping):
+        raise InputError("%s maps a group name to a count, not %s" % (what, type(value).__name__))
+    found = {}
+    for group, count in value.items():
+        if not isinstance(group, str) or not group.strip():
+            raise InputError("%s names a group %r; a group is a non-blank name" % (what, group))
+        found[group] = require_count(count, what="%s[%r]" % (what, group), minimum=minimum)
+    return found
 
 
 def check(
@@ -86,12 +119,28 @@ def check(
 
     ``observed`` must carry *executed* counts.  A skipped case did not run, and
     counting it here reinstates exactly the blindness the floor exists to remove.
+    A floor is at least 1: a group pinned at zero holds nothing.  With no floors the one finding is
+    EMPTY, whatever was observed.
     """
+    seen = _counts(observed, what="observed", minimum=0)
+    pinned = _counts(floors, what="floors", minimum=1)
     findings = []
 
-    for group in sorted(floors):
-        floor = floors[group]
-        if group not in observed:
+    if not pinned:
+        findings.append(
+            Finding(
+                EMPTY,
+                "",
+                0,
+                0,
+                "no floors were given, so no group was held to anything; a suite pinned to nothing "
+                "can shrink to nothing without a finding",
+            )
+        )
+
+    for group in sorted(pinned):
+        floor = pinned[group]
+        if group not in seen:
             findings.append(
                 Finding(
                     MISSING,
@@ -103,7 +152,7 @@ def check(
                 )
             )
             continue
-        count = observed[group]
+        count = seen[group]
         if count < floor:
             findings.append(
                 Finding(
@@ -116,13 +165,13 @@ def check(
             )
 
     if not allow_new_groups:
-        for group in sorted(observed):
-            if group not in floors:
+        for group in sorted(seen):
+            if group not in pinned:
                 findings.append(
                     Finding(
                         UNPINNED,
                         group,
-                        observed[group],
+                        seen[group],
                         0,
                         "the group is observed but carries no floor, so it can shrink "
                         "to nothing without a finding",
@@ -131,8 +180,8 @@ def check(
 
     return Report(
         tuple(findings),
-        sum(observed.values()),
-        sum(floors.values()),
+        sum(seen.values()),
+        sum(pinned.values()),
     )
 
 
@@ -142,11 +191,15 @@ def propose_floors(
     """Return the floors a person could commit, never lowering an existing one.
 
     A floor that follows the observation downward is not a floor.  Lowering one
-    is a deliberate act with a reason, so it is not offered here.
+    is a deliberate act with a reason, so it is not offered here.  A group observed at zero is not
+    offered a floor of zero.
     """
-    proposed = dict(floors)
-    for group, count in observed.items():
-        proposed[group] = max(count, floors.get(group, 0))
+    seen = _counts(observed, what="observed", minimum=0)
+    proposed = _counts(floors, what="floors", minimum=1)
+    for group, count in seen.items():
+        raised = max(count, proposed.get(group, 0))
+        if raised:
+            proposed[group] = raised
     return proposed
 
 
@@ -156,13 +209,15 @@ def assert_floor(
     *,
     allow_new_groups: bool = True,
 ) -> None:
-    """Raise when any pinned group shrank or vanished."""
+    """Raise Unsatisfied when any pinned group shrank or vanished, or nothing was pinned."""
     report = check(observed, floors, allow_new_groups=allow_new_groups)
     if report.findings:
         lines = "\n".join(
             "  [%s] %s: %s" % (f.kind, f.group, f.detail) for f in report.findings
         )
-        raise ValueError(
+        raise Unsatisfied(
             "the suite ran %d case(s) against a floor total of %d:\n%s"
-            % (report.observed_total, report.floor_total, lines)
+            % (report.observed_total, report.floor_total, lines),
+            verdict=report.verdict,
+            result=report,
         )

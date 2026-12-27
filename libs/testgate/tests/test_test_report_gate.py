@@ -4,17 +4,16 @@ The defining behaviours: a run that collected nothing is rejected, and so is one
 skipped. Both exit 0 from the runner, which is exactly why the gate reads the counts instead of the
 status. A suite checking only pass/fail would pass against `exit_code == 0`, the thing being replaced.
 
-    python3 -m unittest discover -s new-v3/capabilities/tests -t .
+    python3 -B -m unittest discover -s libs/testgate/tests -t libs/testgate
 """
 from __future__ import annotations
 
-import sys
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-import test_report_gate as tg  # noqa: E402
+import _libpath  # noqa: F401
+from ground_rules.errors import InputError
+from ground_rules.verdict import FAIL, INCONCLUSIVE, PASS
+from testgate import report_gate as tg
 
 GATE = tg.Gate()
 
@@ -139,6 +138,96 @@ class TestParseSummary(unittest.TestCase):
 class TestCounts(unittest.TestCase):
     def test_ran_excludes_skips(self):
         self.assertEqual(tg.Counts(passed=5, failed=1, skipped=3).ran, 6)
+
+
+class TestVerdicts(unittest.TestCase):
+    """Zero tests run is never a pass, and the four-state verdict says which way it is wrong."""
+
+    def test_nothing_at_all_is_inconclusive_never_pass(self):
+        for counts in (tg.Counts(), tg.Counts(collected=0), tg.Counts(skipped=5), tg.Counts(collected=0, skipped=3)):
+            with self.subTest(counts=counts):
+                got = GATE.judge(counts)
+                self.assertFalse(got.ok)
+                self.assertEqual(got.verdict, INCONCLUSIVE)
+                self.assertEqual(got.state, tg.NOTHING_RAN)
+
+    def test_a_clean_run_is_the_only_pass(self):
+        got = GATE.judge(tg.Counts(passed=3))
+        self.assertEqual((got.ok, got.verdict, got.state), (True, PASS, tg.ACCEPTED))
+
+    def test_a_failure_outranks_a_run_that_collected_nothing(self):
+        got = GATE.judge(tg.Counts(failed=2, collected=0))
+        self.assertEqual((got.verdict, got.state), (FAIL, tg.FAILED))
+        self.assertGreaterEqual(len(got.reasons), 2)
+
+    def test_collection_errors_fail(self):
+        self.assertEqual(GATE.judge(tg.Counts(passed=10, errors=1)).verdict, FAIL)
+
+    def test_skips_over_budget_fail_unless_nothing_ran_first(self):
+        self.assertEqual(GATE.judge(tg.Counts(passed=10, skipped=1)).state, tg.OVER_SKIP_BUDGET)
+        self.assertEqual(GATE.judge(tg.Counts(passed=0, skipped=5)).state, tg.NOTHING_RAN)
+
+    def test_tests_that_neither_ran_nor_were_skipped_are_inconclusive(self):
+        got = GATE.judge(tg.Counts(passed=5, skipped=1, collected=10))
+        self.assertEqual((got.state, got.verdict), (tg.UNACCOUNTED, INCONCLUSIVE))
+
+    def test_a_changed_tracked_exclusion_fails(self):
+        got = tg.Gate(allow_skipped=2, require_declared_skips=True).judge(tg.Counts(passed=10, skipped=1))
+        self.assertEqual((got.state, got.verdict), (tg.SKIPS_CHANGED, FAIL))
+
+    def test_every_state_is_mapped_to_a_verdict(self):
+        for state in (tg.ACCEPTED, tg.FAILED, tg.NOTHING_RAN, tg.UNACCOUNTED, tg.OVER_SKIP_BUDGET, tg.SKIPS_CHANGED):
+            self.assertIn(tg.VERDICT_OF[state], (PASS, INCONCLUSIVE, FAIL))
+
+
+class TestSkipRatio(unittest.TestCase):
+    def test_a_ratio_admits_skips_up_to_it_and_not_past_it(self):
+        gate = tg.Gate(allow_skip_ratio=0.1)
+        self.assertTrue(gate.judge(tg.Counts(passed=9, skipped=1)).ok)
+        self.assertFalse(gate.judge(tg.Counts(passed=8, skipped=2)).ok)
+
+    def test_a_skip_inside_either_allowance_is_admitted(self):
+        gate = tg.Gate(allow_skipped=1, allow_skip_ratio=0.1)
+        self.assertTrue(gate.judge(tg.Counts(passed=3, skipped=1)).ok)   # 25%, but inside the count
+        self.assertTrue(gate.judge(tg.Counts(passed=90, skipped=10)).ok)  # 10 skips, but inside the ratio
+        self.assertFalse(gate.judge(tg.Counts(passed=8, skipped=2)).ok)
+
+    def test_the_ratio_is_taken_over_the_collected_when_that_is_larger(self):
+        self.assertFalse(tg.Gate(allow_skip_ratio=0.1).judge(tg.Counts(passed=8, skipped=1, collected=10)).ok)
+
+    def test_a_ratio_outside_zero_to_one_or_not_finite_is_refused(self):
+        for bad in (1.5, -0.1, float("nan"), float("inf"), "0.1", True, None):
+            with self.subTest(bad=bad):
+                with self.assertRaises(InputError):
+                    tg.Gate(allow_skip_ratio=bad)
+
+
+class TestBadCountsAreInputErrors(unittest.TestCase):
+    def test_a_count_that_is_not_a_whole_non_negative_number_is_refused(self):
+        for field in ("passed", "failed", "errors", "skipped", "collected"):
+            for bad in (-1, 1.5, "3", True, float("nan"), float("inf")):
+                with self.subTest(field=field, bad=bad):
+                    with self.assertRaises(InputError):
+                        GATE.judge(tg.Counts(**{field: bad}))
+
+    def test_only_counts_are_judged(self):
+        for bad in (None, {}, [], (1, 0, 0, 0, 1), "5 passed"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(InputError):
+                    GATE.judge(bad)
+
+    def test_gate_options_are_refused_when_malformed(self):
+        for kwargs in ({"minimum": True}, {"minimum": 1.5}, {"allow_skipped": True}, {"allow_skipped": -1},
+                       {"require_declared_skips": 1}):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(InputError):
+                    tg.Gate(**kwargs)
+
+    def test_a_summary_must_be_text(self):
+        for bad in (None, 5, b"5 passed", ["5 passed"]):
+            with self.subTest(bad=bad):
+                with self.assertRaises(InputError):
+                    tg.parse_summary(bad)
 
 
 if __name__ == "__main__":
