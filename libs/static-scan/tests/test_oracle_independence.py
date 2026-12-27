@@ -208,5 +208,38 @@ class TestNothingToJudge(unittest.TestCase):
         self.assertEqual([f.kind for f in oi.faults("import json\n", allowed_top_level=())], [oi.NON_STDLIB])
 
 
+class TestDottedImportsBindTheirTopLevel(unittest.TestCase):
+    def kinds(self, source, allowed):
+        return {fault.kind for fault in oi.faults(source, allowed_top_level=allowed)}
+
+    def test_b2_D14_import_os_path_still_binds_os(self):
+        self.assertEqual(self.kinds("import os.path\nos.system('x')\n", {"os"}), {oi.PROCESS_SPAWN})
+
+    def test_b2_D14_import_sys_dotted_still_binds_sys(self):
+        self.assertEqual(self.kinds("import sys.monitoring\nsys.path.insert(0, 'x')\n", {"sys"}),
+                         {oi.SYS_MANIPULATION})
+
+    def test_b2_D14_a_dotted_import_with_an_alias_binds_the_alias_to_the_submodule(self):
+        self.assertEqual(self.kinds("import os.path as p\np.join('a')\n", {"os"}), set())
+
+
+class TestStdlibNamesBeforeThreeTen(unittest.TestCase):
+    def test_b2_D14_a_frozen_list_stands_in_where_the_interpreter_has_none(self):
+        import sys
+        from unittest import mock
+        with mock.patch.object(sys, "stdlib_module_names", None, create=True):
+            names = oi.stdlib_names()
+        for name in ("math", "json", "__future__", "os", "subprocess"):
+            self.assertIn(name, names)
+        self.assertNotIn("numpy", names)
+
+    def test_b2_D14_the_interpreters_own_list_is_used_when_it_has_one(self):
+        import sys
+        if hasattr(sys, "stdlib_module_names"):
+            self.assertEqual(oi.stdlib_names(), frozenset(sys.stdlib_module_names))
+        else:
+            self.assertIn("json", oi.stdlib_names())
+
+
 if __name__ == "__main__":
     unittest.main()

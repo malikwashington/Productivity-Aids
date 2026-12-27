@@ -68,6 +68,7 @@ from ground_rules.errors import EmptyInput, InputError
 from ground_rules.require import require_sequence_not_str
 from ground_rules.verdict import FAIL
 
+from . import _stdlib
 from ._parse import parse_python
 
 __all__ = ["Fault", "faults", "stdlib_names", "LOADERS", "DYNAMIC", "SYS_ATTRIBUTES", "SPAWNERS",
@@ -122,10 +123,9 @@ class Fault(NamedTuple):
 def stdlib_names() -> FrozenSet[str]:
     """The interpreter's own list of standard-library module names, where it publishes one.
 
-    Empty on an interpreter without `sys.stdlib_module_names` (before 3.10), which makes every import a
-    fault -- the conservative direction, and visible immediately rather than silently permissive.
+    Before 3.10 there is no such list, so a frozen one (`_stdlib.NAMES`) stands in.
     """
-    return frozenset(getattr(sys, "stdlib_module_names", ()))
+    return frozenset(getattr(sys, "stdlib_module_names", None) or _stdlib.NAMES)
 
 
 def _aliases_of(tree: ast.AST, module: str) -> Set[str]:
@@ -134,7 +134,9 @@ def _aliases_of(tree: ast.AST, module: str) -> Set[str]:
     assignments = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            names |= {a.asname or a.name for a in node.names if a.name == module}
+            # `import os.path` binds `os`; `import os.path as p` binds `p` to the submodule, not to os.
+            names |= {a.asname or module for a in node.names
+                      if a.name.split(".")[0] == module and (a.asname is None or a.name == module)}
         elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Name):
             assignments.append(node)
     changed = True

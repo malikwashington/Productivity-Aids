@@ -30,8 +30,9 @@ Rules over source text: Python syntax trees, shell command text and SQL. Package
 
 ## Not covered
 
-- `oracle_independence.stdlib_names()` is empty before Python 3.10, which makes every import a fault there.
+- Before Python 3.10 `stdlib_names()` uses a frozen list written out from 3.14.
 - `experiment_quarantine` does not follow a dynamic import or place a relative one.
-- A `command` given in a registration as a list is not read by `gate_command`.
+- A `command`, `cmd`, `run`, `script` or `exec` value that is not a string (a list, say) makes its file `malformed-file`.
+- `oracle_independence` follows `sys` and `os` through aliases, but `getattr(os, ...)` is not tracked as a value the way `sys` is.
 - `monolith_pin`'s module-level digest does not record where a definition sits among the statements.
 - `merge_lint` moves to sql-lint as a Databricks rule (consolidation spec section 6, folds Task 31).

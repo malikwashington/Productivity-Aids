@@ -199,6 +199,9 @@ def _harvest(node: object, path: str, into: List) -> None:
         for key, value in node.items():
             if key in COMMAND_KEYS and isinstance(value, str):
                 into.append(("%s.%s" % (path, key) if path else key, value))
+            elif key in COMMAND_KEYS and not isinstance(value, Mapping):
+                raise Malformed("the %r at %s is a %s, not a command string; its gates cannot be checked"
+                                % (key, path or "the top level", type(value).__name__))
             else:
                 _harvest(value, "%s.%s" % (path, key) if path else str(key), into)
     elif isinstance(node, (list, tuple)):

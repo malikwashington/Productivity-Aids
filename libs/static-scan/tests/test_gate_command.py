@@ -256,5 +256,25 @@ class NothingCheckedIsNotClean(unittest.TestCase):
             check_commands({"gate": None})
 
 
+class NonStringCommandsAreMalformed(unittest.TestCase):
+    def test_b1_D25_a_list_form_command_makes_the_file_malformed(self):
+        doc = json.dumps({"hooks": [{"command": ["python3", "x.py"]}, {"command": "/bin/a"}]})
+        with self.assertRaises(Malformed):
+            harvest_commands(doc, source="reg.json")
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "reg.json").write_text(doc, encoding="utf-8")
+            report = check_registration_tree(Path(tmp))
+        self.assertEqual([f.kind for f in report.findings], [MALFORMED_FILE])
+        self.assertEqual(report.verdict, UNREADABLE)
+
+    def test_b1_D25_a_number_or_null_command_is_malformed_but_a_mapping_is_searched(self):
+        for value in (5, None, True):
+            with self.subTest(value=value):
+                with self.assertRaises(Malformed):
+                    harvest_commands(json.dumps({"run": value}), source="r")
+        pairs = harvest_commands(json.dumps({"run": {"command": "/bin/a"}}), source="r")
+        self.assertEqual(len(pairs), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
