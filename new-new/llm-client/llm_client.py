@@ -186,6 +186,12 @@ def request_sha256(req: Request, provider: str) -> str:
         "extra": req.extra}))
 
 
+def number_text(n) -> str:
+    """A number's digits as json.dumps writes them, without the sign (int.__repr__ / float.__repr__,
+    so a subclass's __str__ cannot change them)."""
+    return int.__repr__(abs(int(n))) if isinstance(n, int) else float.__repr__(abs(float(n)))
+
+
 def response_sha256(resp: Response) -> str:
     return sha256_text(canonical({"text": resp.text, "tool_calls": resp.tool_calls}))
 
@@ -639,7 +645,10 @@ class Client:
             """An identifier is sent as it is, so one the policy would rewrite cannot be sent."""
             if not isinstance(value, str):
                 refuse(f"{where} must be a string, got {type(value).__name__}")
-            if redact(value)[0] != value:
+            # Also with hyphens as spaces: the detectors skip digits right after a "-" (so a negative
+            # or a hyphenated id is not a card), and an identifier is refused, never rewritten, so
+            # erring strict costs nothing.
+            if any(redact(v)[0] != v for v in (value, value.replace("-", " "))):
                 refuse(f"{where} holds data the policy redacts, and an identifier cannot be rewritten")
             return value
 
@@ -649,7 +658,9 @@ class Client:
             if value is None or isinstance(value, bool):
                 return value
             if isinstance(value, (int, float)):
-                text = str(value)
+                # The digits as json.dumps sends them, unsigned: a sign hides a card from the
+                # detectors' lookbehind, and an int subclass can override __str__.
+                text = number_text(value)
                 out = clean(text)
                 return value if out == text else out
             if isinstance(value, (list, tuple)):
@@ -727,9 +738,18 @@ class Client:
             where = f"tools[{i}]"
             if not isinstance(t, dict):
                 refuse(f"{where} is a {type(t).__name__}, not a tool object")
-            return {k: v if k in TOOL_LOCAL_KEYS else
+            return {ident(k, f"a key in {where}"): v if k in TOOL_LOCAL_KEYS else
                     ident(v, f"{where} {k}") if k in TOOL_IDS else
                     leaves(v, f"{where} {k}") for k, v in t.items()}
+
+        ident(req.model, "model")
+        if type(req.max_tokens) is not int:
+            refuse(f"max_tokens must be an int, got {type(req.max_tokens).__name__}")
+        if req.temperature is not None and type(req.temperature) not in (int, float):
+            refuse(f"temperature must be a number, got {type(req.temperature).__name__}")
+        for name, n in (("max_tokens", req.max_tokens), ("temperature", req.temperature)):
+            if n is not None and redact(number_text(n))[0] != number_text(n):
+                refuse(f"{name} holds data the policy redacts")
 
         system = content(req.system, "system")
         messages = [message(m, i) for i, m in enumerate(req.messages or [])]
@@ -815,6 +835,7 @@ class Client:
     def _live(self, req: Request, sha: str) -> Response:
         adapter = load_adapter(self.provider)
         url, headers, body = adapter.build_request(req, self.cfg)
+        self._wire_scan(url, body)
         payload = body if isinstance(body, (bytes, bytearray)) else canonical(body).encode("utf-8")
         if hasattr(adapter, "sign"):        # bedrock signs over the exact bytes sent
             headers = adapter.sign(url, headers, payload, self.cfg)
@@ -861,6 +882,41 @@ class Client:
             self.sleep(delay)
         raise LLMError(f"gave up after {attempts} attempt(s): {last}",
                        status=last.status if last else None)
+
+    def _wire_scan(self, url: str, body: Any):
+        """Under a privacy policy, the last check before anything is sent: the policy's detectors over
+        the URL and every string, number and key of the body the adapter built. An adapter can join
+        separately redacted pieces back into something the policy redacts (Chat Completions joins
+        text blocks with ""); any match refuses the call."""
+        if not self.privacy or self.privacy["policy"] is None:
+            return
+        redact, policy = self.privacy["redact"], self.privacy["policy"]
+        if isinstance(body, (bytes, bytearray)):
+            try:
+                body = json.loads(bytes(body).decode("utf-8"))
+            except ValueError:
+                body = bytes(body).decode("utf-8", "replace")
+
+        def check(text: str, where: str):
+            if redact.redact_for(text, policy=policy, destination="llm")[0] != text:
+                raise ConfigError(f"privacy: the {self.provider} request body would send data the policy "
+                                  f"redacts at {where} (the adapter put redacted pieces back together); "
+                                  "refusing, nothing was sent")
+
+        def walk(v, where):
+            if isinstance(v, str):
+                check(v, where)
+            elif isinstance(v, (int, float)) and not isinstance(v, bool):
+                check(number_text(v), where)
+            elif isinstance(v, dict):
+                for k, x in v.items():
+                    check(str(k), f"a key in {where}")
+                    walk(x, f"{where}.{k}")
+            elif isinstance(v, (list, tuple)):
+                for i, x in enumerate(v):
+                    walk(x, f"{where}[{i}]")
+        check(url, "the URL")
+        walk(body, "body")
 
     def _save_cassette(self, sha, url, headers, body, status, js, latency_ms):
         d = self._path(self.cfg["cassettes_dir"])

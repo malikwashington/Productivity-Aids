@@ -526,6 +526,31 @@ class Privacy(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(self.assert_never_sent(request), expected)
 
+    def test_signed_and_disguised_numbers_and_tool_keys_fail_closed(self):
+        card = self.CARD
+
+        class Sneaky(int):
+            def __str__(self):
+                return "7"
+        use = lambda **inp: lc.Request("m", [{"role": "assistant", "content": [  # noqa: E731
+            {"type": "tool_use", "id": "t", "name": "f", "input": inp}]}])
+        U = lambda content, **kw: lc.Request("m", [{"role": "user", "content": content}], **kw)  # noqa: E731
+        cases = {
+            "negative int": (use(a=-int(card)), "redacted"),
+            "negative float": (use(a=-4.111111111111111e15), "redacted"),
+            "int subclass hiding its digits": (use(a=Sneaky(int(card))), "redacted"),
+            "tool top-level key": (U("x", tools=[{"name": "f", "input_schema": {"type": "object"}, card: "x"}]),
+                                   "refused"),
+            "model": (lc.Request("card-" + card, [{"role": "user", "content": "x"}]), "refused"),
+        }
+        for name, (request, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.assert_never_sent(request), expected)
+        for bad in ({"max_tokens": True}, {"max_tokens": "1024"}, {"temperature": "0.5"},
+                    {"temperature": True}, {"max_tokens": int(card)}, {"temperature": float(card)}):
+            with self.subTest(bad), self.assertRaises(lc.ConfigError):
+                self.privacy_client([]).call(lc.Request("m", [{"role": "user", "content": "x"}], **bad))
+
     def test_redacted_numbers_and_allowed_structure_still_send(self):
         seen = []
         self.privacy_client(seen).call(lc.Request("m", [
@@ -551,6 +576,43 @@ class Privacy(unittest.TestCase):
         policy = c.privacy["policy"]
         self.assertEqual(events[0]["redaction_profile"], f"policy {policy.version} {policy.sha256}")
         self.assertIn("llm-client-test.1", events[0]["redaction_profile"])
+
+    def live_policy_client(self, provider, transport):
+        cfgs = {"openai-compatible": {"base_url": "https://gw.example.com/v1"},
+                "azure-openai": {"endpoint": "https://res.example.com", "deployments": {"m": "dep"}},
+                "ollama": {}, "anthropic": {}}
+        return lc.Client(dict(cfgs[provider], mode="live", provider=provider, api_key_env="K",
+                              privacy={"policy": str(POLICY), "approval_ref": "D-1"}),
+                         transport=transport, sleep=lambda s: None)
+
+    def test_wire_scan_refuses_a_card_an_adapter_joins_back_together(self):
+        halves = [{"type": "text", "text": "card 41111111"}, {"type": "text", "text": "11111111 ok"}]
+        requests = {
+            "text": lc.Request("m", [{"role": "user", "content": halves}]),
+            "system": lc.Request("m", [{"role": "user", "content": "x"}], system=halves),
+            "tool_result": lc.Request("m", [{"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t", "content": halves}]}]),
+        }
+        for provider in ("openai-compatible", "azure-openai", "ollama"):
+            for name, request in requests.items():
+                with self.subTest(provider=provider, part=name):
+                    t = FakeTransport([OK])
+                    with self.assertRaises(lc.ConfigError) as cm:
+                        self.live_policy_client(provider, t).call(request)
+                    self.assertIn("privacy", str(cm.exception))
+                    self.assertNotIn("4111", str(cm.exception))
+                    self.assertEqual(t.calls, [])
+
+    def test_wire_scan_passes_a_redacted_request(self):
+        ok = (200, {}, {"choices": [{"message": {"content": "fine"}, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
+        t = FakeTransport([ok])
+        r = self.live_policy_client("openai-compatible", t).call(lc.Request("m", [{"role": "user", "content": [
+            {"type": "text", "text": "card 4111111111111111"}, {"type": "text", "text": " mail a@example.com"}]}],
+            system="ref 5555555555554444"))
+        self.assertEqual(r.text, "fine")
+        self.assertEqual(len(t.calls), 1)
+        self.assertNotIn(b"4111111111111111", t.calls[0]["body"])
 
     def test_live_without_privacy_is_exit_2(self):
         for mode in ("live", "record"):
