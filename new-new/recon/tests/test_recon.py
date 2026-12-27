@@ -206,6 +206,16 @@ class ReconTests(unittest.TestCase):
         self.assertIn("HASHBYTES", (self.tmp / "sqlserver" / "source_buckets.sql").read_text())
         self.assertIn("STANDARD_HASH", (self.tmp / "oracle" / "source_buckets.sql").read_text())
 
+    def test_compile_with_hash_buckets(self):
+        # M1: the drill template's placeholder was passed through int() for hash buckets (exit 2)
+        out = self.tmp / "hash"
+        code, text = quiet("compile", "--config", str(self.write_cfg(bucket={"by": "hash", "buckets": 4})),
+                           "--out", str(out))
+        self.assertEqual(code, 0, text)
+        drill = (out / "source_drill_template.sql").read_text()
+        self.assertIn("IN (<mismatched buckets>)", drill)
+        self.assertNotIn("<bucket>", drill)
+
     def test_compare_offline_bucket_csvs(self):
         cfgp = self.write_cfg()
         sides = recon.make_sides(recon.load_config(cfgp))

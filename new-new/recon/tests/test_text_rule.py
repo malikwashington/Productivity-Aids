@@ -208,7 +208,7 @@ PINNED = {
                   "'~', CHR(92) || '~'), '|', CHR(92) || '|'), ''), '~')",
     "oracle": "COALESCE(NULLIF(REPLACE(REPLACE(REPLACE(TRIM(TO_CHAR(\"s\")), CHR(92), CHR(92) || CHR(92)), "
               "'~', CHR(92) || '~'), '|', CHR(92) || '|'), ''), '~')",
-    "sqlserver": "COALESCE(NULLIF(REPLACE(REPLACE(REPLACE(LTRIM(RTRIM(CAST(\"s\" AS NVARCHAR(4000)))), CHAR(92), "
+    "sqlserver": "COALESCE(NULLIF(REPLACE(REPLACE(REPLACE(LTRIM(RTRIM(CAST(\"s\" AS NVARCHAR(MAX)))), CHAR(92), "
                  "CONCAT(CHAR(92), CHAR(92))), '~', CONCAT(CHAR(92), '~')), '|', CONCAT(CHAR(92), '|')), ''), '~')",
 }
 
@@ -224,7 +224,7 @@ PINNED_DISTINCT = {
                  "'~', CHR(92) || '~'), '|', CHR(92) || '|'), '~')",
     "databricks": "COALESCE(REPLACE(REPLACE(REPLACE(TRIM(CAST(`s` AS STRING)), CHR(92), CHR(92) || CHR(92)), "
                   "'~', CHR(92) || '~'), '|', CHR(92) || '|'), '~')",
-    "sqlserver": "COALESCE(REPLACE(REPLACE(REPLACE(LTRIM(RTRIM(CAST(\"s\" AS NVARCHAR(4000)))), CHAR(92), "
+    "sqlserver": "COALESCE(REPLACE(REPLACE(REPLACE(LTRIM(RTRIM(CAST(\"s\" AS NVARCHAR(MAX)))), CHAR(92), "
                  "CONCAT(CHAR(92), CHAR(92))), '~', CONCAT(CHAR(92), '~')), '|', CONCAT(CHAR(92), '|')), '~')",
 }
 
@@ -274,6 +274,26 @@ class DistinctVendorDialects(unittest.TestCase):
         with self.assertRaises(SystemExit):
             recon.make_sides(cfg)
 
+    def test_compare_refuses_it_for_oracle_too(self):
+        # M7 (X3): compile and run refused the setting on Oracle, compare did not; load_config now does
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            path = tmp / "c.json"
+            path.write_text(json.dumps({"null_distinct_from_empty": True, "source": {"table": "t", "dialect": "oracle"},
+                                        "target": {"table": "t"}, "key": ["s"], "columns": [{"name": "s"}],
+                                        "bucket": {"by": "hash", "buckets": 4}}), encoding="utf-8")
+            csv_text = "bucket,row_count,distinct_keys,row_hash_sum\n0,1,1,5\n"
+            (tmp / "s.csv").write_text(csv_text, encoding="utf-8")
+            (tmp / "t.csv").write_text(csv_text, encoding="utf-8")
+            with redirect_stderr(io.StringIO()) as err, redirect_stdout(io.StringIO()):
+                code = recon.main(["compare", "--config", str(path), "--source-buckets", str(tmp / "s.csv"),
+                                   "--target-buckets", str(tmp / "t.csv"), "--out", str(tmp / "d.csv")])
+            self.assertEqual(code, 2)
+            self.assertIn("cannot be used with this dialect", err.getvalue())
+            self.assertFalse((tmp / "d.csv").exists())
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_setting_must_be_a_boolean(self):
         tmp = Path(tempfile.mkdtemp())
         try:
@@ -298,6 +318,13 @@ class VendorDialects(unittest.TestCase):
         self.assertEqual(set(PINNED), set(json.loads((ROOT / "module.json").read_text())["vendors"]) - {"sqlite"})
         for dialect, want in PINNED.items():
             self.assertEqual(self.side(dialect).field({"name": "s", "type": "string"}), want, dialect)
+
+    def test_sqlserver_hashes_the_whole_value(self):
+        # M2: NVARCHAR(4000) / VARCHAR(8000) casts cut text, so values differing past the cut hashed equal
+        sql = self.side("sqlserver").buckets_sql()
+        self.assertNotRegex(sql, r"VARCHAR\((4000|8000)\)")
+        self.assertIn("CAST(\"s\" AS NVARCHAR(MAX))", sql)
+        self.assertIn("AS VARCHAR(MAX))", sql)
 
     def test_fields_join_with_the_lib_separator(self):
         self.assertIn(" || '|' || ", self.side("postgres").row_text())

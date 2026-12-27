@@ -39,7 +39,7 @@ Design problem:
     be tested against something that is definitionally right.
 
 Shape:
-    SENTINEL                                  -- what NULL and "" both become
+    SENTINEL                                  -- what NULL becomes, and "" too unless null_distinct_from_empty
     normalise(value, *, null_distinct_from_empty=False) -> str
     fixed(value, places, *, null_distinct_from_empty=False) -> Optional[str]
                                               -- for the numeric columns whose rendering must be pinned

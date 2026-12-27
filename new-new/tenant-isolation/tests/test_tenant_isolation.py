@@ -633,7 +633,9 @@ class OtherVendors(unittest.TestCase):
         block_fn = sql[sql.index("[fn_tenant_block](@tenant_id"):]
         block_fn = block_fn[:block_fn.index("GO")]
         self.assertNotIn("break_glass", block_fn)           # break-glass never writes across tenants
-        self.assertIn("ADD MASKED WITH (FUNCTION = 'email()')", sql)
+        # M5: DDM email() shows the first local character; keep_domain is fully masked on SQL Server
+        self.assertIn("ADD MASKED WITH (FUNCTION = 'partial(0,\"****\",0)')", sql)
+        self.assertNotIn("email()", sql)
         self.assertIn("CREATE DATABASE AUDIT SPECIFICATION", sql)
 
 

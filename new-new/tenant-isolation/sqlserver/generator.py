@@ -16,7 +16,9 @@ MASK = {
     ("redact", None, None): "default()",
     ("null", None, None): "default()",
     ("mask", 4, None): 'partial(0,"****",4)',
-    ("mask", None, True): "email()",
+    # DDM's email() shows the first character of the local part; SQL Server has no domain-only
+    # mask, so keep_domain is fully masked here (shows less, never more, than the other engines).
+    ("mask", None, True): 'partial(0,"****",0)',
 }
 
 

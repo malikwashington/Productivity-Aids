@@ -87,7 +87,9 @@ engines render exactly these:
 | `{"action": "mask", "keep_domain": true}` | `****@` and what follows the **last** `@` (`a@b@example.org` gives `****@example.org`); `****` when there is no `@`, or the value is empty or NULL |
 
 These are the Postgres, Snowflake, Databricks and Redshift forms. SQL Server uses its built-in
-dynamic data masking functions (`partial(0,"****",4)` and `email()`).
+dynamic data masking functions: `partial(0,"****",4)` for `keep_last`, and `partial(0,"****",0)`
+(`****`, fully masked) for `keep_domain`. DDM's `email()` would show the first character of the
+local part, and SQL Server has no mask that keeps only the domain, so it shows less there.
 
 Any other action or param exits 2 (a `redact` with its own `text`, too: every engine renders
 `****`). The old `"mask": "last4"` / `"email"` / `"redact"` / `"null"` key is no longer read and

@@ -38,6 +38,8 @@ TOKENIZER = {"backslash_escapes": True}
 def insert_overwrite(ctx, s):
     if s.up(0) != "INSERT" or s.up(1) != "OVERWRITE":
         return
+    if s.up(2) == "DIRECTORY" or (s.up(2) == "LOCAL" and s.up(3) == "DIRECTORY"):
+        return  # a directory export replaces files, not a table (as overwrite-without-column-list)
     top = [s.up(i) if s.t[i].kind == "word" else s.t[i].value for i in range(len(s.t)) if s.depth[i] == 0]
     partition = any(top[i] == "PARTITION" and top[i + 1] == "(" for i in range(len(top) - 1))
     replace_where = any(top[i] == "REPLACE" and top[i + 1] == "WHERE" for i in range(len(top) - 1))

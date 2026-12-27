@@ -142,6 +142,15 @@ class OverwriteWithoutColumns(unittest.TestCase):
                 self.assertEqual(ids(sql), [])
         self.assertEqual(ids("INSERT OVERWRITE TABLE t SELECT a FROM s"), [OVERWRITE])
 
+    def test_a_directory_export_does_not_replace_a_table(self):
+        # M3: insert-overwrite-all flagged directory exports too; like R89, a directory is not a table
+        for sql in ("INSERT OVERWRITE DIRECTORY '/tmp/o' USING parquet SELECT a FROM s",
+                    "INSERT OVERWRITE LOCAL DIRECTORY '/tmp/o' SELECT a FROM s"):
+            with self.subTest(sql=sql):
+                self.assertEqual(run({"export.sql": sql}), (0, []))
+        rules = [f["rule"] for f in run({"load.sql": "INSERT OVERWRITE TABLE t SELECT a FROM s"})[1]]
+        self.assertIn("insert-overwrite-all", rules)
+
     def test_an_overwrite_with_a_column_list_is_clean(self):
         self.assertEqual(ids("INSERT OVERWRITE TABLE target (a, b) SELECT a, b FROM src"), [])
 

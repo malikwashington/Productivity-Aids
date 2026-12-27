@@ -4,7 +4,7 @@ Enable with `--pack databricks` or `"packs": ["databricks"]` in the config. Rule
 
 | Rule | Catches |
 |---|---|
-| `insert-overwrite-all` | INSERT OVERWRITE without PARTITION / REPLACE WHERE |
+| `insert-overwrite-all` | INSERT OVERWRITE without PARTITION / REPLACE WHERE (a `[LOCAL] DIRECTORY` export is not flagged) |
 | `vacuum-short-retention` | VACUUM RETAIN under 168 hours |
 | `transaction-statement` | BEGIN/COMMIT/ROLLBACK (not supported) |
 | `missing-by-source-arm` | **opt-in** (`--enable missing-by-source-arm`, or `"enable"` in the config): a top-level MERGE with no WHEN NOT MATCHED BY SOURCE arm. Off by default because a correct upsert has no such arm and would fail every time; turn it on for a job that must mirror its source |

@@ -230,14 +230,20 @@ def distinct_mode(cfg: dict) -> bool:
     return bool(cfg.get("null_distinct_from_empty", False))
 
 
+def refuse_distinct_on(dialect: dict) -> None:
+    """null_distinct_from_empty on an engine that stores '' as NULL would fold them silently."""
+    if dialect.get("empty_is_null"):
+        raise SystemExit("null_distinct_from_empty cannot be used with this dialect: it stores '' as NULL, so "
+                         "NULL and '' cannot be told apart and the setting would silently fold them. "
+                         "Leave the setting off (NULL and '' then hash alike on every engine)")
+
+
 class Side:
     def __init__(self, cfg: dict, side: dict, dialect: dict):
         self.cfg, self.side, self.d = cfg, side, dialect
         self.distinct = distinct_mode(cfg)
-        if self.distinct and dialect.get("empty_is_null"):
-            raise SystemExit("null_distinct_from_empty cannot be used with this dialect: it stores '' as NULL, so "
-                             "NULL and '' cannot be told apart and the setting would silently fold them. "
-                             "Leave the setting off (NULL and '' then hash alike on every engine)")
+        if self.distinct:
+            refuse_distinct_on(dialect)
         self.table = self.ident(side["table"])
 
     def ident(self, name: str) -> str:
@@ -329,9 +335,13 @@ class Side:
         return (f"SELECT {', '.join(outer)} FROM (SELECT {', '.join(inner)} FROM {self.table}{self.where()}) x"
                 f" GROUP BY b ORDER BY b")
 
-    def drill_sql(self, buckets: list, cap: int) -> str:
-        lits = ", ".join(str(int(b)) if self.cfg["bucket"]["by"] == "hash" else "'" + str(b).replace("'", "''") + "'"
-                         for b in buckets) or "NULL"
+    def drill_sql(self, buckets, cap: int) -> str:
+        """The drill query for `buckets`; with None, a template whose IN list is a placeholder."""
+        if buckets is None:
+            lits = "<mismatched buckets>"
+        else:
+            lits = ", ".join(str(int(b)) if self.cfg["bucket"]["by"] == "hash" else "'" + str(b).replace("'", "''") + "'"
+                             for b in buckets) or "NULL"
         cols = [f"{self.value(c)} AS c{i}" for i, c in enumerate(self.cfg["columns"])]
         sql = f"SELECT {', '.join(cols)} FROM {self.table}{self.where(f'{self.bucket_expr()} IN ({lits})')}"
         return self.d["limit"].format(sql=sql, n=int(cap) + 1)
@@ -362,6 +372,9 @@ def load_config(path: Path) -> dict:
         raise SystemExit("bucket needs {\"by\": \"hash\", \"buckets\": N} or {\"by\": \"date\", \"column\": c}")
     if not isinstance(cfg.get("null_distinct_from_empty", False), bool):
         raise SystemExit("null_distinct_from_empty must be true or false")
+    if distinct_mode(cfg):                 # here, so compare refuses it as compile and run do
+        for name in ("source", "target"):
+            refuse_distinct_on(load_dialect(cfg[name].get("dialect", cfg.get("dialect", "sqlite"))))
     cfg.setdefault("drill_cap", 1000)
     if cfg.get("hash", "md5") not in ("md5", "sha256"):
         raise SystemExit("hash must be md5 or sha256")
@@ -532,7 +545,7 @@ def compile_out(cfg: dict, out: Path) -> None:
             f"-- {name} buckets ({side.side['table']}). Export the result as {name}_buckets.csv with a header row,\n"
             f"-- then: python recon.py compare --config <config> --source-buckets source_buckets.csv "
             f"--target-buckets target_buckets.csv\n{sql};\n", encoding="utf-8")
-        drill = side.drill_sql(["<bucket>"], cfg["drill_cap"]).replace("'<bucket>'", "<mismatched buckets>")
+        drill = side.drill_sql(None, cfg["drill_cap"])
         (out / f"{name}_drill_template.sql").write_text(
             f"-- replace <mismatched buckets> with the bucket keys from the diffs CSV\n{drill};\n", encoding="utf-8")
 
