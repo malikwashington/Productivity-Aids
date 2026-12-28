@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# adversary-codex - run the adversarial verifier as a fresh Codex process, so the
+# seat that attacks the code comes from a different model family than the Claude
+# implementer that wrote it. Codex runs in a read-only sandbox on the worktree.
+#
+# Usage: adversary-codex WORKTREE PROMPT_FILE REPLY_FILE
+# Env:   CODEX_MODEL   optional model name (default: Codex's own default)
+#        CODEX_EFFORT  reasoning effort, default high
+# Exit:  Codex's exit status; 3 if the codex CLI is not installed.
+set -u
+
+if [ $# -ne 3 ]; then
+  echo "usage: adversary-codex WORKTREE PROMPT_FILE REPLY_FILE" >&2
+  exit 2
+fi
+command -v codex >/dev/null 2>&1 || { echo "adversary-codex: codex CLI not found" >&2; exit 3; }
+
+args=(exec -C "$1" --ignore-user-config -s read-only
+      -c "model_reasoning_effort=\"${CODEX_EFFORT:-high}\"" -o "$3")
+[ -n "${CODEX_MODEL:-}" ] && args+=(-m "$CODEX_MODEL")
+codex "${args[@]}" - <"$2" >"$3.log" 2>&1
+rc=$?
+echo "adversary-codex: exit $rc; reply in $3, log in $3.log"
+exit $rc

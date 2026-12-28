@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# adversary-package - the adversarial verifier's only input: the task brief and the
+# task's full diff, BASE..HEAD, with no commit messages, no implementer report, no
+# review and no earlier findings. The adversary must judge the code, not the
+# account of it.
+#
+# Usage: adversary-package PLAN_FILE N BASE HEAD
+# Writes <workspace>/task-<N>-adversary-<head7>.md and prints its path.
+set -eu
+
+if [ $# -ne 4 ]; then
+  echo "usage: adversary-package PLAN_FILE N BASE HEAD" >&2
+  exit 2
+fi
+plan=$1 n=$2 base=$3 head=$4
+here=$(cd "$(dirname "$0")" && pwd)
+
+dir=$("${BASH:-bash}" "$here/sdd-workspace" "$plan")
+brief="$dir/task-$n-brief.md"
+[ -f "$brief" ] || "${BASH:-bash}" "$here/task-brief" "$plan" "$n" "$brief" >/dev/null
+h7=$(git rev-parse --short=7 "$head")
+out="$dir/task-$n-adversary-$h7.md"
+
+{
+  echo "# Task $n: what was required"
+  echo
+  cat "$brief"
+  echo
+  echo "# The code as it stands at $h7 (diff from $(git rev-parse --short=7 "$base"))"
+  echo
+  echo '```'
+  git diff --stat "$base" "$head"
+  echo '```'
+  echo
+  echo '```diff'
+  git diff -U20 "$base" "$head"
+  echo '```'
+} >"$out"
+
+echo "$out"
