@@ -47,7 +47,7 @@ report = agent.run("task")      # status, reason, steps, usage, cost_usd, tool_l
 | Config key | Meaning |
 |---|---|
 | `model`, `system`, `max_tokens` | passed to the model on every step |
-| `client_config` | an `../llm-client` config, for live runs |
+| `client_config` | an `../llm-client` config, for live runs. Each response's `usage` may carry only the token counts listed under Notes. |
 | `tools` | tool declarations JSON: `name, description, input_schema, effect, handler ("file.py:function"), config` |
 | `allow` | the per-agent allowlist (default: every declared tool) |
 | `policy` | `{"write": "allow|approve|deny", "irreversible": "approve|deny"}`. `allow` for irreversible is treated as `approve`. |
@@ -57,7 +57,7 @@ report = agent.run("task")      # status, reason, steps, usage, cost_usd, tool_l
 | `tool_result_max_chars` | truncation cap for each tool result |
 | `screen` | `"file.py:function"` taking the text and returning a str, or a dict with `text` / `blocked` / `reasons` (for example `../injection-pack`) |
 | `audit` | `{"path": ...}`. Uses `../llm-audit`, else a built-in writer with the same chain format. |
-| `--mock` | `{"turns": [{"text", "tool_calls": [{id, name, input}], "usage", "cost_usd"}]}` |
+| `--mock` | `{"turns": [{"text", "tool_calls": [{id, name, input}], "usage", "cost_usd"}]}`. `usage` takes the token counts listed under Notes; any other numeric key stops the run. |
 
 ## Output
 
@@ -78,6 +78,13 @@ Exit codes: 0 completed; 1 stopped early (`budget_exhausted`, `loop_detected`, `
   The guardrail expects `<catalog>.<schema>.<table>` names, which suits warehouse dialects. For sqlite, the built-in path is the default.
 - A rejected or denied action is returned to the model as an `is_error` tool_result that says not to retry, so the model can carry on without it.
 - If `max_cost_usd` is set and a model call comes back unpriced, the run stops (fail closed). Fill in `../llm-client/pricing.json` first.
+- **Usage keys.** A response's `usage` dict may hold these counts: `input_tokens`, `output_tokens`, `cache_read`, `cache_write`, `cache_write_1h`. These are the keys `../llm-client` normalizes every provider's usage to. Every class counts toward `max_tokens`. `cache_write_1h` is part of `cache_write`, so it is counted only when `cache_write` is absent.
+  - A missing count is 0.
+  - A count that is not a non-negative whole number stops the run with status `error` and reason `malformed usage: <key>=<value>`.
+  - A numeric key the loop does not know also stops the run as malformed usage, for example `malformed usage: unknown field cache_creation_input_tokens=10`.
+  - In every such stop, the response's tool calls are not run.
+  - A non-numeric key, such as `service_tier`, is ignored.
+  - If you drive the loop with your own client, map the provider's fields to these names first.
 - A tool exception is reported to the model as `Tool failed: <Type>: <message>`. The stack trace is never sent.
 - `anthropic/translate.py` and `openai-compatible/translate.py` convert the tool and message shapes if you drive the loop with your own client instead of `../llm-client`.
 - `send_notification` in the example is **simulated**: it appends to an outbox file. Swap in your approved channel; the loop's approval gate stays in front of it.
