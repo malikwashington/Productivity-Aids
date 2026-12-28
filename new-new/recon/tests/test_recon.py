@@ -349,7 +349,7 @@ class OldReconFileTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def run_recon(self, key_cols, rows, classified=None):
+    def run_recon(self, key_cols, rows, classified=None, **over):
         """rows: (key values..., source name, target name); returns (exit, diffs CSV rows, stderr)."""
         names = key_cols + ["name"]
         for side, col in (("src", -2), ("tgt", -1)):
@@ -361,7 +361,7 @@ class OldReconFileTest(unittest.TestCase):
             raw.commit()
             raw.close()
         cfg = {"source": {"table": "t"}, "target": {"table": "t"}, "key": key_cols,
-               "columns": [{"name": n, "type": "string"} for n in names], "bucket": {"by": "hash", "buckets": 2}}
+               "columns": [{"name": n, "type": "string"} for n in names], "bucket": {"by": "hash", "buckets": 2}, **over}
         path = self.tmp / "c.json"
         path.write_text(json.dumps(cfg), encoding="utf-8")
         out = self.tmp / "diffs.csv"
@@ -476,6 +476,49 @@ class ReconCoverageTest(unittest.TestCase):
         cfg = {"key": ["a"], "columns": [{"name": "a"}, {"name": "v"}]}
         diffs = recon.compare_rows([{"c0": True, "c1": "1"}], [], cfg)
         self.assertEqual(recon.join_key(diffs[0]["_parts"]), "true")
+
+
+class ParkedReconGapTest(OldReconFileTest):
+    """Gaps found by the last re-review, parked at the round cap and routed to the final review's fix wave."""
+
+    def tag_all(self, rows):
+        path = self.tmp / "tagged.csv"
+        with path.open("w", encoding="utf-8-sig", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=list(rows[0]))
+            w.writeheader()
+            w.writerows(dict(r, classification="timing", note="checked") for r in rows)
+        return path
+
+    @unittest.expectedFailure
+    def test_fully_classified_file_with_both_sides_drill_capped_exits_0(self):
+        """Open (since ddb66a1): with both sides over drill_cap recon writes two drill_capped rows with one
+        identity (only the note differs), so the uniqueness rule gives the tag to neither and a fully classified
+        file can never exit 0. It fails safe (exit 1, nothing wrongly approved); routed to the final review's
+        fix wave."""
+        data = [(str(i), "Gamma", "Alpha") for i in range(10)]
+        code, rows, _ = self.run_recon(["id"], data, drill_cap=2)
+        self.assertEqual(code, 1)
+        self.assertEqual(sum(r["kind"] == "drill_capped" for r in rows), 2)
+        code, _, err = self.run_recon(["id"], data, self.tag_all(rows), drill_cap=2)
+        self.assertEqual((code, err), (0, ""))
+
+    @unittest.expectedFailure
+    def test_old_reference_compare_file_never_tags_a_different_difference(self):
+        """Open (pre-existing at 15a6e0f): recon reads a file without key_format as its own old format, so an old
+        reference-compare row made for the key backslash-pipe lands on the current key "|" (also "\\~" on "~",
+        "a\\|b" on "a|b"). Such files should be re-classified, not fed across tools; routed to the final review's
+        fix wave."""
+        data = [("|", "Gamma", "Alpha"), ("~", "Gamma", "Alpha"), ("a|b", "Gamma", "Alpha")]
+        _, now, _ = self.run_recon(["id"], data)
+        old = self.tmp / "old_rc.csv"
+        # reference-compare before key_format: the plain "|" join, here of the keys "\|", "\~" and "a\|b"
+        old.write_text("kind,key,column,actual,reference,classification,note\r\n"
+                       "value,\\|,name,Alpha,Gamma,timing,made for \\|\r\n"
+                       "value,\\~,name,Alpha,Gamma,timing,made for \\~\r\n"
+                       "value,a\\|b,name,Alpha,Gamma,timing,made for a\\|b\r\n", encoding="utf-8")
+        _, rows, _ = self.run_recon(["id"], data, old)
+        landed = [(r["key"], r["note"]) for r in rows if r["kind"] == "value" and r["classification"]]
+        self.assertEqual(landed, [])
 
 
 if __name__ == "__main__":

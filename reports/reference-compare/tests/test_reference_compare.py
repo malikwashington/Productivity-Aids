@@ -447,15 +447,23 @@ class CoverageTest(Case):
         code, _, err = self.run_out("--actual", act, "--reference", ref, "--keys", "a,b", "--classified", str(old))
         self.assertEqual((code, err), (0, ""))
 
-    def test_negative_limit_behaves_as_zero(self):
-        """Pins current behaviour (deferred minor): a negative --max-diffs writes no value rows, like 0, and the
-        verdict still counts every difference, so the cap cannot change the decision."""
+    def test_negative_limit_does_not_change_the_verdict(self):
+        """The safe half of the negative-limit gap: whatever a negative --max-diffs writes, the verdict counts
+        every difference and nothing is approved (exit 1)."""
         act, ref = self.two_value_diffs()
-        code, out, err = self.run_out("--actual", act, "--reference", ref, "--keys", "id", "--max-diffs", "-5")
+        code, out, _ = self.run_out("--actual", act, "--reference", ref, "--keys", "id", "--max-diffs", "-5")
         self.assertEqual(code, 1)
-        self.assertEqual([r for r in read_diffs(self.out) if r["kind"] == "value"], [])
         self.assertIn("RESULT: 2 unclassified differences", out)
-        self.assertIn("the verdict counts all 2", err)
+
+    @unittest.expectedFailure
+    def test_negative_limit_is_bad_input(self):
+        """Open (deferred minor, parked at the round cap): a negative --max-diffs is accepted and the tool prints
+        "wrote the first -5"; a user wants exit 2 with an [ERROR] naming --max-diffs."""
+        act, ref = self.two_value_diffs()
+        code, _, err = self.run_out("--actual", act, "--reference", ref, "--keys", "id", "--max-diffs", "-5")
+        self.assertEqual(code, 2)
+        self.assertIn("[ERROR]", err)
+        self.assertIn("--max-diffs", err)
 
     def test_limited_file_fed_back_leaves_unwritten_differences_unclassified(self):
         """Pins current behaviour (deferred minor, fails safe): tags come only from rows that were written, so
@@ -467,6 +475,33 @@ class CoverageTest(Case):
         code, out, _ = self.run_out(*args, "--classified", str(self.out))
         self.assertEqual(code, 1)
         self.assertIn("RESULT: 1 unclassified differences", out)
+
+    @unittest.expectedFailure
+    def test_limited_file_fed_back_says_why_differences_are_unclassified(self):
+        """Open (deferred minor, parked at the round cap): when a difference is unclassified because --max-diffs
+        kept it out of the earlier file, the tool does not say so; a user wants that named."""
+        act, ref = self.two_value_diffs()
+        args = ("--actual", act, "--reference", ref, "--keys", "id", "--max-diffs", "1")
+        self.run_out(*args)
+        tag_all(self.out, "timing")
+        _, _, err = self.run_out(*args, "--classified", str(self.out))
+        self.assertRegex(err, r"1 unclassified difference\S* (was|were) not in the earlier file .*--max-diffs")
+
+    @unittest.expectedFailure
+    def test_old_recon_file_never_tags_a_different_difference(self):
+        """Open (pre-existing at 15a6e0f): reference-compare reads a file without key_format as its own old
+        format, so an old recon row made for a NULL key ("~") lands on the literal key "~", and recon's "a\\|b"
+        (made for "a|b") on the literal key "a\\|b". Such files should be re-classified, not fed across tools;
+        routed to the final review's fix wave."""
+        act, ref = self.files([["id", "name"], ["~", "Alpha"], ["a\\|b", "Alpha"]],
+                              [["id", "name"], ["~", "Gamma"], ["a\\|b", "Gamma"]])
+        old = self.dir / "old_recon.csv"
+        # recon before key_format: the rows lib's text, here of a NULL key and of "a|b"
+        old.write_text("kind,key,column,actual,reference,classification,note\r\n"
+                       "value,~,name,Alpha,Gamma,timing,made for NULL\r\n"
+                       "value,a\\|b,name,Alpha,Gamma,timing,made for a|b\r\n", encoding="utf-8")
+        self.run_out("--actual", act, "--reference", ref, "--keys", "id", "--classified", str(old))
+        self.assertEqual([(r["key"], r["note"]) for r in read_diffs(self.out) if r["classification"]], [])
 
     @unittest.expectedFailure
     def test_memory_is_bounded_by_the_limit_for_a_wide_report(self):
