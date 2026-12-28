@@ -1,0 +1,110 @@
+"""The privacy decision for text that leaves for a model: a redaction policy, or an approved opt-out.
+
+`load(spec, sends=, base_dir=, who=)` reads a config's "privacy" value,
+`{"policy": <policy file or null>, "approval_ref": "<decision id>"}`, and returns a `Gate`.
+A caller that sends needs one, so `None` there is refused; a caller that sends nothing (mock,
+replay) may have none. With a policy set, the gate rewrites text with redact's rule for
+destination "llm"; with `"policy": null`, it passes text through unchanged, under the recorded
+`approval_ref`. A malformed value raises `PrivacyConfigError`.
+
+redact is found by name, and only once a policy is set: a missing redact raises LookupError
+(exit 2 in the callers). It is looked up through this module's `resolve`, which a caller with its
+own registry bootstrap may replace with its own (llm-client does).
+"""
+from __future__ import annotations
+
+import importlib.util
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Dict, Optional, Tuple
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from _kitpath import resolve  # noqa: E402
+
+DESTINATION = "llm"
+
+
+class PrivacyConfigError(ValueError):
+    """The "privacy" value is missing where it is required, or malformed."""
+
+
+@dataclass(frozen=True)
+class Gate:
+    """One loaded privacy decision. `policy` is redact's policy object, or None for the opt-out."""
+    approval_ref: str
+    policy: object | None
+    _redact: object | None
+
+    def redact_counts(self, text: str) -> Tuple[str, Dict[str, int]]:
+        """The text as it may be sent, and the number of spans replaced per label."""
+        if self.policy is None:
+            return text, {}
+        return self._redact.redact_for(text, policy=self.policy, destination=DESTINATION)
+
+    def redact_text(self, text: str) -> str:
+        return self.redact_counts(text)[0]
+
+    def changes(self, text: str) -> bool:
+        """Whether the policy would rewrite `text`: an identifier that must be sent as it is cannot be."""
+        return self.redact_text(text) != text
+
+    def profile(self) -> str:
+        if self.policy is None:
+            return f"opt-out ({self.approval_ref})"
+        return f"policy {self.policy.version} {self.policy.sha256}"
+
+    def __getitem__(self, key: str):
+        """Read `gate["policy"]` and `gate["approval_ref"]` as callers did when this was a dict."""
+        if key not in ("approval_ref", "policy"):
+            raise KeyError(key)
+        return getattr(self, key)
+
+
+def load(spec: dict | None, *, sends: bool, base_dir: Path, who: str) -> Gate | None:
+    """The gate for `spec`; None only when there is no spec and nothing is sent.
+
+    A relative policy path is read from `base_dir`. `who` names the sender in the refusal when a
+    sending caller has no spec, for example "mode live".
+    """
+    if spec is None:
+        if sends:
+            raise PrivacyConfigError(
+                f'{who} sends prompts to a provider, but "privacy" is not set. Set '
+                '"privacy": {"policy": "<client policy file>", "approval_ref": "<decision id>"} to redact '
+                'for destination llm, or opt out explicitly with {"policy": null, "approval_ref": '
+                '"<decision id>"} (fail closed)')
+        return None
+    if not isinstance(spec, dict) or "policy" not in spec or set(spec) - {"policy", "approval_ref"}:
+        raise PrivacyConfigError(f'privacy must be {{"policy": <path or null>, "approval_ref": "<decision id>"}}, '
+                                 f"got {spec!r}")
+    ref = spec.get("approval_ref")
+    if not isinstance(ref, str) or not ref.strip():
+        raise PrivacyConfigError("privacy.approval_ref must name the decision (an id, or who decided); it is "
+                                 "recorded on every audit event")
+    if spec["policy"] is None:
+        return Gate(approval_ref=ref, policy=None, _redact=None)
+    if not isinstance(spec["policy"], str) or not spec["policy"]:
+        raise PrivacyConfigError(f"privacy.policy must be a policy file path or null, got {spec['policy']!r}")
+    redact = _load_redact()
+    path = Path(spec["policy"])
+    if not path.is_absolute():
+        path = Path(base_dir) / path
+    try:
+        policy = redact.load_policy(path)                          # data-classes' load_policy
+        redact.redact_for("", policy=policy, destination=DESTINATION)   # every detector's class has a rule
+    except (redact.PolicyError, redact.RedactError) as e:
+        raise PrivacyConfigError(f"privacy.policy: {e}")
+    return Gate(approval_ref=ref, policy=policy, _redact=redact)
+
+
+def _load_redact():
+    path = resolve("redact", "redact", start=HERE)
+    name = "outbound_privacy_redact"
+    spec = importlib.util.spec_from_file_location(name, str(path))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod             # dataclasses in redact look their module up by name
+    spec.loader.exec_module(mod)
+    return mod

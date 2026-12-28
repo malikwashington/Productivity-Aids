@@ -4,8 +4,8 @@
   "version": "0.1.0",
   "category": "ai",
   "exports": {"llm_client": "llm_client.py"},
-  "depends_on": ["pricing", "spend", "promptcache"],
-  "optional_depends_on": ["llm-audit", "redact"],
+  "depends_on": ["pricing", "spend", "promptcache", "outbound-privacy"],
+  "optional_depends_on": ["llm-audit"],
   "purpose": "One provider-neutral LLM call, the wire only: stdlib HTTP, jittered retries, mock/record/replay modes, a privacy pre-send step (redact for destination llm, or an approved opt-out) and audit hook, and runner(model) for prompt-to-text callers. Cost, the budget ledger and prompt-cache outcomes come from the pricing, spend and promptcache libs.",
   "stacks": ["any", "python"],
   "entrypoints": {
