@@ -82,7 +82,9 @@ class ReconTests(unittest.TestCase):
         _, _, _ = self.run_recon()
         with (self.tmp / "diffs.csv").open(encoding="utf-8-sig") as fh:
             header = next(csv.reader(fh))
-        self.assertEqual(header, ["kind", "key", "column", "actual", "reference", "classification", "note"])
+        # the seven documented columns in their order, then key_format last
+        self.assertEqual(header, ["kind", "key", "column", "actual", "reference", "classification", "note", "key_format"])
+        self.assertEqual(header, recon.FIELDS)
 
     def test_date_buckets_find_only_real_differences(self):
         code, rows, text = self.run_recon()
@@ -167,9 +169,10 @@ class ReconTests(unittest.TestCase):
         self.assertIn(("value", "3", "amount", "1.2", "1.1"), tags)
         self.assertNotIn(("value", "3", "amount", "1.3", "1.1"), tags)
         diffs = [{"kind": "value", "key": "3", "column": "amount", "actual": "1.3", "reference": "1.1"}]
-        with redirect_stdout(io.StringIO()):
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
             recon.finish(diffs, self.tmp / "o.csv", prev, 1, 1, 1)
         self.assertEqual(diffs[0]["classification"], "")
+        self.assertIn("1 earlier classification(s) not carried over", err.getvalue())
 
     def test_unknown_label_is_exit_2(self):
         prev = self._write_prev([
@@ -245,6 +248,92 @@ class ReconTests(unittest.TestCase):
                 recon.readonly_check("SELECT 1; DROP TABLE t")
         finally:
             recon._GUARD.clear(); recon._GUARD.update(saved)
+
+
+class CrossToolTest(unittest.TestCase):
+    """reference-compare and recon share one key format: a tag made in either carries to the other."""
+
+    KEYS = ["a|b", "c\\d", "e~f", "", "x" * 501]
+    CFG = {"columns": [{"name": "id"}, {"name": "name"}], "key": ["id"]}
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.act = self.tmp / "actual.csv"
+        self.ref = self.tmp / "reference.csv"
+        self.write_inputs(self.KEYS)
+
+    def write_inputs(self, keys):
+        for path, value in ((self.act, "Alpha"), (self.ref, "Gamma")):
+            with path.open("w", encoding="utf-8", newline="") as fh:
+                csv.writer(fh).writerows([["id", "name"]] + [[k, value] for k in keys])
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def reference_compare(self, out, *extra):
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            return recon._reference_compare.main(["--actual", str(self.act), "--reference", str(self.ref),
+                                                  "--keys", "id", "--out", str(out), *extra])
+
+    def recon_finish(self, out, classified=None, keys=None):
+        rows = [{"c0": k, "c1": None} for k in (keys or self.KEYS)]
+        diffs = recon.compare_rows([dict(r, c1="Gamma") for r in rows], [dict(r, c1="Alpha") for r in rows],
+                                   self.CFG)
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = recon.finish(diffs, out, classified, 1, 1, 1)
+        return code, err.getvalue()
+
+    def tag(self, path):
+        with path.open(encoding="utf-8-sig", newline="") as fh:
+            reader = csv.DictReader(fh)
+            header, rows = reader.fieldnames, list(reader)
+        for r in rows:
+            r["classification"], r["note"] = "timing", "checked"
+        with path.open("w", encoding="utf-8-sig", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=header)
+            w.writeheader()
+            w.writerows(rows)
+        return rows
+
+    def test_long_key_classified_in_reference_compare_carries_to_recon(self):
+        # 596144b F3: reference-compare shortened a 501-character key and recon kept it whole
+        long_key = "x" * 501
+        self.write_inputs([long_key])
+        out = self.tmp / "rc.csv"
+        self.assertEqual(self.reference_compare(out, "--max-diffs", "1"), 1)
+        self.tag(out)
+        self.assertEqual(self.recon_finish(self.tmp / "recon.csv", out, keys=[long_key]), (0, ""))
+
+    def test_reference_compare_to_recon(self):
+        out = self.tmp / "rc.csv"
+        self.assertEqual(self.reference_compare(out), 1)
+        rows = self.tag(out)
+        self.assertEqual(len(rows), len(self.KEYS))
+        code, err = self.recon_finish(self.tmp / "recon.csv", out)
+        self.assertEqual((code, err), (0, ""))
+
+    def test_recon_to_reference_compare(self):
+        out = self.tmp / "recon.csv"
+        self.assertEqual(self.recon_finish(out)[0], 1)
+        rows = self.tag(out)
+        self.assertEqual({r["key_format"] for r in rows}, {"2"})
+        self.assertEqual(self.reference_compare(self.tmp / "rc.csv", "--classified", str(out)), 0)
+
+    def test_one_tag_never_approves_two_recon_differences(self):
+        diff = {"kind": "value", "key": "3", "column": "amount", "actual": "1.2", "reference": "1.1"}
+        prev = self.tmp / "prev.csv"
+        with prev.open("w", encoding="utf-8-sig", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=recon.FIELDS)
+            w.writeheader()
+            w.writerow(dict(diff, key_format="2", classification="timing", note="checked"))
+        diffs = [dict(diff), dict(diff)]
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = recon.finish(diffs, self.tmp / "o.csv", prev, 1, 1, 1)
+        self.assertEqual(code, 1)
+        self.assertEqual([d["classification"] for d in diffs], ["", ""])
+        self.assertIn("each matches more than one current difference", err.getvalue())
 
 
 if __name__ == "__main__":

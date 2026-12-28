@@ -100,7 +100,9 @@ For connections, use `--sqlite` for both sides, or `--source-sqlite` / `--target
 
 ## Output
 
-The diffs CSV has the same columns as reference-compare: `kind, key, column, actual, reference, classification, note`. **target = actual**, **source = reference**.
+The diffs CSV has the same columns as reference-compare: `kind, key, column, actual, reference, classification, note`, then an eighth, `key_format`, last. **target = actual**, **source = reference**.
+
+Both tools write the key the same way, with reference-compare's code. Key parts are joined with `|`. A `\`, `|` or `~` inside a part is escaped with a backslash, and a NULL part is a bare `~` (so is an empty one, unless `null_distinct_from_empty` is on), so a short key is the rows lib's text for the key values. A key over 500 characters is written as its first 400 characters plus `~sha256:` and the sha256 of the whole key. `key_format` is `2` for this format. So a file classified in either tool carries its tags over in the other. A row with no `key_format` comes from an older version: it is matched on the plain `|`-joined key only. A tag is carried over only when exactly one current difference has its kind, key, column and values. If several do, none of them takes it and an `[INFO]` line says so.
 
 - Bucket level: `bucket_only_in_actual|reference`, `bucket_row_count`, `bucket_distinct_keys`, `bucket_sum|min|max` (column = the measure), and `bucket_hash` (same counts and sums, different content).
 - Row level, from the drill-down: `key_only_in_actual|reference`, `duplicate_key_in_actual|reference`, `value` (key, column, both values).

@@ -14,9 +14,10 @@ row hash is md5 (or sha256) of that text - functions every supported engine has 
 source reconciles against a snowflake target, and the md5 equals rowset_fingerprint.row_digest of
 the same values.
 
-The diffs CSV has exactly the reference-compare columns (kind, key, column, actual, reference,
-classification, note), with target = actual and source = reference. Pass the filled-in file back
-with --classified and its tags carry over to the same differences, as in reference-compare.
+The diffs CSV is reference-compare's format, written and read by reference-compare's code: kind, key,
+column, actual, reference, classification, note, then key_format, with target = actual and
+source = reference. Pass the filled-in file back with --classified and its tags carry over to the
+same differences, as in reference-compare; a file from either tool works with the other.
 
 Usage:
     python recon.py run     --config recon.json [--sqlite <db> | --source-sqlite <db> --target-sqlite <db>
@@ -67,7 +68,7 @@ from _kitpath import resolve  # noqa: E402
 
 
 def _load_reference_compare():
-    """reference-compare owns reading a classified diffs file; recon uses its function."""
+    """reference-compare owns the diffs CSV format (columns, key format, carrying tags over); recon uses it."""
     spec = importlib.util.spec_from_file_location(
         "reference_compare", str(resolve("reference-compare", "reference_compare", start=HERE)))
     mod = importlib.util.module_from_spec(spec)
@@ -88,6 +89,10 @@ except LookupError as exc:  # a required module is not in the registry: bad inpu
     sys.exit(2)
 InputError = _reference_compare.InputError
 read_classified = _reference_compare.read_classified
+carry_tags = _reference_compare.carry_tags
+join_key = _reference_compare.join_key
+KEY_FORMAT = _reference_compare.KEY_FORMAT
+FIELDS = _reference_compare.FIELDS
 
 
 def guardrail_path():
@@ -97,7 +102,6 @@ def guardrail_path():
 
 #: How a NULL is shown in a value difference when null_distinct_from_empty keeps it apart from ''.
 NULL_SHOWN = "<NULL>"
-FIELDS = ["kind", "key", "column", "actual", "reference", "classification", "note"]
 CLASSES = ("logic", "timing", "data")
 IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*$")
 TYPES = ("string", "int", "decimal", "date", "timestamp")
@@ -444,26 +448,31 @@ def compare_rows(src: list, tgt: list, cfg: dict) -> list:
     def shown(v):
         return NULL_SHOWN if v is None else v
 
+    parts = {}   # lib text of a key -> its values, None for NULL (and for '' unless null_distinct_from_empty)
+
     def index(rows, side):
         out, dup = {}, Counter()
         for r in rows:
             vals = [r[f"c{i}"] for i in range(len(names))]
             k = SEPARATOR.join(normalise(vals[i], null_distinct_from_empty=distinct) for i in kidx)
+            parts[k] = tuple(None if vals[i] is None or (vals[i] == "" and not distinct) else str(vals[i])
+                             for i in kidx)
             if k in out:
                 dup[k] += 1
             out.setdefault(k, vals)
         for k, n in dup.items():
-            diffs.append({"kind": f"duplicate_key_in_{side}", "key": k, side: n + 1})
+            diffs.append({"kind": f"duplicate_key_in_{side}", "_parts": parts[k], side: n + 1})
         return out
     s, t = index(src, "reference"), index(tgt, "actual")
     for k in sorted(t.keys() - s.keys()):
-        diffs.append({"kind": "key_only_in_actual", "key": k})
+        diffs.append({"kind": "key_only_in_actual", "_parts": parts[k]})
     for k in sorted(s.keys() - t.keys()):
-        diffs.append({"kind": "key_only_in_reference", "key": k})
+        diffs.append({"kind": "key_only_in_reference", "_parts": parts[k]})
     for k in sorted(s.keys() & t.keys()):
         for i, name in enumerate(names):
             if i not in kidx and s[k][i] != t[k][i]:
-                d = {"kind": "value", "key": k, "column": name, "actual": shown(t[k][i]), "reference": shown(s[k][i])}
+                d = {"kind": "value", "_parts": parts[k], "column": name, "actual": shown(t[k][i]),
+                     "reference": shown(s[k][i])}
                 if None in (s[k][i], t[k][i]):
                     d["note"] = "NULL on one side only (null_distinct_from_empty)"
                 diffs.append(d)
@@ -477,24 +486,11 @@ def read_bucket_csv(path: Path) -> list:
         return [{(k or "").strip().lower(): (v or "").strip() for k, v in r.items()} for r in csv.DictReader(fh)]
 
 
-TAG_KEY = ("kind", "key", "column", "actual", "reference")
-
-
 def finish(diffs: list, out: Path, classified, n_src: int, n_tgt: int, n_buckets: int) -> int:
-    tags = read_classified(Path(classified)) if classified else {}
-    used = set()
     for d in diffs:
-        k = tuple(str(d.get(f, "")) for f in TAG_KEY)
-        tag = tags.get(k)
-        if tag:
-            used.add(k)
-            d["classification"], d["note"] = tag
-        else:
-            d.setdefault("classification", "")
-            d.setdefault("note", "")
-    if len(used) < len(tags):
-        print(f"[INFO] {len(tags) - len(used):,} earlier classification(s) not carried over: the difference is gone "
-              "or one of its values changed", file=sys.stderr)
+        if "_parts" not in d:
+            d["_parts"] = (d.pop("key", ""),)   # a bucket, or the bucket list of drill_capped: one key part
+    carry_tags(diffs, classified)
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("w", encoding="utf-8-sig", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=FIELDS, extrasaction="ignore")

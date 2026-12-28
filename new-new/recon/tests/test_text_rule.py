@@ -385,7 +385,8 @@ class DrillKeys(unittest.TestCase):
     def test_drill_key_is_the_lib_text(self):
         cfg = {"key": ["a", "b"], "columns": [{"name": "a"}, {"name": "b"}]}
         diffs = recon.compare_rows([{"c0": "a|b", "c1": ""}], [], cfg)
-        self.assertEqual(diffs, [{"kind": "key_only_in_reference", "key": "a\\|b|~"}])
+        self.assertEqual(diffs, [{"kind": "key_only_in_reference", "_parts": ("a|b", None)}])
+        self.assertEqual(recon.join_key(diffs[0]["_parts"]), "a\\|b|~")   # the key written to the diffs CSV
 
 
     def test_drill_key_distinguishes_null_from_empty_only_in_the_new_mode(self):
@@ -394,7 +395,7 @@ class DrillKeys(unittest.TestCase):
         self.assertEqual(folded, [])
         cfg["null_distinct_from_empty"] = True
         diffs = recon.compare_rows([{"c0": None, "c1": "1"}], [{"c0": "", "c1": "1"}], cfg)
-        self.assertEqual([(d["kind"], d["key"]) for d in diffs],
+        self.assertEqual([(d["kind"], recon.join_key(d["_parts"])) for d in diffs],
                          [("key_only_in_actual", ""), ("key_only_in_reference", "~")])
 
     def test_value_difference_shows_the_null(self):

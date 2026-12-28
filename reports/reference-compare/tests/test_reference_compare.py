@@ -346,5 +346,53 @@ class KeyFormatTest(Case):
         self.assertEqual((r.returncode, r.stderr), (0, ""))
 
 
+class SharedIdentityTest(Case):
+    """One classification approves one difference, never two (596144b F1)."""
+
+    def run_out(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = rc.main([*args, "--out", str(self.out)])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_two_reference_columns_on_one_actual_column_are_two_differences(self):
+        act, ref = self.files([["id", "name"], ["1", "Alpha"]], [["id", "name", "alias"], ["1", "Gamma", "Gamma"]])
+        args = ("--actual", act, "--reference", ref, "--keys", "id", "--map", "alias=name", "--max-diffs", "1")
+        self.assertEqual(self.run_out(*args)[0], 1)
+        self.assertEqual(len(read_diffs(self.out)), 1)
+        tag_all(self.out, "timing")
+        code, out, _ = self.run_out(*args, "--classified", str(self.out))
+        self.assertEqual(code, 1)
+        self.assertIn("RESULT: 1 unclassified differences", out)
+        self.run_out("--actual", act, "--reference", ref, "--keys", "id", "--map", "alias=name")
+        self.assertEqual(sorted(r["column"] for r in read_diffs(self.out)),
+                         ["name (reference alias)", "name (reference name)"])
+
+    def test_repeated_reference_header_is_told_apart_by_position(self):
+        act, ref = self.files([["id", "name"], ["1", "Alpha"]], [["id", "name", "name"], ["1", "Gamma", "Gamma"]])
+        self.run_out("--actual", act, "--reference", ref, "--keys", "id")
+        self.assertEqual(sorted(r["column"] for r in read_diffs(self.out)),
+                         ["name (reference column 2)", "name (reference column 3)"])
+
+    def test_a_tag_matching_two_current_differences_is_carried_to_neither(self):
+        # the label given to alias's difference is also a real actual column with the same values
+        act, ref = self.files([["id", "name", "name (reference alias)"], ["1", "Alpha", "Alpha"]],
+                              [["id", "name", "alias", "name (reference alias)"], ["1", "Gamma", "Gamma", "Gamma"]])
+        args = ("--actual", act, "--reference", ref, "--keys", "id", "--map", "alias=name")
+        self.assertEqual(self.run_out(*args)[0], 1)
+        rows = read_diffs(self.out)
+        same = [r for r in rows if r["column"] == "name (reference alias)"]
+        self.assertEqual(len(same), 2)
+        tag_all(self.out, "timing")
+        code, out, err = self.run_out(*args, "--classified", str(self.out))
+        self.assertEqual(code, 1)
+        self.assertIn("RESULT: 2 unclassified differences", out)
+        self.assertIn("1 earlier classification(s) not carried over: each matches more than one current difference", err)
+
+    def test_layout_keeps_the_seven_shared_columns_first(self):
+        self.assertEqual(rc.FIELDS[:7], LEGACY_FIELDS)
+        self.assertEqual(rc.FIELDS[7:], ["key_format"])
+
+
 if __name__ == "__main__":
     unittest.main()
