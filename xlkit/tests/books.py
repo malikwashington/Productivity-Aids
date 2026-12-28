@@ -106,3 +106,13 @@ def save(directory: str, name: str = "book.xlsx", **parts) -> str:
     with open(path, "wb") as f:
         f.write(make_xlsx(**parts).read())
     return path
+
+
+def sheet(*rows) -> str:
+    """A worksheet part. Each row is (r, [cell XML, ...]); r None writes a `<row>` with no
+    r attribute. Cell XML is written as given, so a cell may carry no r either."""
+    body = "".join(
+        f'<row r="{r}">{"".join(cells)}</row>' if r is not None else f'<row>{"".join(cells)}</row>'
+        for r, cells in rows
+    )
+    return f"<worksheet {NS}><sheetData>{body}</sheetData></worksheet>"
