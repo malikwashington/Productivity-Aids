@@ -279,6 +279,49 @@ class DeclaredColumnsTest(Case):
         exports = self.dir / "exports"
         self.assertEqual(list(exports.iterdir()) if exports.exists() else [], [])
 
+    def execute_returning(self, cols, rows, types=None):
+        return mock.patch.object(rc.ReportRegistry, "_execute", return_value=(cols, rows, len(rows), types or []))
+
+    def test_rows_must_be_positional_sequences(self):
+        names = [n for n, _t in DECLARED]
+        for bad in ({"extra_col": "7", "b": 1, "c": 2, "d": 3}, "abcd", b"abcd", None, 5):
+            with self.subTest(row=bad), self.execute_returning(names, [bad]):
+                with self.assertRaises(rc.ReportError):
+                    self.run_all(FakeStatements(DECLARED, []))
+                with self.assertRaises(rc.ReportError):
+                    self.service(FakeStatements(DECLARED, [])).export_report("RPT-001", fmt="csv")
+        with self.execute_returning(names, [tuple(ROW)]):
+            self.assertEqual(len(self.run_all(FakeStatements(DECLARED, [])).rows), 1)
+
+    def test_returned_column_without_a_name_is_a_report_error(self):
+        for bad in (None, "", 7):
+            with self.subTest(name=bad), self.execute_returning(["id", "active", "country", "qty", bad], []):
+                with self.assertRaises(rc.ReportError) as ctx:
+                    self.run_all(FakeStatements(DECLARED, []))
+                self.assertIn("column 5 has no name", str(ctx.exception))
+        with self.execute_returning(["id", "active", "country", "qty", "extra_col", None], []):
+            with self.assertRaises(rc.ReportError) as ctx:
+                self.run_all(FakeStatements(DECLARED, []))
+            self.assertIn("extra_col", str(ctx.exception))
+            self.assertIn("column 6 has no name", str(ctx.exception))
+        with self.execute_returning(["id", None, "country", "qty"], []):
+            with self.assertRaises(rc.ReportError) as ctx:
+                self.run_all(FakeStatements(DECLARED, []))
+            self.assertIn("column 2 has no name", str(ctx.exception))
+
+    def test_check_returned_works_with_the_four_argument_form(self):
+        svc = self.service(FakeStatements(DECLARED, []))
+        r = svc.reg["reports"][0]
+        b = rc.report_contract.Report(r).resolve()
+        self.assertIsNone(svc._check_returned(r, b, list(b.columns), None))
+        with self.assertRaises(rc.ReportError):
+            svc._check_returned(r, b, list(b.columns) + ["extra_col"], None)
+
+    def test_bug_in_filters_is_not_reported_as_a_bad_column(self):
+        with self.assertRaises(rc.ReportError) as ctx:
+            self.run_all(FakeStatements(DECLARED, []), filters={"nope": 1})
+        self.assertNotIn("malformed column", str(ctx.exception))
+
     def test_malformed_column_entry_is_a_report_error(self):
         self.declare(["id"])
         with self.assertRaises(rc.ReportError):

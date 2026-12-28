@@ -268,13 +268,19 @@ class ReportRegistry:
                 f"Report {r['id']} has no contract fields ({', '.join(missing)}), so it cannot be run. "
                 "Each report in reports.json needs status, runnable, columns, parameters, approved_filters and "
                 "missing_columns; see reports.example.json.")
+        triples = self._triples(filters)
+        # a column entry that is not an object cannot be read by the contract: let the contract refuse on the
+        # entries it can read first (blocked, not runnable, ...), then refuse the declaration itself
+        readable = [c for c in r['columns'] if isinstance(c, dict)]
+        shown = r if len(readable) == len(r['columns']) else dict(r, columns=readable)
         try:
-            binding = report_contract.Report(r).resolve(params=params, filters=self._triples(filters),
-                                                        columns=columns)
+            binding = report_contract.Report(shown).resolve(params=params, filters=triples, columns=columns)
         except report_contract.ContractError as e:
-            raise ReportError(str(e))
-        except (AttributeError, TypeError):
-            raise ReportError(f"Report {r['id']} has a malformed column declaration, so it cannot be run.")
+            if shown is r:
+                raise ReportError(str(e))
+            raise ReportError(f"{e} (Its column declaration is also malformed.)")
+        if shown is not r:
+            raise ReportError(f"Report {r['id']} has a column entry that is not an object, so it cannot be run.")
         if not all(isinstance(c, dict) and c.get('name') for c in r['columns']):
             raise ReportError(f"Report {r['id']} declares a column with no name, so it cannot be run.")
         if not binding.columns:
@@ -315,12 +321,17 @@ class ReportRegistry:
                 where = (where + ' AND ' if where else ' WHERE ') + ' AND '.join(conds)
         return f"SELECT {cols} FROM {source}{where}", bound + params
 
-    def _check_returned(self, r: dict, binding, cols: list[str], types: list | None, rows: list) -> None:
+    def _check_returned(self, r: dict, binding, cols: list[str], types: list | None, rows=()) -> None:
         """Refuse a result whose shape differs from the contract: names, order, and declared types."""
         want = list(binding.columns)
+        shown = [c if isinstance(c, str) and c else f"column {i} has no name" for i, c in enumerate(cols, 1)]
+        if shown != list(cols):
+            self._changed_view(r, binding, shown, want)
         if [c.lower() for c in cols] != [c.lower() for c in want]:
             self._changed_view(r, binding, cols, want)
         for row in rows:
+            if not isinstance(row, (list, tuple)):
+                self._changed_view(r, binding, [f"a row that is a {type(row).__name__}, not a list of values"], want)
             if len(row) != len(want):
                 self._changed_view(r, binding, [f"a row of {len(row)} values"], [f"{len(want)} columns"])
         declared = [c for c in r.get('columns') or [] if c.get('name')]
