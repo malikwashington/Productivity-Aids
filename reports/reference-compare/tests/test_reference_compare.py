@@ -37,6 +37,9 @@ def tag_all(path: Path, label: str, note: str = "checked") -> None:
         w.writerows(rows)
 
 
+LEGACY_FIELDS = ["kind", "key", "column", "actual", "reference", "classification", "note"]
+
+
 class Case(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -229,9 +232,79 @@ class CompositeKeyTest(Case):
     def test_classified_file_with_plain_keys_still_carries_over(self):
         act, ref = self.files([["id", "name"], ["1", "Alpha"]], [["id", "name"], ["1", "Gamma"]])
         old = self.dir / "old.csv"
-        write_csv(old, [rc.FIELDS, ["value", "1", "name", "Alpha", "Gamma", "data", "checked"]])
+        write_csv(old, [LEGACY_FIELDS, ["value", "1", "name", "Alpha", "Gamma", "data", "checked"]])
         code, _ = self.run_main("--actual", act, "--reference", ref, "--keys", "id", "--classified", str(old))
         self.assertEqual(code, 0)
+
+
+class KeyFormatTest(Case):
+    def run_out(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = rc.main([*args, "--out", str(self.out)])
+        return code, out.getvalue(), err.getvalue()
+
+    def legacy(self, *rows):
+        path = self.dir / "legacy.csv"
+        write_csv(path, [LEGACY_FIELDS, *rows])
+        return str(path)
+
+    def test_format_2_round_trip_with_pipe_and_backslash(self):
+        act, ref = self.files([["id", "name"], ["a|b\\c", "x"], ["d\\", "y"]], [["id", "name"], ["a|b\\c", "z"], ["d\\", "w"]])
+        args = ("--actual", act, "--reference", ref, "--keys", "id")
+        self.assertEqual(self.run_out(*args)[0], 1)
+        rows = read_diffs(self.out)
+        self.assertEqual({r["key_format"] for r in rows}, {"2"})
+        tag_all(self.out, "data")
+        code, out, _ = self.run_out(*args, "--classified", str(self.out))
+        self.assertEqual(code, 0)
+        self.assertIn("all differences classified", out)
+
+    def test_legacy_tag_for_a_literal_escaped_looking_key_does_not_approve_another_key(self):
+        act, ref = self.files([["id", "name"], ["A|B", "Alpha"]], [["id", "name"], ["A|B", "Gamma"]])
+        old = self.legacy(["value", "A\\|B", "name", "Alpha", "Gamma", "timing", "checked"])
+        code, out, _ = self.run_out("--actual", act, "--reference", ref, "--keys", "id", "--classified", old)
+        self.assertEqual(code, 1)
+        self.assertIn("RESULT: 1 unclassified differences", out)
+
+    def test_legacy_tag_shared_by_two_differences_is_not_carried_over(self):
+        text = [["dept", "sku", "name"], ["a", "b|c", "Alpha"], ["a|b", "c", "Alpha"]]
+        act, _ = self.files(text, text)
+        ref = str(write_csv(self.dir / "reference.csv", [text[0]] + [r[:2] + ["Gamma"] for r in text[1:]]))
+        old = self.legacy(["value", "a|b|c", "name", "Alpha", "Gamma", "timing", "checked"])
+        code, out, err = self.run_out("--actual", act, "--reference", ref, "--keys", "dept,sku", "--classified", old)
+        self.assertEqual(code, 1)
+        self.assertIn("RESULT: 2 unclassified differences", out)
+        self.assertIn("not carried over", err)
+
+    def test_escaping_does_not_push_a_row_past_the_cut(self):
+        prefix = "|" + "x" * 498
+        act = str(write_csv(self.dir / "a.csv", [["name"], [prefix + "A"], [prefix + "B"]]))
+        ref = str(write_csv(self.dir / "r.csv", [["name"]]))
+        args = ("--actual", act, "--reference", ref, "--max-diffs", "0")
+        self.assertEqual(self.run_out(*args)[0], 1)
+        rows = [r for r in read_diffs(self.out) if r["kind"] == "row_only_in_actual"]
+        self.assertEqual(len({r["key"] for r in rows}), 2)
+        self.assertTrue(all(len(r["key"]) <= 500 + 80 for r in rows))
+        tags = [r for r in read_diffs(self.out) if r["kind"] != "row_only_in_actual" or r["key"] == rows[0]["key"]]
+        for r in tags:
+            r["classification"], r["note"] = "timing", "checked"
+        with self.out.open("w", encoding="utf-8-sig", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=rc.FIELDS)
+            w.writeheader()
+            w.writerows(tags)
+        code, out, _ = self.run_out(*args, "--classified", str(self.out))
+        self.assertEqual(code, 1)
+        self.assertIn("RESULT: 1 unclassified differences", out)
+
+    def test_huge_key_is_bounded_and_the_output_reads_back(self):
+        key = "|" * 65537
+        act, ref = self.files([["id", "name"], [key, "Alpha"]], [["id", "name"], [key, "Gamma"]])
+        args = ("--actual", act, "--reference", ref, "--keys", "id")
+        self.assertEqual(self.run_out(*args)[0], 1)
+        self.assertLessEqual(len(read_diffs(self.out)[0]["key"]), 600)
+        tag_all(self.out, "timing")
+        self.assertEqual(self.run_out(*args, "--classified", str(self.out))[0], 0)
 
 
 if __name__ == "__main__":

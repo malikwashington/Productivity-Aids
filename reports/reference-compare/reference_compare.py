@@ -3,7 +3,9 @@
 Answers "does the new report return what the old one did?": row counts, keys only on one side, duplicate keys,
 cell-by-cell value differences on matched keys, and per-column numeric sums. Every difference is a row in the
 diffs CSV with a `classification` column to fill in (logic | timing | data) and a `note`. Pass the filled-in
-file back with --classified and its tags carry over to the same differences on the next run. A tag carries
+file back with --classified and its tags carry over to the same differences on the next run. The `key` column joins key parts with "|", writing \\ and \| for a backslash
+or pipe inside a part and shortening a key over 500 characters to its first 400 plus a sha256; `key_format` (2) marks
+that. A file from before key_format is matched on the plain "|" form only, and only when one difference has it. A tag carries
 over only while both values of its difference are unchanged; if either value changes, the difference must be
 classified again. A classification other than logic, timing or data is refused as bad input.
 
@@ -36,6 +38,7 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime as dt
+import hashlib
 import re
 import sys
 from collections import Counter
@@ -47,7 +50,9 @@ NUM_RE = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
 THOUSANDS_RE = re.compile(r"^[+-]?\d{1,3}(,\d{3})+(\.\d*)?$")
 LEADING_ZERO_RE = re.compile(r"^[+-]?0\d")   # 007, 0123: an ID or code, not a number
 DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(\.\d+)?$")
-FIELDS = ["kind", "key", "column", "actual", "reference", "classification", "note"]
+FIELDS = ["kind", "key", "key_format", "column", "actual", "reference", "classification", "note"]
+KEY_FORMAT = "2"        # key column: parts joined with "|", "\\" and "|" escaped, long keys shortened to a hash
+KEY_MAX = 500
 
 
 class InputError(Exception):
@@ -164,15 +169,34 @@ def main(argv=None) -> int:
 
 
 def join_key(parts) -> str:
-    """Join key parts with "|", escaping "\\" and "|" inside a part so distinct keys never collide."""
-    return "|".join(str(p).replace("\\", "\\\\").replace("|", "\\|") for p in parts)
+    """Key column text: parts joined with "|", escaping "\\" and "|" inside a part so distinct keys never collide.
+    A key over KEY_MAX characters becomes its first 400 characters, a marker and the sha256 of the full text, so
+    distinct keys stay distinct and every key is bounded."""
+    full = "|".join(str(p).replace("\\", "\\\\").replace("|", "\\|") for p in parts)
+    if len(full) <= KEY_MAX:
+        return full
+    return f"{full[:400]}~sha256:{hashlib.sha256(full.encode('utf-8')).hexdigest()}"
+
+
+def legacy_key(d: dict) -> str:
+    """The key column as versions before key_format wrote it: plain "|" join, whole rows cut at 500."""
+    text = "|".join(d["_parts"])
+    return text[:500] if d["kind"].startswith("row_only") else text
 
 
 def read_classified(path: Path) -> dict:
-    """Tags from an earlier diffs CSV, keyed on the difference and both of its values."""
+    """Tags from an earlier diffs CSV, keyed on the difference and both of its values, whatever the key format.
+    recon uses this; compare() uses read_classified_split so a legacy key is never read as a format 2 key."""
+    tags, legacy = read_classified_split(path)
+    return {**legacy, **tags}
+
+
+def read_classified_split(path: Path) -> tuple:
+    """(format 2 tags, legacy tags) from an earlier diffs CSV, each keyed on the difference and both values."""
     if not path.is_file():
         raise InputError(f"--classified file not found: {path}")
-    tags, bad = {}, []
+    tags, legacy, bad = {}, {}, []
+    csv.field_size_limit(2 ** 27)   # a hand-edited note must not make the file unreadable
     try:
         with path.open(encoding="utf-8-sig", newline="") as f:
             reader = csv.DictReader(f)
@@ -186,14 +210,17 @@ def read_classified(path: Path) -> dict:
                     bad.append(f"line {line}: '{r['classification']}'")
                     continue
                 key = tuple(r.get(f) or "" for f in ("kind", "key", "column", "actual", "reference"))
-                tags[key] = (label, r.get("note") or "")
+                fmt = (r.get("key_format") or "").strip()
+                if fmt not in ("", KEY_FORMAT):
+                    raise InputError(f"{path} line {line}: unknown key_format '{fmt}'; re-run to write a fresh diffs CSV")
+                (tags if fmt else legacy)[key] = (label, r.get("note") or "")
     except (UnicodeDecodeError, csv.Error) as e:
         raise InputError(f"cannot read {path} as UTF-8 CSV: {e}")
     if bad:
         raise InputError(f"unknown classification in {path} ({'; '.join(bad[:10])}"
                          + (f"; {len(bad) - 10} more" if len(bad) > 10 else "")
                          + f"); use {' | '.join(CLASSES)}")
-    return tags
+    return tags, legacy
 
 
 def compare(a) -> int:
@@ -242,11 +269,11 @@ def compare(a) -> int:
         r_map, r_dup = index(r_rows, "r")
         for side, dup in (("actual", a_dup), ("reference", r_dup)):
             for k, n in dup.items():
-                diffs.append({"kind": f"duplicate_key_in_{side}", "key": join_key(k), side: n + 1})
+                diffs.append({"kind": f"duplicate_key_in_{side}", "_parts": k, side: n + 1})
         for k in a_map.keys() - r_map.keys():
-            diffs.append({"kind": "key_only_in_actual", "key": join_key(k)})
+            diffs.append({"kind": "key_only_in_actual", "_parts": k})
         for k in r_map.keys() - a_map.keys():
-            diffs.append({"kind": "key_only_in_reference", "key": join_key(k)})
+            diffs.append({"kind": "key_only_in_reference", "_parts": k})
         for k in sorted(a_map.keys() & r_map.keys()):
             ar, rr = a_map[k], r_map[k]
             for i, j, name in vp:
@@ -256,14 +283,14 @@ def compare(a) -> int:
                 an, rn = as_num(av), as_num(rv)
                 if an is not None and rn is not None and abs(an - rn) <= a.tolerance:
                     continue
-                diffs.append({"kind": "value", "key": join_key(k), "column": name, "actual": av, "reference": rv})
+                diffs.append({"kind": "value", "_parts": k, "column": name, "actual": av, "reference": rv})
     else:
         sig = lambda r, side: tuple(r[i if side == "a" else j] for i, j, _ in pairs)  # noqa: E731
         ac, rc = Counter(sig(r, "a") for r in a_rows), Counter(sig(r, "r") for r in r_rows)
         for row, n in (ac - rc).items():
-            diffs.append({"kind": "row_only_in_actual", "key": join_key(row)[:500], "actual": n})
+            diffs.append({"kind": "row_only_in_actual", "_parts": row, "actual": n})
         for row, n in (rc - ac).items():
-            diffs.append({"kind": "row_only_in_reference", "key": join_key(row)[:500], "reference": n})
+            diffs.append({"kind": "row_only_in_reference", "_parts": row, "reference": n})
 
     sums = []
     for i, j, name in vp:
@@ -278,15 +305,28 @@ def compare(a) -> int:
         if abs(sa - sr) > a.tolerance:
             diffs.append({"kind": "column_sum", "column": name, "actual": sa, "reference": sr})
 
-    tags = read_classified(a.classified) if a.classified else {}
+    tags, legacy = read_classified_split(a.classified) if a.classified else ({}, {})
+    for d in diffs:
+        d["_legacy"] = legacy_key(d) if "_parts" in d else ""
+        d["key"] = join_key(d.pop("_parts")) if "_parts" in d else ""
+        d["key_format"] = KEY_FORMAT
+    # A legacy tag (no key_format) matches only the plain "|" form, and only when one current difference has it.
+    shared = Counter(tuple(str(d.get(f, "")) if f != "key" else d["_legacy"]
+                           for f in ("kind", "key", "column", "actual", "reference")) for d in diffs)
     used = set()
     for d in diffs:
         k = tuple(str(d.get(f, "")) for f in ("kind", "key", "column", "actual", "reference"))
-        d["classification"], d["note"] = tags.get(k, ("", ""))
+        lk = (k[0], d["_legacy"], *k[2:])
         if k in tags:
-            used.add(k)
-    if len(used) < len(tags):
-        print(f"[INFO] {len(tags) - len(used):,} earlier classification(s) not carried over: the difference is gone "
+            d["classification"], d["note"] = tags[k]
+            used.add(("2", k))
+        elif lk in legacy and shared[lk] == 1:
+            d["classification"], d["note"] = legacy[lk]
+            used.add(("1", lk))
+        else:
+            d["classification"], d["note"] = "", ""
+    if len(used) < len(tags) + len(legacy):
+        print(f"[INFO] {len(tags) + len(legacy) - len(used):,} earlier classification(s) not carried over: the difference is gone "
               "or one of its values changed", file=sys.stderr)
 
     # The verdict is computed over every difference; only the CSV is limited.
