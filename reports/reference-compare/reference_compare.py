@@ -245,14 +245,19 @@ def carry_tags(diffs: list, classified) -> None:
     """Write each difference's key in format 2 and carry over the tags of an earlier diffs CSV (path or None).
 
     A difference names its key as `_parts`, a tuple of key values, or has no key. A format 2 tag matches on the
-    difference and both values; a legacy tag (no key_format) on the plain "|" form of the key instead. Either is
+    difference and both values. A legacy tag (no key_format) matches on the key as the calling tool wrote it
+    before key_format: `_legacy` when the difference carries one (recon sets it), else this tool's plain "|" form.
+    A file's origin cannot be known, so each tool reads legacy rows in its own old format. Either kind of tag is
     carried over only when exactly one current difference has that identity: one classification never approves
     two differences. recon calls this too, so both tools read and write one format."""
     tags, legacy = read_classified_split(Path(classified)) if classified else ({}, {})
     plain_keys = []
     for d in diffs:
         parts = d.pop("_parts", None)
-        plain_keys.append(legacy_key(str(d.get("kind", "")), parts) if parts is not None else "")
+        old = d.pop("_legacy", None)
+        if old is None:
+            old = legacy_key(str(d.get("kind", "")), parts) if parts is not None else ""
+        plain_keys.append(old)
         d["key"] = join_key(parts) if parts is not None else ""
         d["key_format"] = KEY_FORMAT
 

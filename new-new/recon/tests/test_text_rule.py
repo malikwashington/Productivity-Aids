@@ -385,7 +385,7 @@ class DrillKeys(unittest.TestCase):
     def test_drill_key_is_the_lib_text(self):
         cfg = {"key": ["a", "b"], "columns": [{"name": "a"}, {"name": "b"}]}
         diffs = recon.compare_rows([{"c0": "a|b", "c1": ""}], [], cfg)
-        self.assertEqual(diffs, [{"kind": "key_only_in_reference", "_parts": ("a|b", None)}])
+        self.assertEqual(diffs, [{"kind": "key_only_in_reference", "_parts": ("a|b", None), "_legacy": "a\\|b|~"}])
         self.assertEqual(recon.join_key(diffs[0]["_parts"]), "a\\|b|~")   # the key written to the diffs CSV
 
 

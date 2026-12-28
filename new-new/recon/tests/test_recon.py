@@ -336,5 +336,87 @@ class CrossToolTest(unittest.TestCase):
         self.assertIn("each matches more than one current difference", err.getvalue())
 
 
+OLD_FIELDS = ["kind", "key", "column", "actual", "reference", "classification", "note"]
+
+
+class OldReconFileTest(unittest.TestCase):
+    """A recon diffs file from before key_format holds the rows lib's text as its keys; its tags are matched on
+    that text, never on reference-compare's plain "|" join, so an old tag cannot move to another difference."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def run_recon(self, key_cols, rows, classified=None):
+        """rows: (key values..., source name, target name); returns (exit, diffs CSV rows, stderr)."""
+        names = key_cols + ["name"]
+        for side, col in (("src", -2), ("tgt", -1)):
+            raw = sqlite3.connect(str(self.tmp / f"{side}.db"))
+            raw.execute("DROP TABLE IF EXISTS t")
+            raw.execute(f"CREATE TABLE t ({', '.join(names)})")
+            raw.executemany(f"INSERT INTO t VALUES ({', '.join('?' * len(names))})",
+                            [tuple(r[:len(key_cols)]) + (r[col],) for r in rows])
+            raw.commit()
+            raw.close()
+        cfg = {"source": {"table": "t"}, "target": {"table": "t"}, "key": key_cols,
+               "columns": [{"name": n, "type": "string"} for n in names], "bucket": {"by": "hash", "buckets": 2}}
+        path = self.tmp / "c.json"
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+        out = self.tmp / "diffs.csv"
+        extra = ["--classified", str(classified)] if classified else []
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = recon.main(["run", "--config", str(path), "--source-sqlite", str(self.tmp / "src.db"),
+                               "--target-sqlite", str(self.tmp / "tgt.db"), "--out", str(out), *extra])
+        with out.open(encoding="utf-8-sig", newline="") as fh:
+            return code, list(csv.DictReader(fh)), err.getvalue()
+
+    def old_file(self, rows):
+        """An old recon file: seven columns, every row tagged, note = the row's key."""
+        path = self.tmp / "old.csv"
+        with path.open("w", encoding="utf-8-sig", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=OLD_FIELDS, extrasaction="ignore")
+            w.writeheader()
+            w.writerows(dict(r, classification="timing", note=r["key"]) for r in rows)
+        return path
+
+    def bucket_rows(self, rows):
+        return [r for r in rows if r["kind"].startswith("bucket_")]
+
+    def test_old_null_key_tag_does_not_approve_a_literal_tilde_key(self):
+        code, now, _ = self.run_recon(["id"], [("~", "Gamma", "Alpha")])
+        old = self.old_file(self.bucket_rows(now) + [
+            {"kind": "value", "key": "~", "column": "name", "actual": "Alpha", "reference": "Gamma"}])
+        code, rows, _ = self.run_recon(["id"], [("~", "Gamma", "Alpha")], old)
+        self.assertEqual(code, 1)
+        value = [r for r in rows if r["kind"] == "value"]
+        self.assertEqual([(r["key"], r["classification"]) for r in value], [("\\~", "")])
+
+    def test_old_composite_key_tag_does_not_approve_another_composite(self):
+        data = [("a\\", "b|c", "Gamma", "Alpha")]
+        _, now, _ = self.run_recon(["a", "b"], data)
+        old = self.old_file(self.bucket_rows(now) + [
+            {"kind": "value", "key": "a\\|b|c", "column": "name", "actual": "Alpha", "reference": "Gamma"}])
+        code, rows, _ = self.run_recon(["a", "b"], data, old)
+        self.assertEqual(code, 1)
+        value = [r for r in rows if r["kind"] == "value"]
+        self.assertEqual([(r["key"], r["classification"]) for r in value], [("a\\\\|b\\|c", "")])
+
+    def test_old_recon_file_carries_each_tag_to_the_same_difference(self):
+        data = [(None, "Gamma", "Alpha"), ("a|b", "Gamma", "Alpha"), ("c\\d", "Gamma", "Alpha"),
+                ("e~f", "Gamma", "Alpha")]
+        _, now, _ = self.run_recon(["id"], data)
+        # what recon wrote before key_format: the rows lib's text of the key
+        old_keys = {"~": None, "a\\|b": "a|b", "c\\\\d": "c\\d", "e\\~f": "e~f"}
+        self.assertEqual({r["key"] for r in now if r["kind"] == "value"}, set(old_keys))
+        old = self.old_file(now)
+        code, rows, err = self.run_recon(["id"], data, old)
+        self.assertEqual((code, err), (0, ""))
+        for r in rows:
+            self.assertEqual((r["classification"], r["note"]), ("timing", r["key"]))
+
+
 if __name__ == "__main__":
     unittest.main()

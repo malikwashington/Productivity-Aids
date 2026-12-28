@@ -448,7 +448,9 @@ def compare_rows(src: list, tgt: list, cfg: dict) -> list:
     def shown(v):
         return NULL_SHOWN if v is None else v
 
-    parts = {}   # lib text of a key -> its values, None for NULL (and for '' unless null_distinct_from_empty)
+    # lib text of a key -> its values, None for NULL (and for '' unless null_distinct_from_empty). The lib text is
+    # also `_legacy`: the key as recon wrote it before key_format, which old diffs files are matched on.
+    parts = {}
 
     def index(rows, side):
         out, dup = {}, Counter()
@@ -461,17 +463,17 @@ def compare_rows(src: list, tgt: list, cfg: dict) -> list:
                 dup[k] += 1
             out.setdefault(k, vals)
         for k, n in dup.items():
-            diffs.append({"kind": f"duplicate_key_in_{side}", "_parts": parts[k], side: n + 1})
+            diffs.append({"kind": f"duplicate_key_in_{side}", "_parts": parts[k], "_legacy": k, side: n + 1})
         return out
     s, t = index(src, "reference"), index(tgt, "actual")
     for k in sorted(t.keys() - s.keys()):
-        diffs.append({"kind": "key_only_in_actual", "_parts": parts[k]})
+        diffs.append({"kind": "key_only_in_actual", "_parts": parts[k], "_legacy": k})
     for k in sorted(s.keys() - t.keys()):
-        diffs.append({"kind": "key_only_in_reference", "_parts": parts[k]})
+        diffs.append({"kind": "key_only_in_reference", "_parts": parts[k], "_legacy": k})
     for k in sorted(s.keys() & t.keys()):
         for i, name in enumerate(names):
             if i not in kidx and s[k][i] != t[k][i]:
-                d = {"kind": "value", "_parts": parts[k], "column": name, "actual": shown(t[k][i]),
+                d = {"kind": "value", "_parts": parts[k], "_legacy": k, "column": name, "actual": shown(t[k][i]),
                      "reference": shown(s[k][i])}
                 if None in (s[k][i], t[k][i]):
                     d["note"] = "NULL on one side only (null_distinct_from_empty)"
@@ -488,8 +490,9 @@ def read_bucket_csv(path: Path) -> list:
 
 def finish(diffs: list, out: Path, classified, n_src: int, n_tgt: int, n_buckets: int) -> int:
     for d in diffs:
-        if "_parts" not in d:
-            d["_parts"] = (d.pop("key", ""),)   # a bucket, or the bucket list of drill_capped: one key part
+        if "_parts" not in d:   # a bucket, or the bucket list of drill_capped: one key part, written as is before
+            d["_legacy"] = d.pop("key", "")
+            d["_parts"] = (d["_legacy"],)
     carry_tags(diffs, classified)
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("w", encoding="utf-8-sig", newline="") as fh:
