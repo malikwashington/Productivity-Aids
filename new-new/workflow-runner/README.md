@@ -111,6 +111,12 @@ problems, 2 bad input or config.
   exit, such as a lost reply after the call went out, leaves the effect `started` and the step
   `needs_review`; recover with `resume --force <step>`. Set `"dedupes": true` when the destination
   deduplicates on the key, to keep the retry.
+- **The `dedupes` check is a preflight.** `run` and `resume` check every `python` step with
+  `"dedupes": true` before any step runs, so nothing runs if the workflow is misconfigured. The
+  costs: the target module of every such step is imported before any step runs, so its import side
+  effects happen before approvals and earlier steps; an import failure stops the run (exit 2) even if
+  that step is never reached; a module that an earlier step generates cannot be used with
+  `dedupes`; and the check runs again on every resume.
 - **Who gets the key.** Only a cached step (a `write`/`irreversible` effect, or a declared
   `idempotency_key`) gets one; an uncached read step never does. A `python` target gets the keyword
   `idempotency_key` only if the function actually called declares it by name (keyword-only or

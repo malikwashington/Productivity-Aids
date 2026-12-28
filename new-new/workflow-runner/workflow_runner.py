@@ -34,7 +34,12 @@ Step fields:
     dedupes           true = the destination deduplicates on the key the runner passes, so an ambiguous
                       failure is retried anyway. Must be the JSON boolean true or false; any other value
                       is a validation error. For a python step the target must declare idempotency_key,
-                      or run/resume refuses the workflow (WorkflowError naming the step).
+                      or run/resume refuses the workflow (WorkflowError naming the step). This check
+                      is a preflight, with these costs: the target module of every such step is
+                      imported before any step runs, so its import side effects happen before approvals
+                      and earlier steps; an import failure stops the run (exit 2) even if that step is
+                      never reached; a module that an earlier step generates cannot be used with
+                      dedupes; and the check runs again on every resume.
 The key is passed only to a cached step (non-read effect, or an idempotency_key): to cmd as env
 WORKFLOW_IDEMPOTENCY_KEY, to python as keyword idempotency_key, and only if the callable actually called
 (its own signature, not followed through __wrapped__) declares it as a keyword-passable parameter.
