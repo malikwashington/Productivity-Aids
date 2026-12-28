@@ -31,7 +31,8 @@ python agent_loop.py run "list open high-severity tickets" --config agent-loop.e
 # live, via ../llm-client; irreversible steps wait for a file-based approval
 python agent_loop.py run "..." --config agent-loop.json
 #   -> writes out/approvals/<id>.request.json; an approver creates <id>.approved containing
-#      {"by": "change-approver", "ref": "CHG-123"} (or <id>.rejected) before timeout_s
+#      {"by": "change-approver", "ref": "CHG-123"} (or <id>.rejected) before timeout_s.
+#      "ref" is required; write the file atomically (see Notes: Approval files)
 ```
 
 ```python
@@ -51,7 +52,7 @@ report = agent.run("task")      # status, reason, steps, usage, cost_usd, tool_l
 | `tools` | tool declarations JSON: `name, description, input_schema, effect, handler ("file.py:function"), config` |
 | `allow` | the per-agent allowlist (default: every declared tool) |
 | `policy` | `{"write": "allow|approve|deny", "irreversible": "approve|deny"}`. `allow` for irreversible is treated as `approve`. |
-| `approver` | `{"type": "file", "dir", "timeout_s", "poll_s"}` \| `{"type": "interactive", "timeout_s"}` \| `{"type": "deny"}`, or a Python callable `(request) -> (ok, ref)` |
+| `approver` | `{"type": "file", "dir", "timeout_s", "poll_s"}` \| `{"type": "interactive", "timeout_s"}` \| `{"type": "deny"}`, or a Python callable `(request) -> (ok, ref)`; only `ok is True` with a non-blank `ref` approves |
 | `budgets` | `max_steps, max_tokens, max_cost_usd, max_wall_s` |
 | `loop_detection.max_repeats` | stop when the same tool with the same args repeats more than N times |
 | `tool_result_max_chars` | truncation cap for each tool result |
@@ -76,6 +77,7 @@ Exit codes: 0 completed; 1 stopped early (`budget_exhausted`, `loop_detected`, `
   3. A sqlite authorizer that denies everything except SELECT/READ and safe functions.
 
   The guardrail expects `<catalog>.<schema>.<table>` names, which suits warehouse dialects. For sqlite, the built-in path is the default.
+- **Approval files.** Write `<id>.approved` atomically: write a temp file in the same folder (for example `<id>.approved.tmp`), then rename it to `<id>.approved`. The loop treats an approval file as a decision only once it is a complete JSON object with a non-blank string `ref`. While the file is empty, partial, not UTF-8, not an object or unreadable (a directory, no permission), the loop keeps waiting, and at `timeout_s` it rejects and writes `<id>.expired` with the last problem it saw. A complete object without a `ref` is refused at once, never approved, and `<id>.refused` says why: the ref is what the report and the audit record as the evidence for the approval. `<id>.rejected` rejects whatever it holds, and wins if both files exist. The same rule covers a callable approver: only `(True, "<non-blank ref>")` approves; any other answer is a rejection, with `approval_error` in its `tool_log` entry.
 - A rejected or denied action is returned to the model as an `is_error` tool_result that says not to retry, so the model can carry on without it.
 - If `max_cost_usd` is set and a model call comes back unpriced, the run stops (fail closed). Fill in `../llm-client/pricing.json` first.
 - **Usage keys.** A response's `usage` dict may hold these counts: `input_tokens`, `output_tokens`, `cache_read`, `cache_write`, `cache_write_1h`. These are the keys `../llm-client` normalizes every provider's usage to. Every class counts toward `max_tokens`. `cache_write_1h` is part of `cache_write`, so it is counted only when `cache_write` is absent.

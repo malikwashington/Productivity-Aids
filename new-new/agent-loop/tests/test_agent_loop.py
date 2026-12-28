@@ -1,6 +1,7 @@
 import importlib.util
 import io
 import json
+import os
 import shutil
 import sqlite3
 import sys
@@ -54,6 +55,35 @@ def llm_client():
     if folder is None:
         raise unittest.SkipTest("llm-client not in the registry")
     return al.load_path_module(folder / "llm_client.py", "agent_llm_client")
+
+
+APPROVAL = json.dumps({"by": "change-approver", "ref": "CHG-7"}).encode("utf-8")
+REQ = {"id": "r1", "tool": "irr", "effect": "irreversible", "args": {}}
+
+
+def put(d, name, data: bytes):
+    """Write <d>/<name> the way the README tells approvers to: a temp file, then a rename."""
+    tmp = Path(d) / (name + ".tmp")
+    tmp.write_bytes(data)
+    os.replace(str(tmp), str(Path(d) / name))
+    return True
+
+
+class FakeTime:
+    """A FileApprover on a fake clock: sleep() advances it and calls on_sleep(n) for the n-th sleep."""
+
+    @staticmethod
+    def approver(d, timeout_s=3, poll_s=1, on_sleep=None):
+        t = {"now": 0.0, "n": 0}
+
+        def sleep(s):
+            t["n"] += 1
+            if on_sleep:
+                on_sleep(t["n"])
+            t["now"] += s
+        a = al.FileApprover(d, timeout_s=timeout_s, poll_s=poll_s, sleep=sleep, clock=lambda: t["now"])
+        a.ticks = t
+        return a
 
 
 class Events(list):
@@ -136,23 +166,14 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(rep["tool_log"][0]["decision"], "deny")
 
     def test_file_approver_approve_and_timeout(self):
+        # Was a thread racing the poll: write_text creates the file empty and fills it a moment later,
+        # and a poll in between read the empty file as an approval with ref "file:r1:unknown". The
+        # approval is now written atomically from the approver's own sleep, so there is no second thread.
         with tempfile.TemporaryDirectory() as d:
-            appr = al.FileApprover(d, timeout_s=5, poll_s=0.01)
             req = {"id": "r1", "tool": "irr", "effect": "irreversible", "args": {}}
-
-            def approve_later():
-                for _ in range(200):
-                    if (Path(d) / "r1.request.json").exists():
-                        (Path(d) / "r1.approved").write_text(json.dumps({"by": "change-approver", "ref": "CHG-7"}))
-                        return
-                    time.sleep(0.01)
-            th = threading.Thread(target=approve_later)
-            th.start()
+            appr = FakeTime.approver(d, on_sleep=lambda n: n == 1 and put(d, "r1.approved", APPROVAL))
             self.assertEqual(appr(req), (True, "CHG-7"))
-            th.join()
-            fake = {"t": 0.0}
-            appr2 = al.FileApprover(d, timeout_s=3, poll_s=1, sleep=lambda s: fake.__setitem__("t", fake["t"] + s),
-                                    clock=lambda: fake["t"])
+            appr2 = FakeTime.approver(d)
             self.assertEqual(appr2(dict(req, id="r2")), (False, None))
             self.assertTrue((Path(d) / "r2.expired").exists())
 
@@ -730,6 +751,147 @@ class LoopTests(unittest.TestCase):
             echo_tool(effect="dangerous")
         with self.assertRaises(al.ConfigError):
             al.Tool("bad name!", "d", {"type": "object"}, "read", lambda a, c: "")
+
+
+class FileApproverDecisions(unittest.TestCase):
+    """A decision file counts only when it is complete; anything else is waited on until the timeout."""
+
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        self.d = self._d.name
+        self.addCleanup(self._d.cleanup)
+
+    def wait_out(self, name, data):
+        put(self.d, name, data)
+        appr = FakeTime.approver(self.d)
+        return appr(REQ), appr
+
+    def test_partial_file_for_the_whole_wait_times_out(self):
+        got, appr = self.wait_out("r1.approved", APPROVAL[:len(APPROVAL) // 2])
+        self.assertEqual(got, (False, None))
+        self.assertEqual(appr.ticks["now"], 3)          # waited the full timeout
+        expired = (Path(self.d) / "r1.expired").read_text(encoding="utf-8")
+        self.assertIn("r1.approved", expired)           # the marker says what was in the way
+
+    def test_partial_file_completed_before_the_timeout_approves_with_its_ref(self):
+        put(self.d, "r1.approved", APPROVAL[:10])
+        appr = FakeTime.approver(self.d, on_sleep=lambda n: n == 2 and put(self.d, "r1.approved", APPROVAL))
+        self.assertEqual(appr(REQ), (True, "CHG-7"))
+        self.assertFalse((Path(self.d) / "r1.expired").exists())
+
+    def test_bodies_that_are_not_a_decision_never_approve(self):
+        bodies = {"empty": b"", "array": b'[{"ref": "CHG-7"}]', "string": b'"approved"', "null": b"null",
+                  "number": b"1", "not utf-8": b'\xff\xfe{"ref": "CHG-7"}', "garbage": b"yes please",
+                  "unclosed": b'{"ref": "CHG-7"'}
+        for label, body in bodies.items():
+            with self.subTest(label):
+                got, appr = self.wait_out("r1.approved", body)
+                self.assertEqual(got, (False, None))
+                self.assertEqual(appr.ticks["now"], 3)
+                for f in Path(self.d).iterdir():
+                    f.unlink()
+
+    def test_unrecognised_decision_names_never_approve(self):
+        for name in ("r1.approved.tmp", "r1.approve", "r1.yes", "r1.ok"):
+            with self.subTest(name):
+                got, _ = self.wait_out(name, APPROVAL)
+                self.assertEqual(got, (False, None))
+                for f in Path(self.d).iterdir():
+                    f.unlink()
+
+    def test_approval_without_a_ref_is_refused_with_the_reason(self):
+        for label, body in {"no ref": {"by": "change-approver"}, "empty object": {}, "blank": {"ref": ""},
+                            "spaces": {"ref": "   "}, "null": {"ref": None}, "number": {"ref": 7}}.items():
+            with self.subTest(label):
+                got, appr = self.wait_out("r1.approved", json.dumps(body).encode("utf-8"))
+                self.assertEqual(got, (False, None))
+                self.assertEqual(appr.ticks["now"], 0)      # a complete file is final: no waiting
+                why = (Path(self.d) / "r1.refused").read_text(encoding="utf-8")
+                self.assertIn("ref", why)
+                for f in Path(self.d).iterdir():
+                    f.unlink()
+
+    def test_rejection_still_rejects_and_wins_over_an_approval(self):
+        for label, files in {"plain": {"r1.rejected": b""}, "with body": {"r1.rejected": b'{"by": "x"}'},
+                             "garbage body": {"r1.rejected": b"\xff"},
+                             "both": {"r1.rejected": b"", "r1.approved": APPROVAL}}.items():
+            with self.subTest(label):
+                for name, body in files.items():
+                    put(self.d, name, body)
+                appr = FakeTime.approver(self.d)
+                self.assertEqual(appr(REQ), (False, None))
+                self.assertEqual(appr.ticks["now"], 0)
+                for f in Path(self.d).iterdir():
+                    f.unlink()
+
+    def test_valid_approval_approves_with_its_ref(self):
+        got, appr = self.wait_out("r1.approved", b'{"ref": "CHG-9"}\n')
+        self.assertEqual(got, (True, "CHG-9"))
+        self.assertEqual(appr.ticks["now"], 0)
+
+    def test_directory_in_place_of_the_file_waits_and_does_not_raise(self):
+        (Path(self.d) / "r1.approved").mkdir()
+        appr = FakeTime.approver(self.d)
+        self.assertEqual(appr(REQ), (False, None))
+        self.assertEqual(appr.ticks["now"], 3)
+        self.assertIn("r1.approved", (Path(self.d) / "r1.expired").read_text(encoding="utf-8"))
+
+    @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "root reads a mode-000 file")
+    def test_unreadable_file_waits_and_does_not_raise(self):
+        put(self.d, "r1.approved", APPROVAL)
+        f = Path(self.d) / "r1.approved"
+        f.chmod(0)
+        self.addCleanup(f.chmod, 0o600)
+        appr = FakeTime.approver(self.d)
+        self.assertEqual(appr(REQ), (False, None))
+        self.assertEqual(appr.ticks["now"], 3)
+
+    def test_agent_records_what_was_read_not_unknown(self):
+        put(self.d, "s1-irr-" + al.sha256_text(al.canonical({"x": "1"}))[:10] + ".approved", b"")
+        ran, ev = [], Events()
+        tools = {"irr": echo_tool("irr", "irreversible", lambda a, c: ran.append(a) or "done")}
+        rep = al.Agent(al.MockClient([turn(("irr", {"x": "1"})), turn(text="ok")]), tools, model="m",
+                       approver=FakeTime.approver(self.d), audit=ev, request_cls=al._Req).run("t")
+        self.assertEqual(ran, [])
+        self.assertEqual(rep["tool_log"][0]["decision"], "rejected")
+        self.assertIsNone(rep["tool_log"][0]["approval_ref"])
+        tool_events = [e for e in ev if e.get("kind") == "tool"]
+        self.assertEqual([e["approval_ref"] for e in tool_events], [None])
+
+
+class ApprovalGate(unittest.TestCase):
+    """Every approver's answer passes through Agent.run_tool: only (True, non-blank ref) runs the tool."""
+
+    def run_with(self, answer):
+        ran = []
+        tools = {"irr": echo_tool("irr", "irreversible", lambda a, c: ran.append(a) or "done")}
+        rep = al.Agent(al.MockClient([turn(("irr", {"x": "1"})), turn(text="ok")]), tools, model="m",
+                       approver=lambda r: answer, request_cls=al._Req).run("t")
+        return rep["tool_log"][0], ran
+
+    def test_only_true_with_a_ref_approves(self):
+        entry, ran = self.run_with((True, "CHG-1"))
+        self.assertEqual((entry["decision"], entry["approval_ref"], len(ran)), ("approved", "CHG-1", 1))
+
+    def test_truthy_non_bool_answers_do_not_approve(self):
+        for answer in (("no", "CHG-1"), ("False", "CHG-1"), (1, "CHG-1"), ([0], "CHG-1")):
+            with self.subTest(answer):
+                entry, ran = self.run_with(answer)
+                self.assertEqual((entry["decision"], ran), ("rejected", []))
+                self.assertIn("approval_error", entry)
+
+    def test_approval_without_a_ref_is_refused(self):
+        for ref in (None, "", "  ", 7):
+            with self.subTest(ref):
+                entry, ran = self.run_with((True, ref))
+                self.assertEqual((entry["decision"], entry["approval_ref"], ran), ("rejected", None, []))
+                self.assertIn("reference", entry["approval_error"])
+
+    def test_a_malformed_answer_is_a_rejection_not_a_crash(self):
+        for answer in (True, None, (True,), (True, "CHG-1", "extra"), "yes"):
+            with self.subTest(answer):
+                entry, ran = self.run_with(answer)
+                self.assertEqual((entry["decision"], ran), ("rejected", []))
 
 
 class SqlTool(unittest.TestCase):

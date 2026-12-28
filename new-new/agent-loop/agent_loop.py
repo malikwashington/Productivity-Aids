@@ -371,13 +371,35 @@ class InteractiveApprover:
 
 
 class FileApprover:
-    """Writes <dir>/<id>.request.json and waits for <id>.approved or <id>.rejected (optional JSON body
-    {"by": "<role>", "ref": "<ticket>"}). Timeout = reject, and an <id>.expired marker is written."""
+    """Writes <dir>/<id>.request.json and waits for <id>.approved or <id>.rejected. An approval is a JSON
+    object with a non-blank string "ref" ({"by": "<role>", "ref": "<ticket>"}); a rejection may hold
+    anything. Timeout = reject, and an <id>.expired marker is written."""
 
     def __init__(self, folder, timeout_s: float = 300, poll_s: float = 1.0,
                  sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic):
         self.dir = Path(folder)
         self.timeout_s, self.poll_s, self.sleep, self.clock = timeout_s, poll_s, sleep, clock
+
+    def read_decision(self, rid: str) -> Tuple[Optional[Tuple[bool, Optional[str]]], Optional[str]]:
+        """(decision, note), or (None, why-not) while there is no decision yet. Every read of the folder
+        goes through here. A rejection wins and counts whatever it holds. An approval counts only once
+        it is a complete JSON object: a missing, partial, empty, non-UTF-8 or unreadable file is waited
+        on, since the writer may not be done. A complete object without a ref is refused, not approved."""
+        if os.path.lexists(self.dir / f"{rid}.rejected"):
+            return (False, None), None
+        f = self.dir / f"{rid}.approved"
+        try:
+            body = json.loads(f.read_bytes().decode("utf-8"))
+        except FileNotFoundError:
+            return None, None
+        except Exception as e:      # noqa: BLE001 - unreadable or not yet complete: no decision
+            return None, f"{f.name} is not a readable approval: {_failure(e)}"
+        if not isinstance(body, dict):
+            return None, f"{f.name} holds a JSON {type(body).__name__}, not an object"
+        ref = body.get("ref")
+        if not isinstance(ref, str) or not ref.strip():
+            return (False, None), f"{f.name} was refused: it has no \"ref\" (got {_shown(ref)})"
+        return (True, ref), None
 
     def __call__(self, req: dict) -> Tuple[bool, Optional[str]]:
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -385,21 +407,30 @@ class FileApprover:
         (self.dir / f"{rid}.request.json").write_text(json.dumps(req, indent=2, default=str), encoding="utf-8")
         deadline = self.clock() + self.timeout_s
         while True:
-            for verdict in ("approved", "rejected"):
-                f = self.dir / f"{rid}.{verdict}"
-                if f.exists():
-                    body = {}
-                    try:
-                        body = json.loads(f.read_text(encoding="utf-8") or "{}")
-                    except ValueError:
-                        pass
-                    if verdict == "approved":
-                        return True, body.get("ref") or f"file:{rid}:{body.get('by', 'unknown')}"
-                    return False, None
+            decision, note = self.read_decision(rid)
+            if decision is not None:
+                if note:
+                    (self.dir / f"{rid}.refused").write_text(f"{now()}\n{note}\n", encoding="utf-8")
+                return decision
             if self.clock() >= deadline:
-                (self.dir / f"{rid}.expired").write_text(now(), encoding="utf-8")
+                (self.dir / f"{rid}.expired").write_text(now() + (f"\n{note}\n" if note else ""), encoding="utf-8")
                 return False, None
             self.sleep(self.poll_s)
+
+
+def _approval(answer) -> Tuple[bool, Optional[str], Optional[str]]:
+    """The one rule every approver's answer passes: (True, non-blank str ref) approves; anything else,
+    a truthy non-bool, a missing ref or a malformed answer, is a rejection with the problem named."""
+    if not (isinstance(answer, tuple) and len(answer) == 2):
+        return False, None, f"approver answer is not (ok, ref): {_shown(answer)}"
+    ok, ref = answer
+    if ok is False:
+        return False, ref, None             # a plain rejection keeps whatever the approver recorded
+    if ok is not True:
+        return False, None, f"approver answer ok={_shown(ok)} is not True"
+    if not isinstance(ref, str) or not ref.strip():
+        return False, None, f"approval refused: the approver gave no reference (ref={_shown(ref)})"
+    return True, ref, None
 
 
 def make_approver(spec, base: Path):
@@ -567,10 +598,12 @@ class Agent:
         decision = self.decide(tool)
         if decision == "approve":
             rid = f"s{step}-{name}-{entry['args_sha256'][:10]}"
-            ok, ref = self.approver({"id": rid, "tool": name, "effect": tool.effect, "args": args,
-                                     "step": step, "requested_at": now()})
+            ok, ref, problem = _approval(self.approver({"id": rid, "tool": name, "effect": tool.effect,
+                                                        "args": args, "step": step, "requested_at": now()}))
             decision = "approved" if ok else "rejected"
             entry["approval_ref"] = ref
+            if problem:
+                entry["approval_error"] = problem
         entry["decision"] = decision
         if decision in ("deny", "rejected"):
             entry["is_error"] = True
