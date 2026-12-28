@@ -1,0 +1,20 @@
+{
+  "version": "llmkit-test.1",
+  "classes": {
+    "person_identifier": {
+      "severity": "high",
+      "decision": {"by": "privacy-officer", "justification": "fixture policy for the llmkit tests", "covers": ["tests"]},
+      "rules": {"llm": {"action": "redact"}}
+    },
+    "financial": {
+      "severity": "high",
+      "decision": {"by": "privacy-officer", "justification": "fixture policy for the llmkit tests", "covers": ["tests"]},
+      "rules": {"llm": "drop"}
+    },
+    "credential": {
+      "severity": "high",
+      "decision": {"by": "privacy-officer", "justification": "fixture policy for the llmkit tests", "covers": ["tests"]},
+      "rules": {"llm": "drop"}
+    }
+  }
+}

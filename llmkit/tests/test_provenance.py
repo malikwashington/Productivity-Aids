@@ -3,7 +3,7 @@ import json
 import os
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 
 from llmkit import untrusted
 from llmkit._kit import structured_output
@@ -139,6 +139,17 @@ class CliTest(unittest.TestCase):
         code, report = self.run_cli("ingest", "--out-dir", out_dir, "--fail-on", "stretch")
         self.assertEqual(code, 1)
         self.assertIn("1 unsupported", report)
+
+    def test_judge_without_privacy_decision_exits_2(self):
+        out_dir = tempfile.mkdtemp()
+        with open(os.path.join(out_dir, "requests.json"), "w") as fh:
+            json.dump({"items": []}, fh)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            code, _ = self.run_cli("judge", "--out-dir", out_dir)
+        self.assertEqual(code, 2)
+        self.assertIn("privacy decision", err.getvalue())
+        self.assertFalse(os.path.exists(os.path.join(out_dir, "responses_1.json")))
 
     def test_blind_term_blocks_emit(self):
         out_dir = tempfile.mkdtemp()

@@ -473,6 +473,7 @@
     "llmkit": {
       "depends_on": [
         "llm-client",
+        "outbound-privacy",
         "pricing",
         "promptcache",
         "spend",

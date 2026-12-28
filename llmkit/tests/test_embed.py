@@ -4,6 +4,7 @@ import os
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 try:
@@ -14,6 +15,9 @@ except ImportError:
 from llmkit import embed
 
 KEY = "sk-test-not-a-real-key"
+POLICY = str(Path(__file__).resolve().parent / "fixtures" / "llm-policy.json")
+OPT_OUT = {"policy": None, "approval_ref": "test"}
+SECRET = "alice.synthetic@example.test"
 
 
 class FakeTransport:
@@ -100,21 +104,40 @@ class HTTPEmbedderTest(unittest.TestCase):
 
     def make(self, cls=embed.OpenAIEmbedder, replies=None, dims=4, **kw):
         t = FakeTransport(dims, replies)
+        kw.setdefault("privacy", OPT_OUT)
         return cls(dims=dims, transport=t, sleeper=self.sleeps.append, **kw), t
+
+    def test_http_embedder_without_privacy_refused(self):
+        for cls in (embed.OpenAIEmbedder, embed.VoyageEmbedder):
+            with self.assertRaises(TypeError):
+                cls(dims=4, transport=FakeTransport(4))     # privacy is a required keyword
+            with self.assertRaises(ValueError):
+                cls(dims=4, transport=FakeTransport(4), privacy=None)
+            with self.assertRaises(ValueError):
+                cls(dims=4, transport=FakeTransport(4),
+                    privacy={"policy": None, "approval_ref": " "})
+
+    def test_embed_sends_redacted_text(self):
+        for cls in (embed.OpenAIEmbedder, embed.VoyageEmbedder):
+            e, t = self.make(cls, privacy={"policy": POLICY, "approval_ref": "D-1"})
+            e.embed([f"contact {SECRET}", "plain"], "passage")
+            sent = json.dumps(t.calls[0][2])
+            self.assertNotIn(SECRET, sent)
+            self.assertIn("contact", sent)
 
     def test_missing_key_names_variable(self):
         with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "  "}):
             with self.assertRaises(embed.EmbedError) as cm:
-                embed.OpenAIEmbedder()
+                embed.OpenAIEmbedder(privacy=OPT_OUT)
         self.assertIn("OPENAI_API_KEY", str(cm.exception))
         with self.assertRaises(embed.EmbedError) as cm:
-            embed.VoyageEmbedder(key_env="MY_VOYAGE_KEY_UNSET")
+            embed.VoyageEmbedder(key_env="MY_VOYAGE_KEY_UNSET", privacy=OPT_OUT)
         self.assertIn("MY_VOYAGE_KEY_UNSET", str(cm.exception))
 
     def test_key_with_space_rejected_without_echo(self):
         with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "sk-a b"}):
             with self.assertRaises(embed.EmbedError) as cm:
-                embed.OpenAIEmbedder()
+                embed.OpenAIEmbedder(privacy=OPT_OUT)
         self.assertNotIn("sk-a", str(cm.exception))
 
     def test_custom_key_env_and_repr_hides_key(self):
@@ -214,9 +237,9 @@ class HTTPEmbedderTest(unittest.TestCase):
     def test_load_embedder(self):
         self.assertEqual(embed.load_embedder("fake").name, "fake-16")
         self.assertEqual(embed.load_embedder("fake-8").dims, 8)
-        self.assertEqual(embed.load_embedder("text-embedding-3-small").dims, 512)
-        self.assertEqual(embed.load_embedder("voyage").name, "voyage-4-large")
-        o = embed.load_embedder("openai:text-embedding-3-large", dims=256)
+        self.assertEqual(embed.load_embedder("text-embedding-3-small", privacy=OPT_OUT).dims, 512)
+        self.assertEqual(embed.load_embedder("voyage", privacy=OPT_OUT).name, "voyage-4-large")
+        o = embed.load_embedder("openai:text-embedding-3-large", dims=256, privacy=OPT_OUT)
         self.assertEqual((o.name, o.dims), ("text-embedding-3-large", 256))
         for bad in ("fake-0", "cohere", "openai:"):
             with self.assertRaises(ValueError):
@@ -257,6 +280,7 @@ class QueryDeadlineTest(unittest.TestCase):
 
     def run_kind(self, cls, kind, replies=(), **kw):
         clock = VirtualClock(4, replies)
+        kw.setdefault("privacy", OPT_OUT)
         e = cls(dims=4, transport=clock.transport, sleeper=clock.sleep, clock=clock, **kw)
         try:
             return e.embed(["q"], kind), clock
@@ -311,7 +335,7 @@ class QueryDeadlineTest(unittest.TestCase):
                                    ).encode()
 
         with mock.patch.object(embed, "_http_transport", fake):
-            e = embed.OpenAIEmbedder(dims=4)
+            e = embed.OpenAIEmbedder(dims=4, privacy=OPT_OUT)
             e.embed(["q"], "query")
             e.embed(["p"], "passage")
         self.assertTrue(4.0 < seen[0] <= 5.0)
@@ -325,7 +349,7 @@ class QueryDeadlineTest(unittest.TestCase):
             release.wait(10)
             return 200, b""
 
-        e = embed.OpenAIEmbedder(dims=4, transport=hang, query_timeout=0.2,
+        e = embed.OpenAIEmbedder(dims=4, privacy=OPT_OUT, transport=hang, query_timeout=0.2,
                                  query_deadline=0.5)
         started = time.monotonic()
         with self.assertRaisesRegex(embed.EmbedError, "timed out"):
@@ -336,7 +360,7 @@ class QueryDeadlineTest(unittest.TestCase):
         import socket
         for exc in (TimeoutError("t"), socket.timeout("t"),
                     embed.urllib.error.URLError(socket.timeout("t"))):
-            e = embed.OpenAIEmbedder(dims=4, transport=FakeTransport(4, [exc]))
+            e = embed.OpenAIEmbedder(dims=4, privacy=OPT_OUT, transport=FakeTransport(4, [exc]))
             with self.assertRaisesRegex(embed.EmbedError, "timed out"):
                 e.embed(["q"], "query")
 
@@ -360,7 +384,7 @@ class UsageTest(unittest.TestCase):
 
     def test_accumulates_across_calls_and_batches(self):
         t = FakeTransport(2, [self.reply(5), self.reply(7), self.reply(1)])
-        e = embed.OpenAIEmbedder(dims=2, transport=t, max_inputs=1)
+        e = embed.OpenAIEmbedder(dims=2, privacy=OPT_OUT, transport=t, max_inputs=1)
         usage = {}
         e.embed(["a", "b"], "passage", usage=usage)
         e.embed(["c"], "query", usage=usage)
@@ -368,14 +392,14 @@ class UsageTest(unittest.TestCase):
 
     def test_one_missing_count_makes_tokens_unknown_for_good(self):
         t = FakeTransport(2, [self.reply(5), self.reply(None), self.reply(4)])
-        e = embed.OpenAIEmbedder(dims=2, transport=t, max_inputs=1)
+        e = embed.OpenAIEmbedder(dims=2, privacy=OPT_OUT, transport=t, max_inputs=1)
         usage = {}
         e.embed(["a", "b", "c"], "passage", usage=usage)
         self.assertEqual(usage, {"calls": 3, "tokens": None})
 
     def test_failed_calls_are_not_counted(self):
         t = FakeTransport(2, [(400, b"")])
-        e = embed.OpenAIEmbedder(dims=2, transport=t)
+        e = embed.OpenAIEmbedder(dims=2, privacy=OPT_OUT, transport=t)
         usage = {}
         with self.assertRaises(embed.EmbedError):
             e.embed(["a"], "passage", usage=usage)

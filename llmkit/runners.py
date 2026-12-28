@@ -1,10 +1,17 @@
 """Model transports.
 
 A runner is any callable `runner(prompt: str, *, label: str = "") -> str` that sends
-the prompt unchanged and returns the reply text. Everything else (prompt assembly,
+the prompt and returns the reply text. Everything else (prompt assembly,
 parsing, validation, retries, writing results) lives in the caller, so swapping the
 Claude CLI for an HTTP API, a local model or a test fake changes nothing else.
 `label` names the call for logs and is not part of the prompt.
+
+Privacy: `gated(runner, privacy=..., who=...)` is the one place a runner gets its privacy
+rule. It loads the outbound-privacy decision (a redaction policy, or an explicit opt-out
+with an approval_ref) when it wraps, so a missing decision raises before any prompt is
+sent, and the returned runner redacts every prompt through it. A runner that leaves this
+module is returned only through `gated(...)`; any runner added later (codex, agy, kimi) must
+be too. The raw builders are private.
 """
 from __future__ import annotations
 
@@ -13,7 +20,9 @@ import subprocess
 import tempfile
 from typing import Callable, Protocol
 
-__all__ = ["Runner", "RunnerError", "claude_cli"]
+from ._kit import load_privacy
+
+__all__ = ["Runner", "RunnerError", "claude_cli", "gated"]
 
 
 class Runner(Protocol):
@@ -24,10 +33,28 @@ class RunnerError(RuntimeError):
     """The transport failed: the process could not start, exited non-zero, or timed out."""
 
 
-def claude_cli(model: str | None = None, *, timeout: float = 900,
+def gated(runner: Runner, *, privacy: dict | None, who: str) -> Runner:
+    """`runner` behind the privacy gate: each prompt is redacted by the loaded decision
+    before it reaches `runner`. `privacy` is `{"policy": <file or None>, "approval_ref": id}`;
+    None, or a blank approval_ref, raises here, at wrap time. The result carries `.argv` when
+    `runner` has one, plus `.approval_ref` and `.privacy_profile` for logs."""
+    gate = load_privacy(privacy, who=who)
+
+    def gated_runner(prompt: str, *, label: str = "") -> str:
+        return runner(gate.redact_text(prompt), label=label)
+
+    if hasattr(runner, "argv"):
+        gated_runner.argv = runner.argv
+    gated_runner.approval_ref = gate.approval_ref
+    gated_runner.privacy_profile = gate.profile()
+    return gated_runner
+
+
+def claude_cli(model: str | None = None, *, privacy: dict | None, timeout: float = 900,
                executable: str = "claude", extra_args: tuple = (),
                cwd: str | None = None, run: Callable = subprocess.run) -> Runner:
-    """A runner that spawns one `claude --print` per call, with the prompt on stdin.
+    """A runner that spawns one `claude --print` per call, with the prompt on stdin, behind
+    `gated(..., privacy=privacy)`: it needs a privacy decision and sends the redacted prompt.
 
     The judge gets no tools: `--tools ""` removes every built-in tool and
     `--strict-mcp-config` with no `--mcp-config` loads no MCP servers. A model reading
@@ -40,6 +67,13 @@ def claude_cli(model: str | None = None, *, timeout: float = 900,
     it through `extra_args` only if you use an API key.
 
     `run` is the subprocess seam, so tests never reach the real binary."""
+    raw = _claude_cli_raw(model, timeout=timeout, executable=executable,
+                          extra_args=extra_args, cwd=cwd, run=run)
+    return gated(raw, privacy=privacy, who="claude_cli")
+
+
+def _claude_cli_raw(model, *, timeout, executable, extra_args, cwd, run) -> Runner:
+    """The ungated `claude --print` runner; private so no public path skips the gate."""
     exe = shutil.which(executable) or executable
     argv = [exe, "--print", "--output-format", "text",
             "--tools", "", "--strict-mcp-config"]

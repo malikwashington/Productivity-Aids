@@ -84,11 +84,21 @@ def cmd_judge(args) -> int:
     from ..runners import claude_cli
     from .judge import judge_items
 
+    if not args.approval_ref:
+        print("ERROR: judge sends the worklist to a model, so it needs a privacy decision: "
+              "--approval-ref ID, and --privacy-policy PATH to redact (omit the policy only "
+              "to opt out of redaction under that approval)", file=sys.stderr)
+        return 2
+    try:
+        runner = claude_cli(model=args.model, privacy={"policy": args.privacy_policy,
+                                                       "approval_ref": args.approval_ref})
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
     doc = _load(_p(args.out_dir, "requests.json"))
     if doc is None:
         print("ERROR: no requests.json; run `emit` first", file=sys.stderr)
         return 2
-    runner = claude_cli(model=args.model)
     failed = False
     for k in range(args.first_run, args.first_run + args.runs):
         print(f"run {k}:")
@@ -166,6 +176,10 @@ def main(argv=None) -> int:
     j.add_argument("--runs", type=int, default=1, help="independent runs (worst wins)")
     j.add_argument("--first-run", type=int, default=1, help="number of the first run file")
     j.add_argument("--model")
+    j.add_argument("--privacy-policy", metavar="PATH",
+                   help="redaction policy file for destination llm; omit to opt out")
+    j.add_argument("--approval-ref", metavar="ID",
+                   help="id of the privacy decision (required to send anything)")
     j.add_argument("--chunk", type=int, default=20, help="statements per call")
     j.add_argument("--workers", type=int, default=4)
     j.add_argument("--attempts", type=int, default=3)
