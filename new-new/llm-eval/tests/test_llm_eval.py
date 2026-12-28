@@ -73,7 +73,7 @@ class Scorers(unittest.TestCase):
         self.assertTrue(score("json_schema", '```json\n{"a": 1}\n```', schema=schema)["pass"])
         r = score("json_schema", '{"a": "x"}', schema=schema)
         self.assertFalse(r["pass"])
-        self.assertIn("sha256:", r["detail"])      # the schema errors quote the output, so they are withheld
+        self.assertIn("<withheld>", r["detail"])      # the schema errors quote the output, so they are withheld
 
 
 class Judge(unittest.TestCase):
@@ -403,7 +403,7 @@ class ScorerDetailLeakTests(unittest.TestCase):
         for name, text in files.items():
             self.assertNotIn(self.ADDRESS, text, name)
             self.assertNotIn("alice", text, name)
-        self.assertIn("sha256:", files["results.jsonl"])      # still says what failed
+        self.assertIn("<withheld>", files["results.jsonl"])      # still says what failed
 
     @unittest.skipUnless(SO_DIR, "structured-output sibling missing")
     def test_other_scorers_do_not_quote_output_by_default(self):
@@ -459,6 +459,27 @@ class ScorerDetailLeakTests(unittest.TestCase):
         self.assertFalse(r["results"][0]["pass"])
         for n in ("results.jsonl", "EVAL.md", "run.json"):
             self.assertNotIn(self.ADDRESS, (self.d / "o" / n).read_text(encoding="utf-8"), n)
+
+    @unittest.skipUnless(SO_DIR, "structured-output sibling missing")
+    def test_withheld_detail_is_a_function_of_nothing_in_the_output(self):
+        specs = {"exact": {"type": "exact"}, "contains_all": {"type": "contains_all", "values": ["zzz"]},
+                 "contains_none": {"type": "contains_none", "values": ["4111111111111111", "5500005555"]},
+                 "regex": {"type": "regex", "pattern": "zzz"},
+                 "json_schema": {"type": "json_schema", "schema": {"type": "object"}},
+                 "numeric_tolerance": {"type": "numeric_tolerance", "value": 5},
+                 "set_f1": {"type": "set_f1"}, "citation_present": {"type": "citation_present", "allowed": ["d"]},
+                 "max_latency_ms": {"type": "max_latency_ms", "value": 1},
+                 "max_cost_usd": {"type": "max_cost_usd", "value": 1}}
+        self.assertEqual(set(specs), set(ev.SCORERS), "a new scorer needs a spec here")
+        for name, spec in specs.items():
+            details = []
+            for card in ("4111111111111111", "5500005555"):          # different value, different length
+                files = self.run_case({"id": "a", "input": "x", "scorers": [spec], "expected": "y"},
+                                      "card %s [%s]" % (card, card))
+                row = json.loads(files["results.jsonl"].splitlines()[0])
+                details.append([sc["detail"] for sc in row["scores"]])
+            self.assertEqual(details[0], details[1], name)
+            self.assertNotIn("sha256:", json.dumps(details), name)
 
     def test_numeric_got_is_withheld_it_is_text_from_the_output(self):
         files = self.run_case({"id": "a", "input": "x", "scorers": [{"type": "numeric_tolerance"}],

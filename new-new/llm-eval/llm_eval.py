@@ -217,9 +217,9 @@ def _r(ok: bool, detail: str = "", score: Optional[float] = None) -> dict:
 
 
 def withheld(text) -> str:
-    """Stands in for model output in a detail when output is not retained: what it was, not what it said."""
-    text = str(text)
-    return f"<{len(text)} chars sha256:{sha256_text(text)[:12]}>"
+    """Stands in for model output in a detail when output is not retained. Nothing is derived from the
+    value (no hash, no length): a short or guessable value would be recoverable from either."""
+    return "<withheld>"
 
 
 def echo(ctx: dict, text) -> str:
