@@ -5,6 +5,7 @@ import io
 import json
 import math
 import os
+import pathlib
 import shutil
 import sqlite3
 import sys
@@ -27,6 +28,16 @@ def load(path, name):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def scandir_patches(fake):
+    """Patches that make every directory listing go through fake, on every supported Python: os.walk looks
+    up os.scandir when it runs, but Python 3.9's pathlib bound its own reference at import."""
+    patches = [mock.patch.object(os, "scandir", fake)]
+    accessor = getattr(pathlib, "_NormalAccessor", None)
+    if accessor is not None and hasattr(accessor, "scandir"):
+        patches.append(mock.patch.object(accessor, "scandir", staticmethod(fake)))
+    return patches
 
 
 def run_cli(*argv):
@@ -186,12 +197,50 @@ class SourceReadErrors(Base):
             return real(path)
 
         idx = self.tmp / "flaky.sqlite"
-        with mock.patch.object(rl.os, "scandir", flaky), mock.patch.object(rl, "open_index", wraps=rl.open_index) as opened:
+        with contextlib.ExitStack() as stack:
+            for patch in scandir_patches(flaky):
+                stack.enter_context(patch)
+            opened = stack.enter_context(mock.patch.object(rl, "open_index", wraps=rl.open_index))
             with self.assertRaises((rl.ConfigError, OSError)) as cm:
                 rl.build_index(str(idx), [str(a), str(b)], self.cfg, log=lambda *_: None)
         self.assertIn(str(b), str(cm.exception))
         opened.assert_not_called()
         self.assertFalse(idx.exists())
+
+    @unittest.expectedFailure
+    def test_directory_classification_error_does_not_bypass_the_collision_check(self):
+        """Open gap (adversary F1 at dc98159): os.walk treats a folder whose type check fails as a file name,
+        the stat then finds a folder and drops it, so a colliding name inside it goes unseen and the build
+        succeeds. Wanted: the collision is refused or the build stops on the error. Parked at the round cap by a controller ruling; routed to the final review's fix wave."""
+        a, b = self.tmp / "ra", self.tmp / "rb"
+        for r in (a, b):
+            (r / "sub").mkdir(parents=True)
+            (r / "sub" / "a.md").write_text("# T\n\nbody " + r.name + "\n")
+        real, fault = os.DirEntry.is_dir, [str(b / "sub")]
+
+        def is_dir(entry, *args, **kwargs):
+            if fault and entry.path == fault[0]:
+                raise OSError(5, "injected: transient I/O error", fault.pop())
+            return real(entry, *args, **kwargs)
+
+        with mock.patch.object(os.DirEntry, "is_dir", is_dir):
+            try:
+                stats = rl.build_index(str(self.tmp / "cls.sqlite"), [str(a), str(b)], self.cfg, log=lambda *_: None)
+            except (rl.ConfigError, OSError):
+                return
+        self.fail(f"the collision in sub/a.md went unseen and the build succeeded: {stats}")
+
+    @unittest.expectedFailure
+    def test_directory_symlink_is_not_followed(self):
+        """Open gap, a regression from round 5 (adversary F3 at dc98159): the strict walk follows folder
+        symlinks (followlinks=True), where rglob did not, so a linked archive brings its documents in.
+        Wanted: a linked folder contributes nothing, as before. Parked at the round cap by a controller ruling; routed to the final review's fix wave."""
+        archive = self.tmp / "archive"
+        archive.mkdir()
+        (archive / "old.md").write_text("# Old\n\nwithdrawn text\n")
+        os.symlink(str(archive), str(self.docs / "linked"))
+        self.build()
+        self.assertNotIn("linked/old.md", self._sources(self.idx))
 
     def test_unreadable_subfolder_at_depth_2_stops_the_build(self):
         deep = self.docs / "a" / "b"

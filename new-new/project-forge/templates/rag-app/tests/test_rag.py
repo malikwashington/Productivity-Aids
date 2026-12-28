@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 import os
+import pathlib
 import shutil
 import sqlite3
 import subprocess
@@ -20,6 +21,16 @@ from contextlib import closing
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def scandir_patches(fake):
+    """Patches that make every directory listing go through fake, on every supported Python: os.walk looks
+    up os.scandir when it runs, but Python 3.9's pathlib bound its own reference at import."""
+    patches = [mock.patch.object(os, "scandir", fake)]
+    accessor = getattr(pathlib, "_NormalAccessor", None)
+    if accessor is not None and hasattr(accessor, "scandir"):
+        patches.append(mock.patch.object(accessor, "scandir", staticmethod(fake)))
+    return patches
 
 
 def run(*argv):
@@ -804,9 +815,65 @@ class Rebuild(unittest.TestCase):
                 raise PermissionError(f"injected: cannot list {path}")
             return real(path)
 
-        rc, raised, err = self._main(bi, mock.patch.object(bi.os, "scandir", listing))
+        rc, raised, err = self._main(bi, *scandir_patches(listing))
         self.assertIsNone(raised, err)
         self._assert_build_stopped(rc, err, state, src)
+
+    @unittest.expectedFailure
+    def test_directory_classification_error_stops_the_build(self):
+        """Open gap (adversary F1 at dc98159): a source folder whose type check fails is taken for a file name
+        and then dropped, so its documents are left out and the rebuild publishes without them. Wanted: the
+        build stops (or the folder is read). Parked at the round cap by a controller ruling; routed to the final review's fix wave."""
+        bi, idx, corpus, state = self._publish_env()
+        sub = (self.proj / "docs/source/sub").resolve()
+        sub.mkdir()
+        (sub / "extra.md").write_text("Extra policy text.\n")
+        real, fault = os.DirEntry.is_dir, [str(sub)]
+
+        def is_dir(entry, *args, **kwargs):
+            if fault and entry.path == fault[0]:
+                raise OSError(5, "injected: transient I/O error", fault.pop())
+            return real(entry, *args, **kwargs)
+
+        rc, raised, err = self._main(bi, mock.patch.object(os.DirEntry, "is_dir", is_dir))
+        if rc == 0:
+            self.assertTrue((self.out / "corpus/sub/extra.md").exists(), "sub/ was skipped silently and published")
+        else:
+            self.assertEqual(self._disk(state), self.UNCHANGED)
+
+    @unittest.expectedFailure
+    def test_overlapping_failed_build_cannot_strip_the_first_publication(self):
+        """Open gap (adversary F2 at dc98159): a second build on the same out/ that fails removes the shared
+        .rag.sqlite.tmp; the first run then reads "no index before, no index now" as published and exits 0
+        with a corpus and no index. Wanted: both outputs published with exit 0, or neither. Parked at the round cap by a controller ruling; routed to the final review's fix wave."""
+        bi = self._load_script()
+        other = Path(self.tmp.name) / "proj-b"
+        shutil.copytree(str(self.proj), str(other))
+        (other / "tools/redact/redact.json").write_text("{not json")
+        real_build = bi.build
+
+        def build(*args):
+            result = real_build(*args)
+            subprocess.run([sys.executable, "scripts/build_index.py", "--out", str(self.out)],
+                           cwd=str(other), capture_output=True, text=True)
+            return result
+
+        rc, raised, err = self._main(bi, mock.patch.object(bi, "build", build))
+        published = {"corpus", "rag.sqlite"} & {p.name for p in self.out.iterdir()}
+        self.assertEqual(published, {"corpus", "rag.sqlite"} if rc == 0 else set(), f"exit {rc}: {err}")
+
+    @unittest.expectedFailure
+    def test_directory_symlink_in_sources_is_not_followed(self):
+        """Open gap, a regression from round 5 (adversary F3 at dc98159): the strict walk follows folder
+        symlinks, where rglob did not, so a linked archive brings withdrawn documents back into the corpus.
+        Wanted: a linked folder contributes nothing, as before. Parked at the round cap by a controller ruling; routed to the final review's fix wave."""
+        archive = Path(self.tmp.name) / "archive"
+        archive.mkdir()
+        (archive / "withdrawn.md").write_text("Withdrawn policy text.\n")
+        os.symlink(str(archive), str(self.proj / "docs/source/linked"))
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        self.assertFalse((self.out / "corpus/linked/withdrawn.md").exists(), "the linked folder was followed")
 
     def test_unreadable_subfolder_at_depth_2_stops_the_build(self):
         deep = self.proj / "docs/source/a/b"
