@@ -1000,6 +1000,36 @@ class CostAccounting(unittest.TestCase):
         self.assertFalse(score("max_cost_usd", O("x", cost_usd=0.011), value=0.01)["pass"])
 
 
+class CostGapsParked(unittest.TestCase):
+    """Cost gaps found in Task 10 and left open. Each test asserts what a user would want."""
+    CAND, RUBRIC, MISSING, Priced = CostAccounting.CAND, CostAccounting.RUBRIC, CostAccounting.MISSING, CostAccounting.Priced
+    setUp, tearDown, run_cases = CostAccounting.setUp, CostAccounting.tearDown, CostAccounting.run_cases
+
+    @unittest.expectedFailure
+    def test_calibrate_reports_its_judge_spend(self):
+        """Gap: calibrate() runs k judge calls per labelled row and drops their cost; its report has no
+        cost figure, so calibration spend is never accounted for."""
+        lab = self.d / "l.jsonl"
+        lab.write_text(json.dumps({"id": "a", "output": self.CAND, "human": {"faithful": 1}}) + "\n")
+        cfg = {"model_under_test": "claude-sonnet-5-5",
+               "judge": {"model": "claude-haiku-5-5", "k": 3, "rubric": self.RUBRIC}}
+        rep = ev.calibrate(cfg, lab, self.Priced([], [1.0, 1.0, self.MISSING]))
+        self.assertEqual(rep["cost"], {"judge_usd": 2.0, "unpriced_calls": 1})
+
+    @unittest.expectedFailure
+    def test_results_jsonl_stays_strict_json_for_a_nan_cost(self):
+        """Gap: the per-case cost_usd in results.jsonl is the reported value as given, so a NaN or
+        infinite cost is written as a bare NaN/Infinity token, which strict JSON readers reject (the
+        manifest already counts it as unpriced)."""
+        self.run_cases(self.Priced([float("nan")], []), judges=0)
+
+        def refuse(token):
+            raise ValueError(f"non-JSON constant {token}")
+
+        for line in (self.d / "o" / "results.jsonl").read_text().splitlines():
+            json.loads(line, parse_constant=refuse)
+
+
 def _ev_get(o, k):
     return o.get(k) if isinstance(o, dict) else getattr(o, k, None)
 
