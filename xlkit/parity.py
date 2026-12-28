@@ -189,19 +189,20 @@ def check(workbook, output, links, *, rel_tol: float = 1e-9, abs_tol: float = 1e
         raise ValueError("no links: nothing to compare")
     results = []
     cells = [split_cell(link.cell) for link in links]
-    cover = list(dict.fromkeys(sheet for sheet, _ in cells)) if cover is None else list(cover)
+    cover = list(dict.fromkeys(sheet for sheet, _ in cells) if cover is None else dict.fromkeys(cover))
     unknown = [name for name in dict.fromkeys([s for s, _ in cells] + list(cover)) if name not in workbook.sheets]
     if unknown:
         raise ValueError(f"no sheet named {', '.join(map(repr, unknown))} in the workbook")
     for link, (sheet, ref) in zip(links, cells):
         expected = workbook.value(sheet, ref)
         try:
-            actual = get_path(output, link.path)
+            actual, found = get_path(output, link.path), True
         except PathError:
-            results.append(Result(link, expected, None, "missing"))
-            continue
+            actual, found = None, False
         if expected is None and workbook.formula(sheet, ref) is not None:
             status = "uncached"
+        elif not found:
+            status = "missing"
         else:
             status = "match" if _same(expected, actual, rel_tol, abs_tol) else "mismatch"
         results.append(Result(link, expected, actual, status))
