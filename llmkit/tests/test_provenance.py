@@ -23,6 +23,9 @@ def statements():
     ]
 
 
+IDENTITY = lambda text: text  # tests with a fake runner pass the redactor explicitly
+
+
 def fake_judge(prompt, *, label=""):
     """Marks any statement mentioning 60% unsupported, everything else supported."""
     # The fence description quotes the markers too; the block itself starts a line.
@@ -90,7 +93,7 @@ class JudgeTest(unittest.TestCase):
             calls.append(label)
             return fake_judge(prompt)
 
-        out, failures = judge.judge_items(items, counting, log=lambda *_: None)
+        out, failures = judge.judge_items(items, counting, log=lambda *_: None, redact=IDENTITY)
         self.assertEqual(failures, [])
         self.assertEqual(len(calls), 2)
         self.assertEqual(set(out["responses"]), {"item-0001", "item-0002", "item-0003",
@@ -99,7 +102,7 @@ class JudgeTest(unittest.TestCase):
 
     def test_garbage_reply_is_retried_then_reported(self):
         items, _, _ = core.build_worklist(statements()[3:], {})
-        out, failures = judge.judge_items(items, lambda p, *, label="": "no json here",
+        out, failures = judge.judge_items(items, lambda p, *, label="": "no json here", redact=IDENTITY,
                                           attempts=2, log=lambda *_: None)
         self.assertEqual(out["responses"], {})
         self.assertEqual(len(failures), 1)
@@ -122,7 +125,7 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 0)
         with open(os.path.join(out_dir, "requests.json")) as fh:
             items = json.load(fh)["items"]
-        responses, _ = judge.judge_items(items, fake_judge, log=lambda *_: None)
+        responses, _ = judge.judge_items(items, fake_judge, log=lambda *_: None, redact=IDENTITY)
         with open(os.path.join(out_dir, "responses_1.json"), "w") as fh:
             json.dump(responses, fh)
 
@@ -160,6 +163,31 @@ class CliTest(unittest.TestCase):
         body = untrusted.unfence(sent[sent.rindex("\n<<<U:") + 1:].strip())
         self.assertEqual(json.loads(body)["sources"],
                          ["Call:\n[PHONE]\nBank:\n[IBAN]\nMail:\n[EMAIL]"])
+
+    def test_public_judge_items_redacts_through_the_gated_runner(self):
+        from llmkit.runners import claude_cli
+        from llmkit.tests.test_runners import FakeRun, POLICY
+        run = FakeRun(stdout=json.dumps({"responses": {"item-0001": {"verdict": "supported",
+                                                                       "claims": []}}}))
+        runner = claude_cli(cwd=".", run=run, privacy={"policy": POLICY, "approval_ref": "D"})
+        items = core.build_worklist([{"ref": "a", "text": "Contact us",
+                                      "sources": ["Call:\n415-555-0123"]}], {})[0]
+        judge.judge_items(items, runner, log=lambda *_: None)
+        self.assertNotIn("415-555-0123", run.calls[0][1]["input"])
+
+    def test_ungated_runner_without_redact_is_refused(self):
+        items = core.build_worklist([{"ref": "a", "text": "t", "sources": ["s"]}], {})[0]
+        with self.assertRaises(ValueError):
+            judge.judge_items(items, fake_judge, log=lambda *_: None)
+
+    def test_serialized_prompt_is_not_redacted_a_second_time(self):
+        from llmkit.runners import gated
+        from llmkit.tests.test_runners import POLICY
+        items = core.build_worklist([{"ref": "a", "text": "Contact us",
+                                      "sources": ["Suffix:\n@example.test"]}], {})[0]
+        runner = gated(fake_judge, privacy={"policy": POLICY, "approval_ref": "D"}, who="x")
+        _, failures = judge.judge_items(items, runner, attempts=1, log=lambda *_: None)
+        self.assertEqual(failures, [])
 
     def test_judge_without_flags_prints_the_outbound_privacy_message(self):
         err = io.StringIO()

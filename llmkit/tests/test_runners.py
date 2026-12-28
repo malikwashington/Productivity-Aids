@@ -67,6 +67,21 @@ class PrivacyGateTest(unittest.TestCase):
         self.assertEqual(runner(SECRET), SECRET)
         self.assertEqual(runner.argv, ["tool"])
 
+    def test_extra_args_text_is_redacted(self):
+        fake = FakeRun()
+        runner = claude_cli(run=fake, privacy={"policy": POLICY, "approval_ref": "D-1"},
+                            extra_args=("--append-system-prompt", f"mail {SECRET}"))
+        runner("hello")
+        self.assertNotIn(SECRET, repr(fake.calls))
+        self.assertNotIn(SECRET, repr(runner.argv))
+
+    def test_send_built_sends_the_built_prompt_without_a_second_pass(self):
+        seen = []
+        runner = gated(lambda prompt, *, label="": seen.append(prompt) or "ok",
+                       privacy={"policy": POLICY, "approval_ref": "D-1"}, who="x")
+        runner.send_built(lambda redact: "a\\n@example.test " + redact(SECRET), label="t")
+        self.assertEqual(seen, ["a\\n@example.test [EMAIL]"])
+
     def test_claude_cli_redacts_prompt(self):
         fake = FakeRun()
         runner = claude_cli(run=fake, privacy={"policy": POLICY, "approval_ref": "D-1"})

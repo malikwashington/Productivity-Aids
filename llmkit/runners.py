@@ -13,11 +13,13 @@ sent, and the returned runner redacts every prompt through it. A runner that lea
 module is returned only through `gated(...)`; any runner added later (codex, agy, kimi) must
 be too. The raw builders are private.
 
-The gate's pass over the finished prompt is a backstop, not the mechanism. A caller that
-embeds text in JSON or any other escaped format redacts the values first, with `.redact`
-on the gated runner, and only then serializes: inside an escape such as `\\n` the
-detectors' boundaries shift, so a value can slip through, or a replacement can cut an
-escape in half and leave the document invalid.
+A gated runner has two entry points. `runner(prompt)` is for plain-text prompts: the gate
+redacts the whole string. `runner.send_built(build, label=...)` is for prompts that embed
+text in JSON or another escaped format: the gate calls `build(redact)` with its text
+redactor and sends the returned string as it is, with no second pass. `build` is the only
+place the values are serialized, so it redacts each value first. Never redact a serialized
+form: inside an escape such as `\\n` the detectors' boundaries shift, so a value slips
+through or a replacement cuts the escape in half and leaves the document invalid.
 """
 from __future__ import annotations
 
@@ -40,20 +42,25 @@ class RunnerError(RuntimeError):
 
 
 def gated(runner: Runner, *, privacy: dict | None, who: str) -> Runner:
-    """`runner` behind the privacy gate: each prompt is redacted by the loaded decision
-    before it reaches `runner`. `privacy` is `{"policy": <file or None>, "approval_ref": id}`;
-    None, or a blank approval_ref, raises here, at wrap time. The result carries `.argv` when
-    `runner` has one, plus `.approval_ref` and `.privacy_profile` for logs, and `.redact`, the
-    gate's text rewrite.
+    """`runner` behind the privacy gate. `privacy` is `{"policy": <file or None>,
+    "approval_ref": id}`; None, or a blank approval_ref, raises here, at wrap time.
 
-    Redacting the finished prompt is a backstop. A caller that embeds text in JSON or another
-    escaped format must call `.redact` on each value BEFORE serializing; after serializing,
-    detector boundaries inside escapes shift and values leak or the document breaks."""
+    Two entry points. `result(prompt, label=)` redacts the whole prompt: use it for plain
+    text. `result.send_built(build, label=)` calls `build(redact)` and sends what it returns
+    unchanged: use it when the prompt serializes text into JSON or another escaped format,
+    and redact each value inside `build` before serializing. Never redact a serialized form;
+    detector boundaries shift inside escapes, so values leak and the document can break.
+    The result carries `.argv` when `runner` has one, plus `.approval_ref`,
+    `.privacy_profile` and `.redact` (the gate's text rewrite)."""
     gate = load_privacy(privacy, who=who)
 
     def gated_runner(prompt: str, *, label: str = "") -> str:
         return runner(gate.redact_text(prompt), label=label)
 
+    def send_built(build, *, label: str = "") -> str:
+        return runner(build(gate.redact_text), label=label)
+
+    gated_runner.send_built = send_built
     if hasattr(runner, "argv"):
         gated_runner.argv = runner.argv
     gated_runner.redact = gate.redact_text
@@ -66,7 +73,8 @@ def claude_cli(model: str | None = None, *, privacy: dict | None, timeout: float
                executable: str = "claude", extra_args: tuple = (),
                cwd: str | None = None, run: Callable = subprocess.run) -> Runner:
     """A runner that spawns one `claude --print` per call, with the prompt on stdin, behind
-    `gated(..., privacy=privacy)`: it needs a privacy decision and sends the redacted prompt.
+    `gated(..., privacy=privacy)`: it needs a privacy decision and sends the redacted prompt;
+    `extra_args` strings are redacted too, and `runner.argv` shows the redacted values.
 
     The judge gets no tools: `--tools ""` removes every built-in tool and
     `--strict-mcp-config` with no `--mcp-config` loads no MCP servers. A model reading
@@ -79,6 +87,9 @@ def claude_cli(model: str | None = None, *, privacy: dict | None, timeout: float
     it through `extra_args` only if you use an API key.
 
     `run` is the subprocess seam, so tests never reach the real binary."""
+    gate = load_privacy(privacy, who="claude_cli")
+    # extra_args reach the model too (`--append-system-prompt`), so they pass the gate as well.
+    extra_args = tuple(gate.redact_text(a) if isinstance(a, str) else a for a in extra_args)
     raw = _claude_cli_raw(model, timeout=timeout, executable=executable,
                           extra_args=extra_args, cwd=cwd, run=run)
     return gated(raw, privacy=privacy, who="claude_cli")

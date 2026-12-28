@@ -100,8 +100,7 @@ def cmd_judge(args) -> int:
     for k in range(args.first_run, args.first_run + args.runs):
         print(f"run {k}:")
         out, failures = judge_items(doc["items"], runner, chunk=args.chunk,
-                                    workers=args.workers, attempts=args.attempts,
-                                    redact=runner.redact)
+                                    workers=args.workers, attempts=args.attempts)
         path = fsio.atomic_write_json(_p(args.out_dir, f"responses_{k}.json"), out)
         print(f"  {len(out['responses'])}/{len(doc['items'])} answered -> {path}")
         failed = failed or bool(failures)

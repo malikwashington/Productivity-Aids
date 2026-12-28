@@ -52,11 +52,11 @@ def plan_batches(items: list, chunk: int) -> tuple[list, dict]:
     return batches, groups
 
 
-def build_prompt(sources: list, statements: list, redact=None) -> str:
-    """`redact`, when given, rewrites each source and statement text BEFORE the worklist is
-    serialized to JSON; redacting the serialized string would shift detector boundaries
-    inside escapes, leaking values and breaking the JSON."""
-    red = redact or (lambda text: text)
+def build_prompt(sources: list, statements: list, redact) -> str:
+    """`redact` rewrites each source and statement text BEFORE the worklist is serialized to
+    JSON; redacting the serialized string would shift detector boundaries inside escapes,
+    leaking values and breaking the JSON."""
+    red = redact
     payload = json.dumps({"sources": [red(x) if isinstance(x, str) else x for x in sources],
                           "statements": {s["id"]: red(s["text"]) for s in statements}},
                          indent=1, ensure_ascii=False)
@@ -71,18 +71,38 @@ def build_prompt(sources: list, statements: list, redact=None) -> str:
             + json.dumps(VERDICT_SCHEMA, indent=1) + "\n\n" + fenced + "\n")
 
 
+def _send(runner, redact):
+    """-> send(build, label): how a prompt built from `build(redact)` reaches `runner`.
+
+    A gated runner has `send_built` and supplies its own redactor, sending the built prompt
+    as it is. A runner with no gate is refused unless the caller passes `redact` explicitly
+    (tests with a fake runner); there is no identity default."""
+    send_built = getattr(runner, "send_built", None)
+    if send_built is not None:
+        return lambda build, label: send_built(build, label=label)
+    if redact is None:
+        raise ValueError("the judge sends source text to a model, so its runner must be "
+                         "gated (llmkit.runners.gated or claude_cli) or the caller must "
+                         "pass an explicit redact= callable; refusing an ungated runner")
+    return lambda build, label: runner(build(redact), label=label)
+
+
 def judge_batch(sources: list, statements: list, runner, *, attempts: int = 3,
                 label: str = "", redact=None) -> tuple[dict | None, str | None]:
     """-> (verdicts by statement id, problem). verdicts is None when every attempt
     failed; problem names a partial answer or the last failure."""
-    prompt = build_prompt(sources, statements, redact)
+    send = _send(runner, redact)
+
+    def build(red):
+        return build_prompt(sources, statements, red)
+
     ids = {s["id"] for s in statements}
     need = max(1, int(MIN_ANSWERED * len(ids)))
     problem = None
     so = structured_output()
     for attempt in range(1, attempts + 1):
         try:
-            parsed = so.extract_json(runner(prompt, label=label), envelope_key="responses")
+            parsed = so.extract_json(send(build, label), envelope_key="responses")
         except Exception as exc:          # a runner error is retried like a bad reply
             problem = f"attempt {attempt}: {type(exc).__name__}: {exc}"
             time.sleep(2 * attempt)
@@ -102,11 +122,14 @@ def judge_items(items: list, runner, *, chunk: int = 20, workers: int = 4,
                 attempts: int = 3, log=print, redact=None) -> tuple[dict, list]:
     """Judge a worklist. -> ({"responses": {item id: verdict}}, failures).
 
-    `redact` (a runner's `.redact`) is applied to every source and statement text before the
-    prompt is serialized.
+    The runner must be gated (it then supplies the redaction through `send_built`), or the
+    caller passes an explicit `redact` callable; an ungated runner without one is refused
+    with ValueError. Every source and statement text is redacted before the prompt is
+    serialized.
 
     The first batch runs alone so a provider's prompt cache is warm before the rest
     run in parallel."""
+    _send(runner, redact)             # refuse an ungated runner before any work
     batches, groups = plan_batches(items, chunk)
     log(f"{len(items)} item(s) -> {len(groups)} unique judgment(s) -> "
         f"{len(batches)} call(s) of <= {chunk}")
