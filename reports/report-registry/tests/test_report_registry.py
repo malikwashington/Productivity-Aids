@@ -322,6 +322,39 @@ class DeclaredColumnsTest(Case):
             self.run_all(FakeStatements(DECLARED, []), filters={"nope": 1})
         self.assertNotIn("malformed column", str(ctx.exception))
 
+    def declare_with(self, **fields):
+        report = {"id": "RPT-001", "name": "Orders", "output": "orders", "source_views": [], "notes": "",
+                  "status": "certified", "runnable": True, "missing_columns": [], "parameters": [],
+                  "columns": [{"name": "id", "type": "INT", "label": "id"}], "approved_filters": []}
+        report.update(fields)
+        self.registry.write_text(json.dumps({"output_catalog": "cat", "output_schema": "sch",
+                                             "output_prefix": "", "reports": [report]}), encoding="utf-8")
+
+    def test_malformed_definition_shape_is_a_report_error(self):
+        cases = ({"columns": 5}, {"columns": "id"}, {"parameters": ["x"]}, {"parameters": {}},
+                 {"approved_filters": [1]}, {"approved_filters": "x"})
+        for fields in cases:
+            with self.subTest(fields=fields):
+                self.declare_with(**fields)
+                sx = FakeStatements([("id", "INT")], [])
+                with self.assertRaises(rc.ReportError) as ctx:
+                    self.run_all(sx)
+                with self.assertRaises(rc.ReportError):
+                    self.service(sx).export_report("RPT-001", fmt="csv")
+                self.assertIn("RPT-001", str(ctx.exception))
+                self.assertEqual(sx.calls, [])
+                self.assertFalse((self.dir / "exports").exists())
+        self.declare_with(parameters=["x"])
+        with self.assertRaises(rc.ReportError) as ctx:
+            self.run_all(FakeStatements([("id", "INT")], []))
+        self.assertIn("parameters[0] is not an object", str(ctx.exception))
+
+    def test_blocked_reason_still_comes_first_with_a_malformed_field(self):
+        self.declare_with(status="blocked", runnable=False, blocked_reason="No approved source",
+                          parameters=["x"], approved_filters=[1])
+        with self.assertRaisesRegex(rc.ReportError, "No approved source"):
+            self.run_all(FakeStatements([("id", "INT")], []))
+
     def test_malformed_column_entry_is_a_report_error(self):
         self.declare(["id"])
         with self.assertRaises(rc.ReportError):

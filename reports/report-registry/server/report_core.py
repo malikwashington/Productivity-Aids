@@ -269,23 +269,38 @@ class ReportRegistry:
                 "Each report in reports.json needs status, runnable, columns, parameters, approved_filters and "
                 "missing_columns; see reports.example.json.")
         triples = self._triples(filters)
-        # a column entry that is not an object cannot be read by the contract: let the contract refuse on the
-        # entries it can read first (blocked, not runnable, ...), then refuse the declaration itself
-        readable = [c for c in r['columns'] if isinstance(c, dict)]
-        shown = r if len(readable) == len(r['columns']) else dict(r, columns=readable)
+        # The contract cannot read a malformed definition, so it resolves on a copy holding only the readable
+        # entries: its own refusals (blocked, not runnable, status) come first, then the shape is refused.
+        problem, shown = self._shape(r)
         try:
             binding = report_contract.Report(shown).resolve(params=params, filters=triples, columns=columns)
         except report_contract.ContractError as e:
-            if shown is r:
-                raise ReportError(str(e))
-            raise ReportError(f"{e} (Its column declaration is also malformed.)")
-        if shown is not r:
-            raise ReportError(f"Report {r['id']} has a column entry that is not an object, so it cannot be run.")
-        if not all(isinstance(c, dict) and c.get('name') for c in r['columns']):
+            raise ReportError(f"{e} ({problem})" if problem else str(e))
+        if problem:
+            raise ReportError(problem)
+        if not all(c.get('name') for c in r['columns']):
             raise ReportError(f"Report {r['id']} declares a column with no name, so it cannot be run.")
         if not binding.columns:
             raise ReportError(f"Report {r['id']} resolves to no columns, so it cannot be run.")
         return binding
+
+    @staticmethod
+    def _shape(r: dict) -> tuple[str | None, dict]:
+        """(first shape problem or None, a copy of the report holding only list fields of object entries)."""
+        problem, clean = None, {}
+        for field_ in ('columns', 'parameters', 'approved_filters'):
+            value = r.get(field_)
+            if value is None and field_ != 'columns':
+                continue
+            if not isinstance(value, list):
+                problem = problem or f"Report {r['id']}: {field_} is not a list"
+                clean[field_] = []
+                continue
+            for i, entry in enumerate(value):
+                if not isinstance(entry, dict):
+                    problem = problem or f"Report {r['id']}: {field_}[{i}] is not an object"
+            clean[field_] = [e for e in value if isinstance(e, dict)]
+        return problem, dict(r, **clean)
 
     def _template(self, r: dict) -> str:
         path = Path(self.s.registry).parent / r['template']
@@ -334,6 +349,7 @@ class ReportRegistry:
                 self._changed_view(r, binding, [f"a row that is a {type(row).__name__}, not a list of values"], want)
             if len(row) != len(want):
                 self._changed_view(r, binding, [f"a row of {len(row)} values"], [f"{len(want)} columns"])
+        # _admit has already refused a definition whose columns are not a list of objects
         declared = [c for c in r.get('columns') or [] if c.get('name')]
         if [str(c['name']) for c in declared] != want:      # a picked subset: look each up by its exact name
             by_name = {str(c['name']): c for c in declared}
