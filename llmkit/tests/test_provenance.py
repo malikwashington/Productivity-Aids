@@ -1,4 +1,5 @@
 import io
+import subprocess
 import json
 import os
 import tempfile
@@ -174,6 +175,26 @@ class CliTest(unittest.TestCase):
                                       "sources": ["Call:\n415-555-0123"]}], {})[0]
         judge.judge_items(items, runner, log=lambda *_: None)
         self.assertNotIn("415-555-0123", run.calls[0][1]["input"])
+
+    def test_item_ids_and_non_string_sources_are_redacted(self):
+        from llmkit.runners import claude_cli
+        from llmkit.tests.test_runners import FakeRun, POLICY, SECRET
+        sent = []
+
+        def run(argv, **kw):
+            sent.append(kw["input"])
+            return subprocess.CompletedProcess(argv, 0, REPLY[0], "")
+
+        REPLY = [""]
+        runner = claude_cli(cwd=".", run=run, privacy={"policy": POLICY, "approval_ref": "D"})
+        item = {"id": f"item-{SECRET}", "text": "t", "sources": [12345, f"mail {SECRET}"]}
+        redacted_id = runner.redact(item["id"])
+        REPLY[0] = json.dumps({"responses": {redacted_id: {"verdict": "supported", "claims": []}}})
+        out, failures = judge.judge_items([item], runner, attempts=1, log=lambda *_: None)
+        self.assertNotIn(SECRET, sent[0])
+        self.assertIn("12345", sent[0])
+        self.assertEqual(failures, [])
+        self.assertEqual(list(out["responses"]), [item["id"]])
 
     def test_ungated_runner_without_redact_is_refused(self):
         items = core.build_worklist([{"ref": "a", "text": "t", "sources": ["s"]}], {})[0]

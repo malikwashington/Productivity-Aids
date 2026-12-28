@@ -67,13 +67,36 @@ class PrivacyGateTest(unittest.TestCase):
         self.assertEqual(runner(SECRET), SECRET)
         self.assertEqual(runner.argv, ["tool"])
 
-    def test_extra_args_text_is_redacted(self):
+    def test_extra_args_outside_the_allowlist_are_refused(self):
+        from pathlib import Path
+        bad = [("--append-system-prompt", f"mail {SECRET}"),
+               ("--append-system-prompt-file", "notes.txt"),
+               ("--system-prompt-file", "notes.txt"),
+               ("--settings", "s.json"),
+               ("--mcp-config", "m.json"),
+               ("--plugin-dir", "p"),
+               ("--add-dir", "d"),
+               ("--agents", '{"a": {"prompt": "x"}}'),
+               ("--no-such-flag",),
+               (Path("x"),),
+               ("--max-turns", "three"),
+               ("--max-turns",),
+               ("--fallback-model", f"m {SECRET}"),
+               ("--verbose", "stray")]
+        for extra in bad:
+            with self.subTest(extra=extra):
+                with self.assertRaises(ValueError) as cm:
+                    claude_cli(run=FakeRun(), privacy=OPT_OUT, extra_args=extra)
+                self.assertIn("prompt", str(cm.exception))
+
+    def test_allowed_extra_args_reach_argv_unchanged(self):
         fake = FakeRun()
+        extra = ("--bare", "--verbose", "--max-turns", "3", "--fallback-model", "sonnet-4.5:x")
         runner = claude_cli(run=fake, privacy={"policy": POLICY, "approval_ref": "D-1"},
-                            extra_args=("--append-system-prompt", f"mail {SECRET}"))
-        runner("hello")
-        self.assertNotIn(SECRET, repr(fake.calls))
-        self.assertNotIn(SECRET, repr(runner.argv))
+                            extra_args=extra)
+        self.assertEqual(runner.argv[-len(extra):], list(extra))
+        runner("hi")
+        self.assertEqual(fake.calls[0][0][-len(extra):], list(extra))
 
     def test_send_built_sends_the_built_prompt_without_a_second_pass(self):
         seen = []

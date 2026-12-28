@@ -52,13 +52,24 @@ def plan_batches(items: list, chunk: int) -> tuple[list, dict]:
     return batches, groups
 
 
-def build_prompt(sources: list, statements: list, redact) -> str:
-    """`redact` rewrites each source and statement text BEFORE the worklist is serialized to
-    JSON; redacting the serialized string would shift detector boundaries inside escapes,
-    leaking values and breaking the JSON."""
+def build_prompt(sources: list, statements: list, redact, idmap: dict | None = None) -> str:
+    """`redact` rewrites each source, statement id and statement text BEFORE the worklist is
+    serialized to JSON; redacting the serialized string would shift detector boundaries
+    inside escapes, leaking values and breaking the JSON. A non-string source is made a
+    string first. `idmap`, if given, is filled with redacted id -> original id."""
     red = redact
-    payload = json.dumps({"sources": [red(x) if isinstance(x, str) else x for x in sources],
-                          "statements": {s["id"]: red(s["text"]) for s in statements}},
+    shown = {}
+    for st in statements:
+        key = red(str(st["id"]))
+        if key in shown:
+            raise ValueError("two statement ids are the same after redaction; make the ids "
+                             "distinct identifiers that hold no protected value")
+        shown[key] = st
+    if idmap is not None:
+        idmap.clear()
+        idmap.update({k: st["id"] for k, st in shown.items()})
+    payload = json.dumps({"sources": [red(x if isinstance(x, str) else str(x)) for x in sources],
+                          "statements": {k: red(st["text"]) for k, st in shown.items()}},
                          indent=1, ensure_ascii=False)
     fenced = untrusted.fence(payload)
     spec = untrusted.fence_spec(*untrusted.markers_of(fenced))
@@ -93,11 +104,13 @@ def judge_batch(sources: list, statements: list, runner, *, attempts: int = 3,
     failed; problem names a partial answer or the last failure."""
     send = _send(runner, redact)
 
-    def build(red):
-        return build_prompt(sources, statements, red)
+    idmap: dict = {}
 
-    ids = {s["id"] for s in statements}
-    need = max(1, int(MIN_ANSWERED * len(ids)))
+    def build(red):
+        return build_prompt(sources, statements, red, idmap)
+
+    n_ids = len(statements)
+    need = max(1, int(MIN_ANSWERED * n_ids))
     problem = None
     so = structured_output()
     for attempt in range(1, attempts + 1):
@@ -111,10 +124,11 @@ def judge_batch(sources: list, statements: list, runner, *, attempts: int = 3,
         if not isinstance(got, dict):
             problem = f"attempt {attempt}: no responses object in the reply"
             continue
-        kept = {k: v for k, v in got.items() if k in ids and not so.validate(v, VERDICT_SCHEMA)}
+        kept = {idmap[k]: v for k, v in got.items()
+                if k in idmap and not so.validate(v, VERDICT_SCHEMA)}
         if len(kept) >= need:
-            return kept, (None if len(kept) == len(ids) else f"partial: {len(kept)}/{len(ids)}")
-        problem = f"attempt {attempt}: only {len(kept)}/{len(ids)} valid answers"
+            return kept, (None if len(kept) == n_ids else f"partial: {len(kept)}/{n_ids}")
+        problem = f"attempt {attempt}: only {len(kept)}/{n_ids} valid answers"
     return None, problem
 
 

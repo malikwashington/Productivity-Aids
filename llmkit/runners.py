@@ -23,6 +23,7 @@ through or a replacement cuts the escape in half and leaves the document invalid
 """
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import tempfile
@@ -69,12 +70,42 @@ def gated(runner: Runner, *, privacy: dict | None, who: str) -> Runner:
     return gated_runner
 
 
+# Flags claude_cli lets through `extra_args`: name -> pattern its value must fully match, or
+# None for a flag with no value. Only what the repo uses; add a flag only once it is known
+# to carry no prompt text, JSON or file reference.
+_EXTRA_FLAGS = {
+    "--bare": None,
+    "--verbose": None,
+    "--max-turns": re.compile(r"[0-9]+"),
+    "--fallback-model": re.compile(r"[A-Za-z0-9._:-]+"),
+}
+
+
+def _check_extra_args(extra_args) -> tuple:
+    """`extra_args` if every entry is an allowed flag (with a matching value), else ValueError."""
+    def refuse(arg, why):
+        return ValueError(f"extra_args: {arg!r} {why}; allowed: {', '.join(sorted(_EXTRA_FLAGS))}. "
+                          "Put instructions in the prompt, which passes the privacy gate")
+    args, i = tuple(extra_args), 0
+    while i < len(args):
+        arg = args[i]
+        if not isinstance(arg, str) or arg not in _EXTRA_FLAGS:
+            raise refuse(arg, "is not an allowed argument")
+        pattern = _EXTRA_FLAGS[arg]
+        i += 1
+        if pattern is not None:
+            if i >= len(args) or not isinstance(args[i], str) or not pattern.fullmatch(args[i]):
+                raise refuse(arg, "needs a value of letters, digits and . _ : -")
+            i += 1
+    return args
+
+
 def claude_cli(model: str | None = None, *, privacy: dict | None, timeout: float = 900,
                executable: str = "claude", extra_args: tuple = (),
                cwd: str | None = None, run: Callable = subprocess.run) -> Runner:
     """A runner that spawns one `claude --print` per call, with the prompt on stdin, behind
     `gated(..., privacy=privacy)`: it needs a privacy decision and sends the redacted prompt;
-    `extra_args` strings are redacted too, and `runner.argv` shows the redacted values.
+    `extra_args` is an allowlist, not a redaction target (see below).
 
     The judge gets no tools: `--tools ""` removes every built-in tool and
     `--strict-mcp-config` with no `--mcp-config` loads no MCP servers. A model reading
@@ -86,10 +117,15 @@ def claude_cli(model: str | None = None, *, privacy: dict | None, timeout: float
     is. `--bare` would skip that too, but it requires ANTHROPIC_API_KEY auth, so pass
     it through `extra_args` only if you use an API key.
 
+    `extra_args` accepts only arguments known to carry no content: the flags in
+    `_EXTRA_FLAGS`, and for a flag with a value, a value matching its pattern. Anything else
+    (an unknown flag, a non-str argument, a bad value, any flag that carries prompt text,
+    JSON or a file the CLI would read) raises ValueError. Put instructions in the prompt,
+    which passes the gate. Arguments are not redacted: redacting a path, JSON or a file's
+    unseen content would be unsound.
+
     `run` is the subprocess seam, so tests never reach the real binary."""
-    gate = load_privacy(privacy, who="claude_cli")
-    # extra_args reach the model too (`--append-system-prompt`), so they pass the gate as well.
-    extra_args = tuple(gate.redact_text(a) if isinstance(a, str) else a for a in extra_args)
+    extra_args = _check_extra_args(extra_args)
     raw = _claude_cli_raw(model, timeout=timeout, executable=executable,
                           extra_args=extra_args, cwd=cwd, run=run)
     return gated(raw, privacy=privacy, who="claude_cli")
