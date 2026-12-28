@@ -69,10 +69,25 @@ RESPONSE_SCHEMA = {
 _PROMPT_VERSION = hashlib.sha256(INSTRUCTIONS.encode("utf-8")).hexdigest()[:12]
 
 
-def content_hash(text: str, sources: list) -> str:
+def _canonical(value) -> str:
+    """A string as itself (stripped); any other JSON value as sorted JSON. Hashing only."""
+    if isinstance(value, str):
+        return value.strip()
+    return json.dumps(value, sort_keys=True, ensure_ascii=False)
+
+
+def _json_copy(value):
+    """A copy of `value` if it is JSON-compatible (str keys, no NaN), else ValueError."""
+    try:
+        return json.loads(json.dumps(value, ensure_ascii=False, allow_nan=False))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"not a JSON value: {exc}") from None
+
+
+def content_hash(text, sources: list) -> str:
     """Cache key for one statement. Source order does not matter."""
     h = hashlib.sha256(_PROMPT_VERSION.encode("ascii") + b"\x00")
-    h.update((text or "").strip().encode("utf-8") + b"\x00")
+    h.update(_canonical(text or "").encode("utf-8") + b"\x00")
     for s in sorted(str(x).strip() for x in (sources or [])):
         h.update(s.encode("utf-8") + b"\x01")
     return h.hexdigest()
@@ -83,7 +98,10 @@ def build_worklist(statements: list, cache: dict) -> tuple[list, dict, dict]:
 
     statements  `[{"ref": any, "text": str, "sources": [str, ...]}, ...]`. `ref` is the
                 caller's own key (a question id, a section path) and never reaches a
-                judge; items get opaque ids instead.
+                judge; items get opaque ids instead. A text or source that is not a
+                string must be a JSON value (a dict, a list, a number); it is kept as that
+                value, never turned into text here, so the judge's gate redacts each
+                string inside it before anything is serialized.
     items       the judge worklist `[{"id", "text", "sources"}]`, holding only statements
                 whose (text, sources) has no cached verdict.
     mapping     item id -> {"ref", "text", "hash"} for every statement, judged or cached.
@@ -93,18 +111,23 @@ def build_worklist(statements: list, cache: dict) -> tuple[list, dict, dict]:
     sources would come back "unsupported" and look like a finding about the text."""
     items, mapping, carried = [], {}, {}
     for n, st in enumerate(statements, start=1):
-        text = (st.get("text") or "").strip() if isinstance(st, dict) else ""
+        text = st.get("text") if isinstance(st, dict) else None
+        text = text.strip() if isinstance(text, str) else text
         sources = st.get("sources") if isinstance(st, dict) else None
         if not text or not isinstance(sources, list) or not sources:
             raise ValueError(f"statement {n} needs a non-empty `text` and a non-empty "
                              f"`sources` list: {str(st)[:120]}")
+        try:
+            text, sources = _json_copy(text), _json_copy(sources)
+        except ValueError as exc:
+            raise ValueError(f"statement {n}: `text` and `sources` must be JSON values: {exc}") from None
         iid = f"item-{n:04d}"
         hsh = content_hash(text, sources)
         mapping[iid] = {"ref": st.get("ref"), "text": text, "hash": hsh}
         if hsh in cache:
             carried[iid] = cache[hsh]
         else:
-            items.append({"id": iid, "text": text, "sources": [str(s) for s in sources]})
+            items.append({"id": iid, "text": text, "sources": sources})
     return items, mapping, carried
 
 

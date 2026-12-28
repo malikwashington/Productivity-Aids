@@ -196,6 +196,56 @@ class CliTest(unittest.TestCase):
         self.assertEqual(failures, [])
         self.assertEqual(list(out["responses"]), [item["id"]])
 
+    def test_nested_non_string_source_is_redacted_before_it_is_text(self):
+        # F3 at 80c3c00: a dict source was str()-ed first; the escaped newline moved the
+        # detector's boundary and the phone number went out.
+        from llmkit.runners import claude_cli
+        from llmkit.tests.test_runners import FakeRun, POLICY
+        run = FakeRun(stdout="{}")
+        runner = claude_cli(cwd=".", run=run, privacy={"policy": POLICY, "approval_ref": "D"})
+        source = "Call:\n415-555-0123"
+        self.assertNotIn("415-555-0123", runner.redact(source))
+        items = core.build_worklist([{"text": "Contact us", "sources": [{"note": source}]}], {})[0]
+        judge.judge_items(items, runner, attempts=1, log=lambda *_: None)
+        sent = run.calls[0][1]["input"]
+        self.assertNotIn("415-555-0123", sent)
+        body = untrusted.unfence(sent[sent.rindex("\n<<<U:") + 1:].strip())
+        self.assertEqual(json.loads(body)["sources"], [{"note": "Call:\n[PHONE]"}])
+
+    def test_nested_non_string_statement_and_keys_are_redacted(self):
+        from llmkit.runners import claude_cli
+        from llmkit.tests.test_runners import FakeRun, POLICY, SECRET, PHONE, IBAN
+        run = FakeRun(stdout="{}")
+        runner = claude_cli(cwd=".", run=run, privacy={"policy": POLICY, "approval_ref": "D"})
+        text = {"claim": "Reach us", "contact": {SECRET: [f"Call:\n{PHONE}"]}}
+        sources = [[{"bank": f"Bank:\n{IBAN}"}], 7]
+        items, mapping, _ = core.build_worklist([{"ref": "r", "text": text, "sources": sources}], {})
+        self.assertEqual(items[0]["text"], text)
+        self.assertEqual(items[0]["sources"], sources)
+        judge.judge_items(items, runner, attempts=1, log=lambda *_: None)
+        sent = run.calls[0][1]["input"]
+        for secret in (SECRET, PHONE, IBAN):
+            self.assertNotIn(secret, sent)
+        body = json.loads(untrusted.unfence(sent[sent.rindex("\n<<<U:") + 1:].strip()))
+        self.assertEqual(body["statements"]["item-0001"],
+                         {"claim": "Reach us", "contact": {"[EMAIL]": ["Call:\n[PHONE]"]}})
+        self.assertEqual(body["sources"], [[{"bank": "Bank:\n[IBAN]"}], 7])
+
+    def test_values_that_are_not_json_are_refused_at_emit(self):
+        with self.assertRaises(ValueError):
+            core.build_worklist([{"text": "t", "sources": [{"a": {1, 2}}]}], {})
+        with self.assertRaises(ValueError):
+            core.build_worklist([{"text": {1: "x"}.keys(), "sources": ["s"]}], {})
+
+    def test_cache_key_of_string_statements_is_unchanged(self):
+        # Keeping values structured must not invalidate caches built from plain strings.
+        import hashlib
+        old = hashlib.sha256(core._PROMPT_VERSION.encode("ascii") + b"\x00")
+        old.update(b"Built it.\x00")
+        for s in ("s1", "s2"):
+            old.update(s.encode("utf-8") + b"\x01")
+        self.assertEqual(core.content_hash(" Built it. ", ["s2 ", " s1"]), old.hexdigest())
+
     def test_ungated_runner_without_redact_is_refused(self):
         items = core.build_worklist([{"ref": "a", "text": "t", "sources": ["s"]}], {})[0]
         with self.assertRaises(ValueError):

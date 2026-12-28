@@ -140,7 +140,8 @@ def cmd_ingest(args) -> int:
     for r in results:
         if r["verdict"] == "supported" and not r.get("information_lost"):
             continue
-        print(f"  [{r['ref']}] {r['verdict'].upper()}: {r['text'][:110]}")
+        text = r["text"] if isinstance(r["text"], str) else json.dumps(r["text"], ensure_ascii=False)
+        print(f"  [{r['ref']}] {r['verdict'].upper()}: {text[:110]}")
         for c in r["claims"]:
             if c.get("status") != "supported":
                 print(f"      - ({c.get('status')}) {c.get('claim', '')[:110]}")
