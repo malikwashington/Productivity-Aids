@@ -270,6 +270,30 @@ class EvidenceTest(unittest.TestCase):
         self.assertFalse(report.ok)
         self.assertEqual(report.counts()["uncached"], 1)
 
+    def test_one_shot_cover_iterator_still_scans(self):
+        report = check(self.book(None), {"a": 1}, [Link("Sheet1!A1", "a")], cover=iter(["Sheet1"]))
+        self.assertFalse(report.ok)
+        assert_matches(self, report.uncached, ["Sheet1!B2"])
+
+    def test_two_links_to_one_uncached_cell_list_it_once(self):
+        links = [Link("Sheet1!B2", "x"), Link("Sheet1!B2", "y")]
+        for cover, listed in ((["Sheet1"], ["Sheet1!B2"]), ([], [])):
+            with self.subTest(cover=cover):
+                report = check(self.book(None), {"x": 2, "y": 2}, links, cover=cover)
+                assert_matches(self, [r.status for r in report.results], ["uncached", "uncached"])
+                assert_matches(self, report.uncached, listed)
+                self.assertFalse(report.ok)
+                text = report.to_text()
+                self.assertEqual(text.count("uncached\tSheet1!B2\n"), 1)
+                self.assertIn("1 formula cells without a cached value", text)
+
+    def test_uncached_result_keeps_the_output_value(self):
+        result = check(self.book(None), {"x": 42}, [Link("Sheet1!B2", "x")]).results[0]
+        assert_matches(self, result.status, "uncached")
+        assert_matches(self, result.actual, 42)
+        report = check(self.book(None), {}, [Link("Sheet1!B2", "x")])
+        assert_matches(self, report.status("Sheet1!B2"), "missing")
+
 
 if __name__ == "__main__":
     unittest.main()

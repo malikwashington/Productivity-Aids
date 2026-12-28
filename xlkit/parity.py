@@ -75,6 +75,17 @@ class Report:
     def problems(self) -> list[Result]:
         return [r for r in self.results if r.status != "match"]
 
+    def uncached_cells(self) -> list[str]:
+        """Each formula cell without a cached value once: those on covered sheets, then
+        any linked cell outside them."""
+        cells = list(self.uncached)
+        for r in self.results:
+            if r.status == "uncached":
+                ref = "!".join(split_cell(r.link.cell))
+                if ref not in cells:
+                    cells.append(ref)
+        return cells
+
     def to_text(self) -> str:
         lines = []
         for r in self.problems():
@@ -85,12 +96,13 @@ class Report:
             else:
                 lines.append(f"mismatch\t{r.link.cell}\t{r.link.path}\tworkbook {r.expected}\toutput {r.actual}")
         lines += [f"unmapped\t{ref}" for ref in self.unmapped]
-        lines += [f"uncached\t{ref}" for ref in self.uncached]
+        uncached = self.uncached_cells()
+        lines += [f"uncached\t{ref}" for ref in uncached]
         c = self.counts()
         lines.append(
             f"{len(self.results)} checked: {c['match']} match, {c['mismatch']} mismatch, {c['missing']} missing; "
             f"{len(self.unmapped)} formula cells unmapped; "
-            f"{len(self.uncached)} formula cells without a cached value"
+            f"{len(uncached)} formula cells without a cached value"
         )
         return "\n".join(lines) + "\n"
 
@@ -177,24 +189,21 @@ def check(workbook, output, links, *, rel_tol: float = 1e-9, abs_tol: float = 1e
         raise ValueError("no links: nothing to compare")
     results = []
     cells = [split_cell(link.cell) for link in links]
-    if cover is None:
-        cover = list(dict.fromkeys(sheet for sheet, _ in cells))
+    cover = list(dict.fromkeys(sheet for sheet, _ in cells)) if cover is None else list(cover)
     unknown = [name for name in dict.fromkeys([s for s, _ in cells] + list(cover)) if name not in workbook.sheets]
     if unknown:
         raise ValueError(f"no sheet named {', '.join(map(repr, unknown))} in the workbook")
-    uncached = []
     for link, (sheet, ref) in zip(links, cells):
         expected = workbook.value(sheet, ref)
-        if expected is None and workbook.formula(sheet, ref) is not None:
-            results.append(Result(link, expected, None, "uncached"))
-            uncached.append(f"{sheet}!{ref}")
-            continue
         try:
             actual = get_path(output, link.path)
         except PathError:
             results.append(Result(link, expected, None, "missing"))
             continue
-        status = "match" if _same(expected, actual, rel_tol, abs_tol) else "mismatch"
+        if expected is None and workbook.formula(sheet, ref) is not None:
+            status = "uncached"
+        else:
+            status = "match" if _same(expected, actual, rel_tol, abs_tol) else "mismatch"
         results.append(Result(link, expected, actual, status))
 
     linked = {f"{sheet}!{ref}" for sheet, ref in cells}
@@ -205,11 +214,12 @@ def check(workbook, output, links, *, rel_tol: float = 1e-9, abs_tol: float = 1e
         if c["formula"] is not None and c["value"] != "" and c["value"] is not None
         and f"{name}!{ref}" not in linked
     ]
-    for name in cover:
-        for ref, c in workbook.sheets[name].cells.items():
-            key = f"{name}!{ref}"
-            if c["formula"] is not None and c["value"] is None and key not in uncached:
-                uncached.append(key)
+    uncached = [
+        f"{name}!{ref}"
+        for name in cover
+        for ref, c in workbook.sheets[name].cells.items()
+        if c["formula"] is not None and c["value"] is None
+    ]
     return Report(results, unmapped, uncached)
 
 
