@@ -601,6 +601,49 @@ class LoopTests(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertTrue((Path(d) / "r.json").is_file())
 
+    @unittest.expectedFailure
+    def test_dict_subclass_usage_is_counted_through_its_mapping(self):
+        """Open gap (adversary 01fa6d6 F1, Critical; parked at the round cap by a controller ruling and
+        routed to the final review's fix wave): _read_usage reads a dict subclass with dict.get, which
+        bypasses a UserDict-backed mapping, so its 10 tokens count as 0 and a write tool runs."""
+        from collections import UserDict
+        Usage = type("Usage", (UserDict, dict), {})
+        ran = []
+        tool = al.Tool("save", "save", {"type": "object"}, "write", lambda *_: ran.append(1) or "ok")
+        replies = [{"usage": Usage(input_tokens=10), "tool_calls": [{"id": "1", "name": "save", "input": {}}]},
+                   {"text": "done"}]
+        a = self.agent([], tools={"save": tool}, policy={"write": "allow"}, budgets={"max_tokens": 5}, audit=Events())
+        a.client.call = lambda req: (self.client.requests.append(req), replies.pop(0))[1]
+        rep = a.run("t")
+        self.assertEqual((rep["status"], rep["reason"], rep["usage"]["input_tokens"], ran,
+                          [q.max_tokens for q in self.client.requests], [e["decision"] for e in rep["tool_log"]]),
+                         ("budget_exhausted", "max_tokens 5 exceeded by step 1 (10 used)", 10, [], [5],
+                          ["budget_stopped"]))
+
+    @unittest.expectedFailure
+    def test_userlist_tool_calls_are_logged_when_stopped(self):
+        """Open gap (adversary 01fa6d6 F2; parked at the round cap by a controller ruling):
+        _tool_call_names reads only list and tuple, so an overspending response's tool calls given as a
+        UserList are dropped from tool_log instead of being logged budget_stopped."""
+        from collections import UserList
+        calls = UserList([{"id": "1", "name": "save", "input": {}}])
+        t = al.Tool("save", "save", {"type": "object"}, "read", lambda *_: "ok")
+        rep = self.agent([{"usage": {"input_tokens": 10}, "tool_calls": calls}], tools={"save": t},
+                         budgets={"max_tokens": 5}).run("t")
+        self.assertEqual((rep["status"], [(x["tool"], x["decision"]) for x in rep["tool_log"]]),
+                         ("budget_exhausted", [("save", "budget_stopped")]))
+
+    @unittest.expectedFailure
+    def test_read_only_usage_mapping_is_accepted(self):
+        """Open gap (adversary 01fa6d6 F3, a regression from 15a6e0f; parked at the round cap by a
+        controller ruling): _read_usage accepts only a dict, so a read-only mapping such as
+        MappingProxyType is malformed usage and a valid run ends in error."""
+        from types import MappingProxyType
+        a = self.agent([], tools={}, budgets={"max_tokens": 5})
+        a.client.call = lambda req: {"text": "done", "usage": MappingProxyType({"input_tokens": 3})}
+        rep = a.run("t")
+        self.assertEqual((rep["status"], rep["usage"]["input_tokens"]), ("completed", 3))
+
     def test_loop_detection(self):
         rep = self.agent([turn(("echo", {"x": "same"})) for _ in range(10)], max_repeats=2).run("t")
         self.assertEqual(rep["status"], "loop_detected")
