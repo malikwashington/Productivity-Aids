@@ -100,11 +100,15 @@ class ServePath(unittest.TestCase):
         # the failure below must come from the withdrawn document, not a stale or failed build
         self.assertIn("2 document(s)", out)
         self.assertNotIn(SOURCE, self.indexed_sources())
-        res, problems = self.ask(ScriptedClient())
-        self.assertTrue(problems, res)
+        client = ScriptedClient()
+        res, problems = self.ask(client)
         if res["ok"]:   # rag-lite accepted a real citation: the evidence check is what refuses it
-            self.assertIn(f"the cited chunk does not contain {CLAIM!r}", problems)
-            self.assertTrue(any(p.startswith("the cited chunk is from") for p in problems), problems)
+            self.assertEqual(len(problems), 2, problems)
+            self.assertTrue(problems[0].startswith("the cited chunk is from"), problems)
+            self.assertEqual(problems[1], f"the cited chunk does not contain {CLAIM!r}")
+        else:           # the scripted reply always cites a retrieved id, so only an empty retrieval refuses it
+            self.assertEqual(problems, ["rag-lite did not accept the answer: nothing retrieved"])
+            self.assertEqual(client.prompts, [])
 
     def test_a_wrong_claim_on_the_right_chunk_fails(self):
         self.build()

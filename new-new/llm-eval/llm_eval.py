@@ -172,7 +172,39 @@ class Spend:
 
     def usd(self) -> Optional[float]:
         """None when no call had a usable price; 0.0 is a real price."""
-        return float(self.known) if self.priced else None
+        return _json_float(self.known) if self.priced else None
+
+
+def _json_float(d: decimal.Decimal) -> float:
+    """A spend as the float JSON holds. A finite sum beyond float range has no JSON number (inf is not
+    one), so the run is refused as bad input rather than written as Infinity."""
+    f = float(d)
+    if not math.isfinite(f):
+        raise ConfigError(f"reported cost total {_dec_str(d)} exceeds float range; refusing to write it")
+    return f
+
+
+def _dec_str(d: decimal.Decimal) -> str:
+    """An exact Decimal in plain notation, or to 7 significant digits when that would be long."""
+    s = format(d, "f")
+    return s if len(s) <= 30 else format(d, ".6E")
+
+
+def _cost_limit(v, where: str) -> decimal.Decimal:
+    """A max_cost_usd value as an exact Decimal. An int or float follows the cost rule; a string (which
+    float() took before) is read as a decimal. Missing, negative, NaN, infinite, a bool or anything
+    else is a config error, as for any other bad scorer spec."""
+    if isinstance(v, str):
+        try:
+            d = decimal.Decimal(v.strip())
+        except decimal.InvalidOperation:
+            d = None
+        d = d if d is not None and d.is_finite() and d >= 0 else None
+    else:
+        d = _exact_cost(v)
+    if d is None:
+        raise ConfigError(f"{where}: max_cost_usd value must be a finite, non-negative number; got {v!r}")
+    return d
 
 
 def now() -> str:
@@ -243,6 +275,8 @@ def load_cases(path: Path) -> List[dict]:
             t = s.get("type") if isinstance(s, dict) else s
             if t not in SCORERS and t != "judge":
                 raise ConfigError(f"case {c['id']}: unknown scorer {t!r}")
+            if t == "max_cost_usd":
+                _cost_limit(_spec(s).get("value"), f"case {c['id']}")
         c.setdefault("tags", [])
         cases.append(c)
     if not cases:
@@ -571,11 +605,11 @@ def sc_max_latency_ms(out, case, spec, ctx):
 
 
 def sc_max_cost_usd(out, case, spec, ctx):
-    lim = float(spec["value"])
+    lim = _cost_limit(spec.get("value"), f"case {case.get('id')}")
     c = _exact_cost(out.cost_usd)
     if c is None:
         return _r(bool(spec.get("allow_unpriced")), "cost unknown (model unpriced)")
-    return _r(c <= lim, f"${float(c):.6f} vs ${lim}")
+    return _r(c <= lim, f"${_dec_str(c)} vs ${_dec_str(lim)}")     # both exact: no float in the comparison
 
 
 SCORERS: Dict[str, Callable] = {
@@ -844,12 +878,12 @@ def run_eval(cfg: dict, client=None, judge_client=None, out_dir: Optional[Path] 
                         "request_sha256": out.request_sha256,
                         "latency_ms": out.latency_ms, "cost_usd": out.cost_usd, "usage": out.usage,
                         "error": out.error, **pmeta})
+    cost = {"candidate_usd": cand_spend.usd(), "judge_usd": judge_spend.usd(),     # checked before any write
+            "total_known_usd": _json_float(_COST_CTX.add(cand_spend.known, judge_spend.known)),
+            "unpriced_calls": cand_spend.unpriced + judge_spend.unpriced}
     res_path = out_dir / "results.jsonl"
     res_path.write_text("".join(canonical(r) + "\n" for r in results), encoding="utf-8")
     passed = sum(r["pass"] for r in results)
-    cost = {"candidate_usd": cand_spend.usd(), "judge_usd": judge_spend.usd(),
-            "total_known_usd": float(_COST_CTX.add(cand_spend.known, judge_spend.known)),
-            "unpriced_calls": cand_spend.unpriced + judge_spend.unpriced}
     manifest = {"finished_at": now(), "model_under_test": mut, "mode": cfg.get("_mode"),
                 "judge_model": judge_cfg.get("model"), "cases_file": cases_path.name,
                 "cases_sha256": sha256_file(cases_path), "results_sha256": sha256_file(res_path),
@@ -873,7 +907,7 @@ def by_tag(results: List[dict]) -> Dict[str, List[int]]:
 
 
 def _usd(v: Optional[float]) -> str:
-    return "unpriced" if v is None else f"${v:.6f}"
+    return "unpriced" if v is None else f"${_dec_str(decimal.Decimal(float.__repr__(float(v))))}"
 
 
 def eval_md(results, manifest) -> str:

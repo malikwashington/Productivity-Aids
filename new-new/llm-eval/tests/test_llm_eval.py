@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import math
 import shutil
 import sys
 import tempfile
@@ -971,15 +972,15 @@ class CostAccounting(unittest.TestCase):
     def test_eval_md_shows_the_three_figures_and_the_unpriced_count(self):
         self.run_cases(self.Priced([1.0], [1.0, 1.0, self.MISSING]))
         md = (self.d / "o" / "EVAL.md").read_text()
-        self.assertIn("candidate $1.000000", md)
-        self.assertIn("judge $2.000000", md)
-        self.assertIn("total known $3.000000", md)
+        self.assertIn("candidate $1.0", md)
+        self.assertIn("judge $2.0", md)
+        self.assertIn("total known $3.0", md)
         self.assertIn("unpriced calls 1", md)
         self.run_cases(self.Priced([self.MISSING], [self.MISSING]), k=1)
         md = (self.d / "o" / "EVAL.md").read_text()
         self.assertIn("candidate unpriced", md)
         self.assertIn("judge unpriced", md)
-        self.assertIn("total known $0.000000", md)
+        self.assertIn("total known $0.0", md)
         self.assertIn("unpriced calls 2", md)
 
     def test_cost_figures_are_numbers_only(self):
@@ -998,6 +999,110 @@ class CostAccounting(unittest.TestCase):
             self.assertTrue(score("max_cost_usd", O("x", cost_usd=c), value=0.01, allow_unpriced=True)["pass"], c)
         self.assertTrue(score("max_cost_usd", O("x", cost_usd=0.01), value=0.01)["pass"])
         self.assertFalse(score("max_cost_usd", O("x", cost_usd=0.011), value=0.01)["pass"])
+
+
+class CostLimitTests(unittest.TestCase):
+    """max_cost_usd compares cost and limit as exact Decimals from their string forms. A Decimal against
+    a float compares by the float's binary value, so 0.3 against 0.3 failed."""
+    EQUAL = (0.1, 0.2, 0.3, 0.7, 1.1, 1e-9)
+    BAD_LIMITS = (-0.01, -1, float("nan"), float("inf"), float("-inf"), True, False, None, [1], {}, "abc", "",
+                  "NaN", "Infinity", "-inf", "-1", "0x1")
+
+    def check(self, cost, limit):
+        return score("max_cost_usd", O("x", cost_usd=cost), value=limit)
+
+    def test_a_cost_equal_to_its_limit_passes(self):
+        for x in self.EQUAL:
+            for lim in (x, repr(x)):
+                self.assertTrue(self.check(x, lim)["pass"], (x, lim))
+
+    def test_just_above_fails_and_just_below_passes(self):
+        for x in self.EQUAL:
+            self.assertFalse(self.check(math.nextafter(x, math.inf), x)["pass"], x)
+            self.assertTrue(self.check(math.nextafter(x, 0.0), x)["pass"], x)
+        self.assertFalse(self.check(0.30000000000000004, "0.3")["pass"])
+
+    def test_int_float_and_numeric_string_limits(self):
+        """The scorer took float(value) before, so int, float and numeric strings stay accepted."""
+        for lim in (1, 1.0, "1", "1.0", " 1 ", "1e0"):
+            self.assertTrue(self.check(1, lim)["pass"], lim)
+            self.assertTrue(self.check(1.0, lim)["pass"], lim)
+            self.assertFalse(self.check(1.0000000000000002, lim)["pass"], lim)
+        self.assertTrue(self.check(0.0, 0)["pass"])               # 0 is a real limit
+        self.assertFalse(self.check(1e-9, 0)["pass"])
+
+    def test_detail_shows_exact_figures(self):
+        self.assertEqual(self.check(1e-9, "0.3")["detail"], "$0.000000001 vs $0.3")
+        self.assertEqual(ev._usd(1e-9), "$0.000000001")             # EVAL.md: a nonzero cost never shows as $0
+        self.assertEqual(ev._usd(0.1 + 0.2), "$0.30000000000000004")
+
+    def test_each_malformed_limit_is_a_config_error(self):
+        for lim in self.BAD_LIMITS:
+            with self.assertRaises(ev.ConfigError, msg=repr(lim)):
+                self.check(0.1, lim)
+        with self.assertRaises(ev.ConfigError):
+            ev.SCORERS["max_cost_usd"](O("x", cost_usd=0.1), {}, {"type": "max_cost_usd"}, {"cfg": {}})
+
+    def test_malformed_limit_is_refused_before_any_call_exit_2(self):
+        with tempfile.TemporaryDirectory() as d:
+            for lim in self.BAD_LIMITS:
+                p = Path(d) / "c.jsonl"
+                p.write_text(json.dumps({"id": "a", "input": "x",
+                                         "scorers": [{"type": "max_cost_usd", "value": lim}]}) + "\n")
+                mock = Path(d) / "m.json"
+                mock.write_text(json.dumps({"a": {"text": "x", "cost_usd": 0.1}}))
+                cfg = Path(d) / "e.json"
+                cfg.write_text(json.dumps({"cases": str(p), "model_under_test": "m", "out_dir": str(Path(d) / "o")}))
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    rc = ev.main(["run", "--config", str(cfg), "--mock-responses", str(mock)])
+                self.assertEqual(rc, 2, repr(lim))
+                self.assertIn("max_cost_usd", err.getvalue())
+                self.assertFalse((Path(d) / "o" / "results.jsonl").exists(), repr(lim))
+
+
+class CostOverflowTests(unittest.TestCase):
+    """A finite cost sum beyond float range has no JSON number: the run is refused (exit 2), never inf."""
+
+    def run_main(self, d, costs, judge=None):
+        p = Path(d) / "c.jsonl"
+        scorers = ["exact"] if judge is None else [{"type": "judge", "rubric": CostAccounting.RUBRIC, "k": 1}]
+        p.write_text("".join(json.dumps({"id": f"c{i}", "input": "x", "expected": "x", "scorers": scorers}) + "\n"
+                             for i in range(len(costs))))
+        mock = {f"c{i}": {"text": "x", "cost_usd": c} for i, c in enumerate(costs)}
+        mp = Path(d) / "m.json"
+        mp.write_text(json.dumps(mock))
+        cfg = Path(d) / "e.json"
+        cfg.write_text(json.dumps({"cases": str(p), "model_under_test": "m", "out_dir": str(Path(d) / "o"),
+                                   "judge": {"model": "j"}}))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            rc = ev.main(["run", "--config", str(cfg), "--mock-responses", str(mp)])
+        return rc, err.getvalue()
+
+    def test_candidate_sum_beyond_float_range_is_exit_2_and_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            rc, err = self.run_main(d, [1e308, 1e308])
+            self.assertEqual(rc, 2)
+            self.assertIn("float range", err)
+            self.assertEqual(sorted(p.name for p in (Path(d) / "o").iterdir()), [])
+
+    def test_huge_int_cost_is_exit_2(self):
+        with tempfile.TemporaryDirectory() as d:
+            rc, err = self.run_main(d, [10 ** 400])
+            self.assertEqual(rc, 2)
+
+    def test_judge_spend_beyond_float_range_is_refused(self):
+        j = CostAccounting.Priced([], [10 ** 400])
+        with self.assertRaises(ev.ConfigError):
+            ev.run_judge(j, "j", {"id": "c"}, CostAccounting.CAND, {"rubric": CostAccounting.RUBRIC, "k": 1}, "t")
+
+    def test_largest_float_sum_still_written(self):
+        with tempfile.TemporaryDirectory() as d:
+            rc, err = self.run_main(d, [1e308])
+            self.assertEqual(rc, 0, err)
+            m = json.loads((Path(d) / "o" / "run.json").read_text(), parse_constant=lambda t: 1 / 0)
+            self.assertEqual(m["cost"]["total_known_usd"], 1e308)
 
 
 class CostGapsParked(unittest.TestCase):
