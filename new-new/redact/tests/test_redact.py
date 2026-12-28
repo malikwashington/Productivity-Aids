@@ -572,6 +572,84 @@ class RedactFor(unittest.TestCase):
         self.assertTrue(all(a[1] <= b[0] for a, b in zip(spans, spans[1:])))
 
 
+class SpansForAgainstTheFixBase(unittest.TestCase):
+    """redact_for was rebuilt on spans_for (Task 7). A random differential run against the old function
+    covered the built-in detectors under three policy shapes; these vectors cover what it did not (the
+    roster PERSON detector, allow-lists, custom detectors in other classes, HMAC under two keys and with
+    no key, other actions and destinations, no rule at all). Each expected value was produced by
+    redact_for at d575f76, before the rebuild, and is written here as data."""
+    KEY2 = "another-test-key-fedcba9876543210"
+    THREE = dict(person_identifier={"llm": "redact"}, financial={"llm": "drop"}, credential={"llm": "drop"})
+    HMAC = dict(person_identifier={"message": "hmac"}, financial={"message": "hmac"}, credential={})
+    CUSTOM = {"key_env": "REDACT_TEST_KEY", "custom": [
+        {"label": "ACCOUNT_REF", "pattern": r"\bACC-\d{6}\b", "class": "financial"},
+        {"label": "API_TOKEN", "pattern": r"\btok_[a-z0-9]{8}\b", "class": "credential"}]}
+    VECTORS = [   # name, profile, policy rules, destination, text, (text, counts in order) at d575f76
+        ("roster", {"roster": "roster.txt"}, THREE, "llm",
+         "Alice Synthetic and bob example wrote to alice.synthetic@example.test",
+         ("[PERSON] and [PERSON] wrote to [EMAIL]", [("PERSON", 2), ("EMAIL", 1)])),
+        ("allow", {"allow": [r"[a-z.]+@example\.test"]}, THREE, "llm",
+         "mail alice.synthetic@example.test or a@other.example.com, card 4111111111111111",
+         ("mail alice.synthetic@example.test or [EMAIL], card [CARD]", [("EMAIL", 1), ("CARD", 1)])),
+        ("custom detectors in other classes", CUSTOM,
+         dict(person_identifier={"llm": "keep"}, financial={"llm": "hmac"}, credential={"llm": "redact"}), "llm",
+         "ref ACC-123456 key tok_abcd1234 for alice.synthetic@example.test card 4111111111111111",
+         ("ref ACCOUNT_REF_8e941bbf6be9 key [API_TOKEN] for alice.synthetic@example.test card CARD_8bab058cd3a6",
+          [("ACCOUNT_REF", 1), ("API_TOKEN", 1), ("CARD", 1)])),
+        ("hmac, first key", {"key_env": "REDACT_TEST_KEY"}, HMAC, "message",
+         "alice.synthetic@example.test paid with 4111111111111111",
+         ("EMAIL_26da3265c5f3 paid with CARD_8bab058cd3a6", [("EMAIL", 1), ("CARD", 1)])),
+        ("hmac, another key", {"key_env": "REDACT_TEST_KEY2"}, HMAC, "message",
+         "alice.synthetic@example.test paid with 4111111111111111",
+         ("EMAIL_bceae6d917b5 paid with CARD_cd2326f22a36", [("EMAIL", 1), ("CARD", 1)])),
+        ("mask, fake and null actions for dev_copy", {},
+         dict(person_identifier={"dev_copy": "mask"}, financial={"dev_copy": "fake"}, credential={"dev_copy": "null"}),
+         "dev_copy", "alice.synthetic@example.test 4111111111111111 https://u:p@h.example.test/x",
+         ("[EMAIL] [CARD] [URL_CREDENTIALS]", [("EMAIL", 1), ("CARD", 1), ("URL_CREDENTIALS", 1)])),
+        ("no rule for the destination", {}, dict(person_identifier={}, financial={}, credential={}), "release",
+         "alice.synthetic@example.test card 4111111111111111 ip 10.0.0.1",
+         ("[EMAIL] card [CARD] ip [IPV4]", [("fail_closed:person_identifier", 2), ("EMAIL", 1),
+                                             ("fail_closed:financial", 1), ("CARD", 1), ("IPV4", 1)])),
+    ]
+
+    def setUp(self):
+        os.environ["REDACT_TEST_KEY"] = KEY
+        os.environ["REDACT_TEST_KEY2"] = self.KEY2
+        self.tmp = tempfile.TemporaryDirectory()
+        (Path(self.tmp.name) / "roster.txt").write_text("Alice Synthetic\nBob Example\n", encoding="utf-8")
+
+    def tearDown(self):
+        os.environ.pop("REDACT_TEST_KEY", None)
+        os.environ.pop("REDACT_TEST_KEY2", None)
+        self.tmp.cleanup()
+
+    def policy(self, rules):
+        return R.parse_policy(policy_doc(**rules))
+
+    def test_vectors(self):
+        for name, prof, rules, dest, text, (want, counts) in self.VECTORS:
+            with self.subTest(name):
+                profile = R.Profile(prof, "t", Path(self.tmp.name))
+                got, got_counts = R.redact_for(text, policy=self.policy(rules), destination=dest, profile=profile)
+                self.assertEqual((got, list(got_counts.items())), (want, counts))
+                spans = R.spans_for(text, policy=self.policy(rules), destination=dest, profile=profile)
+                detections = {(s, e) for s, e, _ in R.find_spans(text, profile)}
+                rebuilt, pos = [], 0
+                for s, e, repl in spans:
+                    self.assertGreaterEqual(s, pos)            # in order, non-overlapping
+                    self.assertIn((s, e), detections)          # placed on the original text
+                    rebuilt += [text[pos:s], repl]
+                    pos = e
+                self.assertEqual("".join(rebuilt) + text[pos:], want)
+
+    def test_hmac_without_a_key_raises_through_both(self):
+        policy = self.policy(self.HMAC)
+        profile = R.Profile({"key_env": "REDACT_TEST_KEY_UNSET"})
+        for fn in (R.redact_for, R.spans_for):
+            with self.subTest(fn.__name__), self.assertRaises(R.RedactError):
+                fn("alice.synthetic@example.test", policy=policy, destination="message", profile=profile)
+
+
 class MovedToColumnActions(unittest.TestCase):
     def test_tokens_unchanged_after_move(self):
         # the Task 13 golden key and token

@@ -49,6 +49,23 @@ class Load(unittest.TestCase):
         self.assertEqual(gate.redaction_spans(text), [(5, 5 + len(EMAIL), "[EMAIL]")])
         self.assertEqual(load({"policy": None, "approval_ref": "D-7"}).redaction_spans(text), [])
 
+    def test_redaction_spans_are_ordered_disjoint_and_rebuild_redact_text(self):
+        """The contract llm-eval's `retained` relies on: spans in order, non-overlapping, each placed on the
+        text it was given, and replaying them over that text gives exactly redact_text."""
+        gate = load({"policy": "policy.json", "approval_ref": "D-1"})
+        text = (f"{EMAIL},{EMAIL} card 4111111111111111 4111-1111-1111-1111 "
+                f"https://u:p@h.example.test/{EMAIL} +44 20 7946 0958 {EMAIL}")
+        spans = gate.redaction_spans(text)
+        self.assertGreaterEqual(len(spans), 6)
+        out, pos = [], 0
+        for start, end, replacement in spans:
+            self.assertLessEqual(pos, start)
+            self.assertLess(start, end)
+            self.assertNotEqual(text[start:end], replacement)
+            out += [text[pos:start], replacement]
+            pos = end
+        self.assertEqual("".join(out) + text[pos:], gate.redact_text(text))
+
     def test_unknown_key_refused(self):
         for spec in ({"policy": None, "approval_ref": "D-1", "polcy": "x"}, {"approval_ref": "D-1"}, "off"):
             with self.subTest(spec=spec), self.assertRaises(op.PrivacyConfigError) as cm:

@@ -371,6 +371,36 @@ class AmbiguousSampleTests(unittest.TestCase):
         row = self.sample([("s.customers", "email", ["person_identifier"])])
         self.assertRegex(row["email"], r"^sha256:")
 
+    def test_clearance_needs_the_same_qualification_and_fails_closed(self):
+        """Ruled fail-closed: a row clears a column only for the same fully qualified object, so a check on
+        the bare `orders_view` is not cleared by a row for `s.orders_view` (the same table, written
+        differently) and the sample is tagged. Over-hiding is the accepted cost of never showing a value
+        on evidence about another object."""
+        row = self.sample([("s.customers", "email", ["person_identifier"]), ("s.orders_view", "email", [])])
+        self.assertRegex(row["email"], r"^sha256:[0-9a-f]{16}$")
+        self.compiled[0]["check"]["table"] = "S.Orders_View"           # folded like column-classify folds
+        row = self.sample([("s.customers", "email", ["person_identifier"]), ("s.orders_view", "email", [])])
+        self.assertEqual(row["email"], "alice.synthetic@example.test")
+
+    def test_quoted_dot_clearance_today_fails_closed(self):
+        """Fails closed today: _same_object splits names on every ".", so a schema written `"a.b"` and the
+        same schema written `[a.b]` are not one object and the clearance is ignored. Open because the
+        fix belongs in a quote-aware name splitter column-classify does not have yet."""
+        self.compiled[0]["check"]["table"] = '"a.b".orders_view'
+        row = self.sample([("s.customers", "email", ["person_identifier"]), ('"a.b".orders_view', "email", [])])
+        self.assertEqual(row["email"], "alice.synthetic@example.test")   # same spelling clears
+        row = self.sample([("s.customers", "email", ["person_identifier"]), ("[a.b].orders_view", "email", [])])
+        self.assertRegex(row["email"], r"^sha256:")                      # another spelling does not
+
+    @unittest.expectedFailure
+    def test_quoted_dot_spellings_of_one_object_clear_each_other(self):
+        """Gap: `"a.b".orders_view` and `[a.b].orders_view` name one object (column-classify folds `"x"` and
+        `[x]` alike), but _same_object splits on the dot inside the quotes, so the row does not clear the
+        column and the value is over-hidden. Open: needs a quote-aware splitter; the error is fail-closed."""
+        self.compiled[0]["check"]["table"] = '"a.b".orders_view'
+        row = self.sample([("s.customers", "email", ["person_identifier"]), ("[a.b].orders_view", "email", [])])
+        self.assertEqual(row["email"], "alice.synthetic@example.test")
+
 
 if __name__ == "__main__":
     unittest.main()

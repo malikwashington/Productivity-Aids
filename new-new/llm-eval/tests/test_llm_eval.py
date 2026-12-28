@@ -722,5 +722,83 @@ class RetainedCutTests(unittest.TestCase):
         self.assertNotIn("AFTER", preview)
 
 
+class GapsPinnedByRulings(unittest.TestCase):
+    """Behaviour found in verification and kept on purpose; each test says why."""
+
+    def test_skip_guarded_siblings_resolve_in_this_repo(self):
+        """Several tests here skip when structured-output, llm-client or prompt-registry is missing. In this
+        repo all three are present, so a skip would hide a failure: it fails here instead."""
+        self.assertTrue(HAS_SO, "structured-output not found: the json_schema and judge tests would skip")
+        self.assertTrue(HAS_LC, "llm-client not found: the policy and retention tests would skip")
+        self.assertTrue(HAS_PR, "prompt-registry not found: the prompt tests would skip")
+
+    def test_output_sha256_is_the_plain_hash_of_the_whole_output(self):
+        """Kept by the brief ("output_sha256 stays"): an unsalted sha256 of the whole output, so a short
+        or guessable output (a yes/no, a number) can be confirmed by hashing candidates. It is what ties a
+        result to its output across runs; a salt would break that."""
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "c.jsonl").write_text('{"id": "a", "input": "x", "scorers": ["contains_all"], '
+                                             '"expected": ["x"]}\n', encoding="utf-8")
+
+            class Client:
+                privacy = None
+
+                def call(self, r):
+                    return {"text": "yes"}
+            row = ev.run_eval({"cases": str(Path(d) / "c.jsonl"), "model_under_test": "m",
+                               "out_dir": str(Path(d) / "o")}, Client())["results"][0]
+        self.assertEqual(row["output_sha256"], ev.sha256_text("yes"))
+        self.assertIsNone(row["output_preview"])
+
+    def test_set_f1_and_citation_details_show_counts_not_items(self):
+        """Ruled an accepted property of a score: set_f1's p/r/f1 and the citation scorer's count follow
+        from how many items the output holds. The items themselves are withheld."""
+        r = score("set_f1", '["alice.synthetic@example.test", "4111111111111111", "x"]', {"expected": ["x"]})
+        self.assertIn("p=0.333", r["detail"])
+        self.assertIn("extra=<withheld>", r["detail"])
+        r = score("citation_present", "see [alice.synthetic] and [4111111111111111]", allowed=["d"])
+        self.assertIn("cites 2 unknown id(s) <withheld>", r["detail"])
+        for d in (r["detail"],):
+            self.assertNotIn("alice", d)
+            self.assertNotIn("4111", d)
+
+    @unittest.skipUnless(HAS_LC, "llm-client sibling missing")
+    def test_hmac_token_for_a_value_straddling_n_is_from_the_whole_value(self):
+        """`retained` puts a span's replacement in place even when the span runs past n. Under an hmac rule
+        that replacement is the token of the whole value, computed on the full text, never of the part
+        before n (which would be a token of a fragment, and a different one per cut)."""
+        import importlib.util
+        import os
+        spec = importlib.util.spec_from_file_location("llm_eval_test_redact", str(resolve("redact", "redact", start=MOD)))
+        R = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = R
+        os.environ["LLM_EVAL_TEST_KEY"] = "unit-test-key-0123456789abcdef"
+        try:
+            spec.loader.exec_module(R)
+            decision = {"by": "privacy-officer", "justification": "synthetic policy for the hmac pin test",
+                        "covers": ["tests"]}
+            policy = R.parse_policy({"version": "t", "classes": {
+                c: {"severity": "high", "decision": decision, "rules": {"llm": "hmac"}}
+                for c in ("person_identifier", "financial", "credential")}})
+            profile = R.Profile({"key_env": "LLM_EVAL_TEST_KEY"})
+
+            class KeyedGate:
+                def redaction_spans(self, t):
+                    return R.spans_for(t, policy=policy, destination="llm", profile=profile)
+
+                def redact_text(self, t):
+                    return R.redact_for(t, policy=policy, destination="llm", profile=profile)[0]
+            email = "alice.synthetic@example.test"
+            for n in (60, 300):
+                text = "x" * (n - 11) + " " + email + " AFTER_LIMIT"
+                whole = R.tokenizer.token(profile.key(), email, "EMAIL")
+                got = ev.retained(KeyedGate(), text, n)
+                self.assertEqual(got, text[:n - 10] + whole)
+                self.assertNotEqual(whole, R.tokenizer.token(profile.key(), email[:10], "EMAIL"))
+        finally:
+            os.environ.pop("LLM_EVAL_TEST_KEY", None)
+            sys.modules.pop(spec.name, None)
+
+
 if __name__ == "__main__":
     unittest.main()
