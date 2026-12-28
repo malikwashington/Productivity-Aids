@@ -894,6 +894,35 @@ class ApprovalGate(unittest.TestCase):
                 self.assertEqual((entry["decision"], ran), ("rejected", []))
 
 
+class ApproverGaps(unittest.TestCase):
+    """Open gaps found while fixing the file approver (task 14), outside its scope."""
+
+    @unittest.expectedFailure
+    def test_stale_approval_file_does_not_approve_a_new_request(self):
+        """Open gap: the request id is s<step>-<tool>-<args hash>, the same in every run, so an
+        <id>.approved left from an earlier run approves the same call in a later run without anyone
+        seeing the new request. An approval older than the request it answers should not count."""
+        with tempfile.TemporaryDirectory() as d:
+            put(d, "r1.approved", APPROVAL)
+            old = time.time() - 3600
+            os.utime(str(Path(d) / "r1.approved"), (old, old))
+            self.assertEqual(FakeTime.approver(d)(REQ), (False, None))
+
+    @unittest.expectedFailure
+    def test_non_numeric_approver_timeout_is_a_config_error(self):
+        """Open gap: make_approver calls float() on timeout_s and poll_s, so "soon" raises ValueError,
+        which main() does not catch: a traceback and exit 1 instead of a config error and exit 2."""
+        with self.assertRaises(al.ConfigError):
+            al.make_approver({"type": "file", "timeout_s": "soon"}, Path("."))
+
+    @unittest.expectedFailure
+    def test_nan_approver_timeout_is_a_config_error(self):
+        """Open gap: timeout_s "nan" is accepted; clock() >= nan is never true, so the file approver
+        waits forever instead of rejecting at a timeout. Not an approval, but the timeout never fires."""
+        with self.assertRaises(al.ConfigError):
+            al.make_approver({"type": "file", "timeout_s": "nan"}, Path("."))
+
+
 class SqlTool(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
