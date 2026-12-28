@@ -451,15 +451,16 @@ class FixRound1Test(unittest.TestCase):
         self.assertFalse(dict((g, ok) for g, ok, _ in gates)["approvals"])
 
     def test_f2_exit_0_without_a_record_is_incomplete(self):
-        dp.sibling = mock.Mock(return_value=MODULE / "_kitpath.py")   # exits 0, writes nothing
-        ledger = Path(tempfile.mkdtemp()) / "missing.jsonl"
-        try:
-            with contextlib.redirect_stdout(io.StringIO()):
-                ok = dp.hook_evidence({"_evidence": ledger}, {"who": "ops"})
-            self.assertIs(ok, False)
-            self.assertFalse(ledger.exists())
-        finally:
-            shutil.rmtree(ledger.parent, ignore_errors=True)
+        stub_dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, stub_dir, True)
+        stub = stub_dir / "deploy_evidence.py"
+        stub.write_text("import sys\nsys.exit(0)   # claims success, writes no record\n", encoding="utf-8")
+        dp.sibling = mock.Mock(return_value=stub)
+        ledger = stub_dir / "missing.jsonl"
+        with contextlib.redirect_stdout(io.StringIO()):
+            ok = dp.hook_evidence({"_evidence": ledger}, {"who": "ops"})
+        self.assertIs(ok, False)
+        self.assertFalse(ledger.exists())
 
     def test_f3_oserror_in_evidence_step_is_incomplete_not_a_crash(self):
         import errno
@@ -777,8 +778,13 @@ class CoverageTest(unittest.TestCase):
 
     def test_readme_ledger_schema_lists_the_evidence_row(self):
         with open(str(MODULE / "README.md"), encoding="utf-8") as fh:
-            text = fh.read()
-        self.assertIn("action: evidence", text)
+            text = " ".join(fh.read().split())
+        row = text[text.index("`{action: evidence"):]
+        row = row[:row.index("}`") + 2]
+        for field in ("evidence: recorded|incomplete|skipped (--no-hooks)", "for_env", "digest", "version", "who",
+                      "when", "ledger_version"):
+            self.assertIn(field, row)
+        self.assertNotIn("env,", row.replace("for_env", ""))      # no `env` key: other readers skip the row
 
     def test_gate_notes_name_the_deployer_and_the_committer(self):
         self.assertIn("deployer ops not counted", self.gate(["Ops"], who="ops", need=0)[1])
@@ -786,6 +792,114 @@ class CoverageTest(unittest.TestCase):
         both = self.gate(["ops"], who="ops", committer="ops", need=0)[1]
         self.assertIn("deployer ops not counted", both)
         self.assertNotIn("committer", both)   # one person in both roles is named once
+
+
+class SuffixSpellingTest(unittest.TestCase):
+    """The "@" suffix against committer dev-1, spelling by spelling. `refused` means the apply ends with
+    exit 1 (the committer is excluded) or exit 2 (the argument is refused); either way nothing deploys."""
+
+    def setUp(self):
+        self._saved = {k: getattr(dp, k) for k in ("read_ledger", "acquire_lock", "release_lock", "append_ledger",
+                                                   "deploy_and_smoke")}
+        dp.read_ledger = mock.Mock(return_value=[])
+        dp.acquire_lock, dp.release_lock, dp.append_ledger = mock.Mock(), mock.Mock(), mock.Mock()
+        dp.deploy_and_smoke = mock.Mock(return_value=("healthy", "ok"))
+        self.cfg = {"envs": [{"name": "prod", "approvals_required": 1}], "_ledger": Path("none.jsonl"),
+                    "deploy": ["x"], "smoke": ["x"], "_lock": Path("l"), "_base": Path("."), "_timeout": 5,
+                    "_evidence": Path("e")}
+
+    def tearDown(self):
+        for k, v in self._saved.items():
+            setattr(dp, k, v)
+
+    def refused(self, approver):
+        dp.deploy_and_smoke.reset_mock()
+        dp.append_ledger.reset_mock()
+        args = dp.build_parser().parse_args([
+            "apply", "--config", "unused", "--artifact", "a" * 64, "--to", "prod", "--who", "ops",
+            "--committer", "dev-1", "--approved-by", approver, "--apply", "--no-hooks"])
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = dp.cmd_apply(self.cfg, args)
+        except dp.ConfigError:
+            rc = 2
+        return rc in (1, 2) and dp.deploy_and_smoke.call_count == 0 and dp.append_ledger.call_count == 0
+
+    # -- parked at the round cap: the committer still counts as an approver (found in re-review of 7ad7b18)
+    @unittest.expectedFailure
+    def test_gap_arabic_indic_digits_in_the_time(self):
+        """Open, parked at the round cap by a controller ruling: NFKC does not map Arabic-Indic digits to
+        ASCII, so the suffix is neither a time nor only time characters and stays in the name; the committer
+        approves. A fix would normalise the whole argument before splitting (NFKC, Unicode decimal digits to
+        ASCII, Cc and Cf removed), or refuse any name with a time-shaped tail after an "@"."""
+        self.assertTrue(self.refused("dev-1@\u0662\u0660\u0662\u0666-12-28T12:00:00Z"))
+
+    @unittest.expectedFailure
+    def test_gap_fullwidth_or_small_commercial_at_separator(self):
+        """Open, parked at the round cap by a controller ruling: the argument is split at an ASCII "@" before
+        normalization, so U+FF20 and U+FE6B as the separator find none and the whole string is the name.
+        A fix would normalise the whole argument before splitting (NFKC, Unicode decimal digits to ASCII, Cc
+        and Cf removed), or refuse any name with a time-shaped tail after an "@"."""
+        for at in ("\uff20", "\ufe6b"):
+            self.assertTrue(self.refused("dev-1" + at + "2026-12-28T12:00:00Z"), repr(at))
+
+    @unittest.expectedFailure
+    def test_gap_control_character_after_the_time(self):
+        """Open, parked at the round cap by a controller ruling: the suffix normalisation removes Cf only, so
+        a control character (Cc) in or after the time leaves a suffix that is not a time. A fix would
+        normalise the whole argument before splitting (NFKC, Unicode decimal digits to ASCII, Cc and Cf
+        removed), or refuse any name with a time-shaped tail after an "@"."""
+        self.assertTrue(self.refused("dev-1@2026-12-28T12:00:00Z\x01"))
+
+    @unittest.expectedFailure
+    def test_gap_minus_sign_in_the_time_offset(self):
+        """Open (minor), parked at the round cap by a controller ruling: an offset written with U+2212 is not
+        mapped to "-", so the suffix is not a time. A fix would normalise the whole argument before splitting
+        (NFKC, Unicode decimal digits to ASCII, Cc and Cf removed), or refuse any name with a time-shaped
+        tail after an "@"."""
+        self.assertTrue(self.refused("dev-1@2026-12-28T12:00:00\u221205:00"))
+
+    # -- spellings the re-review confirmed are handled: the committer never passes
+    def test_pin_non_breaking_space_inside_the_suffix(self):
+        """NFKC turns U+00A0 into a space, which the time parser tolerates (it is also a time character), so
+        the suffix is the time and the committer is refused. Never part of the name."""
+        self.assertTrue(self.refused("dev-1@2026-12-28T12:00:00\u00a0Z"))
+        self.assertEqual(dp.parse_approval("dev-1@2026-12-28T12:00:00\u00a0Z")[0], "dev-1")
+
+    def test_pin_lowercase_t_and_z(self):
+        self.assertEqual(dp.parse_approval("dev-1@2026-12-28t12:00:00z"), ("dev-1", "2026-12-28T12:00:00Z"))
+        self.assertTrue(self.refused("dev-1@2026-12-28t12:00:00z"))
+
+    def test_pin_week_date(self):
+        """A week date either splits (3.11+) or is refused as a mistyped time (3.9); the committer never passes."""
+        self.assertTrue(self.refused("dev-1@2026-W52-1T12:00:00Z"))
+
+    def test_pin_trailing_newline_and_tab(self):
+        for tail in ("\n", "\t"):
+            self.assertEqual(dp.parse_approval("dev-1@2026-12-28T12:00:00Z" + tail),
+                             ("dev-1", "2026-12-28T12:00:00Z"))
+            self.assertTrue(self.refused("dev-1@2026-12-28T12:00:00Z" + tail))
+
+    @unittest.skipIf(sys.version_info < (3, 11), "3.9 fromisoformat has no comma fraction")
+    def test_pin_comma_fraction_of_a_second(self):
+        self.assertEqual(dp.parse_approval("dev-1@2026-12-28T12:00:00,5Z"), ("dev-1", "2026-12-28T12:00:00Z"))
+        self.assertTrue(self.refused("dev-1@2026-12-28T12:00:00,5Z"))
+
+    @unittest.skipIf(sys.version_info < (3, 11), "3.9 does not tolerate a trailing NUL")
+    def test_pin_trailing_nul(self):
+        self.assertEqual(dp.parse_approval("dev-1@2026-12-28T12:00:00Z\x00"), ("dev-1", "2026-12-28T12:00:00Z"))
+        self.assertTrue(self.refused("dev-1@2026-12-28T12:00:00Z\x00"))
+
+    # -- the same two on the 3.9 floor: found while writing the pins above, open, not fixed in this pass
+    @unittest.skipUnless(sys.version_info < (3, 11), "only the 3.9 floor is affected")
+    @unittest.expectedFailure
+    def test_gap_py39_comma_fraction_and_trailing_nul(self):
+        """Open on python 3.9 (found during the coverage pass; the module's floor): fromisoformat there accepts
+        neither a comma fraction nor a trailing NUL, so those suffixes stay in the name and the committer
+        approves. Same fix direction: normalise the whole argument (Cc and Cf removed, comma to dot) before
+        splitting."""
+        for tail in ("2026-12-28T12:00:00,5Z", "2026-12-28T12:00:00Z\x00"):
+            self.assertTrue(self.refused("dev-1@" + tail), tail)
 
 
 if __name__ == "__main__":
