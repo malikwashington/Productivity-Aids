@@ -70,6 +70,9 @@ def gated(runner: Runner, *, privacy: dict | None, who: str) -> Runner:
     return gated_runner
 
 
+# A name or number value starts with a letter or digit, so it never looks like a flag.
+_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]*")
+
 # Flags claude_cli lets through `extra_args`: name -> pattern its value must fully match, or
 # None for a flag with no value. Only what the repo uses; add a flag only once it is known
 # to carry no prompt text, JSON or file reference.
@@ -77,7 +80,7 @@ _EXTRA_FLAGS = {
     "--bare": None,
     "--verbose": None,
     "--max-turns": re.compile(r"[0-9]+"),
-    "--fallback-model": re.compile(r"[A-Za-z0-9._:-]+"),
+    "--fallback-model": _NAME,
 }
 
 
@@ -95,7 +98,7 @@ def _check_extra_args(extra_args) -> tuple:
         i += 1
         if pattern is not None:
             if i >= len(args) or not isinstance(args[i], str) or not pattern.fullmatch(args[i]):
-                raise refuse(arg, "needs a value of letters, digits and . _ : -")
+                raise refuse(arg, "needs a value starting with a letter or digit, then letters, digits and . _ : -")
             i += 1
     return args
 
@@ -125,6 +128,9 @@ def claude_cli(model: str | None = None, *, privacy: dict | None, timeout: float
     unseen content would be unsound.
 
     `run` is the subprocess seam, so tests never reach the real binary."""
+    if model is not None and not (isinstance(model, str) and _NAME.fullmatch(model)):
+        raise ValueError(f"model: {model!r} is not a model name (a letter or digit, then letters, "
+                         "digits and . _ : -)")
     extra_args = _check_extra_args(extra_args)
     raw = _claude_cli_raw(model, timeout=timeout, executable=executable,
                           extra_args=extra_args, cwd=cwd, run=run)
@@ -136,7 +142,7 @@ def _claude_cli_raw(model, *, timeout, executable, extra_args, cwd, run) -> Runn
     exe = shutil.which(executable) or executable
     argv = [exe, "--print", "--output-format", "text",
             "--tools", "", "--strict-mcp-config"]
-    if model:
+    if model is not None:
         argv += ["--model", model]
     argv += list(extra_args)
 

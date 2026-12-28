@@ -82,12 +82,24 @@ class PrivacyGateTest(unittest.TestCase):
                ("--max-turns", "three"),
                ("--max-turns",),
                ("--fallback-model", f"m {SECRET}"),
+               ("--fallback-model", "--settings"),
+               ("--fallback-model", "--append-system-prompt-file"),
+               ("--fallback-model", "-"),
                ("--verbose", "stray")]
         for extra in bad:
             with self.subTest(extra=extra):
                 with self.assertRaises(ValueError) as cm:
                     claude_cli(run=FakeRun(), privacy=OPT_OUT, extra_args=extra)
                 self.assertIn("prompt", str(cm.exception))
+
+    def test_model_is_validated_like_a_value(self):
+        for bad in ("--settings", "", "-x", f"m {SECRET}", 5):
+            with self.subTest(model=bad):
+                with self.assertRaises(ValueError) as cm:
+                    claude_cli(bad, run=FakeRun(), privacy=OPT_OUT)
+                self.assertIn("model", str(cm.exception))
+        for good in ("sonnet", "claude-sonnet-4.5", "anthropic:claude-x_1", "opus", None):
+            claude_cli(good, run=FakeRun(), privacy=OPT_OUT)
 
     def test_allowed_extra_args_reach_argv_unchanged(self):
         fake = FakeRun()
