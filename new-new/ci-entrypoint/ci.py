@@ -167,7 +167,7 @@ def validate(cfg: dict) -> None:
                 if not isinstance(needs, list) or not all(isinstance(n, str) for n in needs):
                     raise ConfigError(f"stage {name!r}: {where}needs must be a list of stage names")
                 for dep in needs:
-                    if dep not in stages:
+                    if dep not in stages and dep != "doctor":
                         raise ConfigError(f"stage {name!r} needs unknown stage {dep!r}")
     for ev, names in (cfg.get("events") or {}).items():
         for n in names:
@@ -207,22 +207,36 @@ def resolve_order(cfg: dict, wanted: list, with_deps: bool) -> list:
     stages = cfg["stages"]
     order, state = [], {}
 
-    def visit(n, chain):
-        if state.get(n) == "done":
+    def deps(n):
+        # the built-in doctor has no stage entry and no needs
+        return apply_os(stages[n], os_key()).get("needs", []) if with_deps and n in stages else []
+
+    def visit(root):
+        # iterative so a long dependency chain cannot hit the interpreter's recursion limit
+        if state.get(root) == "done":
             return
-        if state.get(n) == "active":
-            raise ConfigError("dependency cycle: " + " -> ".join(chain + [n]))
-        state[n] = "active"
-        if with_deps:
-            for d in apply_os(stages[n], os_key()).get("needs", []) if n in stages else []:
-                visit(d, chain + [n])
-        state[n] = "done"
-        order.append(n)
+        state[root] = "active"
+        stack = [(root, iter(deps(root)))]
+        while stack:
+            n, it = stack[-1]
+            for d in it:
+                if state.get(d) == "done":
+                    continue
+                if state.get(d) == "active":
+                    chain = [x for x, _ in stack]
+                    raise ConfigError("dependency cycle: " + " -> ".join(chain[chain.index(d):] + [d]))
+                state[d] = "active"
+                stack.append((d, iter(deps(d))))
+                break
+            else:
+                stack.pop()
+                state[n] = "done"
+                order.append(n)
 
     for n in wanted:
         if n not in stages and n != "doctor":
             raise ConfigError(f"unknown stage {n!r}; known: {', '.join(stages)}")
-        visit(n, [])
+        visit(n)
     return order
 
 
@@ -515,8 +529,11 @@ def main(argv=None) -> int:
         if args.list:
             print("stages:")
             for n, s in cfg["stages"].items():
-                needs = f"  needs: {', '.join(s['needs'])}" if s.get("needs") else ""
-                print(f"  {n:<22} {len(apply_os(s, os_key()).get('steps', []))} step(s){needs}")
+                here = apply_os(s, os_key())
+                needs = f"  needs: {', '.join(here['needs'])}" if here.get("needs") else ""
+                if here.get("needs", []) != s.get("needs", []):  # this OS overrides the base value
+                    needs = f"  (base: {', '.join(s.get('needs', [])) or 'none'})" + needs
+                print(f"  {n:<22} {len(here.get('steps', []))} step(s){needs}")
             print("events:")
             for ev, names in (cfg.get("events") or {}).items():
                 print(f"  {ev:<22} {', '.join(names)}")

@@ -184,6 +184,41 @@ class CiTests(unittest.TestCase):
                 ci.validate({"stages": stages})
             self.assertIn(want, str(cm.exception))
 
+    def test_doctor_is_a_valid_dependency(self):
+        host = ci.os_key()
+        for stage in ({"steps": [[PY, "--version"]], "needs": ["doctor"]},
+                      {"steps": [[PY, "--version"]], "os": {host: {"needs": ["doctor"]}}}):
+            c = {"stages": {"test": stage}, "events": {"pr": ["test"]}}
+            code, out, err = run(["--config", self.write(c), "--event", "pr", "--dry-run"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("doctor -> test", out)
+
+    def test_deep_os_dependency_chain_exits_2_not_recursion_error(self):
+        host = ci.os_key()
+        n = sys.getrecursionlimit() + 1
+        stages = {}
+        for i in range(n):
+            override = {"needs": [f"test:{i + 1}"] if i + 1 < n else []}
+            if i == 0:
+                override["steps"] = []
+            stages[f"test:{i}"] = {"steps": [["x"]], "os": {host: override}}
+        code, _, err = run(["--config", self.write({"stages": stages}), "--stage", "test:0", "--dry-run"])
+        self.assertEqual(code, 2, err[-300:])
+        self.assertIn("test:0", err)
+        self.assertIn(host, err)
+
+    def test_list_shows_the_needs_that_will_run_on_this_os(self):
+        step = [["x"]]
+        c = {"stages": {
+            "build": {"steps": step, "needs": ["lint"], "os": {ci.os_key(): {"needs": ["deploy"]}}},
+            "lint": {"steps": step}, "deploy": {"steps": step}}}
+        _, out, _ = run(["--config", self.write(c), "--list"])
+        row = next(l for l in out.splitlines() if l.split()[0] == "build")
+        self.assertIn("needs: deploy", row)
+        self.assertEqual(row.split("needs: ")[1], "deploy")
+        _, plan, _ = run(["--config", self.write(c), "--stage", "build", "--dry-run"])
+        self.assertTrue(plan.split("plan: ")[1].startswith("deploy -> build"))
+
     def test_github_step_summary_appended(self):
         summary = self.tmp / "summary.md"
         summary.write_text("# before\n", encoding="utf-8")
