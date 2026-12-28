@@ -89,7 +89,9 @@ class RootCollision(Base):
 
     def test_same_root_spelled_two_ways_is_not_a_collision(self):
         idx = str(self.tmp / "sp.sqlite")
-        rl.build_index(idx, [str(self.docs), str(self.docs) + "/../docs"], self.cfg, log=lambda *_: None)
+        alias = self.tmp / "alias"
+        os.symlink(str(self.docs), str(alias))
+        rl.build_index(idx, [str(self.docs), str(alias)], self.cfg, log=lambda *_: None)
 
     def test_collision_leaves_existing_index_unchanged(self):
         a, b = self.tmp / "ra", self.tmp / "rb"
