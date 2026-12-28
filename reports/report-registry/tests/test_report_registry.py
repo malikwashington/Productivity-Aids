@@ -491,6 +491,109 @@ class ExcelRefusalTest(Case):
         self.assertTrue(Path(out["path"]).is_file())
 
 
+class LateFindingsTest(Case):
+    """Gaps found by the round-5 re-review of task 1, after the fix-round cap; listed for the final review."""
+
+    def declare_with(self, **fields):
+        report = {"id": "RPT-001", "name": "Orders", "output": "orders", "source_views": [], "notes": "",
+                  "status": "certified", "runnable": True, "missing_columns": [], "parameters": [],
+                  "columns": [{"name": n, "type": t, "label": n} for n, t in DECLARED],
+                  "approved_filters": [{"filter_id": "RPT-001.qty", "column": "qty", "operators": ["="],
+                                        "data_type": "INT", "allowed": [], "source": "test"}]}
+        report.update(fields)
+        self.registry.write_text(json.dumps({"output_catalog": "cat", "output_schema": "sch",
+                                             "output_prefix": "", "reports": [report]}), encoding="utf-8")
+
+    def export_dir_content(self):
+        exports = self.dir / "exports"
+        return list(exports.iterdir()) if exports.exists() else []
+
+    def test_template_must_be_a_string(self):
+        """_shape refuses a template that is not a string; without it the template path raises a raw TypeError."""
+        for bad in (5, ["x.sql"], {}, 0):
+            with self.subTest(template=bad):
+                self.declare_with(template=bad)
+                sx = FakeStatements(DECLARED, [])
+                with self.assertRaisesRegex(rc.ReportError, "template is not a string"):
+                    self.service(sx).run_report("RPT-001")
+                with self.assertRaisesRegex(rc.ReportError, "template is not a string"):
+                    self.service(sx).export_report("RPT-001", fmt="csv")
+                self.assertEqual(sx.calls, [])
+                self.assertEqual(self.export_dir_content(), [])
+
+    @unittest.expectedFailure
+    def test_non_string_id_name_or_output_is_a_report_error(self):
+        """Open gap: a definition whose id, name or output is not a string raises a raw AttributeError from _find
+        in run_report, export_report and describe_report. Wanted: a ReportError, no SQL, no file. Found by the
+        round-5 re-review after the round cap; listed for the final review."""
+        for field_ in ("id", "name", "output"):
+            for bad in (None, 5, {}, ["x"]):
+                with self.subTest(field=field_, value=bad):
+                    self.declare_with(**{field_: bad})
+                    sx = FakeStatements(DECLARED, [])
+                    svc = self.service(sx)
+                    for call in (lambda: svc.run_report("RPT-001"), lambda: svc.export_report("RPT-001", fmt="csv"),
+                                 lambda: svc.describe_report("RPT-001")):
+                        with self.assertRaises(rc.ReportError):
+                            call()
+                    self.assertEqual(sx.calls, [])
+                    self.assertEqual(self.export_dir_content(), [])
+
+    @unittest.skipUnless(HAVE_OPENPYXL, "needs openpyxl")
+    @unittest.expectedFailure
+    def test_non_string_notes_refused_before_sql_and_leave_no_file(self):
+        """Open gap: notes that is a list or dict raises ValueError at the xlsx About sheet after the SQL ran and
+        leaves a 0-byte workbook behind. Wanted: a ReportError before any SQL and no file. Found by the round-5
+        re-review after the round cap; listed for the final review."""
+        for bad in (["a"], {"a": 1}):
+            with self.subTest(notes=bad):
+                self.declare_with(notes=bad)
+                sx = FakeStatements(DECLARED, [ROW])
+                with self.assertRaises(rc.ReportError):
+                    self.service(sx).export_report("RPT-001", fmt="xlsx")
+                self.assertEqual(sx.calls, [])
+                self.assertEqual(self.export_dir_content(), [])
+
+    @unittest.expectedFailure
+    def test_blocked_reason_beats_a_duplicate_filter(self):
+        """Open gap: on a blocked report a caller-side duplicate filter ({"qty": 1, "RPT-001.qty": 1}) reports
+        "Filter on qty is given twice" instead of the blocked reason. Wanted: the blocked reason. Found by the
+        round-5 re-review after the round cap; listed for the final review."""
+        self.declare_with(status="blocked", runnable=False, blocked_reason="No approved source")
+        with self.assertRaisesRegex(rc.ReportError, "No approved source"):
+            self.service(FakeStatements(DECLARED, [])).run_report("RPT-001", {"qty": 1, "RPT-001.qty": 1})
+
+    @unittest.expectedFailure
+    def test_filters_of_the_wrong_type_are_a_report_error(self):
+        """Open gap: filters that is not a dict (a string, a list) raises a raw AttributeError. Wanted: a
+        ReportError. Found by the round-5 re-review after the round cap; listed for the final review."""
+        self.declare_with()
+        for bad in ("qty", [1], 5):
+            with self.subTest(filters=bad):
+                with self.assertRaises(rc.ReportError):
+                    self.service(FakeStatements(DECLARED, [])).run_report("RPT-001", bad)
+
+    @unittest.expectedFailure
+    def test_column_picks_of_the_wrong_type_are_a_report_error(self):
+        """Open gap: a columns pick containing non-strings (a list, a dict) raises a raw TypeError. Wanted: a
+        ReportError. Found by the round-5 re-review after the round cap; listed for the final review."""
+        self.declare_with()
+        for bad in ([["id"]], [{"a": 1}], 5):
+            with self.subTest(columns=bad):
+                with self.assertRaises(rc.ReportError):
+                    self.service(FakeStatements(DECLARED, [])).run_report("RPT-001", columns=bad)
+
+    @unittest.expectedFailure
+    def test_params_of_the_wrong_type_are_a_report_error(self):
+        """Open gap: params that is not a dict (a string, a list) raises a raw error. Wanted: a ReportError.
+        Found by the round-5 re-review after the round cap; listed for the final review."""
+        self.declare_with()
+        for bad in ("x", [1], 5):
+            with self.subTest(params=bad):
+                with self.assertRaises(rc.ReportError):
+                    self.service(FakeStatements(DECLARED, [])).run_report("RPT-001", params=bad)
+
+
 def fake_server_deps() -> dict:
     fastmcp = types.ModuleType("mcp.server.fastmcp")
 
