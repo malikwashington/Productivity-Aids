@@ -63,6 +63,182 @@ class Base(unittest.TestCase):
         return rl.build_index(self.idx, [str(self.docs)], cfg or self.cfg, log=lambda *_: None, **kw)
 
 
+
+class RootCollision(Base):
+    def test_same_relative_name_in_two_roots_refused(self):
+        a, b = self.tmp / "ra", self.tmp / "rb"
+        for r in (a, b):
+            r.mkdir()
+            (r / "a.md").write_text("# T\n\nbody " + r.name + "\n")
+        idx = self.tmp / "coll.sqlite"
+        with self.assertRaises(rl.ConfigError) as cm:
+            rl.build_index(str(idx), [str(a), str(b)], self.cfg, log=lambda *_: None)
+        msg = str(cm.exception)
+        self.assertIn("two roots both contain a.md", msg)
+        self.assertIn(str(a), msg)
+        self.assertIn(str(b), msg)
+        self.assertFalse(idx.exists())  # refused before the index was even created
+
+    def test_iterator_roots_do_not_prune_everything(self):
+        idx = str(self.tmp / "it.sqlite")
+        rl.build_index(idx, [str(self.docs)], self.cfg, log=lambda *_: None)
+        before = rl.build_index(idx, [str(self.docs)], self.cfg, log=lambda *_: None)["files_unchanged"]
+        stats = rl.build_index(idx, iter([str(self.docs)]), self.cfg, prune=True, log=lambda *_: None)
+        self.assertEqual(stats["files_removed"], 0)
+        self.assertEqual(stats["files_unchanged"], before)
+
+    def test_same_root_spelled_two_ways_is_not_a_collision(self):
+        idx = str(self.tmp / "sp.sqlite")
+        alias = self.tmp / "alias"
+        os.symlink(str(self.docs), str(alias))
+        rl.build_index(idx, [str(self.docs), str(alias)], self.cfg, log=lambda *_: None)
+
+    def test_collision_leaves_existing_index_unchanged(self):
+        a, b = self.tmp / "ra", self.tmp / "rb"
+        for r in (a, b):
+            r.mkdir()
+            (r / "a.md").write_text("# T\n\nbody\n")
+        idx = self.tmp / "keep.sqlite"
+        rl.build_index(str(idx), [str(a)], self.cfg, log=lambda *_: None)
+        with contextlib.closing(sqlite3.connect(str(idx))) as con:
+            before = con.execute("SELECT source, sha256 FROM files").fetchall()
+        with self.assertRaises(rl.ConfigError):
+            rl.build_index(str(idx), [str(a), str(b)], self.cfg, log=lambda *_: None)
+        with contextlib.closing(sqlite3.connect(str(idx))) as con:
+            self.assertEqual(con.execute("SELECT source, sha256 FROM files").fetchall(), before)
+
+
+    def test_same_root_listed_twice_is_not_a_collision(self):
+        """Pins the chosen behaviour (report, 1c2804d): one root named twice is not refused, and the index
+        holds each of its files once."""
+        idx = str(self.tmp / "twice.sqlite")
+        rl.build_index(idx, [str(self.docs), str(self.docs)], self.cfg, log=lambda *_: None)
+        with contextlib.closing(sqlite3.connect(idx)) as con:
+            sources = [r[0] for r in con.execute("SELECT source FROM files")]
+        self.assertEqual(sorted(sources), sorted(p.relative_to(self.docs).as_posix()
+                                                 for p in self.docs.rglob("*") if p.is_file()))
+
+    @unittest.expectedFailure
+    def test_same_root_listed_twice_counts_each_file_once(self):
+        """Open gap (found in the coverage pass): with one root named twice, the walk indexes every file twice
+        and files_indexed reports double; the index itself is right (test above). Not fixed: tests only."""
+        stats = rl.build_index(str(self.tmp / "twice.sqlite"), [str(self.docs), str(self.docs)], self.cfg,
+                               log=lambda *_: None)
+        self.assertEqual(stats["files_indexed"], len([p for p in self.docs.rglob("*") if p.is_file()]))
+
+    @unittest.expectedFailure
+    def test_binary_file_does_not_collide_with_a_text_file(self):
+        """Open gap (report, 1c2804d): the collision pre-pass counts binary files that indexing then skips, so
+        a binary and a text file with the same name in two roots are refused although only one is indexed."""
+        a, b = self.tmp / "ra", self.tmp / "rb"
+        a.mkdir()
+        b.mkdir()
+        (a / "a.md").write_text("# T\n\nbody\n")
+        (b / "a.md").write_bytes(b"\x00\x01binary")
+        try:
+            stats = rl.build_index(str(self.tmp / "bin.sqlite"), [str(a), str(b)], self.cfg, log=lambda *_: None)
+        except rl.ConfigError as e:
+            self.fail(f"binary file counted as a collision: {e}")
+        self.assertEqual(stats["files_indexed"], 1)
+
+    def test_build_index_closes_its_connection(self):
+        """Guard (report, 1c2804d noted ResourceWarnings in this suite): build_index, which this task changed,
+        closes its connection; the remaining warnings come from tests that open the index themselves and are
+        on check_all's known-leak list."""
+        import gc
+        import warnings
+        with warnings.catch_warnings():  # collect what other tests left open (known leak) before measuring
+            warnings.simplefilter("ignore", ResourceWarning)
+            gc.collect()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", ResourceWarning)
+            self.build()
+            gc.collect()
+        self.assertEqual([w for w in caught if issubclass(w.category, ResourceWarning)], [])
+
+class SourceReadErrors(Base):
+    """A source that cannot be listed or read stops the build; it never counts as "no documents there"."""
+
+    def _unreadable(self, folder):
+        folder.chmod(0o000)
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)  # cleanups run after tearDown: LIFO,
+        self.addCleanup(folder.chmod, 0o755)                         # so the folder is readable first
+        if os.access(str(folder), os.R_OK):
+            self.skipTest("running with permissions that ignore chmod 000")
+
+    def _sources(self, idx):
+        with contextlib.closing(sqlite3.connect(idx)) as con:
+            return sorted(r[0] for r in con.execute("SELECT source FROM files"))
+
+    def test_listing_failure_in_the_collision_check_stops_before_the_index(self):
+        """Adversary F2 at bc6d90e: a listing of the second root that failed once was skipped by the
+        collision pre-pass, and the indexing walk then overwrote the first root's a.md."""
+        a, b = self.tmp / "ra", self.tmp / "rb"
+        for r in (a, b):
+            r.mkdir()
+            (r / "a.md").write_text("# T\n\nbody " + r.name + "\n")
+        real, failed = os.scandir, []
+
+        def flaky(path):
+            if not isinstance(path, int) and Path(path).resolve() == b.resolve() and not failed:
+                failed.append(path)
+                raise PermissionError(f"injected: cannot list {path}")
+            return real(path)
+
+        idx = self.tmp / "flaky.sqlite"
+        with mock.patch.object(rl.os, "scandir", flaky), mock.patch.object(rl, "open_index", wraps=rl.open_index) as opened:
+            with self.assertRaises((rl.ConfigError, OSError)) as cm:
+                rl.build_index(str(idx), [str(a), str(b)], self.cfg, log=lambda *_: None)
+        self.assertIn(str(b), str(cm.exception))
+        opened.assert_not_called()
+        self.assertFalse(idx.exists())
+
+    def test_unreadable_subfolder_at_depth_2_stops_the_build(self):
+        deep = self.docs / "a" / "b"
+        deep.mkdir(parents=True)
+        (deep / "deep.md").write_text("# Deep\n\nbody\n")
+        self.build()
+        before = self._sources(self.idx)
+        self._unreadable(deep)
+        with self.assertRaises(OSError) as cm:
+            self.build(prune=True)
+        self.assertIn(str(deep), str(cm.exception))
+        self.assertEqual(self._sources(self.idx), before)  # nothing pruned
+
+    def test_file_vanishing_between_listing_and_reading_stops_the_build(self):
+        gone = self.docs / "vanishing.md"
+        gone.write_text("# Gone\n\nbody\n")
+        self.build()
+        before = self._sources(self.idx)
+        real = rl.iter_files
+
+        def vanishing(root, cfg):
+            for path, rel in real(root, cfg):
+                yield path, rel
+                if path == gone:
+                    gone.unlink()  # listed, then removed before it is read
+
+        with mock.patch.object(rl, "iter_files", vanishing), self.assertRaises(OSError) as cm:
+            self.build(prune=True)
+        self.assertIn(str(gone), str(cm.exception))
+        self.assertEqual(self._sources(self.idx), before)
+
+    def test_broken_symlink_in_a_root_stops_the_build(self):
+        link = self.docs / "dangling.md"
+        os.symlink(str(self.tmp / "missing.md"), str(link))
+        with self.assertRaises(OSError) as cm:
+            self.build()
+        self.assertIn(str(link), str(cm.exception))
+
+    def test_cli_index_reports_an_unreadable_folder_as_exit_2(self):
+        deep = self.docs / "a" / "b"
+        deep.mkdir(parents=True)
+        (deep / "deep.md").write_text("# Deep\n\nbody\n")
+        self._unreadable(deep)
+        code, out, err = run_cli("index", "--index", self.idx, "--path", str(self.docs), "--prune")
+        self.assertEqual(code, 2, out + err)
+        self.assertIn(str(deep), err)
+
 class ChunkingTests(unittest.TestCase):
     CH = dict(rl.DEFAULT_CHUNKING)
 
