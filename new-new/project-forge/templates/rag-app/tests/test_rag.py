@@ -160,7 +160,7 @@ class Rebuild(unittest.TestCase):
         real = bi.os.rename
 
         def flaky(a, b):
-            if Path(b) == corpus and Path(a).name.startswith(".corpus-") and "old" not in Path(a).name:
+            if Path(b) == corpus and Path(a).name.startswith(".corpus-") and not Path(a).name.startswith(".corpus-old-"):
                 raise PermissionError("cannot install staged corpus")
             return real(a, b)
 
@@ -528,6 +528,248 @@ class Rebuild(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["corpus", "rag.sqlite"])
 
+
+    # --- coverage: the edges around publish (re-review of f79ca7e) ---------------------------------
+    def _main(self, bi, *patches):
+        """Run main in-process under the given patches. Returns (exit code or None, exception or None, stderr)."""
+        err, rc, raised = io.StringIO(), None, None
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            stack.enter_context(contextlib.redirect_stderr(err))
+            try:
+                rc = bi.main(["--out", str(self.out)])
+            except BaseException as e:
+                raised = e
+        return rc, raised, err.getvalue()
+
+    def test_unreadable_outputs_before_anything_moves(self):
+        """Regression (code at f865179, untested until now): if the current index cannot be read before the
+        build starts, the script exits 1 saying nothing was changed, and nothing was."""
+        bi, idx, corpus, state = self._publish_env()
+        real = bi._sha
+
+        def sha(path):
+            if Path(path).name == "rag.sqlite":
+                raise PermissionError("injected: index unreadable")
+            return real(path)
+
+        rc, raised, err = self._main(bi, mock.patch.object(bi, "_sha", sha))
+        self.assertIsNone(raised, err)
+        self.assertEqual(rc, 1)
+        self.assertIn("cannot read the current outputs", err)
+        self.assertIn("nothing was changed", err)
+        self.assertEqual(self._disk(state), self.UNCHANGED)
+
+    def _leave_new_index_in_tmp(self):
+        """A failed run that reports "inconsistent" with the only copy of its new index in .rag.sqlite.tmp."""
+        bi, idx, corpus, state = self._interrupt_env()
+        rc, err = self._run_failing(bi, fail_rename=[("corpus", "stage")], fail_replace=PermissionError("injected"))
+        self.assertIn("inconsistent:", err)
+        tmp = self.out / ".rag.sqlite.tmp"
+        self.assertEqual(self._disk(state).get("tmp"), "new")
+        return bi, state, hashlib.sha256(tmp.read_bytes()).hexdigest()
+
+    @unittest.expectedFailure
+    def test_rerun_keeps_a_leftover_tmp_index_until_verified(self):
+        """Open gap: build() unlinks .rag.sqlite.tmp at the start of every build, so after an "inconsistent"
+        report a re-run destroys what may be the only copy of the new index before verifying anything.
+        Wanted: the leftover survives until a state is verified (or the run refuses and names it)."""
+        bi, state, leftover = self._leave_new_index_in_tmp()
+        (self.proj / "tools/rag-lite/rag-lite.json").write_text("{not json")  # the re-run fails after build starts
+        self._main(bi)
+        kept = [p.name for p in self.out.iterdir() if p.is_file() and hashlib.sha256(p.read_bytes()).hexdigest() == leftover]
+        self.assertTrue(kept, "the only copy of the earlier run's new index was deleted")
+
+    class _RcInterrupted(int):
+        """An exit code that raises KeyboardInterrupt when compared with !=, i.e. between build and publish."""
+
+        def __ne__(self, other):
+            raise KeyboardInterrupt()
+
+    def _window_patches(self, bi, window):
+        """Patches that land a KeyboardInterrupt in one of main's unguarded windows."""
+        if window == "after mkdtemp":
+            real_chmod = bi.os.chmod
+
+            def chmod(path, mode, *a, **kw):
+                if Path(path).name.startswith(".corpus-"):
+                    raise KeyboardInterrupt()
+                return real_chmod(path, mode, *a, **kw)
+            return [mock.patch.object(bi.os, "chmod", chmod)]
+        if window == "between build and publish":
+            real_build = bi.build
+
+            def build(*a):
+                rc, staged = real_build(*a)
+                return self._RcInterrupted(rc), staged
+            return [mock.patch.object(bi, "build", build)]
+        # the second read of the index is finish's own inspection
+        real_sha, reads = bi._sha, []
+
+        def sha(path):
+            if Path(path).name == "rag.sqlite":
+                reads.append(path)
+                if len(reads) == 2:
+                    raise KeyboardInterrupt()
+            return real_sha(path)
+        patches = [mock.patch.object(bi, "_sha", sha)]
+        if window == "build-failure handler":
+            patches.append(mock.patch.object(bi, "build", side_effect=PermissionError("injected build")))
+        return patches
+
+    WINDOWS = {
+        # window: what out/ holds afterwards (nothing deleted)
+        "after mkdtemp": {"corpus": "old", "index": "old", "stage": "[]"},
+        "between build and publish": {"corpus": "old", "index": "old", "stage": "new", "tmp": "new"},
+        "build-failure handler": {"corpus": "old", "index": "old", "stage": "[]"},
+        "finish after publish": {"corpus": "new", "old": "old", "index": "new"},
+    }
+
+    def _interrupt_window(self, window):
+        bi, idx, corpus, state = self._interrupt_env()
+        rc, raised, err = self._main(bi, *self._window_patches(bi, window))
+        self.assertIsInstance(raised, KeyboardInterrupt, err)
+        return state, err
+
+    def test_interrupt_in_an_unguarded_window_deletes_nothing(self):
+        """Passing half of the windows gap: whatever is reported, an interrupt there deletes nothing."""
+        for window, disk in self.WINDOWS.items():
+            with self.subTest(window):
+                self._fresh()
+                state, err = self._interrupt_window(window)
+                self.assertEqual(self._disk(state), disk)
+
+    def _assert_reported(self, window):
+        state, err = self._interrupt_window(window)
+        self.assertRegex(err, r"unchanged \(verified\)|published \(verified\)|inconsistent:",
+                         "the interrupt escaped with no report of the state")
+
+    @unittest.expectedFailure
+    def test_interrupt_after_mkdtemp_is_reported(self):
+        """Open gap: an interrupt after mkdtemp, before the staging folder is recorded, escapes unreported.
+        Wanted: the observed state is reported before the interrupt is re-raised."""
+        self._assert_reported("after mkdtemp")
+
+    @unittest.expectedFailure
+    def test_interrupt_between_build_and_publish_is_reported(self):
+        """Open gap: an interrupt between a finished build and the start of publishing escapes unreported.
+        Wanted: the observed state is reported before the interrupt is re-raised."""
+        self._assert_reported("between build and publish")
+
+    @unittest.expectedFailure
+    def test_interrupt_inside_the_build_failure_handler_is_reported(self):
+        """Open gap: an interrupt inside the build-failure handler (in finish's inspection) escapes unreported.
+        Wanted: the observed state is reported before the interrupt is re-raised."""
+        self._assert_reported("build-failure handler")
+
+    @unittest.expectedFailure
+    def test_interrupt_inside_finish_inspection_is_reported(self):
+        """Open gap: an interrupt inside finish's own inspection after a publish escapes unreported.
+        Wanted: the observed state is reported before the interrupt is re-raised."""
+        self._assert_reported("finish after publish")
+
+    def _assert_build_failed_message(self, *patches):
+        bi = self._load_script()
+        rc, raised, err = self._main(bi, *patches)
+        if raised is not None:
+            self.fail(f"traceback instead of a message: {raised!r}")
+        self.assertEqual(rc, 1)
+        self.assertIn("build failed", err)
+
+    @unittest.expectedFailure
+    def test_out_folder_that_cannot_be_made_is_a_message(self):
+        """Open gap: out.mkdir raising OSError ends in a traceback. Wanted: "build failed: ...", exit 1."""
+        real, out = Path.mkdir, self.out.resolve()
+
+        def mkdir(path, *a, **kw):
+            if path == out:
+                raise PermissionError("injected: cannot make out/")
+            return real(path, *a, **kw)
+        self._assert_build_failed_message(mock.patch.object(Path, "mkdir", mkdir))
+
+    @unittest.expectedFailure
+    def test_staging_folder_that_cannot_be_made_is_a_message(self):
+        """Open gap: mkdtemp raising OSError ends in a traceback. Wanted: "build failed: ...", exit 1."""
+        self._assert_build_failed_message(mock.patch.object(tempfile, "mkdtemp",
+                                                            side_effect=PermissionError("injected: no staging")))
+
+    @unittest.expectedFailure
+    def test_cleanup_error_after_a_verified_publish_still_exits_0(self):
+        """Open gap: clean_up unlinks the tmp index unguarded, so an OSError there after a verified publish is a
+        traceback and exit 1 for a published state. Wanted: exit 0, with the leftover named.
+        (Simulated: the index replace copies, leaving the tmp file, and unlinking it fails.)"""
+        bi, idx, corpus, state = self._interrupt_env()
+        real_unlink = Path.unlink
+
+        def unlink(path, *a, **kw):
+            if path.name == ".rag.sqlite.tmp" and (self.out / "rag.sqlite").exists() \
+                    and hashlib.sha256((self.out / "rag.sqlite").read_bytes()).hexdigest() != state[0]:
+                raise PermissionError("injected: cannot remove tmp index")
+            return real_unlink(path, *a, **kw)
+
+        rc, raised, err = self._main(bi, mock.patch.object(bi.os, "replace", lambda a, b: shutil.copy2(a, b)),
+                                     mock.patch.object(Path, "unlink", unlink))
+        self.assertEqual(self._disk(state).get("corpus"), "new")
+        if raised is not None:
+            self.fail(f"published, but {raised!r} escaped")
+        self.assertEqual(rc, 0, err)
+        self.assertIn(".rag.sqlite.tmp", err)
+
+    @unittest.expectedFailure
+    def test_cleanup_leftovers_are_named(self):
+        """Open gap: rmtree(ignore_errors=True) can leave the set-aside folder behind while the run reports
+        success with no mention of it. Wanted: the leftover is named. (Simulated: rmtree removes nothing.)"""
+        bi, idx, corpus, state = self._interrupt_env()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc, raised, err = self._main(bi, mock.patch.object(bi.shutil, "rmtree", lambda *a, **kw: None))
+        self.assertEqual(rc, 0, err)
+        old, stage = self._paths()
+        self.assertIsNotNone(old)  # left behind
+        self.assertIn(str(old), out.getvalue() + err, "the leftover folder is not named")
+
+    def test_rerun_after_corpus_left_absent_is_a_first_run(self):
+        """Pins current behaviour: after an "inconsistent" report that left corpus/ absent and the old corpus
+        at its set-aside path, a re-run sees no previous corpus, publishes as a first run, and leaves the
+        orphaned set-aside folder alone. A person has to remove it (and the old staging folder) by hand."""
+        bi, idx, corpus, state = self._interrupt_env()
+        rc, err = self._run_failing(bi, fail_rename=[("stage", "corpus"), ("old", "corpus")])
+        self.assertIn("inconsistent:", err)
+        self.assertFalse(corpus.exists())
+        old, stage = self._paths()
+        rc, raised, err = self._main(self._load_script())
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(sorted(p.name for p in old.iterdir()), state[1])
+        self.assertTrue(stage.is_dir())
+        self.assertEqual(sorted(p.name for p in corpus.iterdir()), sorted(state[1] + [self.ADDED]))
+
+    def test_unreadable_corpus_in_the_final_check_is_unknown(self):
+        """Regression: a read fault inside finish's own inspection (the corpus path cannot be examined) makes
+        it "unknown", so the run says "did not read back as published", reports inconsistent, deletes nothing."""
+        bi, idx, corpus, state = self._interrupt_env()
+        real_identity, armed = bi._identity, []
+
+        def identity(path):
+            if armed and Path(path).name == "corpus":
+                raise PermissionError("injected: corpus unreadable")
+            return real_identity(path)
+
+        real_replace = bi.os.replace
+
+        def replace(a, b):
+            real_replace(a, b)
+            armed.append(1)
+
+        rc, raised, err = self._main(bi, mock.patch.object(bi, "_identity", identity),
+                                     mock.patch.object(bi.os, "replace", replace))
+        self.assertIsNone(raised, err)
+        self.assertEqual(rc, 1)
+        old, stage = self._paths()
+        self.assertIn("publishing finished but did not read back as published", err)
+        self.assertIn(f"inconsistent: previous corpus at {old}, new build at unknown, index is new; "
+                      "nothing was deleted; re-run after checking", err)
+        self.assertEqual(self._disk(state), {"corpus": "new", "old": "old", "index": "new"})
 
 if __name__ == "__main__":
     unittest.main()
