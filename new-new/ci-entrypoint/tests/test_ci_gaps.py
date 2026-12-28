@@ -5,6 +5,7 @@ for "no JSON document makes ci.py raise"."""
 import copy
 import io
 import json
+import os
 import random
 import shutil
 import sys
@@ -20,6 +21,9 @@ import ci  # noqa: E402
 
 PY = "{python}"
 OSES = ("windows", "linux", "darwin")
+# The 5378710 F3 proof's own precondition: this checkout's filesystem resolves a preset name
+# whatever its case (true on default macOS and Windows volumes, false on most Linux ones).
+PRESETS_IGNORE_CASE = (MODULE / "presets" / "Python.json").is_file()
 
 
 def run(argv):
@@ -166,6 +170,49 @@ class GapTests(unittest.TestCase):
                 except Exception as e:  # noqa: BLE001
                     self.fail(f"{json.dumps(cfg)[:300]} {argv} raised {e!r}")
                 self.assertIn(code, (0, 1, 2), (cfg, argv, err))  # 1: a mutated step may fail
+
+    @unittest.expectedFailure
+    def test_a_config_error_does_not_print_env_values(self):
+        """Open gap (adversary 5378710 F1): an invalid env in any stage, even one not selected, is
+        reported with the whole mapping, so its values reach the CI log; --dry-run promises env names
+        only. Parked at the round cap by a controller ruling; routed to the final review's fix wave."""
+        cfg = {"stages": {"test": {"steps": [[PY, "--version"]]},
+                          "deploy": {"steps": [["publish"]],
+                                     "env": {"DEPLOY_URL": "synthetic-marker", "OPTIONAL": None}}}}
+        code, out, err = run(["--config", self.write(cfg), "--stage", "test", "--dry-run"])
+        self.assertEqual(code, 2, err)
+        self.assertNotIn("synthetic-marker", out + err)
+
+    @unittest.expectedFailure
+    def test_deep_unused_value_with_a_preset_still_reaches_the_empty_stage_check(self):
+        """Open gap (adversary 5378710 F2): with a preset, merge() deep-copies every top-level value, so
+        an unused value nested 600 deep raises RecursionError (exit 1) before the empty-stage check that
+        must exit 2. Parked at the round cap by a controller ruling; routed to the final review's fix wave."""
+        host = ci.os_key()
+        cfg = {"preset": "python", "stages": {"test": {"steps": [[PY, "--version"]], "os": {host: {"steps": []}}}}}
+        p = self.tmp / "ci.json"
+        p.write_text(json.dumps(cfg)[:-1] + ', "metadata": ' + "[" * 600 + "0" + "]" * 600 + "}", encoding="utf-8")
+        try:
+            code, _, err = run(["--config", str(p), "--stage", "test", "--dry-run"])
+        except RecursionError:
+            self.fail("RecursionError escaped main before the empty-stage check")
+        self.assertEqual(code, 2, err)
+        self.assertIn(f"stage 'test' has no steps on {host}", err)
+
+    @(unittest.expectedFailure if PRESETS_IGNORE_CASE else
+      unittest.skip("case-sensitive filesystem: 'Python' never named a preset here, at 15a6e0f either"))
+    def test_a_preset_name_in_another_case_resolves_where_the_filesystem_ignores_case(self):
+        """Open gap (adversary 5378710 F3): at 15a6e0f `--preset Python` loaded python.json on a
+        case-insensitive filesystem; the exact-name check now refuses it (exit 2, unknown preset).
+        Parked at the round cap by a controller ruling."""
+        here = os.getcwd()
+        os.chdir(str(self.tmp))  # no ci.json here, so only the preset is used
+        try:
+            code, out, err = run(["--preset", "Python", "--stage", "test", "--dry-run"])
+        finally:
+            os.chdir(here)
+        self.assertEqual(code, 0, err)
+        self.assertIn("plan: setup -> test", out)
 
     @unittest.skip("belongs to agent-loop: tests/test_agent_loop.py reads the approval file while it is "
                    "being written, a pre-existing flake seen once under load in this task's checks; "
