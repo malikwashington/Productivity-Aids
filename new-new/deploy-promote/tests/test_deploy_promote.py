@@ -93,6 +93,19 @@ class PromoteTest(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("not counted", out)
 
+    def test_committer_cannot_approve(self):
+        self.cfg["envs"][2]["approvals_required"] = 1
+        self.write_cfg()
+        self.assertEqual(self.apply(GOOD, "dev")[0], 0)
+        self.assertEqual(self.apply(GOOD, "test", "--approved-by", "r1")[0], 0)
+        before, deployed = self.ledger(), (self.tmp / "deployed.txt").read_text()
+        rc, out = self.apply(GOOD, "prod", "--committer", "dev-1", "--approved-by", "dev-1")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("REFUSED", out)
+        self.assertIn("committer dev-1 not counted", out)
+        self.assertEqual(self.ledger(), before)
+        self.assertEqual((self.tmp / "deployed.txt").read_text(), deployed)
+
     def test_path_check_missing(self):
         self.assertEqual(self.apply(GOOD, "dev")[0], 0)
         (self.tmp / "notes.md").unlink()
@@ -253,11 +266,17 @@ class HookTest(unittest.TestCase):
         self.modules[name] = {"path": name, "exports": {}}
         self.write_registry()
 
+    def stub_evidence(self):
+        """A deploy-evidence stand-in that records, so tests about other hooks reach exit 0."""
+        self.sibling("deploy-evidence", "deploy_evidence.py",
+                     "import sys\na=sys.argv\nopen(a[a.index('--ledger')+1],'w').write('{}')\n")
+
     def test_missing_siblings_skip_with_note(self):
         rc, out = self.run_script()
-        self.assertEqual(rc, 0, out)
+        self.assertEqual(rc, 3, out)   # no record was written, so sign-off evidence is incomplete
         self.assertIn("change-window module not found", out)
         self.assertIn("deploy-evidence module not found", out)
+        self.assertIn("evidence: incomplete", out)
 
     def test_closed_change_window_refuses(self):
         self.sibling("change-window", "change_window.py", "import sys; print('closed'); sys.exit(1)")
@@ -282,6 +301,7 @@ class HookTest(unittest.TestCase):
         self.assertFalse((self.root / "deploy-promote" / "ledger.jsonl").exists())
 
     def test_change_window_paths_resolve_beside_promote_config(self):
+        self.stub_evidence()
         seen_file = self.root / "seen.json"
         body = ("import json,os,sys\n"
                 "a=sys.argv\n"
@@ -305,17 +325,20 @@ class HookTest(unittest.TestCase):
         self.assertTrue((MODULE / args[args.index("--config") + 1]).is_file(), args)
 
     def test_optional_change_window_missing_proceeds_with_note(self):
+        self.stub_evidence()
         rc, out = self.run_script()
         self.assertEqual(rc, 0, out)
         self.assertEqual(out.count("note: change-window"), 1)
 
     def test_optional_undecided_exit_proceeds_with_note(self):
+        self.stub_evidence()
         self.sibling("change-window", "change_window.py", "import sys; sys.exit(2)")
         rc, out = self.run_script()
         self.assertEqual(rc, 0, out)
         self.assertIn("not a decision", out)
 
     def test_open_window_still_deploys(self):
+        self.stub_evidence()
         self.write_hooks({"change_window": "required", "change_window_args": ["--config", "cw.json"]})
         self.sibling("change-window", "change_window.py", "import sys; sys.exit(0)")
         rc, out = self.run_script()
@@ -345,6 +368,27 @@ class HookTest(unittest.TestCase):
         self.assertEqual(bob["name"], "bob")
         self.assertNotIn("approved_at", bob)
         self.assertTrue(alice["checked_at"] and bob["checked_at"])
+
+    def test_failed_evidence_hook_exits_3(self):
+        self.sibling("deploy-evidence", "deploy_evidence.py", "import sys; print('disk full'); sys.exit(1)")
+        rc, out = self.run_script()
+        self.assertEqual(rc, 3, out)
+        self.assertIn("evidence: incomplete", out)
+        self.assertIn("release: healthy", out)
+        self.assertEqual(json.loads((self.root / "deploy-promote" / "ledger.jsonl").read_text().splitlines()[0])["result"],
+                         "healthy")
+
+    def test_recorded_evidence_exits_0_and_no_hooks_is_skipped(self):
+        body = ("import sys\n"
+                "a=sys.argv; src=a[a.index('--from-json')+1]; dst=a[a.index('--ledger')+1]\n"
+                "open(dst,'w').write(open(src).read())\n")
+        self.sibling("deploy-evidence", "deploy_evidence.py", body)
+        rc, out = self.run_script()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("release: healthy; evidence: recorded", out)
+        rc, out = self.run_script("--no-hooks")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("evidence: skipped (--no-hooks)", out)
 
     def test_bad_approval_time_is_config_error(self):
         rc, out = self.run_script("--approved-by", "alice@2026-13-45T99:00:00Z")

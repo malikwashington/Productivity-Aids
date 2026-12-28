@@ -10,6 +10,7 @@ file read, not an archaeology exercise.
 Usage:
     python deploy_promote.py plan     --config promote.json --artifact <sha256> --to <env>
                                       [--version V] [--approved-by NAME ...] [--who NAME]
+                                      [--committer NAME]
     python deploy_promote.py apply    --config promote.json --artifact <sha256> --to <env>
                                       [--version V] [--approved-by NAME ...] [--who NAME]
                                       [--commit SHA] [--committer NAME] [--change-ref ID]
@@ -24,7 +25,7 @@ Inputs:
                    {digest} / {env} / {version} placeholders, and optional ledger / lock paths.
     --artifact     the artifact digest, 64 hex characters, with or without a "sha256:" prefix.
     --approved-by  one per approver, NAME or NAME@<ISO-8601 with timezone>. Distinct names are
-                   counted; the deployer (--who) never counts as their own approver. The evidence
+                   counted; neither the deployer (--who) nor the --committer counts as an approver. The evidence
                    record gets `approved_at` only for an approver given a time, and `checked_at`
                    (the gate time) for all.
     checks         preflight-style gates per env: {"path_exists": "<path>"} or
@@ -44,7 +45,9 @@ Outputs:
                    other than 0 or 1 refuses (hooks.change_window "optional" skips with a note
                    instead); deploy-evidence is used only if present, else skipped with a note.
 
-Exit codes: 0 allowed / deployed healthy, 1 refused or failed (or rolled back), 2 bad input.
+Exit codes: 0 allowed / deployed healthy with evidence recorded (or --no-hooks), 1 refused or failed
+(or rolled back), 2 bad input, 3 deployed healthy but the evidence record is incomplete (the deploy
+stands; the sign-off record is missing, so fix and re-record before closing the change).
 Standard library only. Commands run with shell=False; the config is argv, never a shell string.
 """
 from __future__ import annotations
@@ -209,7 +212,7 @@ def run_argv(argv: list, timeout: int, cwd: Path) -> tuple:
         return 124, "timed out after %ss" % timeout
 
 
-def evaluate(cfg: dict, digest: str, to: str, approvers: list, who: str, version: str) -> list:
+def evaluate(cfg: dict, digest: str, to: str, approvers: list, who: str, version: str, committer: str = "") -> list:
     """Return a list of (gate, ok, detail). Read-only: runs only the env's checks."""
     e = env_cfg(cfg, to)
     rows = read_ledger(cfg["_ledger"])
@@ -222,8 +225,11 @@ def evaluate(cfg: dict, digest: str, to: str, approvers: list, who: str, version
     else:
         gates.append(("predecessor", True, "%s is the entry environment" % to))
     need = int(e.get("approvals_required", 0))
-    distinct = sorted({a.strip() for a in approvers if a.strip()} - {who})
-    self_note = " (deployer %s not counted)" % who if who in approvers else ""
+    excluded = {who, committer} - {""}
+    distinct = sorted({a.strip() for a in approvers if a.strip()} - excluded)
+    self_note = "".join(" (%s %s not counted)" % (role, name)
+                        for role, name in (("deployer", who), ("committer", committer))
+                        if name in excluded and name in approvers and (role == "deployer" or name != who))
     gates.append(("approvals", len(distinct) >= need,
                   "%d of %d required%s: %s" % (len(distinct), need, self_note, ", ".join(distinct) or "none")))
     for c in e.get("checks", []):
@@ -331,11 +337,12 @@ def hook_change_window(cfg: dict, env: str) -> bool:
     return undecided("exit %d, not a decision" % rc)
 
 
-def hook_evidence(cfg: dict, record: dict) -> None:
+def hook_evidence(cfg: dict, record: dict) -> bool:
+    """Run the evidence hook. True only when the record was written."""
     script = sibling("deploy-evidence", "deploy_evidence.py", "the evidence record is skipped")
     if script is None or not script.is_file():
         print("note: deploy-evidence module not found; evidence record skipped")
-        return
+        return False
     fd, tmp = tempfile.mkstemp(suffix=".json", prefix="promote-evidence-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -344,8 +351,9 @@ def hook_evidence(cfg: dict, record: dict) -> None:
                             "--ledger", str(cfg["_evidence"])], 120, script.parent)
         if rc == 0:
             print("evidence: recorded in %s" % cfg["_evidence"])
-        else:
-            print("WARNING: deploy-evidence record exited %d; the deploy ledger entry stands\n%s" % (rc, out.strip()))
+            return True
+        print("WARNING: deploy-evidence record exited %d; the deploy ledger entry stands\n%s" % (rc, out.strip()))
+        return False
     finally:
         os.unlink(tmp)
 
@@ -432,7 +440,8 @@ def cmd_plan(cfg, args) -> int:
     digest = normalise_digest(args.artifact)
     approvals = [parse_approval(a) for a in args.approved_by]
     print("plan: %s -> %s (version %s, by %s)" % (digest[:12], args.to, args.version or "-", args.who))
-    allowed = print_gates(evaluate(cfg, digest, args.to, [n for n, _ in approvals], args.who, args.version))
+    allowed = print_gates(evaluate(cfg, digest, args.to, [n for n, _ in approvals], args.who, args.version,
+                                  args.committer or ""))
     print("ALLOWED" if allowed else "REFUSED")
     return 0 if allowed else 1
 
@@ -445,7 +454,8 @@ def cmd_apply(cfg, args) -> int:
     print("%s: %s -> %s (version %s, by %s)" % ("apply" if args.apply else "apply preview",
                                                  digest[:12], args.to, args.version or "-", args.who))
     gated_at = now()
-    if not print_gates(evaluate(cfg, digest, args.to, [n for n, _ in approvals], args.who, args.version)):
+    if not print_gates(evaluate(cfg, digest, args.to, [n for n, _ in approvals], args.who, args.version,
+                            args.committer or "")):
         print("REFUSED")
         return 1
     if not args.apply:
@@ -474,9 +484,16 @@ def cmd_apply(cfg, args) -> int:
             print("deploy command failed; no rollback attempted (nothing confirmed changed). Check the target.")
     finally:
         release_lock(cfg["_lock"])
-    if not args.no_hooks:
-        hook_evidence(cfg, evidence_record(cfg, args, digest, approvals, result, deployed_at, gated_at))
-    return 0 if ok else 1
+    if args.no_hooks:
+        evidence = "skipped (--no-hooks)"
+    elif hook_evidence(cfg, evidence_record(cfg, args, digest, approvals, result, deployed_at, gated_at)):
+        evidence = "recorded"
+    else:
+        evidence = "incomplete"
+    print("release: %s; evidence: %s" % (result, evidence))
+    if not ok:
+        return 1
+    return 3 if evidence == "incomplete" else 0
 
 
 def cmd_status(cfg, args) -> int:
@@ -545,9 +562,9 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--to", required=True)
         p.add_argument("--version", default="")
         p.add_argument("--approved-by", action="append", default=[])
+        p.add_argument("--committer", default="")
         if name == "apply":
             p.add_argument("--commit", default="")
-            p.add_argument("--committer", default="")
             p.add_argument("--change-ref", default="")
             p.add_argument("--no-hooks", action="store_true")
             p.add_argument("--apply", action="store_true")

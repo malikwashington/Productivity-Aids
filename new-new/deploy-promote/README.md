@@ -69,7 +69,8 @@ python deploy_promote.py rollback --config promote.json --env prod --to <64-hex>
   where `result` is `healthy`, `deploy_failed`, `smoke_failed` or `rollback_failed`.
 - `status` shows, per env, the latest entry and the last healthy digest.
 
-Exit codes: 0 allowed / deployed healthy, 1 refused, failed or rolled back, 2 bad input or config.
+Exit codes: 0 allowed / deployed healthy with evidence recorded (or `--no-hooks`), 1 refused, failed or rolled back,
+2 bad input or config, 3 deployed healthy but the evidence record is incomplete.
 
 ### Optional sibling hooks
 
@@ -78,8 +79,10 @@ Exit codes: 0 allowed / deployed healthy, 1 refused, failed or rolled back, 2 ba
 | `../change-window/change_window.py check --env <env>` | before the lock | exit 0 proceeds, exit 1 refuses. Any other exit, or a missing script, refuses with `REFUSED: change-window check could not decide (<reason>)` unless `hooks.change_window` is `"optional"`, which prints one `note:` line and proceeds |
 | `../deploy-evidence/deploy_evidence.py record --from-json <tmp> --ledger <evidence_ledger>` | after the deploy | records who, trigger, committer, approvers (`name`, `checked_at` = the gate time, and `approved_at` only for an approver given as `NAME@<time>`), commit, artifact digest, env, tenant, `deployed_at`, `change_ref` |
 
-A missing deploy-evidence sibling is skipped with a printed note. A failing evidence record prints a warning; the
-deploy ledger entry still stands. `PROMOTE_TRIGGER` sets the evidence `trigger` (default `manual`).
+A missing deploy-evidence sibling prints a note, and a failing evidence record prints a warning; the deploy ledger
+entry still stands, but the run ends `release: healthy; evidence: incomplete` with exit 3. `--no-hooks` is
+`evidence: skipped (--no-hooks)` and exits 0. The committer (`--committer`) never counts as an approver, as the deployer
+does not. `PROMOTE_TRIGGER` sets the evidence `trigger` (default `manual`).
 
 ## Vendor wrappers (not executed here)
 
