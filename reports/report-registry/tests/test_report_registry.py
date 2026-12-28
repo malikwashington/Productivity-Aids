@@ -375,6 +375,27 @@ class DeclaredColumnsTest(Case):
                     self.run_all(sx)
                 self.assertEqual(sx.calls, [])
 
+    def test_admit_does_not_convert_a_genuine_bug_into_a_refusal(self):
+        """Pins the removal of the broad except: an AttributeError out of the contract is a bug and must show."""
+        sx = FakeStatements(DECLARED, [])
+        with mock.patch.object(rc.report_contract.Report, "resolve", side_effect=AttributeError("bug")):
+            with self.assertRaises(AttributeError):
+                self.run_all(sx)
+        self.assertEqual(sx.calls, [])
+
+    def test_picked_subset_types_are_looked_up_by_exact_name(self):
+        for picked, got in ((["qty", "id"], [("qty", "STRING"), ("id", "INT")]),
+                            (["qty", "id"], [("qty", "INT"), ("id", "STRING")])):
+            with self.subTest(got=got):
+                with self.assertRaises(rc.ReportError):
+                    self.run_all(FakeStatements(got, []), columns=picked)
+        self.declare([{"name": "id", "type": "INT", "label": "A"}, {"name": "ID", "type": "STRING", "label": "B"}])
+        self.assertEqual(self.run_all(FakeStatements([("ID", "STRING")], []), columns=["ID"]).columns, ["ID"])
+        with self.assertRaises(rc.ReportError):
+            self.run_all(FakeStatements([("ID", "INT")], []), columns=["ID"])
+        with self.assertRaises(rc.ReportError):
+            self.run_all(FakeStatements([("id", "STRING")], []), columns=["id"])
+
     def test_blocked_reason_still_comes_first_with_a_malformed_field(self):
         self.declare_with(status="blocked", runnable=False, blocked_reason="No approved source",
                           parameters=["x"], approved_filters=[1])
