@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 from contextlib import closing
@@ -61,15 +62,34 @@ class Rag(unittest.TestCase):
 
 
 class Rebuild(unittest.TestCase):
-    """Rebuilds run against a private copy of the project, so the shared fixture above stays intact."""
+    """Rebuilds run against a private copy of the project, so the shared fixture above stays intact.
+
+    One published build is made per class and copied into each test that needs a previous state, which
+    keeps this class well inside the forge demo's per-recipe time budget. Standard output is captured
+    for every test, so the script's in-process success line does not reach the test log.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.base = tempfile.TemporaryDirectory()
+        cls.base_out = Path(cls.base.name) / "out"
+        rc, out, err = run("scripts/build_index.py", "--out", cls.base_out)
+        assert rc == 0, out + err
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.base.cleanup()
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.proj = Path(self.tmp.name) / "proj"
         shutil.copytree(ROOT, self.proj, ignore=shutil.ignore_patterns("out", ".git", "__pycache__"))
         self.out = Path(self.tmp.name) / "out"
+        self._stdout = contextlib.redirect_stdout(io.StringIO())
+        self._stdout.__enter__()
 
     def tearDown(self):
+        self._stdout.__exit__(None, None, None)
         self.tmp.cleanup()
 
     def build(self):
@@ -93,6 +113,8 @@ class Rebuild(unittest.TestCase):
         self.assertNotIn("retention.md", p.stdout)
 
     def test_failed_rebuild_keeps_old_index(self):
+        """Guard, not a reproduction: this passed on master too, because an invalid redact.json stops the
+        rebuild before anything is indexed. It keeps the brief's exit 1 and a clean out/ after a failed build."""
         rc, out, err = self.build()
         self.assertEqual(rc, 0, out + err)
         idx = self.out / "rag.sqlite"
@@ -106,6 +128,7 @@ class Rebuild(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["corpus", "rag.sqlite"])
 
     def test_source_inside_out_is_refused_and_untouched(self):
+        """Adversary F1 at 1c2804d: with --source at out/.corpus-old, a rebuild deleted the originals."""
         keep = self.out / ".corpus-old"
         keep.mkdir(parents=True)
         (keep / "a.md").write_text("original\n")
@@ -115,6 +138,7 @@ class Rebuild(unittest.TestCase):
         self.assertEqual((keep / "a.md").read_text(), "original\n")
 
     def test_unrelated_dotdir_in_out_survives_a_rebuild(self):
+        """Adversary F1 at 1c2804d, second half: the set-aside name was fixed, so any folder there was deleted."""
         rc, out, err = self.build()
         self.assertEqual(rc, 0, out + err)
         other = self.out / ".corpus-old"
@@ -125,8 +149,10 @@ class Rebuild(unittest.TestCase):
         self.assertEqual((other / "x.md").read_text(), "mine\n")
 
     def test_failed_publish_rolls_back_both_outputs(self):
-        rc, out, err = self.build()
-        self.assertEqual(rc, 0, out + err)
+        """Adversary F2 at 1c2804d, on a real disk: installing the staged corpus fails after the old one was
+        set aside; both published outputs must be as before. (The F2 proof's fake filesystem now stops at
+        the script's first read, before publishing, so this test is the one that exercises the scenario.)"""
+        shutil.copytree(str(self.base_out), str(self.out))
         idx, corpus = self.out / "rag.sqlite", self.out.resolve() / "corpus"
         sha = hashlib.sha256(idx.read_bytes()).hexdigest()
         names = sorted(p.name for p in corpus.iterdir())
@@ -138,9 +164,11 @@ class Rebuild(unittest.TestCase):
                 raise PermissionError("cannot install staged corpus")
             return real(a, b)
 
-        with mock.patch.object(bi.os, "rename", flaky):
+        err = io.StringIO()
+        with mock.patch.object(bi.os, "rename", flaky), contextlib.redirect_stderr(err):
             rc = bi.main(["--out", str(self.out)])
         self.assertEqual(rc, 1)
+        self.assertIn("previous outputs are unchanged (verified)", err.getvalue())
         self.assertEqual(hashlib.sha256(idx.read_bytes()).hexdigest(), sha)
         self.assertEqual(sorted(p.name for p in corpus.iterdir()), names)
         self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["corpus", "rag.sqlite"])
@@ -150,17 +178,85 @@ class Rebuild(unittest.TestCase):
         self.assertEqual(rc, 0, out + err)
         self.assertTrue((self.out / "corpus").stat().st_mode & 0o055 == 0o055)
 
+    def test_out_inside_source_is_refused_too(self):
+        """Pins a ruling (fix round 1): the brief only asked not to delete what the script does not own, but
+        --source containing --out is refused as well (exit 2), since the build would redact its own output."""
+        src = Path(self.tmp.name) / "src"
+        shutil.copytree(str(self.proj / "docs/source"), str(src))
+        before = sorted(p.name for p in src.iterdir())
+        p = subprocess.run([sys.executable, "scripts/build_index.py", "--source", str(src), "--out", str(src / "out")],
+                           cwd=str(self.proj), capture_output=True, text=True)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("must not contain one another", p.stderr)
+        self.assertEqual(sorted(p.name for p in src.iterdir()), before)
+
+    def test_stale_folders_from_a_killed_run_are_left_alone(self):
+        """Pins a ruling (fix round 1): the script deletes only folders it made in this run, so staging and
+        set-aside folders left by a killed run stay until a person removes them; a rebuild still publishes."""
+        shutil.copytree(str(self.base_out), str(self.out))
+        stale = [self.out / ".corpus-k1lled9x", self.out / (".corpus-old-" + "0" * 32)]
+        for d in stale:
+            d.mkdir()
+            (d / "left.md").write_text("left by a killed run\n")
+        self.assertEqual(self._load_script().main(["--out", str(self.out)]), 0)
+        for d in stale:
+            self.assertEqual((d / "left.md").read_text(), "left by a killed run\n")
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), sorted(["corpus", "rag.sqlite"] + [d.name for d in stale]))
+
+    def test_corpus_stays_private_where_chmod_is_refused(self):
+        """Pins the chosen behaviour: where the filesystem refuses chmod, publishing still succeeds and the
+        corpus keeps mkdtemp's 0700, because no other mode can be set there. Simulated: chmod on the staging
+        folder raises; a real such filesystem is not available on this machine."""
+        bi = self._load_script()
+        real = bi.os.chmod
+
+        def chmod(path, mode, *a, **kw):
+            if Path(path).name.startswith(".corpus-"):
+                raise PermissionError("injected: chmod refused")
+            return real(path, mode, *a, **kw)
+
+        with mock.patch.object(bi.os, "chmod", chmod):
+            self.assertEqual(bi.main(["--out", str(self.out)]), 0)
+        self.assertEqual((self.out / "corpus").stat().st_mode & 0o777, 0o700)
+
+    def test_indexing_failure_keeps_the_outputs(self):
+        """Review of 1c2804d: no test covered a failing indexer. A broken rag-lite config fails the build and
+        leaves the previous corpus and index exactly as they were, with nothing left over in out/."""
+        shutil.copytree(str(self.base_out), str(self.out))
+        sha = hashlib.sha256((self.out / "rag.sqlite").read_bytes()).hexdigest()
+        (self.proj / "tools/rag-lite/rag-lite.json").write_text("{not json")
+        rc, out, err = self.build()
+        self.assertNotEqual(rc, 0, out + err)
+        self.assertIn("indexing failed", err)
+        self.assertIn("previous outputs are unchanged (verified)", err)
+        self.assertEqual(hashlib.sha256((self.out / "rag.sqlite").read_bytes()).hexdigest(), sha)
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["corpus", "rag.sqlite"])
+
+    @unittest.expectedFailure
+    def test_indexer_bad_input_keeps_exit_2(self):
+        """Open gap (review of 1c2804d, deferred): the indexer's exit 2 (bad input) is reported as exit 1, so
+        a broken config looks like a plain failure; build() maps every non-zero indexer exit to 1."""
+        (self.proj / "tools/rag-lite/rag-lite.json").write_text("{not json")
+        rc, out, err = self.build()
+        self.assertIn("indexing failed (exit 2)", err)  # the indexer itself said "bad input"
+        self.assertEqual(rc, 2, err)
+
     # --- publish failure handling -------------------------------------------------------------
     def _load_script(self):
-        """A fresh copy of this test's own build_index.py, so ROOT is the temp project and not a stale one."""
+        """A fresh copy of this test's own build_index.py, so ROOT is the temp project and not a stale one.
+
+        Its redact and indexing subprocesses run with their output discarded: in-process they would
+        otherwise write straight to the test log."""
         spec = importlib.util.spec_from_file_location("build_index_under_test", str(self.proj / "scripts/build_index.py"))
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
+        mod.subprocess = types.SimpleNamespace(call=lambda argv, **kw: subprocess.call(
+            argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw))
         return mod
 
     def _publish_env(self):
-        rc, out, err = self.build()
-        self.assertEqual(rc, 0, out + err)
+        """A published previous build in self.out (a copy of the class's build) and the script, loaded."""
+        shutil.copytree(str(self.base_out), str(self.out))
         idx, corpus = self.out / "rag.sqlite", self.out.resolve() / "corpus"
         bi = self._load_script()
         state = (hashlib.sha256(idx.read_bytes()).hexdigest(), sorted(p.name for p in corpus.iterdir()))
