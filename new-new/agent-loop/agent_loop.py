@@ -444,13 +444,28 @@ class Agent:
                 return f"max_cost_usd {b['max_cost_usd']} reached"
             return None
 
+        def exceeded() -> Optional[str]:
+            # What a response has already spent counts against the limits, so this is strict `>`
+            # (reaching a limit exactly is still within it) and runs before the response is acted on.
+            used = usage["input_tokens"] + usage["output_tokens"]
+            if used > int(b["max_tokens"]):
+                return f"max_tokens {b['max_tokens']} exceeded by step {step} ({used} used)"
+            if b.get("max_cost_usd") is not None and cost > float(b["max_cost_usd"]):
+                return f"max_cost_usd {b['max_cost_usd']} exceeded by step {step} (${cost:g} spent)"
+            return None
+
         for step in range(1, int(b["max_steps"]) + 1):
             why = over()
             if why:
                 reason = why
                 break
+            remaining = int(b["max_tokens"]) - usage["input_tokens"] - usage["output_tokens"]
+            if remaining <= 0:
+                reason = f"max_tokens {b['max_tokens']} reached"
+                break
             req = self.Req(model=self.model, messages=messages, system=self.system,
-                           tools=[t.schema() for t in self.tools.values()] or None, max_tokens=self.max_tokens,
+                           tools=[t.schema() for t in self.tools.values()] or None,
+                           max_tokens=min(self.max_tokens, remaining),
                            metadata={"actor": self.actor, "purpose": self.purpose, "step": step})
             try:
                 resp = self.client.call(req)
@@ -479,6 +494,12 @@ class Agent:
                 {"type": "tool_use", "id": x.get("id"), "name": x.get("name"), "input": x.get("input") or {}}
                 for x in calls]
             messages.append({"role": "assistant", "content": content or text})
+            spent = exceeded()
+            if spent:
+                for x in calls:
+                    tool_log.append({"step": step, "tool": x.get("name"), "decision": "budget_stopped", "is_error": True})
+                reason = spent
+                break
             if _get(resp, "stop_reason") == "refusal":
                 status, reason = "refused", "model refused"
                 break

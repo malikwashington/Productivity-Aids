@@ -176,6 +176,37 @@ class LoopTests(unittest.TestCase):
                        clock=lambda: next(clock))
         self.assertIn("max_wall_s", a.run("t")["reason"])
 
+    def test_overspend_not_completed(self):
+        rep = self.agent([turn(text="done", usage={"input_tokens": 6, "output_tokens": 4}, cost=2.0)],
+                         budgets={"max_tokens": 5, "max_cost_usd": 1.0}).run("t")
+        self.assertEqual(rep["status"], "budget_exhausted")
+        self.assertEqual(rep["reason"], "max_tokens 5 exceeded by step 1 (10 used)")
+        rep = self.agent([turn(text="done", usage={"input_tokens": 1}, cost=2.0)],
+                         budgets={"max_tokens": 5, "max_cost_usd": 1.0}).run("t")
+        self.assertEqual(rep["status"], "budget_exhausted")
+        self.assertIn("max_cost_usd", rep["reason"])
+
+    def test_overspend_blocks_tool_dispatch(self):
+        calls = []
+        tool = echo_tool(fn=lambda a, c: calls.append(a) or "ok")
+        rep = self.agent([turn(("echo", {"x": "hi"}), usage={"input_tokens": 6, "output_tokens": 4}, cost=2.0)],
+                         tools={"echo": tool}, budgets={"max_tokens": 5, "max_cost_usd": 1.0}).run("t")
+        self.assertEqual(rep["status"], "budget_exhausted")
+        self.assertEqual(calls, [])
+        self.assertEqual([e["decision"] for e in rep["tool_log"]], ["budget_stopped"])
+
+    def test_request_capped_to_remaining_tokens(self):
+        a = self.agent([turn(("echo", {"x": "1"}), usage={"input_tokens": 30}), turn(text="end")],
+                       budgets={"max_tokens": 100}, max_tokens=80)
+        a.run("t")
+        self.assertEqual([r.max_tokens for r in self.client.requests], [80, 70])
+
+    def test_zero_token_budget_never_calls(self):
+        a = self.agent([turn(text="x")], budgets={"max_tokens": 0})
+        rep = a.run("t")
+        self.assertEqual(rep["status"], "budget_exhausted")
+        self.assertEqual(self.client.requests, [])
+
     def test_loop_detection(self):
         rep = self.agent([turn(("echo", {"x": "same"})) for _ in range(10)], max_repeats=2).run("t")
         self.assertEqual(rep["status"], "loop_detected")
