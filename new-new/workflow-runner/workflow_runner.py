@@ -107,12 +107,6 @@ class StepTimeout(StepFailed):
     """The attempt was abandoned or killed at its deadline; it may have acted before that."""
 
 
-def is_not_applied(exc) -> bool:
-    """NotApplied by class, or by name from this file under either module name (script vs import)."""
-    return isinstance(exc, NotApplied) or any(
-        c.__name__ == "NotApplied" and c.__module__ in ("__main__", "workflow_runner") for c in type(exc).__mro__)
-
-
 def accepts_keyword(fn, name) -> bool:
     try:
         params = inspect.signature(fn).parameters
@@ -601,7 +595,7 @@ class Runner:
                     continue
                 if allowed is not None and sid not in allowed:
                     continue
-                if allowed is None and sid in handlers:
+                if allowed is None and sid in handlers and sid not in self.force:
                     continue
                 step = self.steps[sid]
                 need_st = [rows[n]["status"] for n in step.get("needs", [])]
@@ -637,6 +631,11 @@ class Runner:
         for sid in handlers:
             if self.state.steps(run_id)[sid]["status"] == "pending" and (allowed is None or sid not in allowed):
                 self.state.set_step(run_id, sid, status="skipped", error="handler not triggered")
+        for sid in sorted(self.force):  # a forced step the loop never ran stays awaiting review
+            if self.state.steps(run_id)[sid]["status"] in ("pending", "skipped"):
+                msg = f"{self.review_message(sid)} (forced, but not reached in this run)"
+                self.state.set_step(run_id, sid, status="needs_review", error=msg)
+                self.log(msg)
         rows = self.state.steps(run_id)
         statuses = {r["status"] for r in rows.values()}
         if stopped or allowed is not None:
@@ -730,7 +729,7 @@ class Runner:
                 continue
             except Exception as exc:  # a failing step is data, not a crash
                 if cached and effect_of(step) != "read" and step.get("dedupes") is not True \
-                        and not is_not_applied(exc):
+                        and not isinstance(exc, NotApplied):
                     # the attempt may have acted and only the reply was lost: keep 'started', no retry
                     msg = f"{self.review_message(sid)} ({type(exc).__name__}: {exc})"
                     self.state.set_step(run_id, sid, status="needs_review", ended_at=utcnow(), error=msg)
@@ -784,7 +783,7 @@ class Runner:
                 env["WORKFLOW_IDEMPOTENCY_KEY"] = key
             cwd = inp["cwd"] or str(Path(self.wf["_path"]).parent)
             try:
-                p = subprocess.run(inp["argv"], capture_output=True, text=True, timeout=timeout, env=env, cwd=cwd)
+                p = subprocess.run(inp["argv"], capture_output=True, text=True, errors="replace", timeout=timeout, env=env, cwd=cwd)
             except subprocess.TimeoutExpired:
                 raise StepTimeout(f"timed out after {timeout}s (process killed)")
             out = {"returncode": p.returncode, "stdout": p.stdout[-20000:], "stderr": p.stderr[-4000:]}

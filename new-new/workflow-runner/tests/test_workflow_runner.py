@@ -289,6 +289,52 @@ class TestRun(Base):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(log.read_text(), "x")
 
+    def test_lookalike_not_applied_is_still_ambiguous(self):
+        log = self.dir / "deliveries.txt"
+        self.delivery_mod(
+            "class NotApplied(RuntimeError):\n"
+            "    pass\n"
+            "NotApplied.__module__ = '__main__'\n"
+            "def send(path):\n"
+            "    _app(path, 'x')\n"
+            "    raise NotApplied('reply lost')\n")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:send", "args": {"path": str(log)},
+                       "idempotency_key": "k1", "retry": {"max": 1}}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "needs_review")
+        self.assertEqual(log.read_text(), "x")
+        self.assertEqual([r["status"] for r in self.state.q("SELECT status FROM effects")], ["started"])
+
+    def test_forced_handler_runs_after_upstream_recovers(self):
+        log = self.dir / "deliveries.txt"
+        flag = self.dir / "check.flag"
+        self.delivery_mod(
+            "def check(flag):\n"
+            "    if not pathlib.Path(flag).exists():\n"
+            "        pathlib.Path(flag).write_text('1')\n"
+            "        raise RuntimeError('offline')\n"
+            "def send(path):\n"
+            "    first = not os.path.exists(path)\n"
+            "    _app(path, 'x')\n"
+            "    if first: raise RuntimeError('reply lost')\n"
+            "    return {'ok': True}\n")
+        wf = self.wf([{"id": "a", "type": "python", "target": f"{self.mod}:check", "args": {"flag": str(flag)},
+                       "effect": "read", "on_fail": "goto:w"},
+                      {"id": "w", "type": "python", "target": f"{self.mod}:send", "args": {"path": str(log)},
+                       "handler": True, "idempotency_key": "k1", "retry": {"max": 1}}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "needs_review")
+        self.assertEqual(self.runner(wf).resume("r1", force=["w"]), "succeeded")
+        self.assertEqual(self.status("r1")["w"], "succeeded")
+        self.assertEqual([r["status"] for r in self.state.q("SELECT status FROM effects")], ["done"])
+        self.assertEqual(log.read_text(), "xx")
+
+    def test_cmd_nonzero_exit_with_invalid_utf8_stderr_is_retried(self):
+        program = "import sys; sys.stderr.buffer.write(bytes([255])); sys.exit(3)"
+        wf = self.wf([{"id": "c", "type": "cmd", "effect": "write", "retry": {"max": 1},
+                       "argv": [PY, "-B", "-c", program]}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "failed")
+        self.assertEqual(self.state.steps("r1")["c"]["attempts"], 2)
+        self.assertEqual(self.state.q("SELECT status FROM effects"), [])
+
     def bump_wf(self, counter, **extra):
         step = {"id": "w", "type": "python", "target": f"{self.mod}:bump", "args": {"path": counter},
                 "effect": "write"}
