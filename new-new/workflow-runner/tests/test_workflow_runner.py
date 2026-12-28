@@ -47,6 +47,8 @@ class Base(unittest.TestCase):
             "    CALLS['flaky'] += 1\n"
             "    if CALLS['flaky'] <= fails: raise RuntimeError('transient')\n"
             "    return {'calls': CALLS['flaky']}\n"
+            "def _app(path, text):\n"
+            "    with open(path, 'a') as f: f.write(text)\n"
             "def boom():\n"
             "    import workflow_runner\n"
             "    raise workflow_runner.NotApplied('broken')\n"
@@ -172,7 +174,7 @@ class TestRun(Base):
         log = self.dir / "deliveries.txt"
         self.delivery_mod(
             "def send(path, idempotency_key=None):\n"
-            "    open(path, 'a').write('x')\n"
+            "    _app(path, 'x')\n"
             "    raise RuntimeError('connection reset after send')\n")
         wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:send", "args": {"path": str(log)},
                        "effect": "write", "idempotency_key": "k1", "retry": {"max": 1}}])
@@ -189,9 +191,9 @@ class TestRun(Base):
             "import workflow_runner as _wr\n"
             "def send(path, idempotency_key=None):\n"
             "    if not os.path.exists(path + '.tried'):\n"
-            "        open(path + '.tried', 'w').write('1')\n"
+            "        pathlib.Path(path + '.tried').write_text('1')\n"
             "        raise _wr.NotApplied('refused before sending')\n"
-            "    open(path, 'a').write('x'); return {'ok': True}\n")
+            "    _app(path, 'x'); return {'ok': True}\n")
         wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:send", "args": {"path": str(log)},
                        "effect": "write", "idempotency_key": "k1", "retry": {"max": 1}}])
         self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
@@ -202,8 +204,8 @@ class TestRun(Base):
         log = self.dir / "keys.txt"
         self.delivery_mod(
             "def send(path, idempotency_key=None):\n"
-            "    open(path, 'a').write(str(idempotency_key) + '\\n')\n"
-            "    if open(path).read().count('\\n') < 2: raise RuntimeError('lost ack')\n"
+            "    _app(path, str(idempotency_key) + '\\n')\n"
+            "    if pathlib.Path(path).read_text().count('\\n') < 2: raise RuntimeError('lost ack')\n"
             "    return {'ok': True}\n")
         wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:send", "args": {"path": str(log)},
                        "effect": "write", "idempotency_key": "k1", "dedupes": True, "retry": {"max": 1}}])
@@ -216,7 +218,7 @@ class TestRun(Base):
     def test_cmd_receives_idempotency_key_env(self):
         out = self.dir / "env.txt"
         wf = self.wf([{"id": "c", "type": "cmd", "effect": "write", "idempotency_key": "k1",
-                       "argv": [PY, "-c", f"import os; open({str(out)!r}, 'w').write(os.environ['WORKFLOW_IDEMPOTENCY_KEY'])"]}])
+                       "argv": [PY, "-c", f"import os, pathlib; pathlib.Path({str(out)!r}).write_text(os.environ['WORKFLOW_IDEMPOTENCY_KEY'])"]}])
         self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
         self.assertEqual(out.read_text(), self.state.steps("r1")["c"]["idem_key"])
 
@@ -231,7 +233,7 @@ class TestRun(Base):
         self.delivery_mod(
             "def send(path, idempotency_key=None):\n"
             "    first = not os.path.exists(path)\n"
-            "    open(path, 'a').write('x')\n"
+            "    _app(path, 'x')\n"
             "    if first: raise RuntimeError('lost ack')\n"
             "    return {'ok': True}\n")
         wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:send", "args": {"path": str(log)},
