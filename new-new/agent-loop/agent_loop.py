@@ -82,7 +82,29 @@ def canonical(o) -> str:
 
 
 def sha256_text(s: str) -> str:
-    return hashlib.sha256(s.encode("utf-8")).hexdigest()
+    # surrogatepass: a response with an unpaired surrogate must still hash, not raise mid-run
+    return hashlib.sha256(s.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+_COST_CTX = decimal.Context(prec=50, traps=[decimal.InvalidOperation, decimal.Inexact, decimal.Overflow])
+
+
+def _exact_cost(c: Any) -> Optional[decimal.Decimal]:
+    """The cost as an exact Decimal, or None when it is not a finite non-negative number."""
+    if isinstance(c, bool) or not isinstance(c, (int, float)) or c != c or abs(c) == float("inf") or c < 0:
+        return None
+    return decimal.Decimal(str(c))
+
+
+def _usage_count(v: Any) -> Optional[int]:
+    """A usage count as an int, 0 if absent, or None when it is not a non-negative whole number."""
+    if v is None:
+        return 0
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    if isinstance(v, float) and (v != v or abs(v) == float("inf") or not v.is_integer()):
+        return None
+    return int(v) if v >= 0 else None
 
 
 def now() -> str:
@@ -477,20 +499,32 @@ class Agent:
                 status, reason = "error", f"model call failed: {e.__class__.__name__}: {str(e)[:300]}"
                 break
             u = _get(resp, "usage") or {}
-            for k in usage:
-                try:
-                    n = int(u.get(k) or 0)
-                except (TypeError, ValueError):
-                    n = 0
-                usage[k] += max(0, n)      # a malformed negative count must not hand budget back
-            c = _get(resp, "cost_usd")
-            if isinstance(c, (int, float)) and not isinstance(c, bool) and c == c and abs(c) != float("inf"):
-                cost += max(decimal.Decimal(0), decimal.Decimal(str(c)))
-            else:
-                cost_known = False
             text, calls = _get(resp, "text") or "", _get(resp, "tool_calls") or []
+            bad = None
+            for k in usage:
+                n = _usage_count(u.get(k)) if isinstance(u, dict) else None
+                if n is None:
+                    bad = bad or (f"{k}={u.get(k)!r}" if isinstance(u, dict) else f"usage={u!r}")
+                else:
+                    usage[k] += n
+            if bad:     # unreadable spend fails closed: nothing in this response is acted on
+                for x in calls:
+                    tool_log.append({"step": step, "tool": x.get("name"), "decision": "budget_stopped", "is_error": True})
+                status, reason = "error", f"malformed usage: {bad}"
+                break
+            c = _get(resp, "cost_usd")
+            exact = _exact_cost(c)
+            try:
+                if exact is None:
+                    cost_known = False
+                else:
+                    cost = _COST_CTX.add(cost, exact)   # the loop's own context, not the caller's
+            except decimal.DecimalException:
+                cost_known = False
             token_over = used_tokens() > int(b["max_tokens"])    # a known token overrun outranks "unpriced"
             if b.get("max_cost_usd") is not None and not cost_known and not token_over:
+                for x in calls:
+                    tool_log.append({"step": step, "tool": x.get("name"), "decision": "budget_stopped", "is_error": True})
                 status, reason = "error", "max_cost_usd is set but the model call has no cost (unpriced); stopping"
                 break
             self._audit({"model": self.model, "provider": _get(resp, "provider"), "tokens": dict(u),

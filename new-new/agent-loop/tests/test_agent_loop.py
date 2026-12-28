@@ -242,22 +242,47 @@ class LoopTests(unittest.TestCase):
         rep = self.agent([turn(text="done", cost=1.000002)], budgets={"max_cost_usd": 1}).run("t")
         self.assertEqual(rep["reason"], "max_cost_usd 1 exceeded by step 1 ($1.000002 spent)")
 
-    def test_negative_usage_count_cannot_restore_budget(self):
-        a = self.agent([turn(("echo", {"x": "hi"}), usage={"input_tokens": 5, "cache_read": -1}),
-                        turn(text="done")], budgets={"max_tokens": 5})
-        rep = a.run("t")
-        self.assertEqual(len(self.client.requests), 1)
-        self.assertEqual(rep["usage"]["cache_read"], 0)
+    def test_malformed_usage_fails_closed(self):
+        for bad, shown in (({"cache_read": -5}, "cache_read=-5"), ({"input_tokens": "10.0"}, "input_tokens='10.0'"),
+                           ({"output_tokens": 1.5}, "output_tokens=1.5"), ({"cache_write": True}, "cache_write=True"),
+                           ({"input_tokens": float("nan")}, "input_tokens=nan")):
+            calls = []
+            tool = echo_tool(fn=lambda a, c: calls.append(a) or "ok")
+            a = self.agent([turn(("echo", {"x": "hi"}), usage=bad), turn(text="done")], tools={"echo": tool},
+                           budgets={"max_tokens": 5})
+            rep = a.run("t")
+            self.assertEqual((rep["status"], rep["reason"], calls, len(self.client.requests),
+                              [e["decision"] for e in rep["tool_log"]]),
+                             ("error", "malformed usage: " + shown, [], 1, ["budget_stopped"]))
 
-    def test_token_overrun_outranks_unpriced(self):
+    def test_malformed_cost_with_cost_limit_does_not_dispatch(self):
+        for bad in (-1.0, float("nan"), "0.1", True):
+            calls = []
+            tool = echo_tool(fn=lambda a, c: calls.append(a) or "ok")
+            rep = self.agent([turn(("echo", {"x": "hi"}), cost=bad)], tools={"echo": tool},
+                             budgets={"max_cost_usd": 1}).run("t")
+            self.assertEqual((rep["status"], calls, [e["decision"] for e in rep["tool_log"]]),
+                             ("error", [], ["budget_stopped"]))
+
+    def test_caller_decimal_context_cannot_change_a_budget_decision(self):
+        import decimal
         calls = []
         tool = echo_tool(fn=lambda a, c: calls.append(a) or "ok")
-        rep = self.agent([turn(("echo", {"x": "1"}), usage={"input_tokens": 6, "output_tokens": 4})],
-                         tools={"echo": tool}, budgets={"max_tokens": 5, "max_cost_usd": 1}).run("t")
-        self.assertEqual((rep["status"], rep["reason"], calls, [e["decision"] for e in rep["tool_log"]]),
-                         ("budget_exhausted", "max_tokens 5 exceeded by step 1 (10 used)", [], ["budget_stopped"]))
-        rep = self.agent([turn(("echo", {"x": "1"}))], budgets={"max_cost_usd": 1}).run("t")
-        self.assertEqual(rep["status"], "error")
+        old = decimal.getcontext().prec
+        decimal.getcontext().prec = 6
+        try:
+            rep = self.agent([turn(("echo", {"x": "a"}), cost=1.000001)], tools={"echo": tool},
+                             budgets={"max_cost_usd": 1}).run("t")
+        finally:
+            decimal.getcontext().prec = old
+        self.assertEqual((rep["status"], calls, rep["tool_log"][0]["decision"]),
+                         ("budget_exhausted", [], "budget_stopped"))
+
+    def test_surrogate_text_does_not_break_the_budget_stop(self):
+        t = turn(("echo", {"x": "a"}), text=chr(0xd800), usage={"input_tokens": 10})
+        rep = self.agent([t], budgets={"max_tokens": 5}).run("t")
+        self.assertEqual((rep["status"], rep["reason"], rep["tool_log"][0]["decision"]),
+                         ("budget_exhausted", "max_tokens 5 exceeded by step 1 (10 used)", "budget_stopped"))
 
     def test_loop_detection(self):
         rep = self.agent([turn(("echo", {"x": "same"})) for _ in range(10)], max_repeats=2).run("t")
