@@ -324,12 +324,20 @@ _LIBS: Dict[str, Any] = {}
 def _lib(name: str, module: Optional[str] = None):
     """A required lib (pricing, spend, promptcache, outbound-privacy), found by name and imported
     once per process as `module` (default: the lib's name), so its classes are the same for every
-    Client. A missing one raises LookupError, which `main` reports as exit 2."""
+    Client. One the registry does not name raises LookupError; one whose folder lacks the module,
+    or that fails to import, raises ConfigError. `main` reports both as exit 2."""
     if name not in _LIBS:
-        folder = str(resolve(name, start=HERE))
-        if folder not in sys.path:
-            sys.path.insert(0, folder)
-        _LIBS[name] = importlib.import_module(module or name)
+        module = module or name
+        folder = Path(resolve(name, start=HERE))
+        if not ((folder / module / "__init__.py").is_file() or (folder / f"{module}.py").is_file()):
+            raise ConfigError(f"required module {name!r}: module file not found: no {module}/__init__.py "
+                              f"or {module}.py in {folder}")
+        if str(folder) not in sys.path:
+            sys.path.insert(0, str(folder))
+        try:
+            _LIBS[name] = importlib.import_module(module)
+        except ImportError as e:
+            raise ConfigError(f"required module {name!r} in {folder} could not be imported: {e}")
     return _LIBS[name]
 
 
@@ -526,8 +534,9 @@ class Client:
         if spec is None and not sends:
             return None           # what load would return; a mock run does not need the lib found
         op = _lib("outbound-privacy", "outbound_privacy")
-        try:      # redact is found through llm-client's own registry lookup
-            return op.load(spec, sends=sends, base_dir=self.base, who=f"mode {self.mode}", resolver=resolve)
+        try:      # redact comes from llm-client's own registry, as when llm-client loaded it itself
+            return op.load(spec, sends=sends, base_dir=self.base, who=f"mode {self.mode}",
+                           resolver=lambda name, export: resolve(name, export, start=HERE))
         except op.PrivacyConfigError as e:
             raise ConfigError(str(e))
 

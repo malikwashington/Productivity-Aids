@@ -2,7 +2,9 @@
 import contextlib
 import io
 import json
+import os
 import pickle
+import shutil
 import sys
 import tempfile
 import unittest
@@ -49,6 +51,96 @@ class BadRedactExport(unittest.TestCase):
                 with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(lc.main(["ask", "hi", "--config", str(cfg)]), 2)
                 self.assertIn("module file not found", err.getvalue())
+
+
+REAL_ROOT = next(p for p in HERE.parents if (p / "registry.json").is_file())
+REAL = json.loads((REAL_ROOT / "registry.json").read_text(encoding="utf-8"))["modules"]
+
+
+def load_copy(folder, alias):
+    sys.path.insert(0, str(folder))
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(alias, str(folder / "llm_client.py"))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[alias] = mod
+        spec.loader.exec_module(mod)
+        return mod
+    finally:
+        sys.path.remove(str(folder))
+
+
+class ClientRegistryDecides(unittest.TestCase):
+    """redact is looked up in llm-client's own registry, not the one nearest outbound-privacy."""
+
+    def test_redact_missing_from_the_clients_registry_is_lookup_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            skip = shutil.ignore_patterns("__pycache__", "tests")
+            shutil.copytree(HERE.parent, tmp / "near" / "llm-client", ignore=skip)
+            shutil.copytree(REAL_ROOT / REAL["outbound-privacy"]["path"], tmp / "libs" / "outbound-privacy",
+                            ignore=skip)
+            absolute = {n: dict(m, path=str(REAL_ROOT / m["path"])) for n, m in REAL.items()}
+            # Outer registry, nearest the outbound-privacy copy: has redact.
+            outer = dict(absolute, **{"outbound-privacy": dict(absolute["outbound-privacy"],
+                                                               path="libs/outbound-privacy")})
+            (tmp / "registry.json").write_text(json.dumps({"version": 1, "modules": outer}), encoding="utf-8")
+            # The client's registry: no redact.
+            inner = dict(outer, **{"outbound-privacy": dict(outer["outbound-privacy"],
+                                                            path="../libs/outbound-privacy")})
+            del inner["redact"]
+            (tmp / "near" / "registry.json").write_text(json.dumps({"version": 1, "modules": inner}),
+                                                        encoding="utf-8")
+            lc2 = load_copy(tmp / "near" / "llm-client", "lc_near_no_redact")
+            with self.assertRaisesRegex(LookupError, "unknown module 'redact'"):
+                lc2.Client({"mode": "live", "privacy": {"policy": str(POLICY), "approval_ref": "D-1"}})
+
+
+class EveryClientValidatesRedact(unittest.TestCase):
+    """The redact export is checked on every Client, also after an earlier Client loaded it."""
+
+    def test_an_export_that_became_a_folder_is_refused(self):
+        cfg = {"mode": "live", "privacy": {"policy": str(POLICY), "approval_ref": "D-1"}}
+        lc.Client(cfg)
+        export = Path(lc.resolve("redact", "redact", start=lc.HERE)).resolve()
+        is_file = Path.is_file
+        with mock.patch.object(Path, "is_file", lambda p: False if p == export else is_file(p)):
+            with self.assertRaisesRegex(lc.ConfigError, "module file not found"):
+                lc.Client(cfg)
+
+    def test_an_export_that_became_unreadable_is_refused(self):
+        cfg = {"mode": "live", "privacy": {"policy": str(POLICY), "approval_ref": "D-1"}}
+        lc.Client(cfg)
+        export = Path(lc.resolve("redact", "redact", start=lc.HERE)).resolve()
+        access = os.access
+        with mock.patch.object(os, "access", lambda p, m, **kw: False if Path(p) == export else access(p, m, **kw)):
+            with self.assertRaisesRegex(lc.ConfigError, "cannot read module file"):
+                lc.Client(cfg)
+
+
+class RequiredLibFileMissing(unittest.TestCase):
+    """A required lib whose folder resolves but whose module is missing is ConfigError, exit 2."""
+
+    def broken(self, lib):
+        real = lc.resolve
+
+        def resolve(name, *a, **kw):
+            return HERE / "fixtures" if name == lib else real(name, *a, **kw)
+        return mock.patch.object(lc, "resolve", resolve)
+
+    def test_outbound_privacy_without_its_file_is_exit_2(self):
+        with mock.patch.dict(lc._LIBS, clear=True), self.broken("outbound-privacy"):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(lc.main(["hash", "hi", "--mode", "live"]), 2)
+            self.assertIn("outbound-privacy", err.getvalue())
+
+    def test_every_required_lib_without_its_file_is_config_error(self):
+        for lib, module in (("pricing", None), ("spend", None), ("promptcache", None),
+                            ("outbound-privacy", "outbound_privacy")):
+            with self.subTest(lib=lib), mock.patch.dict(lc._LIBS, clear=True), self.broken(lib):
+                with self.assertRaisesRegex(lc.ConfigError, lib):
+                    lc._lib(lib, module)
 
 
 if __name__ == "__main__":

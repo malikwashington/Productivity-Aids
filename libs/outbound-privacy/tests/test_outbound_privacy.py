@@ -63,22 +63,22 @@ class RedactModule(unittest.TestCase):
         names = []
         real = op.resolve
 
-        def spy(name, *a, **kw):
+        def spy(name, export):
             names.append(name)
-            return real(name, *a, **kw)
+            return real(name, export, start=op.HERE)
         gate = op.load(self.SPEC, sends=True, base_dir=FIX, who="mode live", resolver=spy)
         self.assertEqual(names, ["redact"])
         self.assertTrue(gate.changes(EMAIL))
 
     def test_a_folder_is_refused(self):
         with self.assertRaises(op.PrivacyConfigError) as cm:
-            op.load(self.SPEC, sends=True, base_dir=FIX, who="mode live", resolver=lambda *a, **kw: FIX)
+            op.load(self.SPEC, sends=True, base_dir=FIX, who="mode live", resolver=lambda name, export: FIX)
         self.assertIn("module file not found", str(cm.exception))
 
     def test_a_missing_file_is_refused(self):
         missing = FIX / "no-such-redact.py"
         with self.assertRaises(op.PrivacyConfigError) as cm:
-            op.load(self.SPEC, sends=True, base_dir=FIX, who="mode live", resolver=lambda *a, **kw: missing)
+            op.load(self.SPEC, sends=True, base_dir=FIX, who="mode live", resolver=lambda name, export: missing)
         self.assertIn("module file not found", str(cm.exception))
 
     def test_an_unreadable_file_is_refused(self):
@@ -86,8 +86,25 @@ class RedactModule(unittest.TestCase):
         with mock.patch.dict(op._REDACT, clear=True), \
                 mock.patch("importlib.machinery.SourceFileLoader.get_data", side_effect=PermissionError("denied")):
             with self.assertRaises(op.PrivacyConfigError) as cm:
-                op.load(self.SPEC, sends=True, base_dir=FIX, who="mode live", resolver=lambda *a, **kw: real)
+                op.load(self.SPEC, sends=True, base_dir=FIX, who="mode live", resolver=lambda name, export: real)
         self.assertIn("cannot read module file", str(cm.exception))
+
+    def test_the_resolver_decides_where_redact_comes_from(self):
+        def no_redact(name, export):
+            raise LookupError("unknown module 'redact'")
+        with self.assertRaisesRegex(LookupError, "unknown module 'redact'"):
+            op.load(self.SPEC, sends=True, base_dir=FIX, who="mode live", resolver=no_redact)
+
+    def test_validation_runs_on_every_load(self):
+        real = op.resolve("redact", "redact", start=op.HERE).resolve()
+        load(self.SPEC)                                   # imported and cached
+        is_file = Path.is_file
+        with mock.patch.object(Path, "is_file", lambda p: False if p == real else is_file(p)):
+            with self.assertRaisesRegex(op.PrivacyConfigError, "module file not found"):
+                load(self.SPEC)
+        with mock.patch("os.access", return_value=False):
+            with self.assertRaisesRegex(op.PrivacyConfigError, "cannot read module file"):
+                load(self.SPEC)
 
     def test_one_gate_class_and_redact_loaded_once(self):
         a = load(self.SPEC)

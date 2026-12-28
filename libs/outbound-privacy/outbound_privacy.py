@@ -9,12 +9,14 @@ destination "llm"; with `"policy": null`, it passes text through unchanged, unde
 
 redact is found by name, and only once a policy is set: a missing redact raises LookupError
 (exit 2 in the callers), and an export that is not a readable file raises PrivacyConfigError. It is
-looked up through `load`'s `resolver`, by default this lib's `_kitpath.resolve`; a caller with its
-own registry bootstrap passes its own (llm-client does). Each redact file is loaded once per process.
+looked up through `load`'s `resolver(name, export)`, so the caller's registry decides; without one,
+this lib's `_kitpath.resolve` starting from this lib's folder. The file is checked on every `load`;
+only its import is kept, once per resolved path per process.
 """
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,7 +28,7 @@ if str(HERE) not in sys.path:
 from _kitpath import resolve  # noqa: E402
 
 DESTINATION = "llm"
-_REDACT: Dict[Path, object] = {}        # redact module per resolved file, loaded once per process
+_REDACT: Dict[Path, object] = {}        # redact module per resolved file, imported once per process
 
 
 class PrivacyConfigError(ValueError):
@@ -71,8 +73,9 @@ def load(spec: dict | None, *, sends: bool, base_dir: Path, who: str,
     """The gate for `spec`; None only when there is no spec and nothing is sent.
 
     A relative policy path is read from `base_dir`. `who` names the sender in the refusal when a
-    sending caller has no spec, for example "mode live". `resolver` finds redact, called as
-    `resolver("redact", "redact", start=...)`; None means this lib's own `resolve`.
+    sending caller has no spec, for example "mode live". `resolver(name, export)` returns the path
+    of a module's export from the caller's registry, raising LookupError when there is none; None
+    means this lib's own `resolve`, starting from this lib's folder.
     """
     if spec is None:
         if sends:
@@ -93,7 +96,7 @@ def load(spec: dict | None, *, sends: bool, base_dir: Path, who: str,
         return Gate(approval_ref=ref, policy=None, _redact=None)
     if not isinstance(spec["policy"], str) or not spec["policy"]:
         raise PrivacyConfigError(f"privacy.policy must be a policy file path or null, got {spec['policy']!r}")
-    redact = _load_redact(resolver or resolve)
+    redact = _load_redact(resolver or _own_registry)
     path = Path(spec["policy"])
     if not path.is_absolute():
         path = Path(base_dir) / path
@@ -105,12 +108,18 @@ def load(spec: dict | None, *, sends: bool, base_dir: Path, who: str,
     return Gate(approval_ref=ref, policy=policy, _redact=redact)
 
 
+def _own_registry(name: str, export: str) -> Path:
+    return resolve(name, export, start=HERE)
+
+
 def _load_redact(resolver):
-    path = Path(resolver("redact", "redact", start=HERE)).resolve()
-    if path in _REDACT:
-        return _REDACT[path]
+    path = Path(resolver("redact", "redact")).resolve()
     if not path.is_file():
         raise PrivacyConfigError(f"module file not found: {path}")
+    if not os.access(path, os.R_OK):
+        raise PrivacyConfigError(f"cannot read module file {path}: permission denied")
+    if path in _REDACT:
+        return _REDACT[path]
     name = "outbound_privacy_redact"
     spec = importlib.util.spec_from_file_location(name, str(path))
     mod = importlib.util.module_from_spec(spec)
