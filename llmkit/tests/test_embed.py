@@ -234,6 +234,16 @@ class HTTPEmbedderTest(unittest.TestCase):
         self.assertEqual(t.calls[0][2]["output_dimension"], 256)
         self.assertEqual(t.calls[0][2]["model"], "voyage-x")
 
+    def test_offline_embedders_import_without_the_package(self):
+        import subprocess
+        import sys
+        code = ("from embed import HashingEmbedder; "
+                "assert HashingEmbedder(8).embed(['refund policy for orders']) "
+                "== [[0,0,-1,0,0,1,-1,0]]")
+        proc = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True,
+                              text=True, cwd=Path(__file__).resolve().parents[1])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
     def test_load_embedder(self):
         self.assertEqual(embed.load_embedder("fake").name, "fake-16")
         self.assertEqual(embed.load_embedder("fake-8").dims, 8)

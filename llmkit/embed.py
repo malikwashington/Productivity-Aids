@@ -57,8 +57,6 @@ import urllib.error
 import urllib.request
 from typing import List
 
-from ._kit import load_privacy
-
 __all__ = ["EmbedError", "FakeEmbedder", "HashingEmbedder", "OpenAIEmbedder", "VoyageEmbedder",
            "load_embedder", "KINDS"]
 
@@ -220,6 +218,7 @@ class _HTTPEmbedder:
         self._sleeper = sleeper
         self._clock = clock
         self._key = _read_key(self.key_env)
+        from ._kit import load_privacy      # lazily: the offline embedders need only this file
         self._gate = load_privacy(privacy, who=type(self).__name__)
 
     def __repr__(self):

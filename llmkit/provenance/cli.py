@@ -84,14 +84,11 @@ def cmd_judge(args) -> int:
     from ..runners import claude_cli
     from .judge import judge_items
 
-    if not args.approval_ref:
-        print("ERROR: judge sends the worklist to a model, so it needs a privacy decision: "
-              "--approval-ref ID, and --privacy-policy PATH to redact (omit the policy only "
-              "to opt out of redaction under that approval)", file=sys.stderr)
-        return 2
+    privacy = None            # neither flag: outbound-privacy says what is missing
+    if args.privacy_policy is not None or args.approval_ref is not None:
+        privacy = {"policy": args.privacy_policy, "approval_ref": args.approval_ref}
     try:
-        runner = claude_cli(model=args.model, privacy={"policy": args.privacy_policy,
-                                                       "approval_ref": args.approval_ref})
+        runner = claude_cli(model=args.model, privacy=privacy)
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
@@ -103,7 +100,8 @@ def cmd_judge(args) -> int:
     for k in range(args.first_run, args.first_run + args.runs):
         print(f"run {k}:")
         out, failures = judge_items(doc["items"], runner, chunk=args.chunk,
-                                    workers=args.workers, attempts=args.attempts)
+                                    workers=args.workers, attempts=args.attempts,
+                                    redact=runner.redact)
         path = fsio.atomic_write_json(_p(args.out_dir, f"responses_{k}.json"), out)
         print(f"  {len(out['responses'])}/{len(doc['items'])} answered -> {path}")
         failed = failed or bool(failures)

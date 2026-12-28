@@ -140,6 +140,35 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("1 unsupported", report)
 
+    def test_judge_redacts_values_before_serializing(self):
+        from functools import partial
+        from unittest import mock
+        from llmkit import runners, untrusted
+        from llmkit.tests.test_runners import FakeRun, POLICY
+        source = ("Call:\n415-555-0123\nBank:\nGB82 WEST 1234 5698 7654 32\n"
+                  "Mail:\nalice.synthetic@example.test")
+        item = {"id": "item-0001", "text": "Contact us", "sources": [source]}
+        run = FakeRun(stdout='{"responses":{"item-0001":{"verdict":"supported","claims":[]}}}')
+        factory = partial(runners.claude_cli, cwd=".", run=run)
+        with mock.patch.object(runners, "claude_cli", factory), \
+             mock.patch.object(cli, "_load", return_value={"items": [item]}), \
+             mock.patch.object(cli.fsio, "atomic_write_json"):
+            code, _ = self.run_cli("judge", "--out-dir", ".", "--approval-ref", "D",
+                                   "--privacy-policy", POLICY)
+        self.assertEqual(code, 0)
+        sent = run.calls[0][1]["input"]
+        body = untrusted.unfence(sent[sent.rindex("\n<<<U:") + 1:].strip())
+        self.assertEqual(json.loads(body)["sources"],
+                         ["Call:\n[PHONE]\nBank:\n[IBAN]\nMail:\n[EMAIL]"])
+
+    def test_judge_without_flags_prints_the_outbound_privacy_message(self):
+        err = io.StringIO()
+        with redirect_stderr(err):
+            code, _ = self.run_cli("judge", "--out-dir", ".")
+        self.assertEqual(code, 2)
+        self.assertIn('"privacy" is not set', err.getvalue())
+        self.assertIn("(fail closed)", err.getvalue())
+
     def test_judge_without_privacy_decision_exits_2(self):
         out_dir = tempfile.mkdtemp()
         with open(os.path.join(out_dir, "requests.json"), "w") as fh:
@@ -148,7 +177,7 @@ class CliTest(unittest.TestCase):
         with redirect_stderr(err):
             code, _ = self.run_cli("judge", "--out-dir", out_dir)
         self.assertEqual(code, 2)
-        self.assertIn("privacy decision", err.getvalue())
+        self.assertIn("\"privacy\" is not set", err.getvalue())
         self.assertFalse(os.path.exists(os.path.join(out_dir, "responses_1.json")))
 
     def test_blind_term_blocks_emit(self):

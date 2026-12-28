@@ -12,6 +12,12 @@ with an approval_ref) when it wraps, so a missing decision raises before any pro
 sent, and the returned runner redacts every prompt through it. A runner that leaves this
 module is returned only through `gated(...)`; any runner added later (codex, agy, kimi) must
 be too. The raw builders are private.
+
+The gate's pass over the finished prompt is a backstop, not the mechanism. A caller that
+embeds text in JSON or any other escaped format redacts the values first, with `.redact`
+on the gated runner, and only then serializes: inside an escape such as `\\n` the
+detectors' boundaries shift, so a value can slip through, or a replacement can cut an
+escape in half and leave the document invalid.
 """
 from __future__ import annotations
 
@@ -37,7 +43,12 @@ def gated(runner: Runner, *, privacy: dict | None, who: str) -> Runner:
     """`runner` behind the privacy gate: each prompt is redacted by the loaded decision
     before it reaches `runner`. `privacy` is `{"policy": <file or None>, "approval_ref": id}`;
     None, or a blank approval_ref, raises here, at wrap time. The result carries `.argv` when
-    `runner` has one, plus `.approval_ref` and `.privacy_profile` for logs."""
+    `runner` has one, plus `.approval_ref` and `.privacy_profile` for logs, and `.redact`, the
+    gate's text rewrite.
+
+    Redacting the finished prompt is a backstop. A caller that embeds text in JSON or another
+    escaped format must call `.redact` on each value BEFORE serializing; after serializing,
+    detector boundaries inside escapes shift and values leak or the document breaks."""
     gate = load_privacy(privacy, who=who)
 
     def gated_runner(prompt: str, *, label: str = "") -> str:
@@ -45,6 +56,7 @@ def gated(runner: Runner, *, privacy: dict | None, who: str) -> Runner:
 
     if hasattr(runner, "argv"):
         gated_runner.argv = runner.argv
+    gated_runner.redact = gate.redact_text
     gated_runner.approval_ref = gate.approval_ref
     gated_runner.privacy_profile = gate.profile()
     return gated_runner

@@ -52,9 +52,13 @@ def plan_batches(items: list, chunk: int) -> tuple[list, dict]:
     return batches, groups
 
 
-def build_prompt(sources: list, statements: list) -> str:
-    payload = json.dumps({"sources": sources,
-                          "statements": {s["id"]: s["text"] for s in statements}},
+def build_prompt(sources: list, statements: list, redact=None) -> str:
+    """`redact`, when given, rewrites each source and statement text BEFORE the worklist is
+    serialized to JSON; redacting the serialized string would shift detector boundaries
+    inside escapes, leaking values and breaking the JSON."""
+    red = redact or (lambda text: text)
+    payload = json.dumps({"sources": [red(x) if isinstance(x, str) else x for x in sources],
+                          "statements": {s["id"]: red(s["text"]) for s in statements}},
                          indent=1, ensure_ascii=False)
     fenced = untrusted.fence(payload)
     spec = untrusted.fence_spec(*untrusted.markers_of(fenced))
@@ -68,10 +72,10 @@ def build_prompt(sources: list, statements: list) -> str:
 
 
 def judge_batch(sources: list, statements: list, runner, *, attempts: int = 3,
-                label: str = "") -> tuple[dict | None, str | None]:
+                label: str = "", redact=None) -> tuple[dict | None, str | None]:
     """-> (verdicts by statement id, problem). verdicts is None when every attempt
     failed; problem names a partial answer or the last failure."""
-    prompt = build_prompt(sources, statements)
+    prompt = build_prompt(sources, statements, redact)
     ids = {s["id"] for s in statements}
     need = max(1, int(MIN_ANSWERED * len(ids)))
     problem = None
@@ -95,8 +99,11 @@ def judge_batch(sources: list, statements: list, runner, *, attempts: int = 3,
 
 
 def judge_items(items: list, runner, *, chunk: int = 20, workers: int = 4,
-                attempts: int = 3, log=print) -> tuple[dict, list]:
+                attempts: int = 3, log=print, redact=None) -> tuple[dict, list]:
     """Judge a worklist. -> ({"responses": {item id: verdict}}, failures).
+
+    `redact` (a runner's `.redact`) is applied to every source and statement text before the
+    prompt is serialized.
 
     The first batch runs alone so a provider's prompt cache is warm before the rest
     run in parallel."""
@@ -107,7 +114,7 @@ def judge_items(items: list, runner, *, chunk: int = 20, workers: int = 4,
 
     def work(n):
         sources, statements = batches[n]
-        return n, judge_batch(sources, statements, runner, attempts=attempts,
+        return n, judge_batch(sources, statements, runner, attempts=attempts, redact=redact,
                               label=f"provenance:{n:04d}")
 
     def record(n, outcome):
