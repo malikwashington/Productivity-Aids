@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 MOD = HERE.parent
@@ -1103,6 +1104,95 @@ class CostOverflowTests(unittest.TestCase):
             self.assertEqual(rc, 0, err)
             m = json.loads((Path(d) / "o" / "run.json").read_text(), parse_constant=lambda t: 1 / 0)
             self.assertEqual(m["cost"]["total_known_usd"], 1e308)
+
+
+class CostLimitGrammarTests(unittest.TestCase):
+    """Fix round 2, F1: a string limit is read only when float() would read it (the grammar the scorer took
+    before); Decimal alone accepts '1__0' as 10, and the gate then passed a $9 call against it."""
+    REFUSED = ("1__0", "_1", "1_", "1e1__0", "1._0", "1 0")
+
+    def run_main(self, d, lim, cost=9):
+        p = Path(d) / "c.jsonl"
+        p.write_text(json.dumps({"id": "a", "input": "q", "scorers": [{"type": "max_cost_usd", "value": lim}]}) + "\n")
+        mock = Path(d) / "m.json"
+        mock.write_text(json.dumps({"a": {"text": "reply", "cost_usd": cost}}))
+        cfg = Path(d) / "e.json"
+        cfg.write_text(json.dumps({"cases": str(p), "model_under_test": "m", "out_dir": str(Path(d) / "o")}))
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            return ev.main(["run", "--config", str(cfg), "--mock-responses", str(mock)])
+
+    def test_adversary_proof_1__0_is_exit_2(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(self.run_main(d, "1__0"), 2)
+            self.assertFalse((Path(d) / "o" / "results.jsonl").exists())
+
+    def test_strings_float_refused_are_config_errors_at_score_time_too(self):
+        for lim in self.REFUSED:
+            with self.assertRaises(ev.ConfigError, msg=lim):
+                score("max_cost_usd", O("x", cost_usd=9), value=lim)
+
+    def test_strings_float_accepted_stay_accepted(self):
+        """float() took single underscores between digits (PEP 515), so '1_0' stays a limit of 10."""
+        self.assertTrue(score("max_cost_usd", O("x", cost_usd=9), value="1_0")["pass"])
+        self.assertFalse(score("max_cost_usd", O("x", cost_usd=11), value="1_0")["pass"])
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(self.run_main(d, "1_0"), 0)
+
+    def bypass_load(self, lim):
+        """A case list that never went through load_cases' check (a limit added after load)."""
+        real = ev.load_cases
+
+        def load(path):
+            cases = real(path)
+            cases[0]["scorers"] = [{"type": "max_cost_usd", "value": lim}]
+            return cases
+        return mock.patch.object(ev, "load_cases", load)
+
+    def test_score_time_check_holds_when_load_is_bypassed(self):
+        for lim in ("1__0", -1, float("nan"), True, None):
+            for client in ({"a": {"text": "x", "cost_usd": 9}}, None):
+                with tempfile.TemporaryDirectory() as d, self.bypass_load(lim):
+                    p = Path(d) / "c.jsonl"
+                    p.write_text('{"id": "a", "input": "q", "scorers": ["exact"], "expected": "x"}\n')
+                    cfg = {"cases": str(p), "model_under_test": "m", "out_dir": str(Path(d) / "o")}
+                    c = ev.ScriptedClient(client) if client else ev.ScriptedClient({})   # {}: the call fails
+                    with self.assertRaises(ev.ConfigError, msg=(lim, bool(client))):
+                        ev.run_eval(cfg, c)
+                    self.assertFalse((Path(d) / "o" / "results.jsonl").exists())
+
+
+class PreviousReleaseManifestTests(unittest.TestCase):
+    """Fix round 2, F3: a run.json written by the previous release has a top-level cost_usd (candidate calls
+    only, or null) and no cost object. eval_md must render it, saying the breakdown is not available."""
+    OLD = ('{"finished_at": "2026-12-01T00:00:00Z", "model_under_test": "m", "mode": "mock", "judge_model": null, '
+           '"cases_file": "cases.jsonl", "cases_sha256": "%s", "results_sha256": "%s", "n": 1, "passed": 1, '
+           '"cost_usd": %s, "prompts": []}')
+    ROWS = [{"id": "a", "tags": [], "pass": True, "scores": []}]
+
+    def old(self, cost):
+        return json.loads(self.OLD % ("a" * 64, "b" * 64, cost))
+
+    def test_adversary_proof_renders(self):
+        md = ev.eval_md([{"id": "a", "pass": True}], dict(model_under_test="m", n=1, passed=1, cases_sha256="a" * 64,
+                                                          results_sha256="b" * 64, cost_usd=1.0))
+        self.assertIn("$1.0", md)
+
+    def test_priced_previous_release_manifest(self):
+        md = ev.eval_md(self.ROWS, self.old("1.0"))
+        self.assertIn("- Cost: $1.0 recorded", md)
+        self.assertIn("breakdown not available", md)
+
+    def test_unpriced_previous_release_manifest(self):
+        md = ev.eval_md(self.ROWS, self.old("null"))
+        self.assertIn("- Cost: unpriced", md)
+        self.assertIn("breakdown not available", md)
+
+    def test_cost_object_with_missing_fields(self):
+        m = dict(self.old("2.0"), cost={"candidate_usd": 2.0})
+        md = ev.eval_md(self.ROWS, m)
+        self.assertIn("candidate $2.0", md)
+        self.assertIn("judge not recorded", md)
+        self.assertIn("unpriced calls not recorded", md)
 
 
 class CostGapsParked(unittest.TestCase):

@@ -29,6 +29,13 @@ def load_rag_lite():
     return mod
 
 
+def states(text: str, claim: str) -> bool:
+    """Whether text states claim as whole tokens: case-insensitive, any run of whitespace between words,
+    and never inside a longer word or number ("30 days" is not in "130 days", "300 days" or "1.30 days")."""
+    words = r"\s+".join(re.escape(w) for w in claim.lower().split())
+    return re.search(r"(?<!\w)(?<!\d[.,])" + words + r"(?!\w)(?![.,]\d)", text.lower()) is not None
+
+
 class ScriptedClient:
     """Replies citing the first [chunk_id] in the prompt and stating the given claim."""
 
@@ -70,14 +77,14 @@ class ServePath(unittest.TestCase):
             if not res["ok"]:
                 return res, [f"rag-lite did not accept the answer: {res['reason']}"]
             problems = []
-            if CLAIM not in res["answer"]:
+            if not states(res["answer"], CLAIM):
                 problems.append(f"the answer does not state {CLAIM!r}")
             cid = res["citations"][0]
             sources = [r["source"] for r in self.rag.refs_for(con, cid)]
             if SOURCE not in sources:
                 problems.append(f"the cited chunk is from {sources}, not {SOURCE}")
             row = con.execute("SELECT text FROM chunks WHERE chunk_id=?", (cid,)).fetchone()
-            if row is None or CLAIM not in row[0]:
+            if row is None or not states(row[0], CLAIM):
                 problems.append(f"the cited chunk does not contain {CLAIM!r}")
             return res, problems
 
@@ -110,11 +117,34 @@ class ServePath(unittest.TestCase):
             self.assertEqual(problems, ["rag-lite did not accept the answer: nothing retrieved"])
             self.assertEqual(client.prompts, [])
 
+    def test_a_longer_number_in_the_source_does_not_support_the_claim(self):
+        """Adversary F2: a policy of 130 days held "30 days" as a substring and was taken as support."""
+        doc = self.src / SOURCE
+        doc.write_text(doc.read_text(encoding="utf-8").replace("30 days", "130 days"), encoding="utf-8")
+        self.build()
+        res, problems = self.ask(ScriptedClient())
+        self.assertTrue(res["ok"], res["reason"])
+        self.assertEqual(problems, [f"the cited chunk does not contain {CLAIM!r}"])
+
     def test_a_wrong_claim_on_the_right_chunk_fails(self):
         self.build()
         res, problems = self.ask(ScriptedClient(claim="90 days"))
         self.assertTrue(res["ok"], res["reason"])
         self.assertEqual(problems, [f"the answer does not state {CLAIM!r}"])
+
+
+class ClaimMatching(unittest.TestCase):
+    """The claim matches on token boundaries, case-insensitively, with whitespace normalised."""
+
+    def test_not_inside_a_longer_token(self):
+        for text in ("kept for 130 days", "kept for 300 days", "kept for 30 daysx", "kept for 1.30 days",
+                     "kept for 2,30 days", "kept for x30 days", "kept for 30 days_old"):
+            self.assertFalse(states(text, CLAIM), text)
+
+    def test_accepted_forms(self):
+        for text in ("kept for 30 days.", "(30 days)", "kept for 30  days", "kept for 30\n   days", "30 DAYS",
+                     "30 days", "for 30 days, then purged"):
+            self.assertTrue(states(text, CLAIM), text)
 
 
 if __name__ == "__main__":

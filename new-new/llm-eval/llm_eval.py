@@ -191,13 +191,15 @@ def _dec_str(d: decimal.Decimal) -> str:
 
 
 def _cost_limit(v, where: str) -> decimal.Decimal:
-    """A max_cost_usd value as an exact Decimal. An int or float follows the cost rule; a string (which
-    float() took before) is read as a decimal. Missing, negative, NaN, infinite, a bool or anything
-    else is a config error, as for any other bad scorer spec."""
+    """A max_cost_usd value as an exact Decimal. An int or float follows the cost rule. A string is read
+    only when float() reads it (the grammar the scorer took before; Decimal alone also takes "1__0"),
+    then as a decimal. Missing, negative, NaN, infinite, a bool or anything else is a config error, as
+    for any other bad scorer spec. Checked when cases load and again whenever a case is scored."""
     if isinstance(v, str):
         try:
+            float(v)
             d = decimal.Decimal(v.strip())
-        except decimal.InvalidOperation:
+        except (ValueError, decimal.InvalidOperation):
             d = None
         d = d if d is not None and d.is_finite() and d >= 0 else None
     else:
@@ -862,6 +864,8 @@ def run_eval(cfg: dict, client=None, judge_client=None, out_dir: Optional[Path] 
         scores = []
         for s in case["scorers"]:
             spec = _spec(s)
+            if spec["type"] == "max_cost_usd":     # a bad limit is a config error even when the call failed
+                _cost_limit(spec.get("value"), f"case {case['id']}")
             if out.error:
                 scores.append({"scorer": spec["type"], "pass": False, "score": 0.0, "detail": "model call failed"})
                 continue
@@ -910,13 +914,28 @@ def _usd(v: Optional[float]) -> str:
     return "unpriced" if v is None else f"${_dec_str(decimal.Decimal(float.__repr__(float(v))))}"
 
 
+def _cost_line(manifest) -> str:
+    """The EVAL.md cost line. A manifest from the release before the cost object has only cost_usd
+    (candidate calls only, or null): show it and say the breakdown is not available."""
+    cost = manifest.get("cost")
+    if not isinstance(cost, dict):
+        old = manifest.get("cost_usd")
+        shown = _usd(old) if old is None or (isinstance(old, (int, float)) and not isinstance(old, bool)) else "unknown"
+        return (f"- Cost: {shown}{'' if old is None else ' recorded'} (an earlier release's cost_usd: "
+                "candidate calls only; judge and unpriced breakdown not available)")
+
+    def fig(key):
+        return _usd(cost[key]) if key in cost else "not recorded"
+    unpriced = cost["unpriced_calls"] if "unpriced_calls" in cost else "not recorded"
+    return (f"- Cost: candidate {fig('candidate_usd')}  judge {fig('judge_usd')}  "
+            f"total known {fig('total_known_usd')}  unpriced calls {unpriced}")
+
+
 def eval_md(results, manifest) -> str:
-    cost = manifest["cost"]
     lines = ["# Eval results", "", f"- Model under test: `{manifest['model_under_test']}`",
              f"- Judge: `{manifest.get('judge_model') or '-'}`  Mode: `{manifest.get('mode') or '-'}`",
              f"- Cases: {manifest['n']}  passed: {manifest['passed']}",
-             f"- Cost: candidate {_usd(cost['candidate_usd'])}  judge {_usd(cost['judge_usd'])}  "
-             f"total known {_usd(cost['total_known_usd'])}  unpriced calls {cost['unpriced_calls']}",
+             _cost_line(manifest),
              f"- cases_sha256 `{manifest['cases_sha256'][:12]}`  results_sha256 `{manifest['results_sha256'][:12]}`",
              "", "| tag | passed | total | pass rate |", "|---|---:|---:|---:|"]
     for t, (p, n) in sorted(by_tag(results).items()):
