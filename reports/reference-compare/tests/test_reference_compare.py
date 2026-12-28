@@ -211,5 +211,28 @@ class MaxDiffsVerdictTest(Case):
         self.assertNotIn("not carried over", err)
 
 
+class CompositeKeyTest(Case):
+    def test_separator_inside_a_key_part_cannot_share_a_tag(self):
+        text = [["dept", "sku", "name"], ["a", "b|c", "Alpha"], ["a|b", "c", "Alpha"]]
+        act, _ = self.files(text, text)
+        ref = str(write_csv(self.dir / "reference.csv", [text[0]] + [r[:2] + ["Gamma"] for r in text[1:]]))
+        args = ("--actual", act, "--reference", ref, "--keys", "dept,sku", "--max-diffs", "1")
+        self.assertEqual(self.run_main(*args)[0], 1)
+        self.assertEqual(len(read_diffs(self.out)), 1)
+        tag_all(self.out, "timing")
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = rc.main([*args, "--out", str(self.out), "--classified", str(self.out)])
+        self.assertEqual(code, 1)
+        self.assertIn("RESULT: 1 unclassified differences", out.getvalue())
+
+    def test_classified_file_with_plain_keys_still_carries_over(self):
+        act, ref = self.files([["id", "name"], ["1", "Alpha"]], [["id", "name"], ["1", "Gamma"]])
+        old = self.dir / "old.csv"
+        write_csv(old, [rc.FIELDS, ["value", "1", "name", "Alpha", "Gamma", "data", "checked"]])
+        code, _ = self.run_main("--actual", act, "--reference", ref, "--keys", "id", "--classified", str(old))
+        self.assertEqual(code, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

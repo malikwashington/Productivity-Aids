@@ -163,6 +163,11 @@ def main(argv=None) -> int:
         return 2
 
 
+def join_key(parts) -> str:
+    """Join key parts with "|", escaping "\\" and "|" inside a part so distinct keys never collide."""
+    return "|".join(str(p).replace("\\", "\\\\").replace("|", "\\|") for p in parts)
+
+
 def read_classified(path: Path) -> dict:
     """Tags from an earlier diffs CSV, keyed on the difference and both of its values."""
     if not path.is_file():
@@ -237,11 +242,11 @@ def compare(a) -> int:
         r_map, r_dup = index(r_rows, "r")
         for side, dup in (("actual", a_dup), ("reference", r_dup)):
             for k, n in dup.items():
-                diffs.append({"kind": f"duplicate_key_in_{side}", "key": "|".join(k), side: n + 1})
+                diffs.append({"kind": f"duplicate_key_in_{side}", "key": join_key(k), side: n + 1})
         for k in a_map.keys() - r_map.keys():
-            diffs.append({"kind": "key_only_in_actual", "key": "|".join(k)})
+            diffs.append({"kind": "key_only_in_actual", "key": join_key(k)})
         for k in r_map.keys() - a_map.keys():
-            diffs.append({"kind": "key_only_in_reference", "key": "|".join(k)})
+            diffs.append({"kind": "key_only_in_reference", "key": join_key(k)})
         for k in sorted(a_map.keys() & r_map.keys()):
             ar, rr = a_map[k], r_map[k]
             for i, j, name in vp:
@@ -251,14 +256,14 @@ def compare(a) -> int:
                 an, rn = as_num(av), as_num(rv)
                 if an is not None and rn is not None and abs(an - rn) <= a.tolerance:
                     continue
-                diffs.append({"kind": "value", "key": "|".join(k), "column": name, "actual": av, "reference": rv})
+                diffs.append({"kind": "value", "key": join_key(k), "column": name, "actual": av, "reference": rv})
     else:
         sig = lambda r, side: tuple(r[i if side == "a" else j] for i, j, _ in pairs)  # noqa: E731
         ac, rc = Counter(sig(r, "a") for r in a_rows), Counter(sig(r, "r") for r in r_rows)
         for row, n in (ac - rc).items():
-            diffs.append({"kind": "row_only_in_actual", "key": "|".join(row)[:500], "actual": n})
+            diffs.append({"kind": "row_only_in_actual", "key": join_key(row)[:500], "actual": n})
         for row, n in (rc - ac).items():
-            diffs.append({"kind": "row_only_in_reference", "key": "|".join(row)[:500], "reference": n})
+            diffs.append({"kind": "row_only_in_reference", "key": join_key(row)[:500], "reference": n})
 
     sums = []
     for i, j, name in vp:
