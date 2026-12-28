@@ -1,0 +1,194 @@
+"""Every gap that verification of the outbound-privacy move found and that had no test of its own.
+
+`Rulings` pins behaviour a ruling chose, with the reason. `OpenGaps` holds what is not fixed: each test
+asserts what a user would want and is an expected failure, so a fix shows up as an unexpected success.
+"""
+import contextlib
+import io
+import json
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+import llm_client as lc  # noqa: E402
+
+POLICY = HERE / "fixtures" / "llm-policy.json"
+OPT_OUT = {"mode": "live", "privacy": {"policy": None, "approval_ref": "D-1"}}
+WITH_POLICY = {"mode": "mock", "privacy": {"policy": str(POLICY), "approval_ref": "D-1"}}
+EMAIL = "alice.synthetic@example.test"
+STUB_REDACT = ("class PolicyError(Exception): pass\nclass RedactError(Exception): pass\n"
+               "def load_policy(path): return 'P'\n"
+               "def redact_for(text, policy, destination): return text.upper(), {}\n")
+
+
+def run_main(argv):
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+        return lc.main(argv), err.getvalue()
+
+
+class Isolated(unittest.TestCase):
+    """Each test gets its own lib caches, sys.modules and sys.path, and a scratch folder."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        for patch in (mock.patch.dict(lc._LIBS, clear=True), mock.patch.dict(lc._FILE_LIBS, clear=True),
+                      mock.patch.dict(sys.modules), mock.patch.object(sys, "path", list(sys.path))):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def resolve_to(self, lib, target):
+        real = lc.resolve
+
+        def resolve(name, *a, **kw):
+            if name != lib:
+                return real(name, *a, **kw)
+            if isinstance(target, Exception):
+                raise target
+            return target
+        patch = mock.patch.object(lc, "resolve", resolve)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def config_file(self, cfg):
+        path = self.tmp / "config.json"
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+        return str(path)
+
+    def copy_of_the_lib(self):
+        source = lc.resolve("outbound-privacy", "outbound_privacy", start=lc.HERE)
+        copy = self.tmp / "outbound_privacy.py"
+        copy.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+        (self.tmp / "_kitpath.py").write_text((source.parent / "_kitpath.py").read_text(encoding="utf-8"),
+                                              encoding="utf-8")
+        self.resolve_to("outbound-privacy", copy)
+        return copy
+
+
+class Rulings(Isolated):
+    def test_message_content_goes_through_redact_counts(self):
+        """First adversarial pass, F3, parked by ruling: the plan listed only `redact_text` for call
+        sites, but the audit event records how many spans were replaced per label, so message content
+        is redacted with `Gate.redact_counts` (which `redact_text` delegates to)."""
+        events = []
+        client = lc.Client(WITH_POLICY, mock_responder=lambda req, sha: req.messages[0]["content"],
+                           audit=events.append)
+        gate_class = type(client.privacy)
+        with mock.patch.object(gate_class, "redact_counts", autospec=True,
+                               side_effect=gate_class.redact_counts) as counts, \
+                mock.patch.object(gate_class, "redact_text", autospec=True,
+                                  side_effect=gate_class.redact_text) as text:
+            reply = client.call(lc.Request("m", [{"role": "user", "content": f"mail {EMAIL}"}]))
+        self.assertEqual(reply.text, "mail [EMAIL]")
+        self.assertIn(f"mail {EMAIL}", [c.args[1] for c in counts.call_args_list])
+        self.assertNotIn(f"mail {EMAIL}", [c.args[1] for c in text.call_args_list])
+        self.assertEqual([e["redaction_counts"] for e in events if "redaction_counts" in e], [{"EMAIL": 1}])
+
+    def test_a_client_that_sends_nothing_and_has_no_privacy_never_looks_for_the_lib(self):
+        """First review, minor: the rule "no spec and nothing sent means no gate" is written in
+        llm-client as well as in `load`. Kept, because a mock or replay run must work in a kit that
+        does not hold the lib (the relocated-registry test); the two must give the same answer."""
+        lib = lc._lib_file("outbound-privacy", "outbound_privacy")
+        self.assertIsNone(lib.load(None, sends=False, base_dir=HERE, who="mode mock"))
+        self.resolve_to("outbound-privacy", LookupError("unknown module 'outbound-privacy'"))
+        for mode in ("mock", "replay"):
+            with self.subTest(mode=mode):
+                self.assertIsNone(lc.Client({"mode": mode}).privacy)
+        with self.assertRaisesRegex(LookupError, "unknown module 'outbound-privacy'"):
+            lc.Client(WITH_POLICY)                         # a spec is validated in every mode, so needs the lib
+        with self.assertRaisesRegex(LookupError, "unknown module 'outbound-privacy'"):
+            lc.Client({"mode": "live"})
+
+    def test_the_lib_is_kept_per_file_and_content(self):
+        """Round 4, ruling (a): only the lib's module object is shared, and by the file the client's
+        registry names. The content is part of the key so that a changed file is executed again."""
+        copy = self.copy_of_the_lib()
+        first = lc.Client(OPT_OUT).privacy
+        self.assertEqual(Path(sys.modules[type(first).__module__].__file__), copy)
+        copy.write_text(copy.read_text(encoding="utf-8"), encoding="utf-8")      # rewritten, same content
+        self.assertIs(type(lc.Client(OPT_OUT).privacy), type(first))
+        copy.write_text(copy.read_text(encoding="utf-8") + "\nEDITED = True\n", encoding="utf-8")
+        edited = lc.Client(OPT_OUT).privacy
+        self.assertIsNot(type(edited), type(first))
+        self.assertTrue(sys.modules[type(edited).__module__].EDITED)
+        self.assertIs(sys.modules[type(first).__module__].Gate, type(first))     # the earlier gate still pickles
+        self.assertEqual(len(lc._FILE_LIBS), 2)
+
+    def test_a_missing_module_while_redact_imports_is_reported_as_at_15a6e0f(self):
+        """Round 4, ruling (d): a LookupError redact raises for a module it needs passes through
+        unchanged (round 3 had wrapped it), so `main` prints the old text and exits 2."""
+        redact = self.tmp / "redact.py"
+        redact.write_text("raise LookupError(\"unknown module 'column-classify'\")\n", encoding="utf-8")
+        self.resolve_to("redact", redact)
+        with self.assertRaises(LookupError) as cm:
+            lc.Client(WITH_POLICY)
+        self.assertNotIsInstance(cm.exception, lc.ConfigError)
+        code, err = run_main(["ask", "hi", "--config", self.config_file(WITH_POLICY)])
+        self.assertEqual(code, 2)
+        self.assertEqual(err, "config error: a required module was not found: unknown module 'column-classify'\n")
+
+    def test_a_lookup_error_while_the_lib_imports_is_a_config_error(self):
+        """Round 3: anything a required lib raises while it is imported, a LookupError included, is
+        ConfigError naming the lib (exit 2). The lib is new, so there is no older text to keep."""
+        lib = self.tmp / "outbound_privacy.py"
+        lib.write_text("raise LookupError('unknown module')\n", encoding="utf-8")
+        self.resolve_to("outbound-privacy", lib)
+        with self.assertRaisesRegex(lc.ConfigError, "required module 'outbound-privacy'.*LookupError: unknown module"):
+            lc.Client(OPT_OUT)
+        self.assertEqual(run_main(["hash", "hi", "--mode", "live"])[0], 2)
+
+    def test_a_redact_export_without_a_py_suffix_loads_as_source(self):
+        """Round 4, ruling (c): redact is loaded with an explicit source loader, so a registered
+        export named without `.py` loads. At 15a6e0f Python found no loader for it and the run
+        ended with an AttributeError (exit 1); no working configuration changes."""
+        redact = self.tmp / "redact.v1"
+        redact.write_text(STUB_REDACT, encoding="utf-8")
+        self.resolve_to("redact", redact)
+        self.assertEqual(lc.Client(WITH_POLICY).privacy.redact_text("ok"), "OK")
+        self.assertEqual(run_main(["hash", "hi", "--config", self.config_file(WITH_POLICY)])[0], 0)
+
+
+class OpenGaps(Isolated):
+    @unittest.expectedFailure
+    def test_a_bare_import_after_a_client_is_the_clients_gate_class(self):
+        """Open: code that imports `outbound_privacy` by name after a Client was built gets a second
+        module of the same file, so isinstance against its Gate is false. Round-4 ruling (a) forbids
+        taking or registering the lib by its bare name; importing before the first Client shares it."""
+        sys.modules.pop("outbound_privacy", None)
+        client = lc.Client(OPT_OUT)
+        sys.path.insert(0, str(lc.resolve("outbound-privacy", start=lc.HERE)))
+        import outbound_privacy
+        self.assertIsInstance(client.privacy, outbound_privacy.Gate)
+
+    @unittest.expectedFailure
+    def test_a_failed_import_of_a_required_package_leaves_sys_path_alone(self):
+        """Open: `_lib` (pricing, spend, promptcache) puts the lib's folder on sys.path before the
+        import and leaves it there when the import fails (round-3 re-review, minor, deferred)."""
+        (self.tmp / "pricing").mkdir()
+        (self.tmp / "pricing" / "__init__.py").write_text("raise RuntimeError('broken')\n", encoding="utf-8")
+        self.resolve_to("pricing", self.tmp)
+        sys.modules.pop("pricing", None)
+        with self.assertRaises(lc.ConfigError):
+            lc._lib("pricing")
+        self.assertNotIn(str(self.tmp), sys.path)
+
+    @unittest.expectedFailure
+    def test_another_pricing_already_imported_does_not_override_the_registry(self):
+        """Open: `_lib` imports pricing, spend and promptcache by bare name, so a module of that name
+        imported earlier from elsewhere is used instead of the registry's (round-4 concern 3). It is
+        the behaviour at 15a6e0f and outside this task, which moved only the privacy decision."""
+        other = types.ModuleType("pricing")
+        other.__file__ = "another-kit/pricing/__init__.py"
+        sys.modules["pricing"] = other
+        self.assertIsNot(lc._lib("pricing"), other)
+
+
+if __name__ == "__main__":
+    unittest.main()

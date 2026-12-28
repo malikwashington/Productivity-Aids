@@ -185,5 +185,121 @@ class RedactModule(unittest.TestCase):
             self.assertEqual(self.load_from(self.stub(Path(d), "redact.v1")).redact_text("ok"), "OK")
 
 
+class PolicyValue(unittest.TestCase):
+    """The rules for `privacy.policy` itself; the review of the first commit found none tested here."""
+
+    def refused(self, spec, base=FIX):
+        with self.assertRaises(op.PrivacyConfigError) as cm:
+            op.load(spec, sends=True, base_dir=base, who="mode live")
+        return str(cm.exception)
+
+    def test_a_policy_that_is_not_a_non_empty_string_is_refused(self):
+        for value in (5, [], True, {}, ""):
+            with self.subTest(value=value):
+                self.assertEqual(self.refused({"policy": value, "approval_ref": "D-1"}),
+                                 f"privacy.policy must be a policy file path or null, got {value!r}")
+
+    def test_a_policy_file_that_cannot_be_used_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            (base / "not-json.json").write_text("{", encoding="utf-8")
+            (base / "not-an-object.json").write_text("[]", encoding="utf-8")
+            (base / "not-utf8.json").write_bytes(b"\xff\xfe\x00")
+            (base / "folder.json").mkdir()
+            for name in ("not-json.json", "not-an-object.json", "not-utf8.json", "folder.json", "missing.json"):
+                with self.subTest(policy=name):
+                    self.assertTrue(self.refused({"policy": name, "approval_ref": "D-1"}, base)
+                                    .startswith("privacy.policy: "))
+
+    @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "needs a file its owner cannot read")
+    def test_an_unreadable_policy_file_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            policy = Path(d) / "policy.json"
+            policy.write_text(POLICY.read_text(encoding="utf-8"), encoding="utf-8")
+            os.chmod(policy, 0)
+            try:
+                message = self.refused({"policy": "policy.json", "approval_ref": "D-1"}, Path(d))
+            finally:
+                os.chmod(policy, 0o600)
+            self.assertTrue(message.startswith("privacy.policy: cannot read policy"), message)
+
+    def test_a_policy_without_a_rule_for_a_detected_class_is_refused(self):
+        import json
+        policy = {"version": "1", "classes": {}}
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "policy.json").write_text(json.dumps(policy), encoding="utf-8")
+            self.assertTrue(self.refused({"policy": "policy.json", "approval_ref": "D-1"}, Path(d))
+                            .startswith("privacy.policy: "))
+
+
+class Rulings(unittest.TestCase):
+    """Behaviour a review questioned and a ruling kept. Each test says which, and why."""
+    SPEC = {"policy": str(POLICY), "approval_ref": "D-1"}
+
+    def test_redact_counts_is_the_one_redaction_path(self):
+        """Ruled after the first adversarial pass (its F3): `redact_counts` stays, because audit
+        metadata needs the per-label counts, and `redact_text` and `changes` go through it."""
+        gate = load(self.SPEC)
+        self.assertEqual(gate.redact_counts(f"mail {EMAIL}"), ("mail [EMAIL]", {"EMAIL": 1}))
+        with mock.patch.object(op.Gate, "redact_counts", return_value=("REWRITTEN", {})) as counts:
+            self.assertEqual(gate.redact_text("a"), "REWRITTEN")
+            self.assertTrue(gate.changes("b"))
+        self.assertEqual([c.args for c in counts.call_args_list], [("a",), ("b",)])
+        self.assertEqual(load({"policy": None, "approval_ref": "D-1"}).redact_counts(EMAIL), (EMAIL, {}))
+
+    def test_a_gate_reads_like_the_dict_it_replaced_for_two_keys_only(self):
+        """`gate["policy"]` and `gate["approval_ref"]` are kept (first review, minor) so that llm-client's
+        existing tests pass unchanged; a gate is not a dict otherwise, and `_redact` is not reachable."""
+        gate = load(self.SPEC)
+        self.assertIs(gate["policy"], gate.policy)
+        self.assertEqual(gate["approval_ref"], "D-1")
+        for key in ("redact", "_redact", "profile", 0):
+            with self.subTest(key=key), self.assertRaises(KeyError):
+                gate[key]
+
+    def test_each_gate_keeps_the_redact_it_was_loaded_with(self):
+        """One name, `sys.modules["outbound_privacy_redact"]`, is shared by every redact file and holds the
+        latest load (re-reviews of rounds 1 and 3, minor): as at 15a6e0f, where it was
+        `llm_client_redact`. A gate does not read that name, so an earlier gate is unaffected."""
+        stub = ("class PolicyError(Exception): pass\nclass RedactError(Exception): pass\n"
+                "def load_policy(path): return 'P'\n"
+                "def redact_for(text, policy, destination): return text + %r, {}\n")
+        with tempfile.TemporaryDirectory() as d:
+            gates = []
+            for mark in ("-one", "-two"):
+                (Path(d) / mark).mkdir()
+                path = Path(d) / mark / "redact.py"
+                path.write_text(stub % mark, encoding="utf-8")
+                gates.append(op.load(self.SPEC, sends=True, base_dir=FIX, who="mode live",
+                                     resolver=lambda name, export, path=path: path))
+            self.assertIs(sys.modules[op.REDACT_MODULE], gates[1]._redact)
+            self.assertEqual([g.redact_text("x") for g in gates], ["x-one", "x-two"])
+        load(self.SPEC)                 # the real redact holds the name again for later tests
+
+    def test_source_sha256_is_this_files_content(self):
+        """Round 4: a caller that finds the lib already imported compares this with the file's bytes."""
+        import hashlib
+        self.assertEqual(op.SOURCE_SHA256, hashlib.sha256(Path(op.__file__).read_bytes()).hexdigest())
+
+
+class OpenGaps(unittest.TestCase):
+    @unittest.expectedFailure
+    def test_the_lib_uses_its_own_copy_of_kitpath(self):
+        """Open: the lib imports `_kitpath` by bare name, so it gets whichever copy the process imported
+        first (round-4 concern 2). It is the kit-wide bootstrap pattern, the copies are held identical by
+        a drift check, and it only matters for `load` without a resolver; left for a kit-wide change."""
+        import importlib.util
+        import types
+        other = types.ModuleType("_kitpath")
+        other.resolve = lambda *a, **kw: None
+        other.__file__ = "another-kit/_kitpath.py"
+        spec = importlib.util.spec_from_file_location("outbound_privacy_second_copy", op.__file__)
+        copy = importlib.util.module_from_spec(spec)
+        with mock.patch.dict(sys.modules, {"_kitpath": other, spec.name: copy}):
+            spec.loader.exec_module(copy)
+        self.assertEqual(Path(sys.modules[copy.resolve.__module__].__file__).resolve(),
+                         (op.HERE / "_kitpath.py").resolve())
+
+
 if __name__ == "__main__":
     unittest.main()
