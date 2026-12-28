@@ -305,5 +305,73 @@ class JudgeEvidenceTests(unittest.TestCase):
         self.assertEqual(ev.parse_judge(reply)[0]["id"], "c1")
 
 
+class RetainedPreviewTests(unittest.TestCase):
+    ADDRESS = "alice.synthetic@example.test"
+    POLICY = LC_DIR / "tests" / "fixtures" / "llm-policy.json" if LC_DIR else None
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+        # contains_all names what is missing, not what was said: its detail does not echo the output
+        (self.d / "c.jsonl").write_text('{"id": "a", "input": "x", "scorers": ["contains_all"], '
+                                        '"expected": ["absent-word"]}\n', encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_cfg(self, **extra):
+        class Client:
+            privacy = extra.pop("client_privacy", None)
+
+            def call(self, r):
+                return {"text": "mail " + RetainedPreviewTests.ADDRESS}
+        cfg = {"cases": str(self.d / "c.jsonl"), "model_under_test": "m", "out_dir": str(self.d / "o")}
+        cfg.update(extra)
+        out = ev.run_eval(cfg, Client())
+        text = (self.d / "o" / "results.jsonl").read_text(encoding="utf-8")
+        return out["results"][0], text
+
+    def test_preview_not_retained_by_default(self):
+        r, text = self.run_cfg()
+        self.assertIsNone(r["output_preview"])
+        self.assertEqual(len(r["output_sha256"]), 64)
+        self.assertNotIn(self.ADDRESS, text)
+
+    def test_preview_opt_in_needs_privacy(self):
+        with self.assertRaises(ev.ConfigError) as cm:
+            self.run_cfg(retain_output_preview=True)
+        self.assertIn("privacy", str(cm.exception))
+        self.assertFalse((self.d / "o" / "results.jsonl").exists())
+
+    def test_preview_opt_in_with_explicit_opt_out_keeps_text(self):
+        r, text = self.run_cfg(retain_output_preview=True,
+                               privacy={"policy": None, "approval_ref": "test-opt-out"})
+        self.assertIn(self.ADDRESS, r["output_preview"])
+
+    @unittest.skipUnless(HAS_LC, "llm-client sibling missing")
+    def test_preview_opt_in_is_redacted_by_a_policy(self):
+        class Client:
+            privacy = None
+
+            def call(self, r):
+                return {"text": "card 4111111111111111"}
+        cfg = {"cases": str(self.d / "c.jsonl"), "model_under_test": "m", "out_dir": str(self.d / "o"),
+               "retain_output_preview": True, "privacy": {"policy": str(self.POLICY), "approval_ref": "D-1"}}
+        r = ev.run_eval(cfg, Client())["results"][0]
+        self.assertEqual(r["output_preview"], "card [CARD]")
+
+    def test_preview_uses_the_client_gate(self):
+        class Gate:
+            def redact_text(self, t):
+                return t.replace(RetainedPreviewTests.ADDRESS, "[EMAIL]")
+        r, text = self.run_cfg(retain_output_preview=True, client_privacy=Gate())
+        self.assertEqual(r["output_preview"], "mail [EMAIL]")
+        self.assertNotIn(self.ADDRESS, text)
+
+    def test_retain_flag_must_be_a_bool(self):
+        with self.assertRaises(ev.ConfigError):
+            self.run_cfg(retain_output_preview="yes")
+
+
 if __name__ == "__main__":
     unittest.main()

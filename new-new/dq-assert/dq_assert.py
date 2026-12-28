@@ -356,6 +356,19 @@ def tag(value) -> str:
     return "sha256:" + hashlib.sha256(str(value).encode("utf-8")).hexdigest()[:16]
 
 
+def _classified_here_or_unknown(classes, column, obj) -> bool:
+    """Whether a sample's column must be tagged. Yes when a row for (column, obj) has classes. Also yes
+    when no row names (column, obj) at all but the column is classified on another object: a view or
+    a copy of the table is not evidence the column is clean. A row naming (column, obj) with no
+    classes is the positive "unclassified here", and the value shows."""
+    here = classes.rows_for(column, obj)
+    if any(r.classes for r in here):
+        return True
+    if obj is None or here:
+        return False
+    return any(r.classes for r in classes.rows_for(column, None))
+
+
 def run_suite(compiled: list, conn, classes=None, raw_samples=False) -> list:
     """Run each check. A failing check's sample rows are written only as far as the caller allows:
     with `classes` (column-classify's Classifications) every column that a row classifies is
@@ -377,7 +390,7 @@ def run_suite(compiled: list, conn, classes=None, raw_samples=False) -> list:
                         for r in cur.fetchall()]
                 if classes is not None:
                     obj = chk.get("table") or None
-                    hidden = {c for c in cols if any(r.classes for r in classes.rows_for(c, obj))}
+                    hidden = {c for c in cols if _classified_here_or_unknown(classes, c, obj)}
                     res["sample"] = [{c: (tag(v) if c in hidden and v is not None else v) for c, v in row.items()}
                                      for row in rows]
                     res["sample_values"] = "classified columns tagged"

@@ -38,6 +38,10 @@ Outputs:
 Exit codes: 0 ok / gate passed, 1 gate failed (regression) or calibration below the bar,
 2 bad input or config (including judge model == model under test).
 
+Retained output: results.jsonl keeps a 300-character preview only with "retain_output_preview": true,
+and only through the privacy gate (the client's, or the config's "privacy" key). Default: no preview,
+the sha256 only.
+
 Optional siblings (found by registry name; a missing one gives a clear error, never a crash):
     llm-client  structured-output (json_schema scorer, judge parsing)  prompt-registry
 """
@@ -63,7 +67,8 @@ from _kitpath import resolve  # noqa: E402
 
 SIBLINGS = {"llm_client": ("llm-client", "llm_client.py"),
             "structured_output": ("structured-output", "structured_output.py"),
-            "prompt_registry": ("prompt-registry", "prompt_registry.py")}
+            "prompt_registry": ("prompt-registry", "prompt_registry.py"),
+            "outbound_privacy": ("outbound-privacy", "outbound_privacy.py")}
 _SIB: Dict[str, Any] = {}
 
 
@@ -503,6 +508,26 @@ def make_client(cfg: dict, mode: Optional[str], for_judge: bool = False):
     return lc.Client(data, base_dir=path.resolve().parent)
 
 
+def preview_gate(cfg: dict, client):
+    """The privacy gate a retained preview goes through, or None when previews are not retained.
+    The client's own gate when it has one; otherwise the eval's "privacy" key, which a retained
+    preview needs as much as a send does (a redaction policy, or an explicit opt-out)."""
+    flag = cfg.get("retain_output_preview", False)
+    if not isinstance(flag, bool):
+        raise ConfigError(f"retain_output_preview must be true or false, got {flag!r}")
+    if not flag:
+        return None
+    gate = getattr(client, "privacy", None)
+    if gate is not None:
+        return gate
+    op = sibling("outbound_privacy", required_for="retain_output_preview")
+    try:
+        return op.load(cfg.get("privacy"), sends=True, base_dir=Path(cfg.get("_base", ".")),
+                       who="retain_output_preview")
+    except op.PrivacyConfigError as e:
+        raise ConfigError(str(e))
+
+
 def run_eval(cfg: dict, client=None, judge_client=None, out_dir: Optional[Path] = None) -> dict:
     cases_path = rel(cfg, cfg.get("cases"))
     if not cases_path:
@@ -517,6 +542,7 @@ def run_eval(cfg: dict, client=None, judge_client=None, out_dir: Optional[Path] 
     if any(_spec(s).get("type") == "json_schema" for c in cases for s in c["scorers"]):
         sibling("structured_output", required_for="the json_schema scorer")
     judge_client = judge_client or client
+    gate = preview_gate(cfg, client)
     ctx = {"cfg": cfg}
     out_dir = Path(out_dir or rel(cfg, cfg.get("out_dir", "out")))
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -541,7 +567,8 @@ def run_eval(cfg: dict, client=None, judge_client=None, out_dir: Optional[Path] 
             scores.append(r)
         results.append({"id": case["id"], "tags": case["tags"], "pass": all(x["pass"] for x in scores),
                         "scores": scores, "model": mut, "output_sha256": sha256_text(out.text),
-                        "output_preview": out.text[:300], "request_sha256": out.request_sha256,
+                        "output_preview": gate.redact_text(out.text)[:300] if gate else None,
+                        "request_sha256": out.request_sha256,
                         "latency_ms": out.latency_ms, "cost_usd": out.cost_usd, "usage": out.usage,
                         "error": out.error, **pmeta})
     res_path = out_dir / "results.jsonl"
