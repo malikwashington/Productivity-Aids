@@ -317,11 +317,6 @@ class DeclaredColumnsTest(Case):
         with self.assertRaises(rc.ReportError):
             svc._check_returned(r, b, list(b.columns) + ["extra_col"], None)
 
-    def test_bug_in_filters_is_not_reported_as_a_bad_column(self):
-        with self.assertRaises(rc.ReportError) as ctx:
-            self.run_all(FakeStatements(DECLARED, []), filters={"nope": 1})
-        self.assertNotIn("malformed column", str(ctx.exception))
-
     def declare_with(self, **fields):
         report = {"id": "RPT-001", "name": "Orders", "output": "orders", "source_views": [], "notes": "",
                   "status": "certified", "runnable": True, "missing_columns": [], "parameters": [],
@@ -348,6 +343,37 @@ class DeclaredColumnsTest(Case):
         with self.assertRaises(rc.ReportError) as ctx:
             self.run_all(FakeStatements([("id", "INT")], []))
         self.assertIn("parameters[0] is not an object", str(ctx.exception))
+
+    def test_malformed_approved_filters_with_a_filter_argument_is_a_report_error(self):
+        """_by_column read the raw definition before the shape check ran."""
+        for bad in ([1], "x", 5):
+            for fmt in ("csv", "xlsx"):
+                if fmt == "xlsx" and not HAVE_OPENPYXL:
+                    continue
+                with self.subTest(approved_filters=bad, fmt=fmt):
+                    self.declare_with(approved_filters=bad)
+                    sx = FakeStatements([("id", "INT")], [])
+                    with self.assertRaises(rc.ReportError):
+                        self.run_all(sx, filters={"id": 1})
+                    with self.assertRaises(rc.ReportError):
+                        self.service(sx).export_report("RPT-001", filters={"id": 1}, fmt=fmt)
+                    self.assertEqual(sx.calls, [])
+                    self.assertFalse((self.dir / "exports").exists())
+
+    def test_blocked_reason_comes_first_with_a_malformed_field_and_a_filter(self):
+        self.declare_with(status="blocked", runnable=False, blocked_reason="No approved source",
+                          approved_filters=[1])
+        with self.assertRaisesRegex(rc.ReportError, "No approved source"):
+            self.run_all(FakeStatements([("id", "INT")], []), filters={"id": 1})
+
+    def test_declared_column_name_must_be_a_non_empty_string(self):
+        for bad in (5, "", None, ["id"]):
+            with self.subTest(name=bad):
+                self.declare_with(columns=[{"name": bad, "type": "INT"}])
+                sx = FakeStatements([("5", "INT")], [])
+                with self.assertRaisesRegex(rc.ReportError, "columns\\[0\\].name is not a non-empty string"):
+                    self.run_all(sx)
+                self.assertEqual(sx.calls, [])
 
     def test_blocked_reason_still_comes_first_with_a_malformed_field(self):
         self.declare_with(status="blocked", runnable=False, blocked_reason="No approved source",

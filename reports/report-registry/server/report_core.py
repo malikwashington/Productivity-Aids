@@ -261,28 +261,29 @@ class ReportRegistry:
         return out
 
     def _admit(self, r: dict, filters: dict | None, columns: list | None, params: dict | None):
-        """The contract decides before any SQL exists: a refusal is a ReportError, a pass is a Binding."""
+        """The one entry point every run goes through: nothing reads columns, parameters, approved_filters or
+        template of the raw definition before this has checked its shape. The contract decides before any SQL
+        exists: a refusal is a ReportError, a pass is (Binding, filters keyed by column)."""
         missing = [k for k in ('status', 'columns') if not r.get(k)]
         if missing:
             raise ReportError(
                 f"Report {r['id']} has no contract fields ({', '.join(missing)}), so it cannot be run. "
                 "Each report in reports.json needs status, runnable, columns, parameters, approved_filters and "
                 "missing_columns; see reports.example.json.")
-        triples = self._triples(filters)
-        # The contract cannot read a malformed definition, so it resolves on a copy holding only the readable
-        # entries: its own refusals (blocked, not runnable, status) come first, then the shape is refused.
+        # The contract cannot read a malformed definition, so everything below works on a copy holding only the
+        # readable entries: its own refusals (blocked, not runnable, status) come first, then the shape is refused.
         problem, shown = self._shape(r)
         try:
-            binding = report_contract.Report(shown).resolve(params=params, filters=triples, columns=columns)
+            filters = self._by_column(shown, filters)
+            binding = report_contract.Report(shown).resolve(params=params, filters=self._triples(filters),
+                                                            columns=columns)
         except report_contract.ContractError as e:
             raise ReportError(f"{e} ({problem})" if problem else str(e))
         if problem:
             raise ReportError(problem)
-        if not all(c.get('name') for c in r['columns']):
-            raise ReportError(f"Report {r['id']} declares a column with no name, so it cannot be run.")
         if not binding.columns:
             raise ReportError(f"Report {r['id']} resolves to no columns, so it cannot be run.")
-        return binding
+        return binding, filters
 
     @staticmethod
     def _shape(r: dict) -> tuple[str | None, dict]:
@@ -296,10 +297,18 @@ class ReportRegistry:
                 problem = problem or f"Report {r['id']}: {field_} is not a list"
                 clean[field_] = []
                 continue
+            kept = []
             for i, entry in enumerate(value):
                 if not isinstance(entry, dict):
                     problem = problem or f"Report {r['id']}: {field_}[{i}] is not an object"
-            clean[field_] = [e for e in value if isinstance(e, dict)]
+                elif field_ == 'columns' and not (isinstance(entry.get('name'), str) and entry['name']):
+                    problem = problem or f"Report {r['id']}: columns[{i}].name is not a non-empty string"
+                else:
+                    kept.append(entry)
+            clean[field_] = kept
+        if r.get('template') is not None and not isinstance(r['template'], str):
+            problem = problem or f"Report {r['id']}: template is not a string"
+            clean['template'] = None
         return problem, dict(r, **clean)
 
     def _template(self, r: dict) -> str:
@@ -377,8 +386,7 @@ class ReportRegistry:
                    limit: int = 200, params: dict | None = None) -> Result:
         r = self._find(report)
         limit = max(1, min(int(limit or 200), MAX_ROWS_INLINE))
-        filters = self._by_column(r, filters)
-        binding = self._admit(r, filters, columns, params)
+        binding, filters = self._admit(r, filters, columns, params)
         sql, bound = self._select(r, filters, binding.columns, binding)
         cols, rows, _, types = self._execute(sql, bound, limit)
         self._check_returned(r, binding, cols, types, rows)
@@ -393,8 +401,7 @@ class ReportRegistry:
         fmt = (fmt or 'xlsx').lower()
         if fmt not in ('xlsx', 'csv'):
             raise ReportError("format must be 'xlsx' or 'csv'")
-        filters = self._by_column(r, filters)
-        binding = self._admit(r, filters, columns, params)
+        binding, filters = self._admit(r, filters, columns, params)
         sql, bound = self._select(r, filters, binding.columns, binding)
         cols, rows, _, types = self._execute(sql, bound, MAX_ROWS_EXPORT)
         self._check_returned(r, binding, cols, types, rows)
