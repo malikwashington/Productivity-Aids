@@ -268,10 +268,16 @@ class ReportRegistry:
                 f"Report {r['id']} has no contract fields ({', '.join(missing)}), so it cannot be run. "
                 "Each report in reports.json needs status, runnable, columns, parameters, approved_filters and "
                 "missing_columns; see reports.example.json.")
+        if any(not (c or {}).get('name') for c in r['columns']):
+            raise ReportError(f"Report {r['id']} declares a column with no name, so it cannot be run.")
         try:
-            return report_contract.Report(r).resolve(params=params, filters=self._triples(filters), columns=columns)
+            binding = report_contract.Report(r).resolve(params=params, filters=self._triples(filters),
+                                                        columns=columns)
         except report_contract.ContractError as e:
             raise ReportError(str(e))
+        if not binding.columns:
+            raise ReportError(f"Report {r['id']} resolves to no columns, so it cannot be run.")
+        return binding
 
     def _template(self, r: dict) -> str:
         path = Path(self.s.registry).parent / r['template']
@@ -312,9 +318,12 @@ class ReportRegistry:
         want = list(binding.columns)
         if [c.lower() for c in cols] != [c.lower() for c in want]:
             self._changed_view(r, binding, cols, want)
-        declared = {str(c.get('name')).lower(): c.get('type') for c in r.get('columns') or []}
-        for name, got in zip(want, types or []):
-            decl = declared.get(name.lower())
+        declared = [c for c in r.get('columns') or [] if c.get('name')]
+        if [str(c['name']) for c in declared] != want:      # a picked subset: look each up by its exact name
+            by_name = {str(c['name']): c for c in declared}
+            declared = [by_name[n] for n in want]
+        for name, col, got in zip(want, declared, types or []):
+            decl = col.get('type')
             if decl and got and not report_contract.same_type(got, decl):
                 self._changed_view(r, binding, [f"{name} {got}"], [f"{name} {decl}"])
 

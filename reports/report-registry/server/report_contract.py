@@ -103,16 +103,17 @@ def _base_type(declared: str) -> str:
     return re.split(r"[(<]", str(declared).strip().upper(), maxsplit=1)[0]
 
 
+# Documented aliases of one type; anything else, including neighbours in the same family, is a different type.
+TYPE_ALIASES = {"INTEGER": "INT", "LONG": "BIGINT", "SHORT": "SMALLINT", "BYTE": "TINYINT",
+                "VARCHAR": "STRING", "CHAR": "STRING", "TEXT": "STRING", "BOOL": "BOOLEAN",
+                "NUMERIC": "DECIMAL", "DEC": "DECIMAL", "REAL": "FLOAT", "DATETIME": "TIMESTAMP"}
+
+
 def same_type(a: str, b: str) -> bool:
-    """True when two type names are the same type or synonyms (BIGINT/LONG, VARCHAR/STRING); an unknown name
-    matches only itself."""
+    """True when two type names are the same type or aliases of it (BIGINT/LONG, VARCHAR/STRING); DECIMAL and
+    DOUBLE, or INT and BIGINT, differ. An unknown name matches only itself."""
     x, y = _base_type(a), _base_type(b)
-    if x == y:
-        return True
-    for group in (STRING_TYPES, INT_TYPES, NUM_TYPES, DATE_TYPES, TS_TYPES, BOOL_TYPES):
-        if x in group and y in group:
-            return True
-    return False
+    return TYPE_ALIASES.get(x, x) == TYPE_ALIASES.get(y, y)
 
 
 def _type_ok(value, declared: str) -> bool:

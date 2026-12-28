@@ -218,13 +218,13 @@ class DeclaredColumnsTest(Case):
             self.run_all(sx)
         self.assertIn("STRING", str(ctx.exception))
         sx = FakeStatements(DECLARED, [])
-        mock.patch.object(rc.ReportRegistry, "_execute",
-                          return_value=([n for n, _t in DECLARED], [], 0, [])).start()
-        self.addCleanup(mock.patch.stopall)
-        self.assertEqual(self.run_all(sx).rows, [])
+        with mock.patch.object(rc.ReportRegistry, "_execute",
+                               return_value=([n for n, _t in DECLARED], [], 0, [])):
+            self.assertEqual(self.run_all(sx).rows, [])
 
     def test_type_synonyms_accepted(self):
-        for decl, got in (("BIGINT", "LONG"), ("VARCHAR(20)", "STRING"), ("INTEGER", "INT"), ("BOOL", "BOOLEAN")):
+        for decl, got in (("BIGINT", "LONG"), ("VARCHAR(20)", "STRING"), ("INTEGER", "INT"), ("BOOL", "BOOLEAN"),
+                          ("NUMERIC(10,2)", "DECIMAL"), ("REAL", "FLOAT")):
             with self.subTest(decl=decl, got=got):
                 self.registry.write_text(json.dumps({
                     "output_catalog": "cat", "output_schema": "sch", "output_prefix": "", "reports": [{
@@ -234,6 +234,38 @@ class DeclaredColumnsTest(Case):
                     encoding="utf-8")
                 sx = FakeStatements([("c", got)], [])
                 self.assertEqual(self.run_all(sx).columns, ["c"])
+
+    def declare(self, columns):
+        self.registry.write_text(json.dumps({
+            "output_catalog": "cat", "output_schema": "sch", "output_prefix": "", "reports": [{
+                "id": "RPT-001", "name": "Orders", "output": "orders", "source_views": [], "notes": "",
+                "status": "certified", "runnable": True, "missing_columns": [], "parameters": [],
+                "columns": columns, "approved_filters": []}]}), encoding="utf-8")
+
+    def test_neighbouring_types_are_not_aliases(self):
+        for decl, got in (("DECIMAL(18,2)", "DOUBLE"), ("INT", "BIGINT"), ("DOUBLE", "FLOAT"),
+                          ("TIMESTAMP", "TIMESTAMP_NTZ"), ("DATE", "TIMESTAMP")):
+            with self.subTest(decl=decl, got=got):
+                self.declare([{"name": "c", "type": decl, "label": "c"}])
+                with self.assertRaises(rc.ReportError):
+                    self.run_all(FakeStatements([("c", got)], []))
+
+    def test_columns_differing_only_by_case_are_each_checked(self):
+        self.declare([{"name": "id", "type": "INT", "label": "A"}, {"name": "ID", "type": "STRING", "label": "B"}])
+        with self.assertRaises(rc.ReportError):
+            self.run_all(FakeStatements([("id", "STRING"), ("ID", "STRING")], []))
+        self.assertEqual(self.run_all(FakeStatements([("id", "INT"), ("ID", "STRING")], [])).columns, ["id", "ID"])
+
+    def test_unnamed_declared_column_is_refused_before_any_sql(self):
+        self.declare([{"type": "INT"}])
+        sx = FakeStatements([], [])
+        with self.assertRaises(rc.ReportError):
+            self.run_all(sx)
+        self.assertEqual(sx.calls, [])
+        self.declare([{"name": "a", "type": "INT"}, {"type": "INT"}])
+        with self.assertRaises(rc.ReportError):
+            self.run_all(sx)
+        self.assertEqual(sx.calls, [])
 
     def test_picked_subset_is_checked_against_the_subset(self):
         sx = FakeStatements([("qty", "INT"), ("id", "INT")], [])
