@@ -207,6 +207,41 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(rep["status"], "budget_exhausted")
         self.assertEqual(self.client.requests, [])
 
+    def test_cached_tokens_count_toward_max_tokens(self):
+        calls = []
+        tool = echo_tool(fn=lambda a, c: calls.append(a) or "ok")
+        u = {"input_tokens": 50, "output_tokens": 70, "cache_read": 30, "cache_write": 20}
+        rep = self.agent([turn(("echo", {"x": "1"}), usage=u), turn(text="done")], tools={"echo": tool},
+                         budgets={"max_tokens": 150}).run("t")
+        self.assertEqual((rep["status"], rep["reason"], calls),
+                         ("budget_exhausted", "max_tokens 150 exceeded by step 1 (170 used)", []))
+        a = self.agent([turn(("echo", {"x": "1"}), usage={"cache_read": 60}), turn(text="d")],
+                       budgets={"max_tokens": 100}, max_tokens=80)
+        a.run("t")
+        self.assertEqual([r.max_tokens for r in self.client.requests], [80, 40])
+        rep = self.agent([turn(("echo", {"x": "1"}), usage={"cache_write": 100}), turn(text="d")],
+                         budgets={"max_tokens": 100}).run("t")
+        self.assertEqual(len(self.client.requests), 1)
+        self.assertEqual(rep["status"], "budget_exhausted")
+
+    def test_cost_exactly_at_limit_completes(self):
+        rep = self.agent([turn(("echo", {"x": "1"}), cost=0.10), turn(text="done", cost=0.20)],
+                         budgets={"max_cost_usd": 0.30}).run("t")
+        self.assertEqual(rep["status"], "completed")
+        self.assertEqual(rep["cost_usd"], 0.30)
+        rep = self.agent([turn(text="done", cost=0.3002)], budgets={"max_cost_usd": 0.30}).run("t")
+        self.assertEqual(rep["status"], "budget_exhausted")
+
+    def test_token_overrun_outranks_unpriced(self):
+        calls = []
+        tool = echo_tool(fn=lambda a, c: calls.append(a) or "ok")
+        rep = self.agent([turn(("echo", {"x": "1"}), usage={"input_tokens": 6, "output_tokens": 4})],
+                         tools={"echo": tool}, budgets={"max_tokens": 5, "max_cost_usd": 1}).run("t")
+        self.assertEqual((rep["status"], rep["reason"], calls, [e["decision"] for e in rep["tool_log"]]),
+                         ("budget_exhausted", "max_tokens 5 exceeded by step 1 (10 used)", [], ["budget_stopped"]))
+        rep = self.agent([turn(("echo", {"x": "1"}))], budgets={"max_cost_usd": 1}).run("t")
+        self.assertEqual(rep["status"], "error")
+
     def test_loop_detection(self):
         rep = self.agent([turn(("echo", {"x": "same"})) for _ in range(10)], max_repeats=2).run("t")
         self.assertEqual(rep["status"], "loop_detected")

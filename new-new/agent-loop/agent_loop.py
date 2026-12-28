@@ -435,10 +435,14 @@ class Agent:
         tool_log: List[dict] = []
         final_text, status, reason, step = "", "budget_exhausted", "max_steps reached", 0
 
+        def used_tokens() -> int:
+            # Every class the provider bills counts: cached reads and writes are not free of the budget.
+            return sum(usage.values())
+
         def over() -> Optional[str]:
             if self.clock() - t0 > float(b["max_wall_s"]):
                 return f"max_wall_s {b['max_wall_s']} exceeded"
-            if usage["input_tokens"] + usage["output_tokens"] >= int(b["max_tokens"]):
+            if used_tokens() >= int(b["max_tokens"]):
                 return f"max_tokens {b['max_tokens']} reached"
             if b.get("max_cost_usd") is not None and cost >= float(b["max_cost_usd"]):
                 return f"max_cost_usd {b['max_cost_usd']} reached"
@@ -447,10 +451,10 @@ class Agent:
         def exceeded() -> Optional[str]:
             # What a response has already spent counts against the limits, so this is strict `>`
             # (reaching a limit exactly is still within it) and runs before the response is acted on.
-            used = usage["input_tokens"] + usage["output_tokens"]
-            if used > int(b["max_tokens"]):
-                return f"max_tokens {b['max_tokens']} exceeded by step {step} ({used} used)"
-            if b.get("max_cost_usd") is not None and cost > float(b["max_cost_usd"]):
+            if used_tokens() > int(b["max_tokens"]):
+                return f"max_tokens {b['max_tokens']} exceeded by step {step} ({used_tokens()} used)"
+            # Summed floats drift (0.1 + 0.2 > 0.3); 1e-6 USD is far below any real overspend.
+            if b.get("max_cost_usd") is not None and cost > float(b["max_cost_usd"]) + 1e-6:
                 return f"max_cost_usd {b['max_cost_usd']} exceeded by step {step} (${cost:g} spent)"
             return None
 
@@ -459,7 +463,7 @@ class Agent:
             if why:
                 reason = why
                 break
-            remaining = int(b["max_tokens"]) - usage["input_tokens"] - usage["output_tokens"]
+            remaining = int(b["max_tokens"]) - used_tokens()
             if remaining <= 0:
                 reason = f"max_tokens {b['max_tokens']} reached"
                 break
@@ -481,7 +485,8 @@ class Agent:
             else:
                 cost_known = False
             text, calls = _get(resp, "text") or "", _get(resp, "tool_calls") or []
-            if b.get("max_cost_usd") is not None and not cost_known:
+            token_over = used_tokens() > int(b["max_tokens"])    # a known token overrun outranks "unpriced"
+            if b.get("max_cost_usd") is not None and not cost_known and not token_over:
                 status, reason = "error", "max_cost_usd is set but the model call has no cost (unpriced); stopping"
                 break
             self._audit({"model": self.model, "provider": _get(resp, "provider"), "tokens": dict(u),
