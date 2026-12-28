@@ -25,10 +25,15 @@ Inputs:
                    {digest} / {env} / {version} placeholders, and optional ledger / lock paths.
     --artifact     the artifact digest, 64 hex characters, with or without a "sha256:" prefix.
     --approved-by  one per approver, NAME or NAME@<ISO-8601 with timezone>. Distinct names are
-                   counted; neither the deployer (--who) nor the --committer counts as an approver. A name may be
-                   an email address. Text after the last "@" that is an ISO-8601 time with a timezone
-                   (2026-12-28T12:00:00Z or 20261228T120000Z) is the approval time; a time without a
-                   timezone, or a mistyped time starting with a digit, is exit 2. The evidence
+                   counted by identity, not spelling; neither the deployer (--who) nor the
+                   --committer counts as an approver. A name may be an email address. Text after the
+                   last "@" that is an ISO-8601 time with a timezone (2026-12-28T12:00:00Z or
+                   20261228T120000Z) is the approval time; a time without a timezone, an empty
+                   suffix, a mistyped time, or two times is exit 2. Names are what the caller
+                   asserts: the gate stops the same asserted identity, under any spelling the
+                   normalization covers (Unicode NFKC, case, format characters, dashes, whitespace),
+                   from counting twice or approving its own change; it does not verify who the
+                   caller is. The evidence
                    record gets `approved_at` only for an approver given a time, and `checked_at`
                    (the gate time) for all.
     checks         preflight-style gates per env: {"path_exists": "<path>"} or
@@ -65,6 +70,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 
 LEDGER_VERSION = "0.1.0"
@@ -215,6 +221,15 @@ def run_argv(argv: list, timeout: int, cwd: Path) -> tuple:
         return 124, "timed out after %ss" % timeout
 
 
+def identity_key(name: str) -> str:
+    """The one rule for comparing two identities: NFKC, casefold, drop format characters (Cf), map
+    dash-like characters (Pd) to "-", collapse whitespace. Names are kept as given; only this key is compared."""
+    text = unicodedata.normalize("NFKC", name).casefold()
+    text = "".join("-" if unicodedata.category(ch) == "Pd" else ch for ch in text
+                   if unicodedata.category(ch) != "Cf")
+    return " ".join(text.split())
+
+
 def evaluate(cfg: dict, digest: str, to: str, approvers: list, who: str, version: str, committer: str = "") -> list:
     """Return a list of (gate, ok, detail). Read-only: runs only the env's checks."""
     e = env_cfg(cfg, to)
@@ -229,14 +244,20 @@ def evaluate(cfg: dict, digest: str, to: str, approvers: list, who: str, version
         gates.append(("predecessor", True, "%s is the entry environment" % to))
     need = int(e.get("approvals_required", 0))
     who, committer = who.strip(), committer.strip()
-    approvers = [a.strip() for a in approvers]
-    excluded = {who, committer} - {""}
-    distinct = sorted({a for a in approvers if a} - excluded)
+    excluded = {identity_key(n) for n in (who, committer)} - {""}
+    distinct = {}                      # key -> the name as first given
+    for a in approvers:
+        a = a.strip()
+        if a and identity_key(a) not in excluded:
+            distinct.setdefault(identity_key(a), a)
+    given = {identity_key(a) for a in approvers}
     self_note = "".join(" (%s %s not counted)" % (role, name)
                         for role, name in (("deployer", who), ("committer", committer))
-                        if name in excluded and name in approvers and (role == "deployer" or name != who))
+                        if name and identity_key(name) in given
+                        and (role == "deployer" or identity_key(name) != identity_key(who)))
+    names = sorted(distinct.values())
     gates.append(("approvals", len(distinct) >= need,
-                  "%d of %d required%s: %s" % (len(distinct), need, self_note, ", ".join(distinct) or "none")))
+                  "%d of %d required%s: %s" % (len(distinct), need, self_note, ", ".join(names) or "none")))
     for c in e.get("checks", []):
         name = c.get("name") or c.get("path_exists") or " ".join(c.get("command", []))
         if "path_exists" in c:
@@ -418,27 +439,35 @@ def parse_iso(text: str):
     return None
 
 
+_TIME_CHARS = frozenset("0123456789TtZzW:+-. ")
+
+
 def parse_approval(item: str) -> tuple:
     """`NAME` or `NAME@<ISO-8601>` -> (name, approved_at or None).
 
-    Look at the text after the last "@". An ISO-8601 time with a timezone is the approval time and
-    the name is what precedes it. A time without a timezone, or text that starts with a digit but is
-    not a valid time (a mistyped time), is refused, so a bad time never becomes part of a name.
-    Anything else leaves the "@" in the name, so an email address works as a name. The time is
-    stored in UTC as YYYY-MM-DDTHH:MM:SSZ, the form `deployed_at` uses, so readers that compare the
-    two (segregation-check, deploy-evidence) see one clock."""
+    Look at the text after the last "@":
+      - an ISO-8601 time with a timezone is the approval time, the name is what precedes it;
+      - a time without a timezone is refused;
+      - an empty suffix, or one made only of characters a time can contain that does not parse, is a
+        mistyped time and is refused, so it never becomes part of a name;
+      - anything else leaves the "@" in the name, so an email address works.
+    The name left after a time is removed may not itself end in "@" and a time: one time per approval.
+    The time is stored in UTC as YYYY-MM-DDTHH:MM:SSZ, the form `deployed_at` uses, so readers that
+    compare the two (segregation-check, deploy-evidence) see one clock."""
     name, sep, when = item.rpartition("@")
     if not sep:
         return item.strip(), None
     ts = parse_iso(when)
     if ts is None:
-        if when.strip()[:1].isdigit():
+        if not when.strip() or set(when) <= _TIME_CHARS:
             raise ConfigError("--approved-by time is not ISO-8601: %r" % item)
         return item.strip(), None
     if ts.tzinfo is None:
         raise ConfigError("--approved-by time needs a timezone (e.g. a Z suffix): %r" % item)
     if not name.strip():
         raise ConfigError("--approved-by needs a name before the time: %r" % item)
+    if parse_iso(name.rpartition("@")[2]) is not None and "@" in name:
+        raise ConfigError("--approved-by takes one time per approver: %r" % item)
     utc = ts.astimezone(dt.timezone.utc).replace(microsecond=0)
     return name.strip(), utc.strftime("%Y-%m-%dT%H:%M:%SZ")
 

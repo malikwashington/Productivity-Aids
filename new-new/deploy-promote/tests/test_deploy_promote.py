@@ -513,9 +513,34 @@ class FixRound3Test(unittest.TestCase):
         self.assertEqual(dp.parse_approval("alice@20261219T100000Z"), ("alice", "2026-12-19T10:00:00Z"))
         self.assertEqual(dp.parse_approval("alice@20261219T100000+0530"), ("alice", "2026-12-19T04:30:00Z"))
         for bad in ("alice@20261219T100000", "alice@2026-12-19T10:00:00", "@2026-12-19T10:00:00Z",
-                    "dev-1@20261345T99", "dev-1@2026-13-45"):
+                    "dev-1@20261345T99", "dev-1@2026-13-45", "dev-1@",
+                    "dev-1@20261228T120000Z@20261228T130000Z", "dev-1@2026-12-28T12:00:00Z@20261228T130000Z"):
             with self.assertRaises(dp.ConfigError, msg=bad):
                 dp.parse_approval(bad)
+
+    def test_round4_digit_leading_domains_are_names(self):
+        self.assertEqual(dp.parse_approval("bob@1password.com"), ("bob@1password.com", None))
+        self.assertEqual(dp.parse_approval("x@3m.com"), ("x@3m.com", None))
+
+    def _approvals_gate(self, approvers, who="ops", committer="", need=1):
+        gates = dp.evaluate({"envs": [{"name": "prod", "approvals_required": need}], "_ledger": Path("none.jsonl")},
+                            GOOD, "prod", approvers, who, "", committer)
+        return dict((g, (ok, d)) for g, ok, d in gates)["approvals"]
+
+    def test_round4_spellings_of_the_committer_do_not_approve(self):
+        for spelling in ("Dev-1", "dev\u20111", "dev-1\u200b", "\ufeffdev-1", "dev\u20131", "DEV-1"):
+            ok, detail = self._approvals_gate([spelling], committer="dev-1")
+            self.assertFalse(ok, (spelling, detail))
+            self.assertIn("committer dev-1 not counted", detail)
+        self.assertFalse(self._approvals_gate(["dev  1"], committer="dev 1")[0])
+        self.assertFalse(self._approvals_gate(["Ops\u200b"], who="ops")[0])
+        self.assertFalse(self._approvals_gate(["\uff24ev-1"], committer="dev-1")[0])   # fullwidth D
+
+    def test_round4_spellings_of_one_approver_count_once(self):
+        ok, detail = self._approvals_gate(["Alice", "alice\u200b", "ALICE"], need=2)
+        self.assertFalse(ok, detail)
+        self.assertTrue(self._approvals_gate(["Alice", "bob"], need=2)[0])
+        self.assertTrue(self._approvals_gate(["Alice", "alice"], need=1)[0])
 
     def test_f1_email_names(self):
         self.assertEqual(dp.parse_approval("alice@corp.example"), ("alice@corp.example", None))

@@ -67,6 +67,9 @@ python deploy_promote.py rollback --config promote.json --env prod --to <64-hex>
 - `ledger.jsonl`, one JSON object per line:
   `{env, digest, version, who, when, action: deploy|rollback, result, detail, ledger_version}`
   where `result` is `healthy`, `deploy_failed`, `smoke_failed` or `rollback_failed`.
+  After the evidence step `apply --apply` also appends
+  `{action: evidence, evidence: recorded|incomplete|skipped (--no-hooks), for_env, digest, version, who, when,
+  ledger_version}`. It has no `env` or `result`, so `status`, rollback and the predecessor gate ignore it.
 - `status` shows, per env, the latest entry and the last healthy digest.
 
 Exit codes: 0 allowed / deployed healthy with evidence recorded (or `--no-hooks`), 1 refused, failed or rolled back,
@@ -79,10 +82,23 @@ Exit codes: 0 allowed / deployed healthy with evidence recorded (or `--no-hooks`
 | `../change-window/change_window.py check --env <env>` | before the lock | exit 0 proceeds, exit 1 refuses. Any other exit, or a missing script, refuses with `REFUSED: change-window check could not decide (<reason>)` unless `hooks.change_window` is `"optional"`, which prints one `note:` line and proceeds |
 | `../deploy-evidence/deploy_evidence.py record --from-json <tmp> --ledger <evidence_ledger>` | after the deploy | records who, trigger, committer, approvers (`name`, `checked_at` = the gate time, and `approved_at` only for an approver given as `NAME@<time>`), commit, artifact digest, env, tenant, `deployed_at`, `change_ref` |
 
-A missing deploy-evidence sibling prints a note, and a failing evidence record prints a warning; the deploy ledger
+A missing deploy-evidence sibling prints a note, and a failing evidence record prints a warning. The deploy ledger
 entry still stands, but the run ends `release: healthy; evidence: incomplete` with exit 3. `--no-hooks` is
-`evidence: skipped (--no-hooks)` and exits 0. Either way the deploy ledger gets a follow-up row (`action: evidence`, `evidence: recorded|incomplete|skipped (--no-hooks)`, no `env` key, so status and rollback ignore it). A record counts as written only when a line appended to the evidence ledger parses and matches this deploy (who, env, digest, `deployed_at`, result). In `--approved-by`, text after the last `@` that is an ISO-8601 time with a timezone (extended or compact) is the approval time; a time without a timezone, or a mistyped time starting with a digit, is exit 2; otherwise the `@` belongs to the name (an email address works). The committer (`--committer`) never counts as an approver, as the deployer
-does not. `PROMOTE_TRIGGER` sets the evidence `trigger` (default `manual`).
+`evidence: skipped (--no-hooks)` and exits 0. Either way the deploy ledger gets a follow-up row (see Output).
+
+A record counts as written only when a line appended to the evidence ledger parses and matches this deploy (who, env,
+digest, `deployed_at`, result).
+
+In `--approved-by`, text after the last `@` that is an ISO-8601 time with a timezone (extended or compact) is the
+approval time. A time without a timezone, an empty suffix, a mistyped time (only digits, `T`, `Z`, `W`, `:`, `+`, `-`,
+`.` or spaces that does not parse) or two times is exit 2. Otherwise the `@` belongs to the name, so an email address
+works.
+
+The committer (`--committer`) never counts as an approver, as the deployer does not. Names are what the caller asserts.
+The gate stops the same asserted identity, under any spelling the normalization covers (Unicode NFKC, case, format
+characters, dashes, whitespace), from counting twice or approving its own change; it does not verify who the caller is.
+
+`PROMOTE_TRIGGER` sets the evidence `trigger` (default `manual`).
 
 ## Vendor wrappers (not executed here)
 
