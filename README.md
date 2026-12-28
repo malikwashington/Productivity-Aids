@@ -74,3 +74,25 @@ Other test commands, each run from the folder named:
 6. one command to check the whole repo
 7. packaging
 8. an evaluation runner
+
+## Open questions
+
+These are decisions I have not made yet. Each item gives what happens now and the recommended answer.
+
+1. **Limits that make a check unable to fail.** Checks accept a limit of 0 even where it means the check can never fail, such as "at least 0% coverage". "At most 0 failures" is strict and is fine. Recommended: refuse such a limit with exit 2, and add an optional policy setting that allows it.
+2. **Empty input that passes.** prompt-registry with no prompts, flags-lint with `{"flags":{}}`, an empty knowledge or handover pack, and an empty SQL file given to sql-lint all exit 0. The kit's rule is that empty input is never a pass. Recommended: exit 2 ("nothing to check"), with `--allow-empty` for cases where empty is expected.
+3. **secrets-scan flags the CONVENTIONS placeholder.** CONVENTIONS says to use `123456789012` as the example account ID, and secrets-scan reports it as a finding. Recommended: the scanner allows exactly the placeholders that CONVENTIONS lists, and nothing that only looks like them.
+4. **Schema fields that accept empty values.** An empty value counts as missing unless the schema explicitly accepts empty, and `minLength: 0` counts as accepting it. These fields do: grounded `not_found`, grounded `sections` (`minItems: 0`), provenance claims, and llm-eval `evidence` (`minLength: 0`). Recommended: keep `not_found` and `sections`, because "found nothing" is a real answer. Require at least one claim in provenance and at least one character in `evidence`, because empty proof is not proof.
+5. **A general pattern-library entry for flaky tests.** The order-dependent test found in the folds run is already recorded as `test-mutates-process-global`. Recommended: no new entry.
+6. **The privacy rule for everything that sends data out.** llm-client refuses to send data without a privacy policy or an explicit opt-out. The llmkit network embedder, the rag-lite embedding adapters and the claude CLI runner send data without that check. Recommended: apply the same rule to all three, as a separate small plan.
+7. **Known defects left parked after the folds merge.**
+   - dq-assert `--classified` finds a column only under the check's own table, so a column classified under another table prints its sample raw. This is a one-line fix near `dq_assert.py:381`.
+   - mask-clone leaves an empty SQLite file when it refuses to run.
+   - agent-loop keeps a half-loaded module in `sys.modules` after a failed load.
+   - prompt-registry gives a misleading error message (`prompt_registry.py:339`).
+   - SQLite recon: the README documents the type-affinity limit; the code does not handle it.
+   - Matching a column classified under a different object (X2).
+
+   Recommended: fix the first four on one branch, and keep the last two parked.
+8. **Nothing runs the suites on the minimum Python automatically.** The kit promises Python 3.9. The 3.9 runs so far were done by hand, because the repo has no CI. Recommended: add a GitHub Actions workflow that runs `python3 -B check_all.py --fail-on-skip` on 3.9 and on the current Python, with actions pinned as `standards/ACTION-PINNING.md` requires.
+9. **new-v3 capabilities with known defects and no fix.** The 2026-12-25 review found defects in 20 capabilities that are still in `new-v3/capabilities/`, and no commit has fixed them. The pattern library tracks them as 21 open rows. The capabilities are address_guard, attested_verdict, blast_radius, decide_number, decision_merge, deploy_certify, enumeration_anchor, freshness_window, gap_register, hook_liveness, issue_catalogue, loosening_audit, parameter_registry, pointer_publish, public_projection, readiness, redact_or_fail, stale_comment, submission_ledger and supersession_sweep. Examples of the defects: a future timestamp counts as fresh, embedded IPv4 forms get past the private-address check, and supersede links can form a cycle. The question is whether to fix them while finishing the capability consolidation, or one by one as each capability is used.
