@@ -185,8 +185,9 @@ def _json_float(d: decimal.Decimal) -> float:
 
 
 def _dec_str(d: decimal.Decimal) -> str:
-    """An exact Decimal in plain notation, or to 7 significant digits when that would be long."""
-    s = format(d, "f")
+    """An exact Decimal in plain notation, or to 7 significant digits when that would be long. A negative
+    zero (a cost of -0.0 is zero, so it is priced) prints as zero."""
+    s = format(d.copy_abs() if d == 0 else d, "f")
     return s if len(s) <= 30 else format(d, ".6E")
 
 
@@ -206,6 +207,8 @@ def _cost_limit(v, where: str) -> decimal.Decimal:
         d = _exact_cost(v)
     if d is None:
         raise ConfigError(f"{where}: max_cost_usd value must be a finite, non-negative number; got {v!r}")
+    if not math.isfinite(float(d)):         # as for a cost total: beyond float range is refused, not a pass
+        raise ConfigError(f"{where}: max_cost_usd value {_dec_str(d)} exceeds float range")
     return d
 
 
@@ -910,33 +913,63 @@ def by_tag(results: List[dict]) -> Dict[str, List[int]]:
     return agg
 
 
-def _usd(v: Optional[float]) -> str:
-    return "unpriced" if v is None else f"${_dec_str(decimal.Decimal(float.__repr__(float(v))))}"
+# EVAL.md may render a manifest it did not build (an earlier release's, or one edited by hand), so every
+# value it shows is read through these: a figure only for a usable value, else "invalid" (present but
+# not usable) or the given text for null. They never raise and never call float() on a raw value.
+def _usd(v, null: str = "unpriced") -> str:
+    """A spend from a manifest: the money rule (_exact_cost) and float range, else "invalid"."""
+    if v is None:
+        return null
+    d = _exact_cost(v)
+    if d is None or not math.isfinite(float(d)):
+        return "invalid"
+    return f"${_dec_str(d)}"
+
+
+def _count(v, null: str = "not recorded") -> str:
+    """A count from a manifest: a non-negative int, not a bool, else "invalid"."""
+    if v is None:
+        return null
+    return str(v) if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else "invalid"
 
 
 def _cost_line(manifest) -> str:
     """The EVAL.md cost line. A manifest from the release before the cost object has only cost_usd
     (candidate calls only, or null): show it and say the breakdown is not available."""
-    cost = manifest.get("cost")
+    if "cost" not in manifest:
+        if "cost_usd" not in manifest:
+            return "- Cost: not recorded"
+        shown = _usd(manifest["cost_usd"])
+        note = ("candidate calls only" if shown == "unpriced" or shown.startswith("$")
+                else "not a usable number")
+        return (f"- Cost: {shown}{' recorded' if shown.startswith('$') else ''} (an earlier release's "
+                f"cost_usd: {note}; judge and unpriced breakdown not available)")
+    cost = manifest["cost"]
     if not isinstance(cost, dict):
-        old = manifest.get("cost_usd")
-        shown = _usd(old) if old is None or (isinstance(old, (int, float)) and not isinstance(old, bool)) else "unknown"
-        return (f"- Cost: {shown}{'' if old is None else ' recorded'} (an earlier release's cost_usd: "
-                "candidate calls only; judge and unpriced breakdown not available)")
+        return "- Cost: invalid (cost is not an object)"
 
-    def fig(key):
-        return _usd(cost[key]) if key in cost else "not recorded"
-    unpriced = cost["unpriced_calls"] if "unpriced_calls" in cost else "not recorded"
+    def fig(key, null="unpriced"):
+        return _usd(cost[key], null) if key in cost else "not recorded"
+    unpriced = _count(cost["unpriced_calls"]) if "unpriced_calls" in cost else "not recorded"
     return (f"- Cost: candidate {fig('candidate_usd')}  judge {fig('judge_usd')}  "
-            f"total known {fig('total_known_usd')}  unpriced calls {unpriced}")
+            f"total known {fig('total_known_usd', 'not recorded')}  unpriced calls {unpriced}")
+
+
+def _sha12(v) -> str:
+    return v[:12] if isinstance(v, str) else ("not recorded" if v is None else "invalid")
+
+
+def _name(v) -> str:
+    return v if isinstance(v, str) and v else ("-" if v in (None, "") else "invalid")
 
 
 def eval_md(results, manifest) -> str:
-    lines = ["# Eval results", "", f"- Model under test: `{manifest['model_under_test']}`",
-             f"- Judge: `{manifest.get('judge_model') or '-'}`  Mode: `{manifest.get('mode') or '-'}`",
-             f"- Cases: {manifest['n']}  passed: {manifest['passed']}",
+    lines = ["# Eval results", "", f"- Model under test: `{_name(manifest.get('model_under_test'))}`",
+             f"- Judge: `{_name(manifest.get('judge_model'))}`  Mode: `{_name(manifest.get('mode'))}`",
+             f"- Cases: {_count(manifest.get('n'))}  passed: {_count(manifest.get('passed'))}",
              _cost_line(manifest),
-             f"- cases_sha256 `{manifest['cases_sha256'][:12]}`  results_sha256 `{manifest['results_sha256'][:12]}`",
+             f"- cases_sha256 `{_sha12(manifest.get('cases_sha256'))}`  "
+             f"results_sha256 `{_sha12(manifest.get('results_sha256'))}`",
              "", "| tag | passed | total | pass rate |", "|---|---:|---:|---:|"]
     for t, (p, n) in sorted(by_tag(results).items()):
         lines.append(f"| {'(all)' if t == '*' else t} | {p} | {n} | {p / n:.0%} |")

@@ -1195,6 +1195,108 @@ class PreviousReleaseManifestTests(unittest.TestCase):
         self.assertIn("unpriced calls not recorded", md)
 
 
+class ManifestValueRenderingTests(unittest.TestCase):
+    """Fix round 3: eval_md applies the money rule to every cost value it reads from a manifest, and the
+    count rule (a non-negative int, not a bool) to every count. It never raises for any JSON value; a
+    value that fails shows as "invalid", an absent one as "not recorded", never as a figure."""
+    BIG = "1" + "0" * 400
+    INVALID = ('"x"', '"1.5"', "[]", "{}", "true", "false", "NaN", "Infinity", "-Infinity", "-1", BIG)
+    NEW = ('{"model_under_test": "m", "n": 1, "passed": 1, "cases_sha256": "%s", "results_sha256": "%s", '
+           '"cost_usd": 1.0, "cost": {%s}}' % ("a" * 64, "b" * 64, "%s"))
+    OLD = ('{"model_under_test": "m", "n": 1, "passed": 1, "cases_sha256": "%s", "results_sha256": "%s"%s}'
+           % ("a" * 64, "b" * 64, "%s"))
+    GOOD = {"candidate_usd": "1.0", "judge_usd": "2.0", "total_known_usd": "3.0", "unpriced_calls": "0"}
+    LABEL = {"candidate_usd": "candidate", "judge_usd": "judge", "total_known_usd": "total known",
+             "unpriced_calls": "unpriced calls"}
+    ROWS = [{"id": "a", "tags": [], "pass": True, "scores": []}]
+
+    def cost_line(self, manifest_text):
+        md = ev.eval_md(self.ROWS, json.loads(manifest_text))
+        return next(l for l in md.splitlines() if l.startswith("- Cost:"))
+
+    def new_line(self, key, value):
+        fields = dict(self.GOOD)
+        if value is None:
+            del fields[key]
+        else:
+            fields[key] = value
+        return self.cost_line(self.NEW % ", ".join(f'"{k}": {v}' for k, v in fields.items()))
+
+    def segment(self, line, key):
+        """The text shown for one field of the new-shape line."""
+        order = list(self.LABEL)
+        i = order.index(key)
+        start = line.index(self.LABEL[key] + " ") + len(self.LABEL[key]) + 1
+        end = line.index("  " + self.LABEL[order[i + 1]]) if i + 1 < len(order) else len(line)
+        return line[start:end]
+
+    def test_every_invalid_value_in_every_new_field_shows_invalid(self):
+        for key in self.LABEL:
+            for v in self.INVALID:
+                if key == "unpriced_calls" and v == self.BIG:
+                    continue                                   # a large count is still a count
+                with self.subTest(key=key, value=v[:12]):
+                    seg = self.segment(self.new_line(key, v), key)
+                    self.assertEqual(seg, "invalid")
+
+    def test_counts_must_be_non_negative_ints(self):
+        for v in ("1.0", "2.5", "true", "-1"):
+            self.assertEqual(self.segment(self.new_line("unpriced_calls", v), "unpriced_calls"), "invalid", v)
+        self.assertEqual(self.segment(self.new_line("unpriced_calls", "3"), "unpriced_calls"), "3")
+
+    def test_null_and_absent_new_fields(self):
+        for key in self.LABEL:
+            self.assertEqual(self.segment(self.new_line(key, None), key), "not recorded", key)
+        for key, shown in (("candidate_usd", "unpriced"), ("judge_usd", "unpriced"),
+                           ("total_known_usd", "not recorded"), ("unpriced_calls", "not recorded")):
+            self.assertEqual(self.segment(self.new_line(key, "null"), key), shown, key)
+
+    def test_valid_new_fields_still_show_figures(self):
+        line = self.new_line("candidate_usd", "0.1")
+        self.assertEqual(line, "- Cost: candidate $0.1  judge $2.0  total known $3.0  unpriced calls 0")
+        self.assertIn("candidate $0.0 ", self.new_line("candidate_usd", "-0.0"))   # negative zero is zero
+
+    def test_cost_that_is_not_an_object(self):
+        for v in ('"x"', "[]", "1", "null", "true"):
+            line = self.cost_line(self.NEW.replace('{%s}', v) % ())
+            self.assertEqual(line, "- Cost: invalid (cost is not an object)", v)
+
+    def test_old_shape_values(self):
+        for v in self.INVALID:
+            line = self.cost_line(self.OLD % f', "cost_usd": {v}')
+            self.assertNotIn("$", line, v[:12])
+            self.assertTrue(line.startswith("- Cost: invalid ("), line)
+            self.assertNotIn("recorded (", line)
+        self.assertTrue(self.cost_line(self.OLD % ', "cost_usd": null').startswith("- Cost: unpriced ("))
+        self.assertTrue(self.cost_line(self.OLD % ', "cost_usd": 1.5').startswith("- Cost: $1.5 recorded ("))
+        self.assertEqual(self.cost_line(self.OLD % ""), "- Cost: not recorded")
+
+    def test_other_manifest_lines_never_raise(self):
+        for v in self.INVALID + ("null",):
+            m = json.loads(self.OLD % "")
+            for k in ("n", "passed", "cases_sha256", "results_sha256", "model_under_test", "judge_model", "mode"):
+                m[k] = json.loads(v)
+            md = ev.eval_md(self.ROWS, m)
+            self.assertIn("- Cases: ", md)
+        md = ev.eval_md(self.ROWS, {})
+        self.assertIn("- Cost: not recorded", md)
+        self.assertIn("- Cases: not recorded  passed: not recorded", md)
+
+
+class HugeLimitTests(unittest.TestCase):
+    """Fix round 3, item 2: a limit beyond float range is refused as a config error, as an overflowing
+    total is; before, "1e999" read as inf (or, as a Decimal, a finite huge number) and passed any cost."""
+
+    def test_limit_beyond_float_range_is_a_config_error(self):
+        for lim in ("1e999", "1e400", 10 ** 400, "1" + "0" * 400):
+            with self.assertRaises(ev.ConfigError, msg=str(lim)[:12]):
+                score("max_cost_usd", O("x", cost_usd=1e308), value=lim)
+
+    def test_largest_float_limit_still_works(self):
+        self.assertTrue(score("max_cost_usd", O("x", cost_usd=1e308), value=1.7976931348623157e308)["pass"])
+        self.assertTrue(score("max_cost_usd", O("x", cost_usd=1e308), value="1e308")["pass"])
+
+
 class CostGapsParked(unittest.TestCase):
     """Cost gaps found in Task 10 and left open. Each test asserts what a user would want."""
     CAND, RUBRIC, MISSING, Priced = CostAccounting.CAND, CostAccounting.RUBRIC, CostAccounting.MISSING, CostAccounting.Priced

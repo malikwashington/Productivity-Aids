@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -29,11 +30,24 @@ def load_rag_lite():
     return mod
 
 
+# characters that join a number to what is beside it: hyphens, dashes, the minus sign, slash, point, comma
+JOINERS = "-\u2010\u2011\u2012\u2013\u2014\u2212/.,"
+
+
 def states(text: str, claim: str) -> bool:
     """Whether text states claim as whole tokens: case-insensitive, any run of whitespace between words,
-    and never inside a longer word or number ("30 days" is not in "130 days", "300 days" or "1.30 days")."""
+    and never inside a longer word or number. "30 days" is not in "130 days", "1.30 days", "-30 days",
+    "10-30 days" or "1/30 days" (a claim starting with a digit may not follow a joiner), nor in
+    "30 days" followed by a combining mark."""
     words = r"\s+".join(re.escape(w) for w in claim.lower().split())
-    return re.search(r"(?<!\w)(?<!\d[.,])" + words + r"(?!\w)(?![.,]\d)", text.lower()) is not None
+    joiner = "[" + re.escape(JOINERS) + "]"
+    lead = f"(?<!{joiner})" if claim[:1].isdigit() else rf"(?<!\d{joiner})"
+    low = text.lower()
+    for m in re.finditer(r"(?<!\w)" + lead + words + rf"(?!\w)(?!{joiner}\d)", low):
+        after = low[m.end():m.end() + 1]
+        if not (after and unicodedata.category(after).startswith("M")):
+            return True
+    return False
 
 
 class ScriptedClient:
@@ -141,9 +155,15 @@ class ClaimMatching(unittest.TestCase):
                      "kept for 2,30 days", "kept for x30 days", "kept for 30 days_old"):
             self.assertFalse(states(text, CLAIM), text)
 
+    def test_not_after_a_digit_joining_character_or_before_a_combining_mark(self):
+        for text in ("kept for -30 days", "kept for 10-30 days", "kept for 7\u201330 days", "kept for 7\u201430 days",
+                     "kept for 1/30 days", "kept for 1.30 days", "kept for 1,30 days", "kept for \u221230 days",
+                     "kept for 30 days\u0301", "kept for 30 days\u20dd later"):
+            self.assertFalse(states(text, CLAIM), ascii(text))
+
     def test_accepted_forms(self):
         for text in ("kept for 30 days.", "(30 days)", "kept for 30  days", "kept for 30\n   days", "30 DAYS",
-                     "30 days", "for 30 days, then purged"):
+                     "30 days", "for 30 days, then purged", "kept for 30 days,", "kept: 30 days", "\"30 days\""):
             self.assertTrue(states(text, CLAIM), text)
 
 
