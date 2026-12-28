@@ -848,6 +848,162 @@ class GapsPinnedByRulings(unittest.TestCase):
             self.assertEqual(ev.retained(gate, text, n), text[:n])
 
 
+class CostAccounting(unittest.TestCase):
+    """Judge spend and unpriced calls reach run.json and EVAL.md, summed exactly (agent-loop's money rule)."""
+    CAND = "Records are kept for 30 days."
+    RUBRIC = [{"id": "faithful", "criterion": "c", "threshold": 0.5}]
+    REPLY = json.dumps({"criteria": [{"id": "faithful", "score": 0.9, "evidence": "kept for 30 days"}]})
+    MISSING = object()
+
+    class Priced:
+        """Answers candidate and judge calls with the given costs, in order; MISSING leaves cost_usd unset
+        and an exception instance is raised instead of answering."""
+
+        def __init__(self, cand_costs, judge_costs, judge_text=None):
+            self.cand, self.judge = list(cand_costs), list(judge_costs)
+            self.judge_text = judge_text or CostAccounting.REPLY
+            self.calls = {"eval": 0, "judge": 0}
+
+        def call(self, req):
+            purpose = (_ev_get(req, "metadata") or {}).get("purpose")
+            self.calls[purpose] += 1
+            if purpose == "judge":
+                c, text = self.judge.pop(0), self.judge_text
+            else:
+                c, text = self.cand.pop(0), CostAccounting.CAND
+            if isinstance(c, BaseException):
+                raise c
+            return {"text": text} if c is CostAccounting.MISSING else {"text": text, "cost_usd": c}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_cases(self, client, n=1, k=3, judges=1):
+        scorers = [{"type": "judge", "name": f"j{i}", "rubric": self.RUBRIC, "k": k} for i in range(judges)]
+        p = self.d / "c.jsonl"
+        p.write_text("".join(json.dumps({"id": f"c{i}", "input": "how long?", "scorers": scorers or ["exact"],
+                                         "expected": self.CAND}) + "\n" for i in range(n)), encoding="utf-8")
+        cfg = {"cases": str(p), "model_under_test": "claude-sonnet-5-5", "out_dir": str(self.d / "o"),
+               "judge": {"model": "claude-haiku-5-5"}}
+        return ev.run_eval(cfg, client)
+
+    def test_judge_costs_in_manifest(self):
+        out = self.run_cases(self.Priced([1.0], [1.0, 1.0, 1.0]))
+        m = out["manifest"]
+        self.assertEqual(m["cost"]["total_known_usd"], 4.0)
+        self.assertEqual(m["cost"]["judge_usd"], 3.0)
+        self.assertEqual(m["cost"]["candidate_usd"], 1.0)
+        self.assertEqual(m["cost"]["unpriced_calls"], 0)
+        self.assertEqual(m["cost_usd"], 4.0)
+        self.assertEqual(json.loads((self.d / "o" / "run.json").read_text())["cost"], m["cost"])
+
+    def test_unpriced_judge_counted(self):
+        m = self.run_cases(self.Priced([1.0], [self.MISSING]), k=1)["manifest"]
+        self.assertEqual(m["cost"]["unpriced_calls"], 1)
+        self.assertIsNone(m["cost"]["judge_usd"])
+        self.assertEqual(m["cost"]["total_known_usd"], 1.0)
+
+    def test_run_judge_reports_its_usage(self):
+        j = self.Priced([], [0.25, self.MISSING, 0.5])
+        r = ev.run_judge(j, "claude-haiku-5-5", {"id": "c"}, self.CAND, {"rubric": self.RUBRIC, "k": 3}, "t")
+        self.assertEqual((r["judge_cost_usd"], r["judge_calls"], r["judge_unpriced"]), (0.75, 3, 1))
+
+    def test_malformed_judge_costs_are_unpriced_and_never_added(self):
+        bad = ["1.0", float("nan"), float("inf"), float("-inf"), -1.0, True, False, None, self.MISSING, [1]]
+        m = self.run_cases(self.Priced([2.0], [0.5] + bad), k=1 + len(bad))["manifest"]
+        self.assertEqual(m["cost"]["judge_usd"], 0.5)
+        self.assertEqual(m["cost"]["unpriced_calls"], len(bad))
+        self.assertEqual(m["cost"]["total_known_usd"], 2.5)
+
+    def test_malformed_candidate_costs_are_unpriced_and_never_added(self):
+        """The old manifest added a bool as 1 and a negative as itself; both are unpriced now."""
+        m = self.run_cases(self.Priced([True, -1.0, "3", 0.5], []), n=4, judges=0)["manifest"]
+        self.assertEqual((m["cost"]["candidate_usd"], m["cost"]["unpriced_calls"]), (0.5, 3))
+        self.assertEqual(m["cost_usd"], 0.5)
+
+    def test_sums_are_exact(self):
+        m = self.run_cases(self.Priced([0.1, 0.1, 0.1], [0.1, 0.2] * 3), n=3, k=2)["manifest"]
+        self.assertEqual(m["cost"]["candidate_usd"], 0.3)       # a float sum gives 0.30000000000000004
+        self.assertEqual(m["cost"]["judge_usd"], 0.9)
+        self.assertEqual(m["cost"]["total_known_usd"], 1.2)
+
+    def test_zero_is_a_real_price(self):
+        m = self.run_cases(self.Priced([0.0], [0.0]), k=1)["manifest"]
+        self.assertEqual(m["cost"], {"candidate_usd": 0.0, "judge_usd": 0.0, "total_known_usd": 0.0,
+                                     "unpriced_calls": 0})
+
+    def test_nothing_priced_totals_zero_and_counts_every_call(self):
+        m = self.run_cases(self.Priced([self.MISSING] * 2, [self.MISSING] * 4), n=2, k=2)["manifest"]
+        self.assertEqual(m["cost"], {"candidate_usd": None, "judge_usd": None, "total_known_usd": 0.0,
+                                     "unpriced_calls": 6})
+        self.assertEqual(m["cost_usd"], 0.0)
+
+    def test_no_judge_calls(self):
+        m = self.run_cases(self.Priced([1.5], []), judges=0)["manifest"]
+        self.assertEqual(m["cost"], {"candidate_usd": 1.5, "judge_usd": None, "total_known_usd": 1.5,
+                                     "unpriced_calls": 0})
+
+    def test_failed_and_unparsable_judge_calls_count_once_each(self):
+        """A reply that does not parse was still a billed call: its price counts. A call that raised has
+        no price to read, so it is unpriced. Each real call is counted exactly once."""
+        client = self.Priced([1.0], [1.0, RuntimeError("judge down"), 1.0], judge_text="not json")
+        out = self.run_cases(client)
+        m, score = out["manifest"], out["results"][0]["scores"][0]
+        self.assertEqual(client.calls, {"eval": 1, "judge": 3})
+        self.assertEqual((score["judge_cost_usd"], score["judge_calls"], score["judge_unpriced"]), (2.0, 3, 1))
+        self.assertEqual((m["cost"]["judge_usd"], m["cost"]["unpriced_calls"]), (2.0, 1))
+
+    def test_failed_candidate_call_is_unpriced_and_not_judged(self):
+        client = self.Priced([RuntimeError("down")], [1.0])
+        m = self.run_cases(client)["manifest"]
+        self.assertEqual(client.calls["judge"], 0)
+        self.assertEqual(m["cost"], {"candidate_usd": None, "judge_usd": None, "total_known_usd": 0.0,
+                                     "unpriced_calls": 1})
+
+    def test_several_judges_and_cases_all_count(self):
+        m = self.run_cases(self.Priced([1.0] * 2, [0.25] * 8), n=2, k=2, judges=2)["manifest"]
+        self.assertEqual((m["cost"]["judge_usd"], m["cost"]["total_known_usd"]), (2.0, 4.0))
+
+    def test_eval_md_shows_the_three_figures_and_the_unpriced_count(self):
+        self.run_cases(self.Priced([1.0], [1.0, 1.0, self.MISSING]))
+        md = (self.d / "o" / "EVAL.md").read_text()
+        self.assertIn("candidate $1.000000", md)
+        self.assertIn("judge $2.000000", md)
+        self.assertIn("total known $3.000000", md)
+        self.assertIn("unpriced calls 1", md)
+        self.run_cases(self.Priced([self.MISSING], [self.MISSING]), k=1)
+        md = (self.d / "o" / "EVAL.md").read_text()
+        self.assertIn("candidate unpriced", md)
+        self.assertIn("judge unpriced", md)
+        self.assertIn("total known $0.000000", md)
+        self.assertIn("unpriced calls 2", md)
+
+    def test_cost_figures_are_numbers_only(self):
+        out = self.run_cases(self.Priced([1.0], [1.0, 1.0, 1.0]))
+        for v in out["manifest"]["cost"].values():
+            self.assertTrue(v is None or type(v) in (int, float))
+        s = out["results"][0]["scores"][0]
+        self.assertEqual([type(s[k]) for k in ("judge_cost_usd", "judge_calls", "judge_unpriced")], [float, int, int])
+        for f in ("results.jsonl", "run.json", "EVAL.md"):
+            self.assertNotIn("kept for 30 days", (self.d / "o" / f).read_text())
+
+    def test_max_cost_scorer_applies_the_same_rule(self):
+        """A string cost crashed the scorer (TypeError) and a negative one passed any limit."""
+        for c in ("0.001", -1.0, float("nan"), True):
+            self.assertFalse(score("max_cost_usd", O("x", cost_usd=c), value=0.01)["pass"], c)
+            self.assertTrue(score("max_cost_usd", O("x", cost_usd=c), value=0.01, allow_unpriced=True)["pass"], c)
+        self.assertTrue(score("max_cost_usd", O("x", cost_usd=0.01), value=0.01)["pass"])
+        self.assertFalse(score("max_cost_usd", O("x", cost_usd=0.011), value=0.01)["pass"])
+
+
+def _ev_get(o, k):
+    return o.get(k) if isinstance(o, dict) else getattr(o, k, None)
+
+
 OP_DIR = resolve("outbound-privacy", start=MOD, optional=True, fallback="tests that need it are skipped")
 
 

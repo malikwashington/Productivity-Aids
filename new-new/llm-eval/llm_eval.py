@@ -32,7 +32,8 @@ Inputs:
 Outputs:
     <out_dir>/results.jsonl   one line per case: pass, per-scorer detail, output hash, cost, latency
     <out_dir>/EVAL.md         pass rate by tag, every failure with its reasons
-    <out_dir>/run.json        manifest: model, mode, cases_sha256, prompt shas, totals
+    <out_dir>/run.json        manifest: model, mode, cases_sha256, prompt shas, totals, and cost:
+                              candidate, judge and known total spend, and the unpriced call count
     baseline.json             attributed (created_by) and pinned (results_sha256, cases_sha256)
 
 Exit codes: 0 ok / gate passed, 1 gate failed (regression) or calibration below the bar,
@@ -53,6 +54,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import decimal
 import hashlib
 import importlib.util
 import json
@@ -127,6 +129,50 @@ class Output:
 
 def _get(o, k, d=None):
     return o.get(k, d) if isinstance(o, dict) else getattr(o, k, d)
+
+
+# Money follows agent-loop's rule: a reported cost is used only when it is a finite, non-negative int or
+# float, converted exactly (a float through its repr, so 0.1 is 0.1); anything else (missing, NaN,
+# infinite, negative, a bool, a string) makes the call unpriced, counted and never added as 0. Sums are
+# exact Decimals; the JSON fields are floats, converted at the edge.
+_COST_CTX = decimal.Context(prec=decimal.MAX_PREC, Emax=decimal.MAX_EMAX, Emin=decimal.MIN_EMIN)
+
+
+def _exact_cost(c) -> Optional[decimal.Decimal]:
+    if isinstance(c, bool):
+        return None
+    if isinstance(c, int):
+        d = decimal.Decimal(int.__index__(c))
+    elif isinstance(c, float) and math.isfinite(c):
+        d = decimal.Decimal(float.__repr__(c))
+    else:
+        return None
+    return d if d >= 0 else None
+
+
+def _cost_of(resp):
+    try:
+        return _get(resp, "cost_usd")
+    except Exception:       # noqa: BLE001 - an unreadable cost is an unpriced call
+        return None
+
+
+class Spend:
+    """The calls of one kind: the exact sum of the usable prices, and how many calls had none."""
+
+    def __init__(self):
+        self.known, self.priced, self.unpriced = decimal.Decimal(0), 0, 0
+
+    def add(self, cost) -> None:
+        d = _exact_cost(cost)
+        if d is None:
+            self.unpriced += 1
+        else:
+            self.known, self.priced = _COST_CTX.add(self.known, d), self.priced + 1
+
+    def usd(self) -> Optional[float]:
+        """None when no call had a usable price; 0.0 is a real price."""
+        return float(self.known) if self.priced else None
 
 
 def now() -> str:
@@ -526,9 +572,10 @@ def sc_max_latency_ms(out, case, spec, ctx):
 
 def sc_max_cost_usd(out, case, spec, ctx):
     lim = float(spec["value"])
-    if out.cost_usd is None:
+    c = _exact_cost(out.cost_usd)
+    if c is None:
         return _r(bool(spec.get("allow_unpriced")), "cost unknown (model unpriced)")
-    return _r(out.cost_usd <= lim, f"${out.cost_usd:.6f} vs ${lim}")
+    return _r(c <= lim, f"${float(c):.6f} vs ${lim}")
 
 
 SCORERS: Dict[str, Callable] = {
@@ -579,7 +626,10 @@ def check_judge_model(judge_model: str, model_under_test: str):
                           "(a model grading itself inflates scores)")
 
 
-def run_judge(judge_client, judge_model: str, case: dict, candidate: str, spec: dict, task_text: str) -> dict:
+def run_judge(judge_client, judge_model: str, case: dict, candidate: str, spec: dict, task_text: str,
+              spend: Optional[Spend] = None) -> dict:
+    """Score `candidate` by majority over k judge samples. Every judge call's cost goes into the result's
+    judge_cost_usd / judge_calls / judge_unpriced, and into `spend` when given (the run's judge total)."""
     rubric = spec.get("rubric") or []
     if not rubric:
         raise ConfigError(f"case {case['id']}: judge scorer needs a rubric")
@@ -589,6 +639,7 @@ def run_judge(judge_client, judge_model: str, case: dict, candidate: str, spec: 
     votes = {c["id"]: [] for c in rubric}
     scores = {c["id"]: [] for c in rubric}
     invalid = 0
+    mine = Spend()
     for i in range(k):
         user = ("Criteria:\n" + "\n".join(lines) + f"\n\n<task>\n{task_text}\n</task>\n"
                 + (f"<reference>\n{ref if isinstance(ref, str) else canonical(ref)}\n</reference>\n" if ref is not None else "")
@@ -596,11 +647,18 @@ def run_judge(judge_client, judge_model: str, case: dict, candidate: str, spec: 
         req = make_request(model=judge_model, system=JUDGE_SYSTEM, max_tokens=int(spec.get("max_tokens", 1024)),
                            messages=[{"role": "user", "content": user}],
                            metadata={"actor": "llm-eval", "purpose": "judge", "case_id": case["id"], "sample": i})
+        resp = None
         try:
-            got = {c.get("id"): c for c in parse_judge(_get(judge_client.call(req), "text", ""))}
+            resp = judge_client.call(req)
+            got = {c.get("id"): c for c in parse_judge(_get(resp, "text", ""))}
         except Exception as e:          # noqa: BLE001 - any judge failure is a failed sample, never a crash
             got, invalid = {}, invalid + 1
             _ = e
+        # a reply that does not parse was still a billed call; a call that raised has no price to read
+        cost = _cost_of(resp)
+        mine.add(cost)
+        if spend is not None:
+            spend.add(cost)
         for c in rubric:
             g = got.get(c["id"])
             thr = float(c.get("threshold", 0.5))
@@ -625,6 +683,7 @@ def run_judge(judge_client, judge_model: str, case: dict, candidate: str, spec: 
         detail += f"; {invalid} invalid judge sample(s)"
     res = _r(ok, detail, mean)
     res["criteria"] = crit
+    res.update(judge_cost_usd=mine.usd(), judge_calls=k, judge_unpriced=mine.unpriced)
     return res
 
 
@@ -758,12 +817,14 @@ def run_eval(cfg: dict, client=None, judge_client=None, out_dir: Optional[Path] 
     out_dir = Path(out_dir or rel(cfg, cfg.get("out_dir", "out")))
     out_dir.mkdir(parents=True, exist_ok=True)
     results = []
+    cand_spend, judge_spend = Spend(), Spend()
     for case in cases:
         req, pmeta, task_text = build_case_request(case, cfg, ctx)
         try:
             out = _to_output(client.call(req))
         except Exception as e:      # noqa: BLE001 - a failed call is a failed case, recorded
             out = Output(error=f"{e.__class__.__name__}: {e}")
+        cand_spend.add(out.cost_usd)
         scores = []
         for s in case["scorers"]:
             spec = _spec(s)
@@ -771,7 +832,8 @@ def run_eval(cfg: dict, client=None, judge_client=None, out_dir: Optional[Path] 
                 scores.append({"scorer": spec["type"], "pass": False, "score": 0.0, "detail": "model call failed"})
                 continue
             if spec["type"] == "judge":
-                r = run_judge(judge_client, judge_cfg["model"], case, out.text, dict(judge_cfg, **spec), task_text)
+                r = run_judge(judge_client, judge_cfg["model"], case, out.text, dict(judge_cfg, **spec), task_text,
+                              judge_spend)
             else:
                 r = SCORERS[spec["type"]](out, case, spec, ctx)
             r["scorer"] = spec.get("name") or spec["type"]
@@ -785,11 +847,14 @@ def run_eval(cfg: dict, client=None, judge_client=None, out_dir: Optional[Path] 
     res_path = out_dir / "results.jsonl"
     res_path.write_text("".join(canonical(r) + "\n" for r in results), encoding="utf-8")
     passed = sum(r["pass"] for r in results)
-    costs = [r["cost_usd"] for r in results if isinstance(r["cost_usd"], (int, float))]
+    cost = {"candidate_usd": cand_spend.usd(), "judge_usd": judge_spend.usd(),
+            "total_known_usd": float(_COST_CTX.add(cand_spend.known, judge_spend.known)),
+            "unpriced_calls": cand_spend.unpriced + judge_spend.unpriced}
     manifest = {"finished_at": now(), "model_under_test": mut, "mode": cfg.get("_mode"),
                 "judge_model": judge_cfg.get("model"), "cases_file": cases_path.name,
                 "cases_sha256": sha256_file(cases_path), "results_sha256": sha256_file(res_path),
-                "n": len(results), "passed": passed, "cost_usd": round(sum(costs), 6) if costs else None,
+                "n": len(results), "passed": passed, "cost": cost,
+                "cost_usd": cost["total_known_usd"],     # deprecated: kept for one release, use cost
                 "prompts": sorted({(r.get("prompt_id"), r.get("prompt_sha256")) for r in results if r.get("prompt_id")})}
     (out_dir / "run.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     (out_dir / "EVAL.md").write_text(eval_md(results, manifest), encoding="utf-8")
@@ -807,11 +872,17 @@ def by_tag(results: List[dict]) -> Dict[str, List[int]]:
     return agg
 
 
+def _usd(v: Optional[float]) -> str:
+    return "unpriced" if v is None else f"${v:.6f}"
+
+
 def eval_md(results, manifest) -> str:
+    cost = manifest["cost"]
     lines = ["# Eval results", "", f"- Model under test: `{manifest['model_under_test']}`",
              f"- Judge: `{manifest.get('judge_model') or '-'}`  Mode: `{manifest.get('mode') or '-'}`",
-             f"- Cases: {manifest['n']}  passed: {manifest['passed']}  "
-             f"cost: {'unpriced' if manifest.get('cost_usd') is None else '$%.4f' % manifest['cost_usd']}",
+             f"- Cases: {manifest['n']}  passed: {manifest['passed']}",
+             f"- Cost: candidate {_usd(cost['candidate_usd'])}  judge {_usd(cost['judge_usd'])}  "
+             f"total known {_usd(cost['total_known_usd'])}  unpriced calls {cost['unpriced_calls']}",
              f"- cases_sha256 `{manifest['cases_sha256'][:12]}`  results_sha256 `{manifest['results_sha256'][:12]}`",
              "", "| tag | passed | total | pass rate |", "|---|---:|---:|---:|"]
     for t, (p, n) in sorted(by_tag(results).items()):
