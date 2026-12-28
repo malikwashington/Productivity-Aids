@@ -72,7 +72,7 @@ Copy `workflow-runner.example.json`. Step fields:
 | `timeout` | seconds per attempt; for an approval, the decision deadline |
 | `effect` | `read`, `write` or `irreversible`. Default `write` for cmd/python, `read` otherwise. Only `write`/`irreversible` (or any step with an `idempotency_key`) are cached |
 | `idempotency_key` | template whose rendered value, with the step id, forms the key, e.g. `publish-{{params.env}}-{{steps.build.output.json.artifact}}`. Cross-run: the same key in another run reuses the recorded output. Omit it and the key includes the run id, so each run executes the step again |
-| `dedupes` | `true`: the destination deduplicates on the idempotency key the runner passes (env `WORKFLOW_IDEMPOTENCY_KEY` for `cmd`; keyword `idempotency_key` for `python`, only if the function accepts it). Such a step keeps retrying after an ambiguous failure |
+| `dedupes` | `true`: the destination deduplicates on the idempotency key the runner passes (env `WORKFLOW_IDEMPOTENCY_KEY` for `cmd`; keyword `idempotency_key` for `python`). Such a step keeps retrying after an ambiguous failure. A `python` step with `dedupes: true` whose target does not declare an `idempotency_key` parameter is refused by `run`/`resume` (exit 2, naming the step) |
 | `on_fail` | `stop` (default), `continue` (dependents skipped, others carry on), `goto:<id>` (run that step and its descendants, then stop) |
 | `handler` | `true`: the step only ever runs as a goto target (rollback, cleanup, alert) |
 
@@ -111,11 +111,18 @@ problems, 2 bad input or config.
   exit, such as a lost reply after the call went out, leaves the effect `started` and the step
   `needs_review`; recover with `resume --force <step>`. Set `"dedupes": true` when the destination
   deduplicates on the key, to keep the retry.
-- **`cmd` output.** A non-zero exit is classified by its exit code alone (retried, then failed);
-  stdout is not read. On exit 0, stdout and stderr must decode in the locale encoding (UTF-8 in
-  practice). If they do not, the step fails and its output is not passed on; for a write step
-  that is an ambiguous outcome (the command ran), so it goes to `needs_review`. `output.json` is
-  set only when stdout parses as JSON.
+- **Who gets the key.** Only a cached step (a `write`/`irreversible` effect, or a declared
+  `idempotency_key`) gets one; an uncached read step never does. A `python` target gets the keyword
+  `idempotency_key` only if the function actually called declares it by name (keyword-only or
+  ordinary parameter). Its own signature is used, not the one behind a decorator's `__wrapped__`, and
+  a bare `**kwargs` does not count, since it may forward the keyword to code that rejects it.
+- **`cmd` return codes.** `0` is success. A positive code means the command reported failure: it is
+  retried, then the step fails. A negative code (POSIX: killed by that signal) reported nothing, so
+  it is ambiguous: a write step goes to `needs_review` with its effect kept `started`, and a read
+  step fails. On any non-zero code stdout is not read. On exit 0, stdout and stderr must decode in
+  the locale encoding (UTF-8 in practice). If they do not, the step fails and its output is not
+  passed on; for a write step that is an ambiguous outcome (the command ran), so it goes to
+  `needs_review`. `output.json` is set only when stdout parses as JSON.
 - **Python step timeouts** abandon the worker thread (Python cannot kill a thread). Use a `cmd`
   step for work that must be hard-killed.
 - Steps run sequentially in topological order. There is no parallelism; that is deliberate, for

@@ -12,8 +12,10 @@ only when re-run with `--force <step>`. A force applies to that one resume of th
 
 Step fields:
     id, type          cmd (argv list, no shell) | python ("module:function") | approval | llm | branch
-                      cmd: a non-zero exit fails by exit code (stdout unread); on exit 0 output that does
-                      not decode fails the step and is not passed on; output.json only if stdout is JSON.
+                      cmd return code: 0 = success; > 0 = the command reported failure (CmdExit, a
+                      NotApplied: retried); < 0 = killed by a signal on POSIX (ambiguous, see effect).
+                      On a non-zero code stdout is not read. On 0, output that does not decode fails the
+                      step and is not passed on; output.json only if stdout is JSON.
     needs             ids this step waits for
     retry             {"max": 2, "backoff": 5}   retries after the first attempt; exponential backoff s
     timeout           seconds (cmd/python/llm: per attempt; approval: deadline, then REJECTED)
@@ -23,15 +25,20 @@ Step fields:
     handler           true = only ever runs as a goto target (rollback / cleanup / alert)
     effect            read | write | irreversible.  write/irreversible steps are idempotency-cached.
                       Such a step is NOT retried after an ambiguous failure (any exception that is not
-                      NotApplied, and not a non-zero cmd exit, e.g. a lost reply after the call went out):
+                      NotApplied, and not a positive cmd exit code, e.g. a lost reply after the call
+                      went out, or a cmd killed by a signal):
                       it goes to needs_review with the effect kept 'started'; recover with --force <step>.
                       A python step raises NotApplied (a StepFailed subclass) to say it changed nothing,
                       which keeps the retry.
                       An irreversible step must have an approval among its transitive needs.
     dedupes           true = the destination deduplicates on the key the runner passes, so an ambiguous
-                      failure is retried anyway. The key reaches cmd as env WORKFLOW_IDEMPOTENCY_KEY and
-                      python as keyword idempotency_key (only if the function accepts it by keyword).
-                      Must be the JSON boolean true or false; any other value is a validation error.
+                      failure is retried anyway. Must be the JSON boolean true or false; any other value
+                      is a validation error. For a python step the target must declare idempotency_key,
+                      or run/resume refuses the workflow (WorkflowError naming the step).
+The key is passed only to a cached step (non-read effect, or an idempotency_key): to cmd as env
+WORKFLOW_IDEMPOTENCY_KEY, to python as keyword idempotency_key, and only if the callable actually called
+(its own signature, not followed through __wrapped__) declares it as a keyword-passable parameter.
+A bare **kwargs is not a declaration. An uncached read step never gets a key.
 Templates: "{{params.x}}", "{{steps.<id>.output.<key>}}", "{{steps.<id>.status}}", "{{run.id}}".
 Unknown names are errors. A string that is exactly one placeholder keeps the value's JSON type.
 
@@ -111,15 +118,21 @@ class StepTimeout(StepFailed):
     """The attempt was abandoned or killed at its deadline; it may have acted before that."""
 
 
-def accepts_keyword(fn, name) -> bool:
+class CmdSignalled(StepFailed):
+    """A cmd step was ended by a signal (negative return code). It reported nothing, so it may have acted."""
+
+
+def declares_keyword(fn, name) -> bool:
+    """True if the callable that will actually be called names `name` as a keyword-passable parameter.
+
+    The signature is not followed through `__wrapped__` (a decorator may be the one that takes the key),
+    and a bare **kwargs is not a declaration (it may forward the keyword somewhere that rejects it).
+    """
     try:
-        params = inspect.signature(fn).parameters
+        p = inspect.signature(fn, follow_wrapped=False).parameters.get(name)
     except (TypeError, ValueError):
         return False
-    p = params.get(name)
-    if p is not None and p.kind in (inspect.Parameter.KEYWORD_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD):
-        return True
-    return any(q.kind is inspect.Parameter.VAR_KEYWORD for q in params.values())
+    return p is not None and p.kind in (inspect.Parameter.KEYWORD_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
 
 
 def decode_output(data: bytes, errors="strict") -> str:
@@ -521,6 +534,7 @@ class Runner:
         errs = validate(self.wf)
         if errs:
             raise WorkflowError("invalid workflow:\n  " + "\n  ".join(errs))
+        self.check_dedupes_targets()
         run_id = run_id or dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S-") + uuid.uuid4().hex[:6]
         if self.state.run(run_id):
             raise WorkflowError(f"run '{run_id}' exists - use resume")
@@ -544,11 +558,32 @@ class Runner:
                 raise WorkflowError(f"--force {sorted(force)[0]}: run is {run['status']}, no step is needs_review")
             self.log(f"run {run_id} already {run['status']}")
             return run["status"]
+        self.check_dedupes_targets()
         self.force_run, self.force = run_id, frozenset(force or ())
         try:
             return self.resume_run(run_id)
         finally:  # however the resume ends, the force does not outlive it
             self.force_run, self.force = None, frozenset()
+
+    def check_dedupes_targets(self):
+        """A python step with "dedupes": true must have a target that declares idempotency_key."""
+        for s in self.wf["steps"]:
+            if s.get("dedupes") is True and s.get("type") == "python":
+                try:
+                    fn = self.load_target(s["target"])
+                except Exception as exc:
+                    raise WorkflowError(f"{s['id']}: \"dedupes\": true but target {s['target']} cannot be "
+                                        f"loaded to check it: {type(exc).__name__}: {exc}") from None
+                if not declares_keyword(fn, "idempotency_key"):
+                    raise WorkflowError(f"{s['id']}: \"dedupes\": true but {s['target']} does not declare an "
+                                        f"idempotency_key parameter, so the destination cannot deduplicate")
+
+    def load_target(self, target):
+        mod_name, fn_name = target.split(":")
+        wf_dir = str(Path(self.wf["_path"]).parent)
+        if wf_dir not in sys.path:
+            sys.path.insert(0, wf_dir)
+        return getattr(importlib.import_module(mod_name), fn_name)
 
     def forced(self, run_id, sid):
         """True only for a step named by --force, inside the resume of the run it was given for."""
@@ -736,7 +771,7 @@ class Runner:
             attempts += 1
             self.state.set_step(run_id, sid, status="running", attempts=attempts, started_at=utcnow())
             try:
-                output = self.dispatch(step, inputs, key)
+                output = self.dispatch(step, inputs, key if cached else None)  # no key, no effect record
             except StepTimeout as exc:
                 if cached:  # the attempt may still be running or have acted: keep 'started', no retry
                     msg = f"{self.review_message(sid)} ({exc})"
@@ -807,8 +842,11 @@ class Runner:
                 p = subprocess.run(inp["argv"], capture_output=True, timeout=timeout, env=env, cwd=cwd)
             except subprocess.TimeoutExpired:
                 raise StepTimeout(f"timed out after {timeout}s (process killed)")
-            if p.returncode != 0:  # classified by the exit code alone; stdout is not looked at
-                raise CmdExit(f"exit {p.returncode}: {decode_output(p.stderr, 'replace').strip()[-300:]}")
+            if p.returncode != 0:  # classified by the return code alone; stdout is not looked at
+                err = decode_output(p.stderr, "replace").strip()[-300:]
+                if p.returncode < 0:  # POSIX: killed by signal -returncode, it reported nothing
+                    raise CmdSignalled(f"killed by signal {-p.returncode}: {err}")
+                raise CmdExit(f"exit {p.returncode}: {err}")
             out = {"returncode": 0}
             for stream, data in (("stdout", p.stdout), ("stderr", p.stderr)):
                 try:  # the output is passed on to later steps, so it is never altered to make it decode
@@ -824,13 +862,9 @@ class Runner:
                 pass
             return out
         if t == "python":
-            mod_name, fn_name = inp["target"].split(":")
-            wf_dir = str(Path(self.wf["_path"]).parent)
-            if wf_dir not in sys.path:
-                sys.path.insert(0, wf_dir)
-            fn = getattr(importlib.import_module(mod_name), fn_name)
+            fn = self.load_target(inp["target"])
             kwargs = dict(inp["args"])
-            if key and accepts_keyword(fn, "idempotency_key"):
+            if key and declares_keyword(fn, "idempotency_key"):
                 kwargs["idempotency_key"] = key
             return self.with_timeout(lambda: fn(**kwargs), timeout)
         if t == "llm":

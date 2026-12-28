@@ -269,6 +269,75 @@ class TestRun(Base):
                        "idempotency_key": "k1"}])
         self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
 
+    def test_key_goes_to_the_decorator_that_declares_it(self):
+        log = self.dir / "deliveries.txt"
+        self.delivery_mod(
+            "import functools\n"
+            "def deduplicate(send):\n"
+            "    seen = set()\n"
+            "    @functools.wraps(send)\n"
+            "    def wrapped(path, *, idempotency_key=None):\n"
+            "        _app(path, 'k:' + str(idempotency_key) + '\\n')\n"
+            "        if idempotency_key is not None and idempotency_key in seen: return {'dup': True}\n"
+            "        seen.add(idempotency_key)\n"
+            "        return send(path)\n"
+            "    return wrapped\n"
+            "@deduplicate\n"
+            "def publish(path):\n"
+            "    _app(path, 'sent\\n')\n"
+            "    if pathlib.Path(path).read_text().count('sent') == 1: raise RuntimeError('lost reply')\n")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:publish", "args": {"path": str(log)},
+                       "idempotency_key": "k1", "dedupes": True, "retry": {"max": 1}}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
+        key = self.state.steps("r1")["w"]["idem_key"]
+        self.assertEqual(log.read_text().split(), [f"k:{key}", "sent", f"k:{key}"])
+
+    def test_var_kwargs_is_not_a_declaration_of_the_key(self):
+        log = self.dir / "kwargs.txt"
+        self.delivery_mod("def send(path, **kw):\n    _app(path, repr(sorted(kw)))\n    return {'ok': True}\n")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:send", "args": {"path": str(log)},
+                       "effect": "write", "idempotency_key": "k1"}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
+        self.assertEqual(log.read_text(), "[]")
+
+    def test_uncached_read_step_gets_no_key(self):
+        out = self.dir / "env.txt"
+        program = (f"import os, pathlib; "
+                   f"pathlib.Path({str(out)!r}).write_text(repr(os.environ.get('WORKFLOW_IDEMPOTENCY_KEY')))")
+        wf = self.wf([{"id": "parse", "type": "python", "effect": "read", "target": "json:loads",
+                       "args": {"s": "[1]"}},
+                      {"id": "c", "type": "cmd", "effect": "read", "argv": [PY, "-B", "-c", program]}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
+        self.assertEqual(self.state.outputs("r1")["parse"], [1])
+        self.assertEqual(out.read_text(), "None")
+
+    def test_dedupes_python_target_must_declare_the_key(self):
+        log = self.dir / "deliveries.txt"
+        self.delivery_mod("def send(path, **kw):\n    _app(path, 'x')\n    raise RuntimeError('lost ack')\n")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:send", "args": {"path": str(log)},
+                       "effect": "write", "idempotency_key": "k1", "dedupes": True, "retry": {"max": 1}}])
+        with self.assertRaises(wr.WorkflowError) as cm:
+            self.runner(wf).start(run_id="r1")
+        self.assertIn("w:", str(cm.exception))
+        self.assertIn("idempotency_key", str(cm.exception))
+        self.assertFalse(log.exists())
+        self.assertIsNone(self.state.run("r1"))
+
+    def test_signal_killed_write_cmd_needs_review(self):
+        program = "import os, signal; print('sent', flush=True); os.kill(os.getpid(), signal.SIGTERM)"
+        wf = self.wf([{"id": "w", "type": "cmd", "effect": "write", "retry": {"max": 1},
+                       "argv": [PY, "-B", "-c", program]}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "needs_review")
+        self.assertEqual(self.state.steps("r1")["w"]["attempts"], 1)
+        self.assertIn("signal", self.state.steps("r1")["w"]["error"])
+        self.assertEqual([r["status"] for r in self.state.q("SELECT status FROM effects")], ["started"])
+
+    def test_signal_killed_read_cmd_fails(self):
+        program = "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"
+        wf = self.wf([{"id": "c", "type": "cmd", "effect": "read", "argv": [PY, "-B", "-c", program]}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "failed")
+        self.assertIn("signal", self.state.steps("r1")["c"]["error"])
+
     def test_not_applied_retried_through_the_cli_script(self):
         import subprocess
         log = self.dir / "deliveries.txt"
