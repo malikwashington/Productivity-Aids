@@ -141,25 +141,42 @@ def _argv_lists(steps) -> bool:
 
 
 def _is_name(x) -> bool:
-    return isinstance(x, str) and x.strip() != ""
+    # every name and path in a config may reach the filesystem, a process or its environment: no NUL
+    return isinstance(x, str) and x.strip() != "" and "\0" not in x
 
 
 def _is_names(x) -> bool:
     return isinstance(x, list) and all(_is_name(n) for n in x)
 
 
-def _is_seconds(x) -> bool:
-    if isinstance(x, bool) or not isinstance(x, (int, float)):
-        return False
+def _seconds(x):
+    """A positive, finite number of seconds, or None. A numeric string ("10") is read as before 15a6e0f's
+    float() read it; a boolean is not a number of seconds."""
+    if isinstance(x, bool) or not isinstance(x, (int, float, str)):
+        return None
     try:
-        return math.isfinite(float(x)) and x > 0
-    except OverflowError:  # an integer too large for a float
-        return False
+        v = float(x)
+    except (ValueError, OverflowError):  # not a number, or an integer too large for a float
+        return None
+    return v if math.isfinite(v) and v > 0 else None
+
+
+def _normalize(d: dict, empty: dict, seconds: tuple) -> None:
+    """Read old shapes once, in place: null containers as empty (the old `or {}` reads), numeric-string
+    timeouts as numbers, allow_failure 0/1 (or null) as a boolean."""
+    for key, value in empty.items():
+        if key in d and d[key] is None:
+            d[key] = value
+    for key in seconds:
+        if key in d and _seconds(d[key]) is not None:
+            d[key] = _seconds(d[key])
+    if "allow_failure" in d and not isinstance(d["allow_failure"], bool) and d["allow_failure"] in (0, 1, None):
+        d["allow_failure"] = bool(d["allow_failure"])
 
 
 def _is_env(x) -> bool:
     return isinstance(x, dict) and all(
-        _is_name(k) and "=" not in k and "\0" not in k
+        _is_name(k) and "=" not in k
         and (isinstance(v, (int, float, bool)) or (isinstance(v, str) and "\0" not in v))
         for k, v in x.items())
 
@@ -169,6 +186,9 @@ ENV_RULE = "an object of NAME: value (string, number or boolean; no '=' in names
 
 def check_layer(cfg: dict) -> None:
     """Top-level value types of one config layer (ci.json or a preset), checked before it is merged."""
+    _normalize(cfg, {"env": {}, "env_allowlist": [], "events": {}}, ("default_timeout",))
+    if cfg.get("preset", "") is None:
+        del cfg["preset"]  # null preset: no preset, as before
     if "preset" in cfg and not _is_name(cfg["preset"]):
         raise ConfigError(f"preset must be a non-empty preset name, not {cfg['preset']!r}")
     if "stages" in cfg and not isinstance(cfg["stages"], dict):
@@ -186,7 +206,7 @@ def check_layer(cfg: dict) -> None:
         raise ConfigError(f"env must be {ENV_RULE}")
     if "env_allowlist" in cfg and not _is_names(cfg["env_allowlist"]):
         raise ConfigError("env_allowlist must be a list of variable names or globs")
-    if "default_timeout" in cfg and not _is_seconds(cfg["default_timeout"]):
+    if "default_timeout" in cfg and _seconds(cfg["default_timeout"]) is None:
         raise ConfigError(f"default_timeout must be a positive number of seconds, not {cfg['default_timeout']!r}")
     if "reports_dir" in cfg and not _is_name(cfg["reports_dir"]):
         raise ConfigError(f"reports_dir must be a non-empty path, not {cfg['reports_dir']!r}")
@@ -194,17 +214,18 @@ def check_layer(cfg: dict) -> None:
 
 def check_stage_values(name: str, where: str, d: dict) -> None:
     """Value types of one stage layer: the base stage, or one os override (where = "os.linux: ")."""
+    _normalize(d, {"env": {}, "env_allowlist": []}, ("timeout",))
     if "steps" in d and not _argv_lists(d["steps"]):
         raise ConfigError(f"stage {name!r}: {where}steps must be a list of argv lists (no shell strings)")
     if "needs" in d and not (isinstance(d["needs"], list) and all(isinstance(n, str) for n in d["needs"])):
         raise ConfigError(f"stage {name!r}: {where}needs must be a list of stage names")
     rules = {
-        "cwd": (lambda v: _is_name(v) and "\0" not in v, "a non-empty path"),
-        "timeout": (_is_seconds, "a positive number of seconds"),
+        "cwd": (_is_name, "a non-empty path"),
+        "timeout": (lambda v: _seconds(v) is not None, "a positive number of seconds"),
         "env": (_is_env, ENV_RULE),
         "env_allowlist": (_is_names, "a list of variable names or globs"),
         "allow_failure": (lambda v: isinstance(v, bool), "true or false"),
-        "description": (lambda v: isinstance(v, str), "a string"),
+        "description": (lambda v: not isinstance(v, (list, dict)), "text"),  # never read; any scalar ran
     }
     for key, (ok, rule) in rules.items():
         if key in d and not ok(d[key]):
@@ -230,6 +251,8 @@ def validate(cfg: dict) -> None:
         unknown = set(s) - STAGE_KEYS
         if unknown:
             raise ConfigError(f"stage {name!r}: unknown key(s) {sorted(unknown)}")
+        if s.get("os", {}) is None:
+            s["os"] = {}  # read as no overrides, as `or {}` did
         oses = s.get("os", {})
         if not isinstance(oses, dict):
             raise ConfigError(f"stage {name!r}: os must be an object")
@@ -427,7 +450,7 @@ def run_step(argv: list, cwd: Path, env: dict, timeout: float, quiet: bool) -> d
         try:
             proc = subprocess.Popen([exe] + argv[1:], cwd=str(cwd), env=env, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **_group_kwargs())
-        except (FileNotFoundError, PermissionError, OSError) as e:
+        except (OSError, ValueError) as e:  # ValueError: an argument or env entry the OS cannot take
             return {"code": 127, "seconds": 0.0, "output": f"cannot start {argv[0]!r}: {e}", "timed_out": False}
         state["proc"] = proc
         try:
@@ -612,6 +635,8 @@ def main(argv=None) -> int:
                             ("--reports-dir", args.reports_dir)):
             if value is not None and not value.strip():
                 raise ConfigError(f"{flag} must not be empty")
+            if value is not None and "\0" in value:
+                raise ConfigError(f"{flag} must not contain a NUL character")
         cfg_path = args.config if args.config is not None else ("ci.json" if Path("ci.json").is_file() else None)
         if cfg_path is None and args.preset is None:
             raise ConfigError("no ci.json here; pass --config or --preset")
@@ -644,7 +669,7 @@ def main(argv=None) -> int:
         if not args.dry_run:
             try:
                 reports.mkdir(parents=True, exist_ok=True)
-            except OSError as e:
+            except (OSError, ValueError) as e:  # ValueError: a path the OS cannot take (NUL)
                 raise ConfigError(f"reports_dir {str(reports)!r} cannot be created: {e}")
         results = execute(cfg, root, order, reports, args.dry_run, args.keep_going, args.quiet)
     except ConfigError as e:

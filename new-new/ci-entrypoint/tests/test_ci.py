@@ -304,17 +304,22 @@ class CiTests(unittest.TestCase):
             (dict(stage(), default_timeout=10 ** 400), "default_timeout"),
             (stage(cwd=5), "'test': cwd"),
             (stage(cwd=""), "'test': cwd"),
-            (stage(timeout="10"), "'test': timeout"),
+            (stage(timeout="x"), "'test': timeout"),
+            (stage(timeout="0"), "'test': timeout"),
+            (stage(timeout="-5"), "'test': timeout"),
+            (stage(timeout="nan"), "'test': timeout"),
+            (dict(stage(), default_timeout="inf"), "default_timeout"),
+            (stage(allow_failure=2), "'test': allow_failure"),
+            (stage(allow_failure="false"), "'test': allow_failure"),
             (stage(timeout=0), "'test': timeout"),
             (stage(timeout=float("inf")), "'test': timeout"),
             (stage(env={"A": {}}), "'test': env"),
             (stage(env="A=1"), "'test': env"),
             (stage(env_allowlist="X"), "'test': env_allowlist"),
             (stage(allow_failure="yes"), "'test': allow_failure"),
-            (stage(description=5), "'test': description"),
+            (stage(description=["a"]), "'test': description"),
             (stage(os={"linux": {"cwd": 5}, "darwin": {"cwd": 5}, "windows": {"cwd": 5}}), "os."),
             (stage(os={"linux": {"timeout": None}}), "os.linux: timeout"),
-            (stage(os=None), "'test': os"),
             (stage(os=[]), "'test': os"),
             ({"stages": {"test": {"steps": [["x\0"]]}}}, "'test': steps"),
             (stage(env={"A=B": "1"}), "'test': env"),
@@ -345,6 +350,78 @@ class CiTests(unittest.TestCase):
         code, _, err = run(["--config", str(p), "--stage", "test"])
         self.assertEqual(code, 2, err)
         self.assertIn("config error", err)
+
+    def test_nul_in_a_path_argv_or_env_string_is_a_config_error(self):
+        # review of 9d56f70: reports_dir "a\0b" passed validation and mkdir raised ValueError (traceback)
+        ok = {"steps": [[PY, "-c", "pass"]]}
+        stage = lambda **kw: {"stages": {"test": dict(ok, **kw)}}  # noqa: E731
+        cases = [
+            (dict(stage(), reports_dir="a\0b"), "reports_dir"),
+            (stage(cwd="a\0b"), "'test': cwd"),
+            (dict(stage(), preset="py\0thon"), "preset"),
+            ({"stages": {"test": {"steps": [[PY, "-c", "pass", "a\0"]]}}}, "'test': steps"),
+            (stage(os={ci.os_key(): {"steps": [["a\0"]]}}), "'test': os."),
+            (dict(stage(), env={"A\0": "1"}), "env"),
+            (dict(stage(), env={"A": "1\0"}), "env"),
+            (stage(env={"A": "1\0"}), "'test': env"),
+            (dict(stage(), env_allowlist=["A\0"]), "env_allowlist"),
+            (stage(env_allowlist=["A\0"]), "'test': env_allowlist"),
+            (dict(stage(), events={"e\0": ["test"]}), "event"),
+            ({"stages": {"test\0": ok}}, "stage"),
+        ]
+        for cfg, want in cases:
+            for extra in ([], ["--dry-run"]):  # the dry run and the real run must agree
+                try:
+                    code, out, err = run(["--config", self.write(cfg), "--stage", "test", "--quiet"] + extra)
+                except Exception as e:  # noqa: BLE001
+                    self.fail(f"{cfg!r} {extra} raised {e!r}")
+                self.assertEqual(code, 2, (cfg, extra, out, err))
+                self.assertIn(want, err, (cfg, extra))
+        # a NUL on the command line (main(argv) is also an API) is bad input too
+        for extra in ([], ["--dry-run"]):
+            code, _, err = run(["--config", self.write(stage()), "--stage", "test", "--reports-dir", "a\0b"] + extra)
+            self.assertEqual(code, 2, err)
+        # the same checks apply to a preset file
+        presets = self.tmp / "mod" / "presets"
+        presets.mkdir(parents=True)
+        for name, bad in (("p1", {"reports_dir": "r\0"}), ("p2", {"env_allowlist": ["A\0"]}),
+                          ("p3", {"stages": {"test": dict(ok, cwd="c\0")}})):
+            (presets / f"{name}.json").write_text(json.dumps(dict(stage(), **bad)), encoding="utf-8")
+            with mock.patch.object(ci, "HERE", self.tmp / "mod"):
+                code, _, err = run(["--preset", name, "--stage", "test", "--quiet"])
+            self.assertEqual(code, 2, (name, err))
+
+    def test_shapes_that_ran_before_still_run(self):
+        # review of 9d56f70: these ran at 15a6e0f and must keep running, read as they were read then
+        fail = [[PY, "-c", "import sys; sys.exit(3)"]]
+        good = [[PY, "-c", "pass"]]
+        show_a = [[PY, "-c", "import os, sys; sys.exit(0 if os.environ.get('A') == 'base' else 4)"]]
+        lacks_a = [[PY, "-c", "import os, sys; sys.exit(0 if 'A' not in os.environ else 4)"]]
+        host = ci.os_key()
+        cases = [
+            ({"stages": {"test": {"steps": good, "timeout": "10"}}}, 0),
+            ({"default_timeout": "10", "stages": {"test": {"steps": good}}}, 0),
+            ({"default_timeout": " 2.5 ", "stages": {"test": {"steps": good}}}, 0),
+            ({"stages": {"test": {"steps": fail, "allow_failure": 1}}}, 0),
+            ({"stages": {"test": {"steps": fail, "allow_failure": 0}}}, 1),
+            ({"stages": {"test": {"steps": fail, "allow_failure": None}}}, 1),
+            ({"env": None, "env_allowlist": None, "events": None, "preset": None,
+              "stages": {"test": {"steps": good, "env": None, "env_allowlist": None, "os": None,
+                                  "description": 5}}}, 0),
+            ({"stages": {"test": {"steps": show_a, "env": {"A": "base"}, "os": {host: {}}}}}, 0),
+            # an os override's null env cleared the stage env on that OS, as `or {}` read it
+            ({"stages": {"test": {"steps": lacks_a, "env": {"A": "base"}, "os": {host: {"env": None}}}}}, 0),
+        ]
+        for cfg, want in cases:
+            code, out, err = run(["--config", self.write(cfg), "--stage", "test", "--quiet"])
+            self.assertEqual(code, want, (cfg, out, err))
+        # and with a preset, whose own env/allowlist/events must survive a null in ci.json
+        cfg = {"preset": "python", "env": None, "env_allowlist": None, "events": None}
+        code, out, err = run(["--config", self.write(cfg), "--list"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("pull_request", out)
+        conf, _ = ci.load_config(self.write(cfg), None)
+        self.assertIn("PYTHONUTF8", conf["env"])
 
     def test_github_step_summary_appended(self):
         summary = self.tmp / "summary.md"
