@@ -7,6 +7,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 MODULE = Path(__file__).resolve().parents[1]
@@ -54,9 +55,10 @@ class PromoteTest(unittest.TestCase):
         self.path = str(self.tmp / "promote.json")
         Path(self.path).write_text(json.dumps(self.cfg), encoding="utf-8")
 
-    def ledger(self):
+    def ledger(self, evidence_rows=False):
         p = self.tmp / "ledger.jsonl"
-        return [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
+        rows = [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
+        return rows if evidence_rows else [r for r in rows if r.get("action") != "evidence"]
 
     def apply(self, digest, env, *extra):
         return run("apply", "--config", self.path, "--artifact", digest, "--to", env,
@@ -92,6 +94,28 @@ class PromoteTest(unittest.TestCase):
                       "--who", "deployer", "--approved-by", "deployer")
         self.assertEqual(rc, 1)
         self.assertIn("not counted", out)
+
+    def test_committer_cannot_approve(self):
+        self.cfg["envs"][2]["approvals_required"] = 1
+        self.write_cfg()
+        self.assertEqual(self.apply(GOOD, "dev")[0], 0)
+        self.assertEqual(self.apply(GOOD, "test", "--approved-by", "r1")[0], 0)
+        before, deployed = self.ledger(), (self.tmp / "deployed.txt").read_text()
+        rc, out = self.apply(GOOD, "prod", "--committer", "dev-1", "--approved-by", "dev-1")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("REFUSED", out)
+        self.assertIn("committer dev-1 not counted", out)
+        self.assertEqual(self.ledger(), before)
+        self.assertEqual((self.tmp / "deployed.txt").read_text(), deployed)
+
+    def test_no_hooks_run_leaves_a_skipped_evidence_row(self):
+        self.assertEqual(self.apply(GOOD, "dev")[0], 0)
+        rows = self.ledger(evidence_rows=True)
+        self.assertEqual([r["action"] for r in rows], ["deploy", "evidence"])
+        self.assertEqual(rows[1]["evidence"], "skipped (--no-hooks)")
+        self.assertEqual(self.apply(GOOD, "dev")[0], 0)      # the evidence row does not disturb later runs
+        rc, out = run("status", "--config", self.path)
+        self.assertIn("healthy", out)
 
     def test_path_check_missing(self):
         self.assertEqual(self.apply(GOOD, "dev")[0], 0)
@@ -253,11 +277,18 @@ class HookTest(unittest.TestCase):
         self.modules[name] = {"path": name, "exports": {}}
         self.write_registry()
 
+    def stub_evidence(self):
+        """A deploy-evidence stand-in that records, so tests about other hooks reach exit 0."""
+        self.sibling("deploy-evidence", "deploy_evidence.py",
+                     "import sys\na=sys.argv\n"
+                     "open(a[a.index('--ledger')+1],'w').write(open(a[a.index('--from-json')+1]).read())\n")
+
     def test_missing_siblings_skip_with_note(self):
         rc, out = self.run_script()
-        self.assertEqual(rc, 0, out)
+        self.assertEqual(rc, 3, out)   # no record was written, so sign-off evidence is incomplete
         self.assertIn("change-window module not found", out)
         self.assertIn("deploy-evidence module not found", out)
+        self.assertIn("evidence: incomplete", out)
 
     def test_closed_change_window_refuses(self):
         self.sibling("change-window", "change_window.py", "import sys; print('closed'); sys.exit(1)")
@@ -282,6 +313,7 @@ class HookTest(unittest.TestCase):
         self.assertFalse((self.root / "deploy-promote" / "ledger.jsonl").exists())
 
     def test_change_window_paths_resolve_beside_promote_config(self):
+        self.stub_evidence()
         seen_file = self.root / "seen.json"
         body = ("import json,os,sys\n"
                 "a=sys.argv\n"
@@ -305,17 +337,20 @@ class HookTest(unittest.TestCase):
         self.assertTrue((MODULE / args[args.index("--config") + 1]).is_file(), args)
 
     def test_optional_change_window_missing_proceeds_with_note(self):
+        self.stub_evidence()
         rc, out = self.run_script()
         self.assertEqual(rc, 0, out)
         self.assertEqual(out.count("note: change-window"), 1)
 
     def test_optional_undecided_exit_proceeds_with_note(self):
+        self.stub_evidence()
         self.sibling("change-window", "change_window.py", "import sys; sys.exit(2)")
         rc, out = self.run_script()
         self.assertEqual(rc, 0, out)
         self.assertIn("not a decision", out)
 
     def test_open_window_still_deploys(self):
+        self.stub_evidence()
         self.write_hooks({"change_window": "required", "change_window_args": ["--config", "cw.json"]})
         self.sibling("change-window", "change_window.py", "import sys; sys.exit(0)")
         rc, out = self.run_script()
@@ -346,6 +381,27 @@ class HookTest(unittest.TestCase):
         self.assertNotIn("approved_at", bob)
         self.assertTrue(alice["checked_at"] and bob["checked_at"])
 
+    def test_failed_evidence_hook_exits_3(self):
+        self.sibling("deploy-evidence", "deploy_evidence.py", "import sys; print('disk full'); sys.exit(1)")
+        rc, out = self.run_script()
+        self.assertEqual(rc, 3, out)
+        self.assertIn("evidence: incomplete", out)
+        self.assertIn("release: healthy", out)
+        self.assertEqual(json.loads((self.root / "deploy-promote" / "ledger.jsonl").read_text().splitlines()[0])["result"],
+                         "healthy")
+
+    def test_recorded_evidence_exits_0_and_no_hooks_is_skipped(self):
+        body = ("import sys\n"
+                "a=sys.argv; src=a[a.index('--from-json')+1]; dst=a[a.index('--ledger')+1]\n"
+                "open(dst,'w').write(open(src).read())\n")
+        self.sibling("deploy-evidence", "deploy_evidence.py", body)
+        rc, out = self.run_script()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("release: healthy; evidence: recorded", out)
+        rc, out = self.run_script("--no-hooks")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("evidence: skipped (--no-hooks)", out)
+
     def test_bad_approval_time_is_config_error(self):
         rc, out = self.run_script("--approved-by", "alice@2026-13-45T99:00:00Z")
         self.assertEqual(rc, 2, out)
@@ -362,6 +418,488 @@ class HookTest(unittest.TestCase):
         self.assertEqual((rec["env"], rec["tenant"], rec["who"]), ("dev", "tenant-a", "deployer"))
         for key in ("trigger", "committer", "approvers", "commit", "plan_sha256", "deployed_at", "change_ref"):
             self.assertIn(key, rec)
+
+
+class FixRound1Test(unittest.TestCase):
+    """Regression tests from the verifier's proofs F1-F3."""
+
+    def setUp(self):
+        self._saved = {k: getattr(dp, k) for k in ("read_ledger", "acquire_lock", "release_lock", "append_ledger",
+                                                   "deploy_and_smoke", "hook_change_window", "sibling", "tempfile")}
+        dp.read_ledger = mock.Mock(return_value=[])
+        dp.acquire_lock, dp.release_lock, dp.append_ledger = mock.Mock(), mock.Mock(), mock.Mock()
+        dp.deploy_and_smoke = mock.Mock(return_value=("healthy", "ok"))
+
+    def tearDown(self):
+        for k, v in self._saved.items():
+            setattr(dp, k, v)
+
+    def test_f1_whitespace_committer_is_still_the_committer(self):
+        cfg = dp.load_config(str(MODULE / "promote.example.json"))
+        cfg["envs"] = [{"name": "prod", "approvals_required": 1}]
+        args = dp.build_parser().parse_args([
+            "apply", "--config", "unused", "--artifact", "a" * 64, "--to", "prod", "--who", "ops",
+            "--committer", "dev-1 ", "--approved-by", "dev-1 ", "--apply", "--no-hooks"])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = dp.cmd_apply(cfg, args)
+        self.assertEqual((rc, dp.deploy_and_smoke.call_count, dp.append_ledger.call_count), (1, 0, 0))
+
+    def test_f1_whitespace_deployer_is_still_the_deployer(self):
+        gates = dp.evaluate({"envs": [{"name": "prod", "approvals_required": 1}], "_ledger": Path("none.jsonl")},
+                            GOOD, "prod", ["ops"], "ops ", "")
+        self.assertFalse(dict((g, ok) for g, ok, _ in gates)["approvals"])
+
+    def test_f2_exit_0_without_a_record_is_incomplete(self):
+        stub_dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, stub_dir, True)
+        stub = stub_dir / "deploy_evidence.py"
+        stub.write_text("import sys\nsys.exit(0)   # claims success, writes no record\n", encoding="utf-8")
+        dp.sibling = mock.Mock(return_value=stub)
+        ledger = stub_dir / "missing.jsonl"
+        with contextlib.redirect_stdout(io.StringIO()):
+            ok = dp.hook_evidence({"_evidence": ledger}, {"who": "ops"})
+        self.assertIs(ok, False)
+        self.assertFalse(ledger.exists())
+
+    def test_f3_oserror_in_evidence_step_is_incomplete_not_a_crash(self):
+        import errno
+        dp.hook_change_window = mock.Mock(return_value=True)
+        stub_dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, stub_dir, True)
+        stub = stub_dir / "deploy_evidence.py"
+        stub.write_text("pass\n", encoding="utf-8")
+        dp.sibling = mock.Mock(return_value=stub)
+        dp.tempfile = mock.Mock()
+        dp.tempfile.mkstemp.side_effect = OSError(errno.ENOSPC, "No space left on device")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = dp.main(["apply", "--config", str(MODULE / "promote.example.json"), "--artifact", "a" * 64,
+                          "--to", "dev", "--who", "ops", "--apply"])
+        self.assertEqual(rc, 3, buf.getvalue())
+        self.assertIn("release: healthy; evidence: incomplete", buf.getvalue())
+        dp.release_lock.assert_called()
+
+
+class FixRound3Test(unittest.TestCase):
+    """Regression tests from the verifier's proofs for 4a9abc2."""
+
+    def setUp(self):
+        self._saved = {k: getattr(dp, k) for k in ("read_ledger", "acquire_lock", "release_lock", "append_ledger",
+                                                   "deploy_and_smoke", "hook_change_window", "hook_evidence", "now",
+                                                   "run_argv")}
+        dp.read_ledger = mock.Mock(return_value=[])
+        dp.acquire_lock, dp.release_lock, dp.append_ledger = mock.Mock(), mock.Mock(), mock.Mock()
+        dp.deploy_and_smoke = mock.Mock(return_value=("healthy", "ok"))
+        dp.hook_change_window = mock.Mock(return_value=True)
+        self.cfg = dp.load_config(str(MODULE / "promote.example.json"))
+
+    def tearDown(self):
+        for k, v in self._saved.items():
+            setattr(dp, k, v)
+
+    def test_f1_compact_iso_time_does_not_hide_the_committer(self):
+        self.cfg["envs"] = [{"name": "prod", "approvals_required": 1}]
+        for ts in ("2026-12-19T10:00:00Z", "20261219T100000Z"):
+            dp.deploy_and_smoke.reset_mock()
+            dp.append_ledger.reset_mock()
+            args = dp.build_parser().parse_args([
+                "apply", "--config", "unused", "--artifact", "a" * 64, "--to", "prod", "--who", "ops",
+                "--committer", "dev-1", "--approved-by", "dev-1@" + ts, "--apply", "--no-hooks"])
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = dp.cmd_apply(self.cfg, args)
+            self.assertEqual((rc, dp.deploy_and_smoke.call_count, dp.append_ledger.call_count), (1, 0, 0), ts)
+
+    def test_f1_parse_approval_forms(self):
+        self.assertEqual(dp.parse_approval("alice@20261219T100000Z"), ("alice", "2026-12-19T10:00:00Z"))
+        self.assertEqual(dp.parse_approval("alice@20261219T100000+0530"), ("alice", "2026-12-19T04:30:00Z"))
+        for bad in ("alice@20261219T100000", "alice@2026-12-19T10:00:00", "@2026-12-19T10:00:00Z",
+                    "dev-1@20261345T99", "dev-1@2026-13-45", "dev-1@",
+                    "dev-1@20261228T120000Z@20261228T130000Z", "dev-1@2026-12-28T12:00:00Z@20261228T130000Z"):
+            with self.assertRaises(dp.ConfigError, msg=bad):
+                dp.parse_approval(bad)
+
+    def test_round4_digit_leading_domains_are_names(self):
+        self.assertEqual(dp.parse_approval("bob@1password.com"), ("bob@1password.com", None))
+        self.assertEqual(dp.parse_approval("x@3m.com"), ("x@3m.com", None))
+
+    def _approvals_gate(self, approvers, who="ops", committer="", need=1):
+        gates = dp.evaluate({"envs": [{"name": "prod", "approvals_required": need}], "_ledger": Path("none.jsonl")},
+                            GOOD, "prod", approvers, who, "", committer)
+        return dict((g, (ok, d)) for g, ok, d in gates)["approvals"]
+
+    def test_round4_spellings_of_the_committer_do_not_approve(self):
+        for spelling in ("Dev-1", "dev\u20111", "dev-1\u200b", "\ufeffdev-1", "dev\u20131", "DEV-1"):
+            ok, detail = self._approvals_gate([spelling], committer="dev-1")
+            self.assertFalse(ok, (spelling, detail))
+            self.assertIn("committer dev-1 not counted", detail)
+        self.assertFalse(self._approvals_gate(["dev  1"], committer="dev 1")[0])
+        self.assertFalse(self._approvals_gate(["Ops\u200b"], who="ops")[0])
+        self.assertFalse(self._approvals_gate(["\uff24ev-1"], committer="dev-1")[0])   # fullwidth D
+
+    def test_round5_lookalike_time_suffix_is_still_a_time(self):
+        fullwidth = "dev-1@\uff12\uff10\uff12\uff16-12-28T12:00:00Z"
+        zwsp = "dev-1@2026-12-28T12:00:00Z\u200b"
+        for item in (fullwidth, zwsp):
+            self.assertEqual(dp.parse_approval(item), ("dev-1", "2026-12-28T12:00:00Z"), item)
+            ok, detail = self._approvals_gate([dp.parse_approval(item)[0]], committer="dev-1")
+            self.assertFalse(ok, (item, detail))
+        with self.assertRaises(dp.ConfigError):                       # two times, the first in full-width digits
+            dp.parse_approval("dev-1@\uff12\uff10\uff12\uff16-12-28T12:00:00Z@2026-12-28T13:00:00Z")
+        # a mistyped look-alike time is refused, not kept in the name
+        with self.assertRaises(dp.ConfigError):
+            dp.parse_approval("dev-1@\uff12\uff10\uff12\uff16\uff0d13\uff0d45")
+
+    def test_round5_minus_sign_and_control_characters(self):
+        self.assertEqual(dp.identity_key("dev\u22121"), dp.identity_key("dev-1"))
+        self.assertEqual(dp.identity_key("dev\x001"), dp.identity_key("dev1"))
+        self.assertEqual(dp.identity_key("dev\xad-1"), dp.identity_key("dev-1"))   # soft hyphen dropped
+
+    def test_round4_spellings_of_one_approver_count_once(self):
+        ok, detail = self._approvals_gate(["Alice", "alice\u200b", "ALICE"], need=2)
+        self.assertFalse(ok, detail)
+        self.assertTrue(self._approvals_gate(["Alice", "bob"], need=2)[0])
+        self.assertTrue(self._approvals_gate(["Alice", "alice"], need=1)[0])
+
+    def test_f1_email_names(self):
+        self.assertEqual(dp.parse_approval("alice@corp.example"), ("alice@corp.example", None))
+        self.assertEqual(dp.parse_approval(" alice@corp.example "), ("alice@corp.example", None))
+        self.assertEqual(dp.parse_approval("alice@corp.example@20261228T120000Z"),
+                         ("alice@corp.example", "2026-12-28T12:00:00Z"))
+        self.assertEqual(dp.parse_approval("alice@corp.example@2026-12-28T12:00:00Z"),
+                         ("alice@corp.example", "2026-12-28T12:00:00Z"))
+
+    def test_f1_email_approver_counts_unless_they_are_the_committer(self):
+        self.cfg["envs"] = [{"name": "prod", "approvals_required": 1}]
+
+        def run_apply(committer, approver):
+            dp.deploy_and_smoke.reset_mock()
+            args = dp.build_parser().parse_args([
+                "apply", "--config", "unused", "--artifact", "a" * 64, "--to", "prod", "--who", "ops",
+                "--committer", committer, "--approved-by", approver, "--apply", "--no-hooks"])
+            with contextlib.redirect_stdout(io.StringIO()):
+                return dp.cmd_apply(self.cfg, args), dp.deploy_and_smoke.call_count
+
+        self.assertEqual(run_apply("dev-1", "alice@corp.example"), (0, 1))
+        self.assertEqual(run_apply("alice@corp.example", "alice@corp.example"), (1, 0))
+        self.assertEqual(run_apply("alice@corp.example", "alice@corp.example@20261228T120000Z"), (1, 0))
+
+    def _hook(self, writer):
+        """Run hook_evidence with a script that appends `writer(record_json_text)` to the ledger."""
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        script = d / "deploy_evidence.py"
+        script.write_text("import sys\na=sys.argv\nsrc=open(a[a.index('--from-json')+1]).read()\n"
+                          "open(a[a.index('--ledger')+1],'a').write(%s)\n" % writer, encoding="utf-8")
+        record = {"who": "ops", "env": "dev", "commit": "", "result": "healthy", "change_ref": "",
+                  "deployed_at": "2026-12-19T10:00:00Z", "artifacts": [{"name": "", "sha256": "a" * 64}]}
+        saved = dp.sibling
+        dp.sibling = mock.Mock(return_value=script)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                return dp.hook_evidence({"_evidence": d / "evidence.jsonl"}, record)
+        finally:
+            dp.sibling = saved
+
+    def test_f2_only_this_deploys_record_counts(self):
+        self.assertIs(self._hook("'\\n'"), False)                                    # blank line
+        self.assertIs(self._hook("'{\"env\": \"other\"}\\n'"), False)             # unrelated JSON
+        self.assertIs(self._hook("'not json\\n'"), False)
+        self.assertIs(self._hook("src.replace('\"dev\"', '\"prod\"') + '\\n'"), False)  # another env
+        self.assertIs(self._hook("src + '\\n'"), True)
+
+    def test_f3_ledger_records_the_evidence_outcome(self):
+        dp.now = lambda: "2026-12-19T10:00:00Z"
+
+        def outcome(hook_result, *extra):
+            dp.hook_evidence = mock.Mock(return_value=hook_result)
+            dp.append_ledger.reset_mock()
+            args = dp.build_parser().parse_args([
+                "apply", "--config", "unused", "--artifact", "a" * 64, "--to", "dev", "--who", "ops",
+                "--apply", *extra])
+            with contextlib.redirect_stdout(io.StringIO()):
+                dp.cmd_apply(self.cfg, args)
+            return [c.args[1] for c in dp.append_ledger.call_args_list]
+
+        incomplete, skipped, recorded = outcome(False), outcome(False, "--no-hooks"), outcome(True)
+        self.assertNotEqual(incomplete, skipped)
+        self.assertEqual([r.get("evidence") for r in incomplete][-1], "incomplete")
+        self.assertEqual([r.get("evidence") for r in skipped][-1], "skipped (--no-hooks)")
+        self.assertEqual([r.get("evidence") for r in recorded][-1], "recorded")
+        # the outcome row must not look like a deployment to status / rollback / the predecessor gate
+        self.assertEqual(incomplete[-1].get("env"), None)
+        self.assertNotIn("healthy", [incomplete[-1].get("result")])
+        self.assertEqual(dp.current(incomplete, "dev").get("action"), "deploy")
+
+
+class CoverageTest(unittest.TestCase):
+    """Gaps found in verification that are pinned rulings, documented limits or open: one test each.
+    expectedFailure tests state what a user would want; they flip to unexpected success when fixed."""
+
+    def gate(self, approvers, who="ops", committer="", need=1):
+        gates = dp.evaluate({"envs": [{"name": "prod", "approvals_required": need}], "_ledger": Path("none.jsonl")},
+                            GOOD, "prod", approvers, who, "", committer)
+        return dict((g, (ok, d)) for g, ok, d in gates)["approvals"]
+
+    # -- identities the key keeps distinct, by ruling: the key unifies spelling, not people
+    def assert_distinct(self, a, b):
+        self.assertNotEqual(dp.identity_key(a), dp.identity_key(b), (a, b))
+        self.assertTrue(self.gate([a], committer=b)[0], (a, b))
+        self.assertTrue(self.gate([a, b], need=2)[0], (a, b))
+
+    def test_pin_trailing_dot_is_a_different_identity(self):
+        """Ruling: the key is not a fuzzy matcher; 'dev-1.' may be another account."""
+        self.assert_distinct("dev-1.", "dev-1")
+
+    def test_pin_underscore_is_not_a_hyphen(self):
+        """Ruling: only dash-like characters (Pd and U+2212) are unified; '_' is a different character."""
+        self.assert_distinct("dev_1", "dev-1")
+
+    def test_pin_doubled_hyphen_is_a_different_identity(self):
+        """Ruling: hyphens are mapped one for one, never collapsed."""
+        self.assert_distinct("dev--1", "dev-1")
+
+    def test_pin_cyrillic_homoglyph_is_a_different_identity(self):
+        """Ruling: NFKC does not fold scripts; a Cyrillic 'e' is another character. Confusable detection
+        needs an identity source the tool does not have (see the caller-asserted limit)."""
+        self.assert_distinct("d\u0435v-1", "dev-1")
+
+    # -- people the key merges, by ruling
+    def assert_merged(self, a, b):
+        self.assertEqual(dp.identity_key(a), dp.identity_key(b), (a, b))
+        self.assertFalse(self.gate([a], committer=b)[0], (a, b))
+        self.assertFalse(self.gate([a, b], need=2)[0], (a, b))
+
+    def test_pin_sharp_s_merges_with_ss(self):
+        """Ruling: casefold maps U+00DF to 'ss'; refusing a rare false merge is safer than a missed one."""
+        self.assert_merged("stra\u00dfe", "strasse")
+
+    def test_pin_kelvin_sign_merges_with_k(self):
+        """Ruling: NFKC maps U+212A KELVIN SIGN to 'K'; it is the same letter to a reader."""
+        self.assert_merged("\u212aim", "kim")
+
+    def test_pin_final_sigma_merges_with_sigma(self):
+        """Ruling: casefold maps the final sigma to sigma, so word-final form does not make a new person."""
+        self.assert_merged("\u03c3\u03b1\u03c2", "\u03c3\u03b1\u03c3")
+
+    def test_pin_zero_width_joiner_is_ignored(self):
+        """Ruling: every format character (Cf) is removed, ZWJ included, because it is invisible."""
+        self.assert_merged("dev\u200d-1", "dev-1")
+
+    # -- the "@" suffix
+    def test_pin_email_domain_made_of_time_characters_is_refused(self):
+        """Ruling: a suffix made only of time characters is a mistyped time, so 'bob@z.t' exits 2; the
+        approver must be named some other way. Accepted cost of never letting a mistyped time into a name."""
+        with self.assertRaises(dp.ConfigError):
+            dp.parse_approval("bob@z.t")
+
+    # -- the evidence record
+    def _record(self, approvals, who="ops", committer=""):
+        args = dp.build_parser().parse_args(["apply", "--config", "unused", "--artifact", GOOD, "--to", "prod",
+                                             "--who", who, "--committer", committer])
+        return dp.evidence_record({}, args, GOOD, approvals, "healthy", "2026-12-28T12:00:00Z")
+
+    def test_pin_evidence_record_carries_approver_names_as_given(self):
+        """Ruling: the record states what was asserted, including a spelling of the committer and duplicate
+        spellings, when another approver satisfied the gate; deploy-evidence sod and segregation-check
+        are the second layer that judges the record."""
+        rec = self._record([("alice", None), ("Dev-1", None), ("dev-1", None)], committer="dev-1")
+        self.assertEqual([a["name"] for a in rec["approvers"]], ["alice", "Dev-1", "dev-1"])
+        self.assertEqual(rec["committer"], "dev-1")
+
+    @unittest.expectedFailure
+    def test_gap_evidence_record_who_and_committer_are_stripped(self):
+        """Open: the ruling says the ledger and evidence keep the name 'as given (stripped)', but who and
+        committer are written unstripped (approver names are stripped); deferred as minor in review."""
+        rec = self._record([], who=" ops ", committer=" dev-1 ")
+        self.assertEqual((rec["who"], rec["committer"]), ("ops", "dev-1"))
+
+    def test_pin_ledger_gets_non_deploy_rows_that_readers_must_skip(self):
+        """Ruling: the outcome is its own row ({action: evidence}, no env/result); status, rollback and the
+        predecessor gate skip it. Outside readers that assume every row has an env must skip it too."""
+        row = {"action": "evidence", "evidence": "incomplete", "for_env": "dev", "digest": GOOD}
+        rows = [{"env": "dev", "digest": GOOD, "result": "healthy", "action": "deploy"}, row]
+        self.assertEqual(dp.current(rows, "dev")["action"], "deploy")
+        self.assertEqual(dp.last_healthy(rows, "dev")["digest"], GOOD)
+        self.assertTrue(dp.healthy_in(rows, "dev", GOOD))
+        self.assertNotIn("env", row)
+        self.assertNotIn("result", row)
+
+    def _script_that_appends(self, body):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        script = d / "deploy_evidence.py"
+        script.write_text(body, encoding="utf-8")
+        return d, script
+
+    @unittest.expectedFailure
+    def test_gap_another_promotes_identical_record_is_not_ours(self):
+        """Open: a concurrent second promote of the same digest, env and deployer in the same second writes a
+        record identical in every matched field, so it satisfies the match even if our own hook wrote
+        nothing. Telling them apart needs a unique run id in the record, which deploy-evidence has no field for."""
+        record = {"who": "ops", "env": "prod", "commit": "", "result": "healthy", "change_ref": "",
+                  "deployed_at": "2026-12-28T12:00:00Z", "artifacts": [{"name": "", "sha256": GOOD}]}
+        d, script = self._script_that_appends(
+            "import sys\na=sys.argv\nopen(a[a.index('--ledger')+1],'a').write(%r)\n" % (json.dumps(record) + "\n"))
+        # our hook "succeeds" but the line it appended is the other promote's, so this deploy has no record
+        saved = dp.sibling
+        dp.sibling = mock.Mock(return_value=script)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                ok = dp.hook_evidence({"_evidence": d / "evidence.jsonl"}, dict(record, trigger="manual"))
+        finally:
+            dp.sibling = saved
+        self.assertFalse(ok)
+
+    @unittest.expectedFailure
+    def test_gap_both_ledgers_configured_to_one_file_is_refused(self):
+        """Open: `ledger` and `evidence_ledger` pointing at one file interleave deploy rows into the
+        hash-chained evidence ledger and break `deploy-evidence verify`; config loading does not refuse it."""
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        cfg = {"envs": [{"name": "dev"}], "deploy": [sys.executable, "-c", "pass"],
+               "smoke": [sys.executable, "-c", "pass"], "ledger": "both.jsonl", "evidence_ledger": "both.jsonl"}
+        (d / "promote.json").write_text(json.dumps(cfg), encoding="utf-8")
+        with self.assertRaises(dp.ConfigError):
+            dp.load_config(str(d / "promote.json"))
+
+    # -- the documented limit
+    def test_pin_two_asserted_names_for_one_person_count_twice(self):
+        """Documented limit: names are what the caller asserts. 'alice' and 'a.smith' may be one person and
+        count as two; the gate does not verify who the caller is, and the usage text says so."""
+        self.assertTrue(self.gate(["alice", "a.smith"], need=2)[0])
+        self.assertIn("does not verify who the caller is", " ".join(dp.__doc__.split()))
+
+    def test_usage_docstring_states_exit_3_for_missing_evidence_module(self):
+        doc = " ".join(dp.__doc__.split())
+        self.assertIn("evidence: incomplete", doc)
+        self.assertIn("3 deployed healthy but the evidence record is incomplete", doc)
+        self.assertNotIn("else skipped with a note", doc)
+
+    def test_readme_ledger_schema_lists_the_evidence_row(self):
+        with open(str(MODULE / "README.md"), encoding="utf-8") as fh:
+            text = " ".join(fh.read().split())
+        row = text[text.index("`{action: evidence"):]
+        row = row[:row.index("}`") + 2]
+        for field in ("evidence: recorded|incomplete|skipped (--no-hooks)", "for_env", "digest", "version", "who",
+                      "when", "ledger_version"):
+            self.assertIn(field, row)
+        self.assertNotIn("env,", row.replace("for_env", ""))      # no `env` key: other readers skip the row
+
+    def test_gate_notes_name_the_deployer_and_the_committer(self):
+        self.assertIn("deployer ops not counted", self.gate(["Ops"], who="ops", need=0)[1])
+        self.assertIn("committer dev-1 not counted", self.gate(["dev-1"], committer="dev-1", need=0)[1])
+        both = self.gate(["ops"], who="ops", committer="ops", need=0)[1]
+        self.assertIn("deployer ops not counted", both)
+        self.assertNotIn("committer", both)   # one person in both roles is named once
+
+
+class SuffixSpellingTest(unittest.TestCase):
+    """The "@" suffix against committer dev-1, spelling by spelling. `refused` means the apply ends with
+    exit 1 (the committer is excluded) or exit 2 (the argument is refused); either way nothing deploys."""
+
+    def setUp(self):
+        self._saved = {k: getattr(dp, k) for k in ("read_ledger", "acquire_lock", "release_lock", "append_ledger",
+                                                   "deploy_and_smoke")}
+        dp.read_ledger = mock.Mock(return_value=[])
+        dp.acquire_lock, dp.release_lock, dp.append_ledger = mock.Mock(), mock.Mock(), mock.Mock()
+        dp.deploy_and_smoke = mock.Mock(return_value=("healthy", "ok"))
+        self.cfg = {"envs": [{"name": "prod", "approvals_required": 1}], "_ledger": Path("none.jsonl"),
+                    "deploy": ["x"], "smoke": ["x"], "_lock": Path("l"), "_base": Path("."), "_timeout": 5,
+                    "_evidence": Path("e")}
+
+    def tearDown(self):
+        for k, v in self._saved.items():
+            setattr(dp, k, v)
+
+    def refused(self, approver):
+        dp.deploy_and_smoke.reset_mock()
+        dp.append_ledger.reset_mock()
+        args = dp.build_parser().parse_args([
+            "apply", "--config", "unused", "--artifact", "a" * 64, "--to", "prod", "--who", "ops",
+            "--committer", "dev-1", "--approved-by", approver, "--apply", "--no-hooks"])
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = dp.cmd_apply(self.cfg, args)
+        except dp.ConfigError:
+            rc = 2
+        return rc in (1, 2) and dp.deploy_and_smoke.call_count == 0 and dp.append_ledger.call_count == 0
+
+    # -- parked at the round cap: the committer still counts as an approver (found in re-review of 7ad7b18)
+    @unittest.expectedFailure
+    def test_gap_arabic_indic_digits_in_the_time(self):
+        """Open, parked at the round cap by a controller ruling: NFKC does not map Arabic-Indic digits to
+        ASCII, so the suffix is neither a time nor only time characters and stays in the name; the committer
+        approves. A fix would normalise the whole argument before splitting (NFKC, Unicode decimal digits to
+        ASCII, Cc and Cf removed), or refuse any name with a time-shaped tail after an "@"."""
+        self.assertTrue(self.refused("dev-1@\u0662\u0660\u0662\u0666-12-28T12:00:00Z"))
+
+    @unittest.expectedFailure
+    def test_gap_fullwidth_or_small_commercial_at_separator(self):
+        """Open, parked at the round cap by a controller ruling: the argument is split at an ASCII "@" before
+        normalization, so U+FF20 and U+FE6B as the separator find none and the whole string is the name.
+        A fix would normalise the whole argument before splitting (NFKC, Unicode decimal digits to ASCII, Cc
+        and Cf removed), or refuse any name with a time-shaped tail after an "@"."""
+        for at in ("\uff20", "\ufe6b"):
+            self.assertTrue(self.refused("dev-1" + at + "2026-12-28T12:00:00Z"), repr(at))
+
+    @unittest.expectedFailure
+    def test_gap_control_character_after_the_time(self):
+        """Open, parked at the round cap by a controller ruling: the suffix normalisation removes Cf only, so
+        a control character (Cc) in or after the time leaves a suffix that is not a time. A fix would
+        normalise the whole argument before splitting (NFKC, Unicode decimal digits to ASCII, Cc and Cf
+        removed), or refuse any name with a time-shaped tail after an "@"."""
+        self.assertTrue(self.refused("dev-1@2026-12-28T12:00:00Z\x01"))
+
+    @unittest.expectedFailure
+    def test_gap_minus_sign_in_the_time_offset(self):
+        """Open (minor), parked at the round cap by a controller ruling: an offset written with U+2212 is not
+        mapped to "-", so the suffix is not a time. A fix would normalise the whole argument before splitting
+        (NFKC, Unicode decimal digits to ASCII, Cc and Cf removed), or refuse any name with a time-shaped
+        tail after an "@"."""
+        self.assertTrue(self.refused("dev-1@2026-12-28T12:00:00\u221205:00"))
+
+    # -- spellings the re-review confirmed are handled: the committer never passes
+    def test_pin_non_breaking_space_inside_the_suffix(self):
+        """NFKC turns U+00A0 into a space, which the time parser tolerates (it is also a time character), so
+        the suffix is the time and the committer is refused. Never part of the name."""
+        self.assertTrue(self.refused("dev-1@2026-12-28T12:00:00\u00a0Z"))
+        self.assertEqual(dp.parse_approval("dev-1@2026-12-28T12:00:00\u00a0Z")[0], "dev-1")
+
+    def test_pin_lowercase_t_and_z(self):
+        self.assertEqual(dp.parse_approval("dev-1@2026-12-28t12:00:00z"), ("dev-1", "2026-12-28T12:00:00Z"))
+        self.assertTrue(self.refused("dev-1@2026-12-28t12:00:00z"))
+
+    def test_pin_week_date(self):
+        """A week date either splits (3.11+) or is refused as a mistyped time (3.9); the committer never passes."""
+        self.assertTrue(self.refused("dev-1@2026-W52-1T12:00:00Z"))
+
+    def test_pin_trailing_newline_and_tab(self):
+        for tail in ("\n", "\t"):
+            self.assertEqual(dp.parse_approval("dev-1@2026-12-28T12:00:00Z" + tail),
+                             ("dev-1", "2026-12-28T12:00:00Z"))
+            self.assertTrue(self.refused("dev-1@2026-12-28T12:00:00Z" + tail))
+
+    @unittest.skipIf(sys.version_info < (3, 11), "3.9 fromisoformat has no comma fraction")
+    def test_pin_comma_fraction_of_a_second(self):
+        self.assertEqual(dp.parse_approval("dev-1@2026-12-28T12:00:00,5Z"), ("dev-1", "2026-12-28T12:00:00Z"))
+        self.assertTrue(self.refused("dev-1@2026-12-28T12:00:00,5Z"))
+
+    @unittest.skipIf(sys.version_info < (3, 11), "3.9 does not tolerate a trailing NUL")
+    def test_pin_trailing_nul(self):
+        self.assertEqual(dp.parse_approval("dev-1@2026-12-28T12:00:00Z\x00"), ("dev-1", "2026-12-28T12:00:00Z"))
+        self.assertTrue(self.refused("dev-1@2026-12-28T12:00:00Z\x00"))
+
+    # -- the same two on the 3.9 floor: found while writing the pins above, open, not fixed in this pass
+    @unittest.skipUnless(sys.version_info < (3, 11), "only the 3.9 floor is affected")
+    @unittest.expectedFailure
+    def test_gap_py39_comma_fraction_and_trailing_nul(self):
+        """Open on python 3.9 (found during the coverage pass; the module's floor): fromisoformat there accepts
+        neither a comma fraction nor a trailing NUL, so those suffixes stay in the name and the committer
+        approves. Same fix direction: normalise the whole argument (Cc and Cf removed, comma to dot) before
+        splitting."""
+        for tail in ("2026-12-28T12:00:00,5Z", "2026-12-28T12:00:00Z\x00"):
+            self.assertTrue(self.refused("dev-1@" + tail), tail)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ file read, not an archaeology exercise.
 Usage:
     python deploy_promote.py plan     --config promote.json --artifact <sha256> --to <env>
                                       [--version V] [--approved-by NAME ...] [--who NAME]
+                                      [--committer NAME]
     python deploy_promote.py apply    --config promote.json --artifact <sha256> --to <env>
                                       [--version V] [--approved-by NAME ...] [--who NAME]
                                       [--commit SHA] [--committer NAME] [--change-ref ID]
@@ -24,7 +25,15 @@ Inputs:
                    {digest} / {env} / {version} placeholders, and optional ledger / lock paths.
     --artifact     the artifact digest, 64 hex characters, with or without a "sha256:" prefix.
     --approved-by  one per approver, NAME or NAME@<ISO-8601 with timezone>. Distinct names are
-                   counted; the deployer (--who) never counts as their own approver. The evidence
+                   counted by identity, not spelling; neither the deployer (--who) nor the
+                   --committer counts as an approver. A name may be an email address. Text after the
+                   last "@" that is an ISO-8601 time with a timezone (2026-12-28T12:00:00Z or
+                   20261228T120000Z) is the approval time; a time without a timezone, an empty
+                   suffix, a mistyped time, or two times is exit 2. Names are what the caller
+                   asserts: the gate stops the same asserted identity, under any spelling the
+                   normalization covers (Unicode NFKC, case, format characters, dashes, whitespace),
+                   from counting twice or approving its own change; it does not verify who the
+                   caller is. The evidence
                    record gets `approved_at` only for an approver given a time, and `checked_at`
                    (the gate time) for all.
     checks         preflight-style gates per env: {"path_exists": "<path>"} or
@@ -42,9 +51,12 @@ Outputs:
                    ../deploy-evidence/deploy_evidence.py record ...      after the deploy
                    the change-window check is required by default: a missing script or any exit
                    other than 0 or 1 refuses (hooks.change_window "optional" skips with a note
-                   instead); deploy-evidence is used only if present, else skipped with a note.
+                   instead); a missing deploy-evidence script, a failing one, or one that writes no record
+                   leaves the evidence incomplete: `evidence: incomplete`, exit 3.
 
-Exit codes: 0 allowed / deployed healthy, 1 refused or failed (or rolled back), 2 bad input.
+Exit codes: 0 allowed / deployed healthy with evidence recorded (or --no-hooks), 1 refused or failed
+(or rolled back), 2 bad input, 3 deployed healthy but the evidence record is incomplete (the deploy
+stands; the sign-off record is missing, so fix and re-record before closing the change).
 Standard library only. Commands run with shell=False; the config is argv, never a shell string.
 """
 from __future__ import annotations
@@ -58,10 +70,10 @@ import re
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 
 LEDGER_VERSION = "0.1.0"
-ISO_DATE_RE = re.compile(r"^\s*\d{4}-\d{2}-\d{2}T")
 DIGEST_RE = re.compile(r"^(?:sha256:)?([0-9a-fA-F]{64})$")
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -209,7 +221,24 @@ def run_argv(argv: list, timeout: int, cwd: Path) -> tuple:
         return 124, "timed out after %ss" % timeout
 
 
-def evaluate(cfg: dict, digest: str, to: str, approvers: list, who: str, version: str) -> list:
+def _strip_format(text: str) -> str:
+    return "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+
+
+def identity_key(name: str) -> str:
+    """The one rule for comparing two identities: NFKC, casefold, drop format characters (Cf) and
+    control characters (Cc, except whitespace), map dash-like characters (Pd) and U+2212 to "-",
+    collapse whitespace. Names are kept as given; only this key is compared."""
+    out = []
+    for ch in unicodedata.normalize("NFKC", name).casefold():
+        cat = unicodedata.category(ch)
+        if cat == "Cf" or (cat == "Cc" and not ch.isspace()):
+            continue
+        out.append("-" if cat == "Pd" or ch == "\u2212" else ch)
+    return " ".join("".join(out).split())
+
+
+def evaluate(cfg: dict, digest: str, to: str, approvers: list, who: str, version: str, committer: str = "") -> list:
     """Return a list of (gate, ok, detail). Read-only: runs only the env's checks."""
     e = env_cfg(cfg, to)
     rows = read_ledger(cfg["_ledger"])
@@ -222,10 +251,21 @@ def evaluate(cfg: dict, digest: str, to: str, approvers: list, who: str, version
     else:
         gates.append(("predecessor", True, "%s is the entry environment" % to))
     need = int(e.get("approvals_required", 0))
-    distinct = sorted({a.strip() for a in approvers if a.strip()} - {who})
-    self_note = " (deployer %s not counted)" % who if who in approvers else ""
+    who, committer = who.strip(), committer.strip()
+    excluded = {identity_key(n) for n in (who, committer)} - {""}
+    distinct = {}                      # key -> the name as first given
+    for a in approvers:
+        a = a.strip()
+        if a and identity_key(a) not in excluded:
+            distinct.setdefault(identity_key(a), a)
+    given = {identity_key(a) for a in approvers}
+    self_note = "".join(" (%s %s not counted)" % (role, name)
+                        for role, name in (("deployer", who), ("committer", committer))
+                        if name and identity_key(name) in given
+                        and (role == "deployer" or identity_key(name) != identity_key(who)))
+    names = sorted(distinct.values())
     gates.append(("approvals", len(distinct) >= need,
-                  "%d of %d required%s: %s" % (len(distinct), need, self_note, ", ".join(distinct) or "none")))
+                  "%d of %d required%s: %s" % (len(distinct), need, self_note, ", ".join(names) or "none")))
     for c in e.get("checks", []):
         name = c.get("name") or c.get("path_exists") or " ".join(c.get("command", []))
         if "path_exists" in c:
@@ -331,41 +371,113 @@ def hook_change_window(cfg: dict, env: str) -> bool:
     return undecided("exit %d, not a decision" % rc)
 
 
-def hook_evidence(cfg: dict, record: dict) -> None:
-    script = sibling("deploy-evidence", "deploy_evidence.py", "the evidence record is skipped")
-    if script is None or not script.is_file():
-        print("note: deploy-evidence module not found; evidence record skipped")
-        return
-    fd, tmp = tempfile.mkstemp(suffix=".json", prefix="promote-evidence-")
+def _ledger_bytes(path) -> bytes:
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(record, fh)
-        rc, out = run_argv([sys.executable, str(script), "record", "--from-json", tmp,
-                            "--ledger", str(cfg["_evidence"])], 120, script.parent)
-        if rc == 0:
-            print("evidence: recorded in %s" % cfg["_evidence"])
-        else:
+        return Path(path).read_bytes()
+    except OSError:
+        return b""
+
+
+def _is_this_record(line: bytes, record: dict) -> bool:
+    """True when `line` is JSON that carries this deploy's identifying fields back."""
+    try:
+        got = json.loads(line.decode("utf-8"))
+    except ValueError:
+        return False
+    if not isinstance(got, dict):
+        return False
+    shas = lambda r: sorted(str(a.get("sha256", "")) for a in (r.get("artifacts") or []) if isinstance(a, dict))
+    same = all(got.get(k, "") == record.get(k, "") for k in ("who", "env", "deployed_at", "result", "commit",
+                                                              "change_ref"))
+    return same and shas(got) == shas(record)
+
+
+def hook_evidence(cfg: dict, record: dict) -> bool:
+    """Run the evidence hook. True only when the record was written: the script exited 0 and a line
+    appended to the evidence ledger is this deploy's record. Any failure here is "incomplete", never a crash."""
+    try:
+        script = sibling("deploy-evidence", "deploy_evidence.py", "the evidence record is skipped")
+        if script is None or not script.is_file():
+            print("note: deploy-evidence module not found; evidence record skipped")
+            return False
+        before = len(_ledger_bytes(cfg["_evidence"]))
+        fd, tmp = tempfile.mkstemp(suffix=".json", prefix="promote-evidence-")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(record, fh)
+            rc, out = run_argv([sys.executable, str(script), "record", "--from-json", tmp,
+                                "--ledger", str(cfg["_evidence"])], 120, script.parent)
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        if rc != 0:
             print("WARNING: deploy-evidence record exited %d; the deploy ledger entry stands\n%s" % (rc, out.strip()))
-    finally:
-        os.unlink(tmp)
+            return False
+        added = _ledger_bytes(cfg["_evidence"])[before:].splitlines()
+        if not any(_is_this_record(line, record) for line in added):
+            print("WARNING: deploy-evidence record exited 0 but %s gained no record for this deploy; "
+                  "the deploy ledger entry stands" % cfg["_evidence"])
+            return False
+        print("evidence: recorded in %s" % cfg["_evidence"])
+        return True
+    except Exception as exc:   # noqa: BLE001 - the release is already healthy; this only marks evidence incomplete
+        print("WARNING: evidence step failed (%s: %s); the deploy ledger entry stands" % (type(exc).__name__, exc))
+        return False
+
+
+_ISO_FORMATS = ("%Y%m%dT%H%M%S.%f%z", "%Y%m%dT%H%M%S%z", "%Y%m%dT%H%M%z",
+                "%Y%m%dT%H%M%S.%f", "%Y%m%dT%H%M%S", "%Y%m%dT%H%M")
+
+
+def parse_iso(text: str):
+    """An ISO-8601 date-time, extended (2026-12-19T10:00:00Z) or compact (20261219T100000Z); None if neither.
+    The result may be naive; the caller decides whether that is acceptable."""
+    text = text.strip()
+    try:
+        return dt.datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text)
+    except ValueError:
+        pass
+    for fmt in _ISO_FORMATS:
+        try:
+            return dt.datetime.strptime(text.replace("z", "Z"), fmt)
+        except ValueError:
+            continue
+    return None
+
+
+_TIME_CHARS = frozenset("0123456789TtZzW:+-. ")
 
 
 def parse_approval(item: str) -> tuple:
     """`NAME` or `NAME@<ISO-8601>` -> (name, approved_at or None).
 
-    The time is stored in UTC as YYYY-MM-DDTHH:MM:SSZ, the form `deployed_at` uses, so
-    readers that compare the two (segregation-check, deploy-evidence) see one clock."""
+    Look at the text after the last "@":
+      - an ISO-8601 time with a timezone is the approval time, the name is what precedes it;
+      - a time without a timezone is refused;
+      - an empty suffix, or one made only of characters a time can contain that does not parse, is a
+        mistyped time and is refused, so it never becomes part of a name;
+      - anything else leaves the "@" in the name, so an email address works.
+    The name left after a time is removed may not itself end in "@" and a time: one time per approval.
+    The time is stored in UTC as YYYY-MM-DDTHH:MM:SSZ, the form `deployed_at` uses, so readers that
+    compare the two (segregation-check, deploy-evidence) see one clock."""
     name, sep, when = item.rpartition("@")
-    if not sep or not ISO_DATE_RE.match(when):
+    if not sep:
         return item.strip(), None
-    try:
-        ts = dt.datetime.fromisoformat(when.strip().replace("Z", "+00:00"))
-    except ValueError:
-        raise ConfigError("--approved-by time is not ISO-8601: %r" % item)
+    when = _strip_format(unicodedata.normalize("NFKC", when))   # look-alike digits and invisible characters
+    ts = parse_iso(when)
+    if ts is None:
+        if not when.strip() or set(when) <= _TIME_CHARS:
+            raise ConfigError("--approved-by time is not ISO-8601: %r" % item)
+        return item.strip(), None
     if ts.tzinfo is None:
         raise ConfigError("--approved-by time needs a timezone (e.g. a Z suffix): %r" % item)
     if not name.strip():
         raise ConfigError("--approved-by needs a name before the time: %r" % item)
+    earlier = _strip_format(unicodedata.normalize("NFKC", name.rpartition("@")[2]))
+    if "@" in name and parse_iso(earlier) is not None:
+        raise ConfigError("--approved-by takes one time per approver: %r" % item)
     utc = ts.astimezone(dt.timezone.utc).replace(microsecond=0)
     return name.strip(), utc.strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -432,7 +544,8 @@ def cmd_plan(cfg, args) -> int:
     digest = normalise_digest(args.artifact)
     approvals = [parse_approval(a) for a in args.approved_by]
     print("plan: %s -> %s (version %s, by %s)" % (digest[:12], args.to, args.version or "-", args.who))
-    allowed = print_gates(evaluate(cfg, digest, args.to, [n for n, _ in approvals], args.who, args.version))
+    allowed = print_gates(evaluate(cfg, digest, args.to, [n for n, _ in approvals], args.who, args.version,
+                                  args.committer or ""))
     print("ALLOWED" if allowed else "REFUSED")
     return 0 if allowed else 1
 
@@ -445,7 +558,8 @@ def cmd_apply(cfg, args) -> int:
     print("%s: %s -> %s (version %s, by %s)" % ("apply" if args.apply else "apply preview",
                                                  digest[:12], args.to, args.version or "-", args.who))
     gated_at = now()
-    if not print_gates(evaluate(cfg, digest, args.to, [n for n, _ in approvals], args.who, args.version)):
+    if not print_gates(evaluate(cfg, digest, args.to, [n for n, _ in approvals], args.who, args.version,
+                            args.committer or "")):
         print("REFUSED")
         return 1
     if not args.apply:
@@ -474,9 +588,25 @@ def cmd_apply(cfg, args) -> int:
             print("deploy command failed; no rollback attempted (nothing confirmed changed). Check the target.")
     finally:
         release_lock(cfg["_lock"])
-    if not args.no_hooks:
-        hook_evidence(cfg, evidence_record(cfg, args, digest, approvals, result, deployed_at, gated_at))
-    return 0 if ok else 1
+    if args.no_hooks:
+        evidence = "skipped (--no-hooks)"
+    else:
+        try:
+            wrote = hook_evidence(cfg, evidence_record(cfg, args, digest, approvals, result, deployed_at, gated_at))
+        except Exception as exc:   # noqa: BLE001 - a healthy release is never turned into a crash here
+            print("WARNING: evidence step failed (%s: %s)" % (type(exc).__name__, exc))
+            wrote = False
+        evidence = "recorded" if wrote else "incomplete"
+    try:
+        append_ledger(cfg["_ledger"], {"ledger_version": LEDGER_VERSION, "action": "evidence", "evidence": evidence,
+                                       "for_env": args.to, "digest": digest, "version": args.version,
+                                       "who": args.who, "when": now()})
+    except OSError as exc:
+        print("WARNING: could not record the evidence outcome in the deploy ledger (%s)" % exc)
+    print("release: %s; evidence: %s" % (result, evidence))
+    if not ok:
+        return 1
+    return 3 if evidence == "incomplete" else 0
 
 
 def cmd_status(cfg, args) -> int:
@@ -545,9 +675,9 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--to", required=True)
         p.add_argument("--version", default="")
         p.add_argument("--approved-by", action="append", default=[])
+        p.add_argument("--committer", default="")
         if name == "apply":
             p.add_argument("--commit", default="")
-            p.add_argument("--committer", default="")
             p.add_argument("--change-ref", default="")
             p.add_argument("--no-hooks", action="store_true")
             p.add_argument("--apply", action="store_true")
