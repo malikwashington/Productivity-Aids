@@ -1687,6 +1687,77 @@ class CalibrateSpendTests(unittest.TestCase):
                 self.assertIn("error:", err.getvalue())
 
 
+class MalformedResultsRowsParked(unittest.TestCase):
+    """Pre-existing gaps, identical before Task 10, found by the Task 10 re-review and listed for the final
+    review (outside the task, not fixed). gate, diff and baseline read results.jsonl rows without checking
+    them: a malformed row crashes the command with a traceback (exit 1, the code of a gate failure), and
+    gate reports PASS from rows it cannot read. Wanted: exit 2 with a message, never a pass."""
+    ROWS = {
+        "row_not_an_object": ["[1]"],
+        "pass_a_string": ['{"id": "a", "pass": "false", "tags": []}'],
+        "tags_not_iterable": ['{"id": "a", "pass": true, "tags": 5}'],
+        "id_unhashable": ['{"id": [1], "pass": true, "tags": []}'],
+        "empty_file": [],
+        "pass_1": ['{"id": "a", "pass": 1, "tags": []}'],
+        "pass_nan": ['{"id": "a", "pass": NaN, "tags": []}'],
+        "no_id": ['{"pass": true, "tags": []}'],
+    }
+    BROKEN = {"gate": list(ROWS),
+              "diff": ["row_not_an_object", "tags_not_iterable", "id_unhashable", "empty_file"],
+              "baseline": ["row_not_an_object", "pass_a_string", "id_unhashable", "empty_file"]}
+
+    def run_cmd(self, cmd, lines):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            r, good, cfg = d / "r.jsonl", d / "g.jsonl", d / "e.json"
+            r.write_text("".join(l + "\n" for l in lines))
+            good.write_text('{"id": "a", "pass": true, "tags": []}\n')
+            cfg.write_text(json.dumps({"cases": "c.jsonl", "model_under_test": "m", "baseline": str(d / "b.json"),
+                                       "gate": {"require_baseline": False}}))
+            argv = {"gate": ["gate", "--config", str(cfg), "--results", str(r)],
+                    "diff": ["diff", "--a", str(good), "--b", str(r)],
+                    "baseline": ["baseline", "--config", str(cfg), "--by", "x", "--results", str(r)]}[cmd]
+            out, err = io.StringIO(), io.StringIO()
+            try:
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    rc = ev.main(argv)
+            except Exception as e:      # noqa: BLE001 - a traceback exits 1 from the command line
+                rc, err = 1, io.StringIO(f"traceback: {e.__class__.__name__}")
+            return rc, out.getvalue(), err.getvalue()
+
+
+def _parked_row_test(cmd, row):
+    @unittest.expectedFailure
+    def test(self):
+        rc, out, err = self.run_cmd(cmd, self.ROWS[row])
+        self.assertNotIn("GATE PASS", out)
+        self.assertEqual(rc, 2, err)
+        self.assertIn("error:", err)
+    test.__doc__ = (f"Gap (pre-existing, final review): {cmd} on a results file with {row.replace('_', ' ')} "
+                    "crashes or passes; wanted exit 2 with a message.")
+    return test
+
+
+for _cmd, _rows in MalformedResultsRowsParked.BROKEN.items():
+    for _row in _rows:
+        setattr(MalformedResultsRowsParked, f"test_{_cmd}_{_row}", _parked_row_test(_cmd, _row))
+
+
+class CostGapsLeftOpen(unittest.TestCase):
+    """Fix round 4 attack: a cost gap found and left open. The test asserts what a user would want."""
+
+    @unittest.expectedFailure
+    def test_a_rational_or_other_real_number_cost_is_a_price(self):
+        """Gap: a cost that is a number but neither a float, an integral type nor a Decimal (a
+        fractions.Fraction, numpy.float32) is counted as unpriced rather than added. It is never added
+        as 0, so no figure is wrong, but the spend is understated as unknown. No adapter in the repo
+        returns one; llm-client returns a float."""
+        import fractions
+        s = ev.Spend()
+        s.add(fractions.Fraction(1, 4))
+        self.assertEqual((s.usd(), s.unpriced), (0.25, 0))
+
+
 def _label(v) -> str:
     """A subtest label for any value: str() of an int over the interpreter's digit limit raises."""
     return f"int of {v.bit_length()} bits" if isinstance(v, int) and v.bit_length() > 64 else repr(v)[:24]
