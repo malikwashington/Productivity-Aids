@@ -512,10 +512,33 @@ class FixRound3Test(unittest.TestCase):
     def test_f1_parse_approval_forms(self):
         self.assertEqual(dp.parse_approval("alice@20261219T100000Z"), ("alice", "2026-12-19T10:00:00Z"))
         self.assertEqual(dp.parse_approval("alice@20261219T100000+0530"), ("alice", "2026-12-19T04:30:00Z"))
-        for bad in ("alice@20261219T100000", "alice@2026-12-19T10:00:00", "alice@bob", "@2026-12-19T10:00:00Z",
-                    "alice@"):
+        for bad in ("alice@20261219T100000", "alice@2026-12-19T10:00:00", "@2026-12-19T10:00:00Z",
+                    "dev-1@20261345T99", "dev-1@2026-13-45"):
             with self.assertRaises(dp.ConfigError, msg=bad):
                 dp.parse_approval(bad)
+
+    def test_f1_email_names(self):
+        self.assertEqual(dp.parse_approval("alice@corp.example"), ("alice@corp.example", None))
+        self.assertEqual(dp.parse_approval(" alice@corp.example "), ("alice@corp.example", None))
+        self.assertEqual(dp.parse_approval("alice@corp.example@20261228T120000Z"),
+                         ("alice@corp.example", "2026-12-28T12:00:00Z"))
+        self.assertEqual(dp.parse_approval("alice@corp.example@2026-12-28T12:00:00Z"),
+                         ("alice@corp.example", "2026-12-28T12:00:00Z"))
+
+    def test_f1_email_approver_counts_unless_they_are_the_committer(self):
+        self.cfg["envs"] = [{"name": "prod", "approvals_required": 1}]
+
+        def run_apply(committer, approver):
+            dp.deploy_and_smoke.reset_mock()
+            args = dp.build_parser().parse_args([
+                "apply", "--config", "unused", "--artifact", "a" * 64, "--to", "prod", "--who", "ops",
+                "--committer", committer, "--approved-by", approver, "--apply", "--no-hooks"])
+            with contextlib.redirect_stdout(io.StringIO()):
+                return dp.cmd_apply(self.cfg, args), dp.deploy_and_smoke.call_count
+
+        self.assertEqual(run_apply("dev-1", "alice@corp.example"), (0, 1))
+        self.assertEqual(run_apply("alice@corp.example", "alice@corp.example"), (1, 0))
+        self.assertEqual(run_apply("alice@corp.example", "alice@corp.example@20261228T120000Z"), (1, 0))
 
     def _hook(self, writer):
         """Run hook_evidence with a script that appends `writer(record_json_text)` to the ledger."""

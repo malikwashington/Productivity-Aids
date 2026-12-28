@@ -25,7 +25,10 @@ Inputs:
                    {digest} / {env} / {version} placeholders, and optional ledger / lock paths.
     --artifact     the artifact digest, 64 hex characters, with or without a "sha256:" prefix.
     --approved-by  one per approver, NAME or NAME@<ISO-8601 with timezone>. Distinct names are
-                   counted; neither the deployer (--who) nor the --committer counts as an approver. The evidence
+                   counted; neither the deployer (--who) nor the --committer counts as an approver. A name may be
+                   an email address. Text after the last "@" that is an ISO-8601 time with a timezone
+                   (2026-12-28T12:00:00Z or 20261228T120000Z) is the approval time; a time without a
+                   timezone, or a mistyped time starting with a digit, is exit 2. The evidence
                    record gets `approved_at` only for an approver given a time, and `checked_at`
                    (the gate time) for all.
     checks         preflight-style gates per env: {"path_exists": "<path>"} or
@@ -418,17 +421,20 @@ def parse_iso(text: str):
 def parse_approval(item: str) -> tuple:
     """`NAME` or `NAME@<ISO-8601>` -> (name, approved_at or None).
 
-    The name is everything before the last "@". When an "@" is present the part after it must be an
-    ISO-8601 time with a timezone, or the argument is refused, so a name can never carry a time
-    that the approval gate fails to strip. The time is stored in UTC as YYYY-MM-DDTHH:MM:SSZ, the
-    form `deployed_at` uses, so readers that compare the two (segregation-check, deploy-evidence)
-    see one clock."""
+    Look at the text after the last "@". An ISO-8601 time with a timezone is the approval time and
+    the name is what precedes it. A time without a timezone, or text that starts with a digit but is
+    not a valid time (a mistyped time), is refused, so a bad time never becomes part of a name.
+    Anything else leaves the "@" in the name, so an email address works as a name. The time is
+    stored in UTC as YYYY-MM-DDTHH:MM:SSZ, the form `deployed_at` uses, so readers that compare the
+    two (segregation-check, deploy-evidence) see one clock."""
     name, sep, when = item.rpartition("@")
     if not sep:
         return item.strip(), None
     ts = parse_iso(when)
     if ts is None:
-        raise ConfigError("--approved-by time is not ISO-8601: %r" % item)
+        if when.strip()[:1].isdigit():
+            raise ConfigError("--approved-by time is not ISO-8601: %r" % item)
+        return item.strip(), None
     if ts.tzinfo is None:
         raise ConfigError("--approved-by time needs a timezone (e.g. a Z suffix): %r" % item)
     if not name.strip():
