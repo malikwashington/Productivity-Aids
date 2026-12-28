@@ -432,6 +432,39 @@ class ScorerDetailLeakTests(unittest.TestCase):
                               retain_output_preview=True, privacy={"policy": None, "approval_ref": "t"})
         self.assertIn("plain words", files["results.jsonl"])
 
+    def test_citation_scorer_does_not_quote_cited_ids(self):
+        for text in ("see [4111111111111111]", "see [%s]" % "alice.synthetic"):
+            files = self.run_case({"id": "a", "input": "x", "scorers": [
+                {"type": "citation_present", "allowed": ["doc1"]}]}, text)
+            for name, body in files.items():
+                self.assertNotIn("4111111111111111", body, name)
+                self.assertNotIn("alice.synthetic", body, name)
+            self.assertIn("unknown", files["results.jsonl"])
+
+    def test_failing_judge_detail_carries_no_output(self):
+        class Judge:
+            def call(self, r):
+                return {"text": "not json, but it says " + ScorerDetailLeakTests.ADDRESS}
+
+        class Client:
+            privacy = None
+
+            def call(self, r):
+                return {"text": "mail " + ScorerDetailLeakTests.ADDRESS}
+        (self.d / "c.jsonl").write_text(json.dumps({"id": "a", "input": "x", "scorers": [
+            {"type": "judge", "rubric": [{"id": "c1", "criterion": "polite"}]}]}) + "\n", encoding="utf-8")
+        cfg = {"cases": str(self.d / "c.jsonl"), "model_under_test": "m", "out_dir": str(self.d / "o"),
+               "judge": {"model": "judge-m", "k": 1}}
+        r = ev.run_eval(cfg, Client(), Judge())
+        self.assertFalse(r["results"][0]["pass"])
+        for n in ("results.jsonl", "EVAL.md", "run.json"):
+            self.assertNotIn(self.ADDRESS, (self.d / "o" / n).read_text(encoding="utf-8"), n)
+
+    def test_numeric_got_stays_readable(self):
+        files = self.run_case({"id": "a", "input": "x", "scorers": [{"type": "numeric_tolerance"}],
+                               "expected": 5}, "total 7")
+        self.assertIn("got 7.0", files["results.jsonl"])
+
 
 if __name__ == "__main__":
     unittest.main()

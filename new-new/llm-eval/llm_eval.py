@@ -291,7 +291,7 @@ def sc_numeric_tolerance(out, case, spec, ctx):
     tol = max(float(spec.get("abs", 0)), abs(exp) * float(spec.get("rel", 0)))
     if not spec.get("abs") and not spec.get("rel"):
         tol = 1e-9
-    return _r(abs(got - exp) <= tol, f"got {echo(ctx, got)}, expected {exp} +/- {tol}")
+    return _r(abs(got - exp) <= tol, f"got {got}, expected {exp} +/- {tol}")
 
 
 def _items(text: str) -> List[str]:
@@ -329,7 +329,7 @@ def sc_citation_present(out, case, spec, ctx):
     if allowed:
         unknown = sorted(set(cited) - allowed)
         if unknown:
-            problems.append(f"cites unknown ids {unknown}")
+            problems.append(f"cites {len(unknown)} unknown id(s) {echo(ctx, unknown)}")
     if required - set(cited):
         problems.append(f"missing required {sorted(required - set(cited))}")
     return _r(not problems, "; ".join(problems))
