@@ -394,5 +394,100 @@ class SharedIdentityTest(Case):
         self.assertEqual(rc.FIELDS[7:], ["key_format"])
 
 
+class CoverageTest(Case):
+    """Gaps found while verifying the --max-diffs and key-format work, each pinned or marked open."""
+
+    def run_out(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = rc.main([*args, "--out", str(self.out)])
+        return code, out.getvalue(), err.getvalue()
+
+    def two_value_diffs(self):
+        return self.files([["id", "name"], ["1", "Alpha"], ["2", "Beta"]],
+                          [["id", "name"], ["1", "Gamma"], ["2", "Delta"]])
+
+    def test_cut_drops_a_lone_backslash_at_the_boundary(self):
+        """The 400th character is the backslash of an escape: the head keeps 399 characters, so the marker
+        never reads as an escaped tilde."""
+        key = rc.join_key(["x" * 399 + "|" + "y" * 200])
+        self.assertTrue(key.startswith("x" * 399 + "~sha256:"), key[:420])
+        self.assertNotEqual(key, rc.join_key(["x" * 399 + "|" + "z" * 200]))
+
+    def test_hashed_key_shape(self):
+        """Pins the ruling: a key over 500 characters is its first 400 plus "~sha256:" and the full key's sha256."""
+        import hashlib
+        full = "x" * 501
+        self.assertEqual(rc.join_key([full]), "x" * 400 + "~sha256:" + hashlib.sha256(full.encode()).hexdigest())
+        self.assertEqual(rc.join_key(["x" * 500]), "x" * 500)
+
+    def test_null_empty_and_tilde_parts_stay_distinct(self):
+        """Pins the ruling: an empty (NULL) key part is a bare "~"; a literal "~" is escaped; "" passed as a
+        value (recon with null_distinct_from_empty) is an empty field."""
+        self.assertEqual([rc.join_key([None]), rc.join_key([""]), rc.join_key(["~"])], ["~", "", "\\~"])
+        act, ref = self.files([["id", "name"], ["", "A"], ["~", "A"]], [["id", "name"], ["", "B"], ["~", "B"]])
+        self.assertEqual(self.run_out("--actual", act, "--reference", ref, "--keys", "id")[0], 1)
+        self.assertEqual(sorted(r["key"] for r in read_diffs(self.out)), ["\\~", "~"])
+
+    def test_unknown_key_format_is_exit_2(self):
+        """Pins the ruling: the key format is versioned, and a format this version does not know is bad input."""
+        act, ref = self.two_value_diffs()
+        c = self.dir / "c.csv"
+        write_csv(c, [rc.FIELDS, ["value", "1", "name", "Alpha", "Gamma", "timing", "", "3"]])
+        code, _, err = self.run_out("--actual", act, "--reference", ref, "--keys", "id", "--classified", str(c))
+        self.assertEqual(code, 2)
+        self.assertIn("unknown key_format '3'", err)
+
+    def test_legacy_backslash_and_empty_key_parts_still_carry_over(self):
+        """Pins the ruling: an old reference-compare file is matched on the plain "|" join, so keys with a
+        backslash or an empty part keep their tags (round 1 had dropped backslash keys)."""
+        act, ref = self.files([["a", "b", "name"], ["d\\", "", "Alpha"]], [["a", "b", "name"], ["d\\", "", "Gamma"]])
+        old = self.dir / "old.csv"
+        write_csv(old, [LEGACY_FIELDS, ["value", "d\\|", "name", "Alpha", "Gamma", "data", "checked"]])
+        code, _, err = self.run_out("--actual", act, "--reference", ref, "--keys", "a,b", "--classified", str(old))
+        self.assertEqual((code, err), (0, ""))
+
+    def test_negative_limit_behaves_as_zero(self):
+        """Pins current behaviour (deferred minor): a negative --max-diffs writes no value rows, like 0, and the
+        verdict still counts every difference, so the cap cannot change the decision."""
+        act, ref = self.two_value_diffs()
+        code, out, err = self.run_out("--actual", act, "--reference", ref, "--keys", "id", "--max-diffs", "-5")
+        self.assertEqual(code, 1)
+        self.assertEqual([r for r in read_diffs(self.out) if r["kind"] == "value"], [])
+        self.assertIn("RESULT: 2 unclassified differences", out)
+        self.assertIn("the verdict counts all 2", err)
+
+    def test_limited_file_fed_back_leaves_unwritten_differences_unclassified(self):
+        """Pins current behaviour (deferred minor, fails safe): tags come only from rows that were written, so
+        a difference beyond --max-diffs stays unclassified until a run writes it."""
+        act, ref = self.two_value_diffs()
+        args = ("--actual", act, "--reference", ref, "--keys", "id", "--max-diffs", "1")
+        self.run_out(*args)
+        tag_all(self.out, "timing")
+        code, out, _ = self.run_out(*args, "--classified", str(self.out))
+        self.assertEqual(code, 1)
+        self.assertIn("RESULT: 1 unclassified differences", out)
+
+    @unittest.expectedFailure
+    def test_memory_is_bounded_by_the_limit_for_a_wide_report(self):
+        """Open: every value difference is kept in memory so the verdict can count it (the brief's Step 3), so
+        peak memory grows with the number of differences, not with --max-diffs (1,000 changed columns)."""
+        import tracemalloc
+
+        def peak(rows):
+            head = ["id"] + [f"c{i}" for i in range(1000)]
+            for name, v in (("actual.csv", "A"), ("reference.csv", "B")):
+                write_csv(self.dir / name, [head] + [[f"k{r}"] + [v] * 1000 for r in range(rows)])
+            tracemalloc.start()
+            try:
+                self.run_out("--actual", str(self.dir / "actual.csv"), "--reference", str(self.dir / "reference.csv"),
+                             "--keys", "id", "--max-diffs", "1")
+                return tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+        small, wide = peak(1), peak(20)
+        self.assertLess(wide - small, 2_000_000, f"peak grew by {(wide - small) / 1e6:.1f} MB for 19,000 more diffs")
+
+
 if __name__ == "__main__":
     unittest.main()

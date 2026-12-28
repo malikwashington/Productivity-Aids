@@ -418,5 +418,65 @@ class OldReconFileTest(unittest.TestCase):
             self.assertEqual((r["classification"], r["note"]), ("timing", r["key"]))
 
 
+class ReconCoverageTest(unittest.TestCase):
+    """Gaps found while verifying the shared diffs format, each pinned or marked open."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def finish(self, diffs, old_rows):
+        prev = self.tmp / "old.csv"
+        with prev.open("w", encoding="utf-8-sig", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=OLD_FIELDS)
+            w.writeheader()
+            w.writerows(old_rows)
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = recon.finish(diffs, self.tmp / "o.csv", prev, 1, 1, 1)
+        return code, err.getvalue()
+
+    def test_null_empty_and_tilde_key_parts_stay_distinct(self):
+        """Pins the ruling: a NULL key part is a bare "~", '' an empty field (with null_distinct_from_empty; by
+        default NULL and '' fold to "~", R71) and a literal "~" is escaped, as in the rows lib's text."""
+        cfg = {"key": ["a"], "columns": [{"name": "a"}, {"name": "v"}], "null_distinct_from_empty": True}
+        src = [{"c0": None, "c1": "1"}, {"c0": "", "c1": "1"}, {"c0": "~", "c1": "1"}]
+        diffs = recon.compare_rows(src, [], cfg)
+        self.assertEqual(sorted(recon.join_key(d["_parts"]) for d in diffs), ["", "\\~", "~"])
+        cfg["null_distinct_from_empty"] = False
+        diffs = recon.compare_rows(src[:2], [], cfg)
+        self.assertEqual(sorted((d["kind"], recon.join_key(d["_parts"])) for d in diffs),
+                         [("duplicate_key_in_reference", "~"), ("key_only_in_reference", "~")])   # one folded key
+
+    def test_old_reference_compare_file_is_read_in_recon_format(self):
+        """Pins the ruling: a file without key_format is read in recon's own old format, since its origin cannot
+        be known; reference-compare's plain "a|b" is not recon's text for ("a|b",), so the tag is not carried."""
+        cfg = {"key": ["id"], "columns": [{"name": "id"}, {"name": "v"}]}
+        diffs = recon.compare_rows([{"c0": "a|b", "c1": "1"}], [{"c0": "a|b", "c1": "2"}], cfg)
+        code, err = self.finish(diffs, [{"kind": "value", "key": "a|b", "column": "v", "actual": "2",
+                                         "reference": "1", "classification": "timing"}])
+        self.assertEqual(code, 1)
+        self.assertIn("1 earlier classification(s) not carried over", err)
+
+    def test_old_tag_matching_two_current_differences_is_carried_to_neither(self):
+        """The uniqueness rule holds for old recon rows too: one classification never approves two differences."""
+        diff = {"kind": "value", "key": "3", "column": "amount", "actual": "1.2", "reference": "1.1"}
+        diffs = [dict(diff), dict(diff)]
+        code, err = self.finish(diffs, [dict(diff, classification="timing")])
+        self.assertEqual(code, 1)
+        self.assertEqual([d["classification"] for d in diffs], ["", ""])
+        self.assertIn("each matches more than one current difference", err)
+
+    @unittest.expectedFailure
+    def test_bool_key_part_is_written_as_the_lib_renders_it(self):
+        """Open: compare_rows builds a key part with str(), so a bool is "True" where the rows lib renders "true";
+        recon's query() turns every value into text first, so only a direct caller passing a bool is affected."""
+        cfg = {"key": ["a"], "columns": [{"name": "a"}, {"name": "v"}]}
+        diffs = recon.compare_rows([{"c0": True, "c1": "1"}], [], cfg)
+        self.assertEqual(recon.join_key(diffs[0]["_parts"]), "true")
+
+
 if __name__ == "__main__":
     unittest.main()
