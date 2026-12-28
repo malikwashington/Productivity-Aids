@@ -153,6 +153,13 @@ class SecondConstructionEqualsFirst(unittest.TestCase):
         return json.loads(done.stdout) if done.returncode == 0 else ["crashed", done.stderr[-2000:]]
 
     def test_every_break_fails_a_second_client_as_it_fails_a_first(self):
+        """What this proves: nothing kept from the first construction (a cached module, a checked
+        file) lets a second construction pass, or fail differently, where a first one in a new
+        process would not; and that every break that matters to the spec ends in exit 2.
+        What it does not prove: that either construction behaves as 15a6e0f did. Both sides run the
+        same new code, so a rule that is wrong on every construction passes here. Parity with the
+        old code is pinned by the unchanged test_llm_client.py and by the tests that state an old
+        message or exit code (test_privacy_gate.py, test_privacy_gaps.py)."""
         cases = []
         for n, (shape, spec, name) in enumerate((shape, spec, name) for shape in ("plain", "linked", "nearer")
                                                 for spec in SPECS for name in BREAKS):

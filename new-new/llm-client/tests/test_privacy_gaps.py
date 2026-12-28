@@ -6,6 +6,8 @@ asserts what a user would want and is an expected failure, so a fix shows up as 
 import contextlib
 import io
 import json
+import os
+import py_compile
 import sys
 import tempfile
 import types
@@ -39,6 +41,7 @@ class Isolated(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
+        self.modules_before = set(sys.modules)
         for patch in (mock.patch.dict(lc._LIBS, clear=True), mock.patch.dict(lc._FILE_LIBS, clear=True),
                       mock.patch.dict(sys.modules), mock.patch.object(sys, "path", list(sys.path))):
             patch.start()
@@ -118,7 +121,7 @@ class Rulings(Isolated):
         edited = lc.Client(OPT_OUT).privacy
         self.assertIsNot(type(edited), type(first))
         self.assertTrue(sys.modules[type(edited).__module__].EDITED)
-        self.assertIs(sys.modules[type(first).__module__].Gate, type(first))     # the earlier gate still pickles
+        self.assertIs(sys.modules[type(first).__module__].Gate, type(first))     # the earlier module is kept
         self.assertEqual(len(lc._FILE_LIBS), 2)
 
     def test_a_missing_module_while_redact_imports_is_reported_as_at_15a6e0f(self):
@@ -155,7 +158,51 @@ class Rulings(Isolated):
         self.assertEqual(run_main(["hash", "hi", "--config", self.config_file(WITH_POLICY)])[0], 0)
 
 
+    def test_a_redact_export_compiled_to_pyc_is_refused(self):
+        """Round 4, ruling (c), found by the last re-review: with an explicit source loader a
+        registered export that is compiled bytecode is not Python source and is refused (exit 2).
+        At 15a6e0f Python chose a bytecode loader by the `.pyc` suffix and it loaded. Kept: the
+        registry names source files, and bytecode cannot be read by whoever reviews what redacts."""
+        (self.tmp / "redact.py").write_text(STUB_REDACT, encoding="utf-8")
+        compiled = self.tmp / "redact.pyc"
+        py_compile.compile(str(self.tmp / "redact.py"), cfile=str(compiled), doraise=True)
+        self.resolve_to("redact", compiled)
+        with self.assertRaisesRegex(lc.ConfigError, "cannot load module file .*redact.pyc"):
+            lc.Client(WITH_POLICY)
+        self.assertNotIn("outbound_privacy_redact", set(sys.modules) - self.modules_before)
+        code, err = run_main(["hash", "hi", "--config", self.config_file(WITH_POLICY)])
+        self.assertEqual(code, 2)
+        self.assertIn("cannot load module file", err)
+
+
 class OpenGaps(Isolated):
+    @unittest.expectedFailure
+    def test_an_email_split_across_two_text_blocks_is_not_sent(self):
+        """Open: the policy is applied to each text block on its own, and the wire scan joins blocks
+        only for adapters that join them, so on the anthropic adapter "alice.synthetic@exa" +
+        "mple.test" in two blocks of one message is sent as it is, and the model reads the address.
+        Identical at 15a6e0f and outside this task, which moved the privacy decision without
+        changing it. A user would want the call refused, as the other adapters refuse a split card."""
+        halves = [{"type": "text", "text": "mail alice.synthetic@exa"}, {"type": "text", "text": "mple.test"}]
+        sent = []
+
+        def transport(method, url, headers, body, connect_s, read_s):
+            sent.append(body)
+            reply = {"content": [{"type": "text", "text": "ok"}], "model": "m", "stop_reason": "end_turn",
+                     "usage": {"input_tokens": 1, "output_tokens": 1}}
+            return 200, {}, json.dumps(reply).encode("utf-8")
+        with mock.patch.dict(os.environ, {"LLM_TEST_KEY": "synthetic-key"}):
+            client = lc.Client({"mode": "live", "provider": "anthropic", "api_key_env": "LLM_TEST_KEY",
+                                "privacy": {"policy": str(POLICY), "approval_ref": "D-1"}},
+                               transport=transport, sleep=lambda s: None)
+            try:
+                client.call(lc.Request("m", [{"role": "user", "content": halves}]))
+            except lc.ConfigError:
+                return                                     # refused: what a user would want
+        self.assertEqual(len(sent), 1, "the call neither refused nor reached the transport")
+        texts = [block["text"] for block in json.loads(sent[0])["messages"][0]["content"]]
+        self.assertNotIn(EMAIL, "".join(texts), "the split address was sent to the provider")
+
     @unittest.expectedFailure
     def test_a_bare_import_after_a_client_is_the_clients_gate_class(self):
         """Open: code that imports `outbound_privacy` by name after a Client was built gets a second

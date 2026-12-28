@@ -301,16 +301,20 @@ class OpenGaps(unittest.TestCase):
         first (round-4 concern 2). It is the kit-wide bootstrap pattern, the copies are held identical by
         a drift check, and it only matters for `load` without a resolver; left for a kit-wide change."""
         import importlib.util
-        import types
-        other = types.ModuleType("_kitpath")
-        other.resolve = lambda *a, **kw: None
-        other.__file__ = "another-kit/_kitpath.py"
-        spec = importlib.util.spec_from_file_location("outbound_privacy_second_copy", op.__file__)
-        copy = importlib.util.module_from_spec(spec)
-        with mock.patch.dict(sys.modules, {"_kitpath": other, spec.name: copy}):
-            spec.loader.exec_module(copy)
-        self.assertEqual(Path(sys.modules[copy.resolve.__module__].__file__).resolve(),
-                         (op.HERE / "_kitpath.py").resolve())
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "another-kit").mkdir()
+            theirs = Path(d) / "another-kit" / "_kitpath.py"
+            theirs.write_text("def resolve(name, export=None, *, start, **kw):\n    return None\n", encoding="utf-8")
+            other_spec = importlib.util.spec_from_file_location("_kitpath", str(theirs))
+            other = importlib.util.module_from_spec(other_spec)
+            other_spec.loader.exec_module(other)          # another kit's copy, imported first
+            spec = importlib.util.spec_from_file_location("outbound_privacy_second_copy", op.__file__)
+            copy = importlib.util.module_from_spec(spec)
+            with mock.patch.dict(sys.modules, {"_kitpath": other, spec.name: copy}):
+                spec.loader.exec_module(copy)
+            used = Path(copy.resolve.__code__.co_filename)
+        self.assertEqual((used.parent.name, used.name), (op.HERE.name, "_kitpath.py"),
+                         "the lib resolves through another kit's _kitpath")
 
 
 if __name__ == "__main__":
