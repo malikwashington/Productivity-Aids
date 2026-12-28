@@ -11,9 +11,13 @@ Outputs:
     <out>/corpus/   redacted copies (mask mode: no vault, nothing reversible kept)
     <out>/rag.sqlite   the rag-lite index over <out>/corpus
 
-Both outputs are published only after a complete rebuild; a failure leaves the old ones as they were.
+The build goes into a staging folder and a copy of the index; only a complete build is swapped in.
+After any failure or interrupt the script reads back what is on disk and reports it as one of:
+the previous outputs are unchanged (verified), published (verified), or inconsistent, naming where the
+previous corpus and the new build are. It deletes its staging folder, temporary index and set-aside
+old corpus only after verifying one of the first two; an interrupt is re-raised after the report.
 
-Exit codes: 0 ok, 1 a redact or index step failed, 2 bad input.
+Exit codes: 0 published, 1 a build or publish step failed, 2 bad input.
 """
 import argparse
 import contextlib
@@ -42,36 +46,37 @@ def main(argv=None) -> int:
         print(f"build_index: --source {src} and --out {out} must not contain one another", file=sys.stderr)
         return 2
     out.mkdir(parents=True, exist_ok=True)
-    corpus, index = out / "corpus", out / "rag.sqlite"
-    stage = Path(tempfile.mkdtemp(dir=str(out), prefix=".corpus-"))
-    tmp_index = out / ".rag.sqlite.tmp"
-    with contextlib.suppress(OSError):
-        os.chmod(stage, 0o755)  # mkdtemp makes it 0700; the published corpus keeps normal permissions
-    keep = False  # set when a failed rollback leaves the only copy of something in the staging or aside folders
+    run = Run(out)
     try:
+        run.old_id, run.index_before = _identity(run.corpus), _sha(run.index)
+    except OSError as e:
+        print(f"build_index: cannot read the current outputs ({e}); nothing was changed", file=sys.stderr)
+        return 1
+    run.stage = Path(tempfile.mkdtemp(dir=str(out), prefix=".corpus-"))
+    with contextlib.suppress(OSError):
+        os.chmod(run.stage, 0o755)  # mkdtemp makes it 0700; the published corpus keeps normal permissions
+    try:
+        run.new_id = _identity(run.stage)
+        rc, staged = build(src, run.stage, run.tmp_index, run.index)
+        if rc == 0:
+            run.index_new = _sha(run.tmp_index)
+    except BaseException as e:
+        return finish(run, "build failed", e)
+    if rc != 0:
+        return finish(run, "build failed")
+    failure = rollback_error = None
+    try:
+        publish(run)
+    except BaseException as e:
+        failure = e
         try:
-            rc, staged = build(src, stage, tmp_index, index)
-        except OSError as e:
-            print(f"build_index: build failed ({e}); the previous outputs are unchanged", file=sys.stderr)
-            return 1
-        if rc != 0:
-            return 1
-        try:
-            publish(stage, corpus, tmp_index, index)
-        except PublishError as e:
-            keep = True
-            print(f"build_index: {e}", file=sys.stderr)
-            return 1
-        except OSError as e:
-            print(f"build_index: publishing failed ({e}); the previous outputs are unchanged (verified)", file=sys.stderr)
-            return 1
-    finally:
-        if not keep:
-            shutil.rmtree(stage, ignore_errors=True)
-            if tmp_index.exists():
-                tmp_index.unlink()
-    print(f"build_index: {staged} document(s) redacted and indexed into {index}")
-    return 0
+            roll_back(run)
+        except BaseException as e2:
+            rollback_error = e2
+    if failure is None:
+        return finish(run, "publishing finished but did not read back as published", staged=staged)
+    what = "publishing failed" if isinstance(failure, Exception) else "publishing interrupted"
+    return finish(run, what, failure, rollback_error)
 
 
 def build(src: Path, stage: Path, tmp_index: Path, index: Path):
@@ -93,55 +98,145 @@ def build(src: Path, stage: Path, tmp_index: Path, index: Path):
     rc = subprocess.call([sys.executable, str(ROOT / "tools/rag-lite/rag_lite.py"), "index", "--index", str(tmp_index),
                           "--path", str(stage), "--config", str(ROOT / "tools/rag-lite/rag-lite.json"), "--prune"])
     if rc != 0:
-        print(f"build_index: indexing failed (exit {rc}); the published index is unchanged", file=sys.stderr)
+        print(f"build_index: indexing failed (exit {rc})", file=sys.stderr)
         return 1, 0
     return 0, sum(1 for p in stage.rglob("*") if p.is_file())
 
 
-class PublishError(Exception):
-    """Publishing failed and the rollback did not restore the previous outputs; nothing was deleted."""
+PUBLISHED, UNCHANGED, INCONSISTENT = "published", "unchanged", "inconsistent"
+
+
+class Run:
+    """The paths one run touches and what was at them before it, so its state can be read back from disk.
+
+    Folders are recognised by identity (device and inode, which a rename keeps), the index by sha256.
+    """
+
+    def __init__(self, out: Path):
+        self.corpus, self.index, self.tmp_index = out / "corpus", out / "rag.sqlite", out / ".rag.sqlite.tmp"
+        self.aside = out / f".corpus-old-{uuid.uuid4().hex}"  # made for this run, so no other folder is touched
+        self.stage = None
+        self.old_id = self.new_id = None  # identity of the previous corpus (None: there was none) and of the build
+        self.index_before = self.index_new = None  # sha256 of the index before (None: none) and of the new one
+
+    def _holds(self, path: Path) -> str:
+        """What is at path: "absent", "old" (the previous corpus), "new" (this build), "other" or "unknown"."""
+        try:
+            ident = _identity(path)
+        except OSError:
+            return "unknown"
+        if ident is None:
+            return "absent"
+        return "old" if ident == self.old_id else "new" if ident == self.new_id else "other"
+
+    def inspect(self) -> dict:
+        """Read the state from disk. A read error makes that item "unknown", which can never verify."""
+        try:
+            sha = _sha(self.index)
+            if sha == self.index_before:
+                index = "old"
+            elif self.index_new is not None and sha == self.index_new:
+                index = "new"
+            else:
+                index = "unknown"
+        except OSError:
+            index = "unknown"
+        s = {"corpus": self._holds(self.corpus), "stage": self._holds(self.stage), "aside": self._holds(self.aside),
+             "index": index}
+        if s["corpus"] == "new" and (index == "new" or (index == "old" and self.index_new == self.index_before)):
+            s["state"] = PUBLISHED
+        elif s["corpus"] == ("absent" if self.old_id is None else "old") and index == "old":
+            s["state"] = UNCHANGED
+        else:
+            s["state"] = INCONSISTENT
+        return s
+
+    def describe(self, s: dict) -> str:
+        if s["state"] == UNCHANGED:
+            return "the previous outputs are unchanged (verified)"
+        if s["state"] == PUBLISHED:
+            return "published (verified)"
+        if self.old_id is None:
+            previous = "(none existed)"
+        else:
+            previous = next((str(p) for p, k in ((self.corpus, "corpus"), (self.aside, "aside")) if s[k] == "old"),
+                            "unknown")
+        new = next((str(p) for p, k in ((self.corpus, "corpus"), (self.stage, "stage")) if s[k] == "new"), "unknown")
+        return (f"inconsistent: previous corpus at {previous}, new build at {new}, index is {s['index']}; "
+                "nothing was deleted; re-run after checking")
+
+    def clean_up(self, s: dict) -> None:
+        """Remove what this run left behind. Only called once the state is verified PUBLISHED or UNCHANGED."""
+        if s["stage"] == "new":
+            shutil.rmtree(self.stage, ignore_errors=True)
+        if s["aside"] == "old":
+            shutil.rmtree(self.aside, ignore_errors=True)
+        if self.tmp_index.exists():
+            self.tmp_index.unlink()
+
+
+def _identity(path: Path):
+    if not (path.exists() or path.is_symlink()):
+        return None
+    st = os.lstat(path)
+    return st.st_dev, st.st_ino
 
 
 def _sha(path: Path):
-    return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+    if not path.exists():
+        return None
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
 
 
-def publish(stage: Path, corpus: Path, tmp_index: Path, index: Path) -> None:
-    """Swap the finished build in. On any failure (interrupts included) restore the previous outputs and
-    re-raise; if restoring fails or cannot be verified, raise PublishError and delete nothing.
+def _name(e: BaseException) -> str:
+    return f"{e}" if isinstance(e, Exception) and str(e) else type(e).__name__
 
-    The old corpus is set aside under a name made for this run, so no other directory is ever deleted.
+
+def publish(run: Run) -> None:
+    """Set the old corpus aside, install the build, then replace the index. Undoing is roll_back's job."""
+    if run.old_id is not None:
+        os.rename(run.corpus, run.aside)
+    os.rename(run.stage, run.corpus)
+    os.replace(run.tmp_index, run.index)
+
+
+def roll_back(run: Run) -> None:
+    """Undo a partial publish, deciding each step from what is on disk rather than from what was attempted.
+
+    The index replace is the last step and cannot be undone, so the corpus is moved back only while the
+    index is verifiably the old one.
     """
-    index_before = _sha(index)
-    old = corpus.with_name(f".corpus-old-{uuid.uuid4().hex}")
-    moved_old = corpus.exists()
-    step = 0  # 1: old corpus set aside, 2: staged corpus installed
-    try:
-        if moved_old:
-            os.rename(corpus, old)
-        step = 1
-        os.rename(stage, corpus)
-        step = 2
-        os.replace(tmp_index, index)
-    except BaseException as failure:
-        try:
-            if step >= 2:
-                os.rename(corpus, stage)
-                step = 1
-            if moved_old and step >= 1:
-                os.rename(old, corpus)
-        except Exception as rollback:
-            new_at = corpus if step >= 2 else stage
-            raise PublishError(
-                f"publish failed ({failure}) and could not be rolled back ({rollback}): "
-                f"previous corpus is at {old if moved_old else '(none existed)'}, new build is at {new_at}, "
-                f"index is old") from failure
-        if corpus.exists() != moved_old or _sha(index) != index_before:
-            raise PublishError(f"publish failed ({failure}) and the previous outputs could not be verified: "
-                               f"corpus {corpus}, index {index}, new build at {stage}") from failure
-        raise
-    if moved_old:
-        shutil.rmtree(old, ignore_errors=True)
+    s = run.inspect()
+    if s["state"] != INCONSISTENT or s["index"] != "old":
+        return
+    if s["corpus"] == "new" and s["stage"] == "absent":
+        os.rename(run.corpus, run.stage)
+        s = run.inspect()
+    if s["corpus"] == "absent" and s["aside"] == "old":
+        os.rename(run.aside, run.corpus)
+
+
+def finish(run: Run, what: str, failure=None, rollback_error=None, staged=None) -> int:
+    """Inspect, report, clean up only a verified state, then re-raise an interrupt or return the exit code."""
+    s = run.inspect()
+    if failure is None and s["state"] == PUBLISHED and staged is not None:
+        run.clean_up(s)
+        print(f"build_index: {staged} document(s) redacted and indexed into {run.index}")
+        return 0
+    cause = f" ({_name(failure)})" if failure is not None else ""
+    if rollback_error is not None:
+        cause += f"; rollback failed ({_name(rollback_error)})"
+    print(f"build_index: {what}{cause}; {run.describe(s)}", file=sys.stderr)
+    if s["state"] in (PUBLISHED, UNCHANGED):
+        run.clean_up(s)
+    for e in (failure, rollback_error):
+        if e is not None and not isinstance(e, Exception):
+            raise e
+    return 0 if s["state"] == PUBLISHED else 1
 
 
 if __name__ == "__main__":

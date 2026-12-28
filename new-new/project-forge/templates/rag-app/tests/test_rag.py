@@ -175,11 +175,11 @@ class Rebuild(unittest.TestCase):
             return "old"
         if n.startswith(".corpus-"):
             return "stage"
-        return "other"
+        return {"rag.sqlite": "index", ".rag.sqlite.tmp": "tmp"}.get(n, "other")
 
     def _run_failing(self, bi, fail_rename=(), fail_replace=None):
         """fail_rename: (source kind, target kind) pairs whose os.rename raises; fail_replace: exception."""
-        real_rename = bi.os.rename
+        real_rename, real_replace = bi.os.rename, bi.os.replace
 
         def rename(a, b):
             if (self._kind(a), self._kind(b)) in fail_rename:
@@ -189,7 +189,7 @@ class Rebuild(unittest.TestCase):
         def replace(a, b):
             if fail_replace is not None:
                 raise fail_replace
-            return os.replace(a, b)
+            return real_replace(a, b)
 
         err = io.StringIO()
         with mock.patch.object(bi.os, "rename", rename), mock.patch.object(bi.os, "replace", replace), \
@@ -198,10 +198,15 @@ class Rebuild(unittest.TestCase):
         return rc, err.getvalue()
 
     def _assert_unchanged(self, idx, corpus, state, err):
-        self.assertIn("previous outputs are unchanged", err)
+        self.assertIn("previous outputs are unchanged (verified)", err)
         self.assertEqual(hashlib.sha256(idx.read_bytes()).hexdigest(), state[0])
         self.assertEqual(sorted(p.name for p in corpus.iterdir()), state[1])
         self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["corpus", "rag.sqlite"])
+
+    def _paths(self):
+        """The set-aside and staging folders this run left in out/, as the script names them (resolved)."""
+        found = {self._kind(p): p for p in self.out.resolve().iterdir()}
+        return found.get("old"), found.get("stage")
 
     def test_failed_index_replace_rolls_back_the_corpus_swap(self):
         bi, idx, corpus, state = self._publish_env()
@@ -221,31 +226,32 @@ class Rebuild(unittest.TestCase):
         bi, idx, corpus, state = self._publish_env()
         rc, err = self._run_failing(bi, fail_rename=[("stage", "corpus"), ("old", "corpus")])
         self.assertEqual(rc, 1)
-        self.assertIn("could not be rolled back", err)
         self.assertNotIn("previous outputs are unchanged", err)
-        olds = [p for p in self.out.iterdir() if p.name.startswith(".corpus-old-")]
-        stages = [p for p in self.out.iterdir() if p.name.startswith(".corpus-") and p not in olds]
-        self.assertEqual(len(olds), 1)
-        self.assertEqual(len(stages), 1)
-        self.assertEqual(sorted(p.name for p in olds[0].iterdir()), state[1])
-        self.assertIn(str(olds[0]), err)
-        self.assertIn(str(stages[0]), err)
-        self.assertIn("index is old", err)
+        old, stage = self._paths()
+        self.assertEqual(sorted(p.name for p in old.iterdir()), state[1])
+        self.assertIn(f"inconsistent: previous corpus at {old}, new build at {stage}, index is old; "
+                      "nothing was deleted; re-run after checking", err)
         self.assertEqual(hashlib.sha256(idx.read_bytes()).hexdigest(), state[0])
+        self.assertTrue((self.out / ".rag.sqlite.tmp").exists())
 
     def test_undoing_the_corpus_swap_failing_keeps_everything(self):
         bi, idx, corpus, state = self._publish_env()
         rc, err = self._run_failing(bi, fail_rename=[("corpus", "stage")], fail_replace=PermissionError("injected"))
         self.assertEqual(rc, 1)
-        self.assertIn("could not be rolled back", err)
         self.assertNotIn("previous outputs are unchanged", err)
-        olds = [p for p in self.out.iterdir() if p.name.startswith(".corpus-old-")]
-        self.assertEqual(len(olds), 1)
-        self.assertEqual(sorted(p.name for p in olds[0].iterdir()), state[1])
-        self.assertTrue(corpus.is_dir())  # the new build, named as such in the message
-        self.assertIn(str(olds[0]), err)
-        self.assertIn("index is old", err)
+        old, stage = self._paths()
+        self.assertIsNone(stage)
+        self.assertEqual(sorted(p.name for p in old.iterdir()), state[1])
+        self.assertIn(f"inconsistent: previous corpus at {old}, new build at {corpus}, index is old; "
+                      "nothing was deleted; re-run after checking", err)
         self.assertTrue((self.out / ".rag.sqlite.tmp").exists())
+
+    def test_working_replace_with_an_unused_rename_fault_publishes(self):
+        # the helper's replace stub once called the patched os.replace and recursed
+        bi, idx, corpus, state = self._publish_env()
+        rc, err = self._run_failing(bi, fail_rename=[("old", "corpus")])
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["corpus", "rag.sqlite"])
 
     def test_build_phase_oserror_is_not_reported_as_publishing(self):
         bi, idx, corpus, state = self._publish_env()
@@ -256,6 +262,175 @@ class Rebuild(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("build failed", err.getvalue())
         self.assertNotIn("publishing failed", err.getvalue())
+        self._assert_unchanged(idx, corpus, state, err.getvalue())
+
+    def test_build_phase_interrupt_is_reported_then_reraised(self):
+        bi, idx, corpus, state = self._publish_env()
+        err = io.StringIO()
+        with mock.patch.object(bi, "build", side_effect=KeyboardInterrupt()), contextlib.redirect_stderr(err), \
+                self.assertRaises(KeyboardInterrupt):
+            bi.main(["--out", str(self.out)])
+        self.assertIn("build failed (KeyboardInterrupt)", err.getvalue())
+        self._assert_unchanged(idx, corpus, state, err.getvalue())
+
+    # --- interrupts at every step, state read back from the disk ----------------------------------
+    ADDED = "added.md"
+
+    def _interrupt_env(self):
+        """A published build, then a source change so the next build differs in corpus and index."""
+        bi, idx, corpus, state = self._publish_env()
+        (self.proj / "docs/source" / self.ADDED).write_text("Visitors sign in at the front desk.\n")
+        return bi, idx, corpus, state
+
+    def _run_injected(self, bi, faults):
+        """faults: {call number: (when, exception)}, calls counted over os.rename and os.replace together;
+        when is "before" (the call raises instead of acting) or "after" (it acts, then raises).
+        Returns (exit code or None, exception raised or None, stderr, [(op, source kind, target kind)])."""
+        real = {"rename": bi.os.rename, "replace": bi.os.replace}
+        calls = []
+
+        def wrap(op):
+            def call(a, b):
+                calls.append((op, self._kind(a), self._kind(b)))
+                when, exc = faults.get(len(calls), (None, None))
+                if when == "before":
+                    raise exc
+                real[op](a, b)
+                if when == "after":
+                    raise exc
+            return call
+
+        err, rc, raised = io.StringIO(), None, None
+        with mock.patch.object(bi.os, "rename", wrap("rename")), mock.patch.object(bi.os, "replace", wrap("replace")), \
+                contextlib.redirect_stderr(err):
+            try:
+                rc = bi.main(["--out", str(self.out)])
+            except BaseException as e:
+                raised = e
+        return rc, raised, err.getvalue(), calls
+
+    def _disk(self, state):
+        """What out/ holds, by kind: folders as "old"/"new" corpus, the index and tmp index as "old"/"new"."""
+        old_names = state[1]
+        new_names = sorted(old_names + [self.ADDED])
+        seen = {}
+        for p in self.out.iterdir():
+            kind = self._kind(p)
+            if kind in ("corpus", "old", "stage"):
+                names = sorted(c.name for c in p.iterdir())
+                seen[kind] = "old" if names == old_names else "new" if names == new_names else repr(names)
+            else:
+                seen[kind] = "old" if hashlib.sha256(p.read_bytes()).hexdigest() == state[0] else "new"
+        return seen
+
+    UNCHANGED = {"corpus": "old", "index": "old"}
+    PUBLISHED = {"corpus": "new", "index": "new"}
+    KI, EXIT = KeyboardInterrupt, SystemExit
+    # call 1 set aside the old corpus, 2 install the new build, 3 replace the index; 4 and 5 are the rollback
+    # (new build back to staging, old corpus back) after call 3 fails with a PermissionError.
+    STEPS = [
+        # name, faults, op of the last faulted call, report, disk afterwards, raised
+        ("set aside: before", {1: ("before", KI)}, ("rename", "corpus", "old"), "unchanged", UNCHANGED, KI),
+        ("set aside: after", {1: ("after", KI)}, ("rename", "corpus", "old"), "unchanged", UNCHANGED, KI),
+        ("install: before", {2: ("before", KI)}, ("rename", "stage", "corpus"), "unchanged", UNCHANGED, KI),
+        ("install: after", {2: ("after", KI)}, ("rename", "stage", "corpus"), "unchanged", UNCHANGED, KI),
+        ("index: before", {3: ("before", KI)}, ("replace", "tmp", "index"), "unchanged", UNCHANGED, KI),
+        ("index: after", {3: ("after", KI)}, ("replace", "tmp", "index"), "published", PUBLISHED, KI),
+        ("index: after, exit", {3: ("after", EXIT)}, ("replace", "tmp", "index"), "published", PUBLISHED, EXIT),
+        ("rollback uninstall: before", {3: ("before", PermissionError), 4: ("before", KI)},
+         ("rename", "corpus", "stage"), "new at corpus", {"corpus": "new", "old": "old", "index": "old", "tmp": "new"}, KI),
+        ("rollback uninstall: after", {3: ("before", PermissionError), 4: ("after", KI)},
+         ("rename", "corpus", "stage"), "new at stage", {"stage": "new", "old": "old", "index": "old", "tmp": "new"}, KI),
+        ("rollback restore: before", {3: ("before", PermissionError), 5: ("before", KI)},
+         ("rename", "old", "corpus"), "new at stage", {"stage": "new", "old": "old", "index": "old", "tmp": "new"}, KI),
+        ("rollback restore: after", {3: ("before", PermissionError), 5: ("after", KI)},
+         ("rename", "old", "corpus"), "unchanged", UNCHANGED, KI),
+        ("interrupt, then exit in rollback", {3: ("before", KI), 4: ("after", EXIT)},
+         ("rename", "corpus", "stage"), "new at stage", {"stage": "new", "old": "old", "index": "old", "tmp": "new"}, KI),
+    ]
+
+    def test_interrupt_at_each_step_reports_the_state_on_disk(self):
+        for name, faults, op, report, disk, raised_type in self.STEPS:
+            with self.subTest(name):
+                self._fresh()
+                bi, idx, corpus, state = self._interrupt_env()
+                faults = {n: (when, exc()) for n, (when, exc) in faults.items()}
+                rc, raised, err, calls = self._run_injected(bi, faults)
+                self.assertEqual(calls[max(faults) - 1], op, calls)
+                self.assertIsInstance(raised, raised_type, err)
+                self.assertEqual(self._disk(state), disk, err)
+                old, stage = self._paths()
+                if report == "unchanged":
+                    self.assertIn("previous outputs are unchanged (verified)", err)
+                elif report == "published":
+                    self.assertIn("published (verified)", err)
+                    self.assertNotIn("unchanged", err)
+                else:
+                    new_at = corpus if report == "new at corpus" else stage
+                    self.assertIn(f"inconsistent: previous corpus at {old}, new build at {new_at}, index is old; "
+                                  "nothing was deleted; re-run after checking", err)
+                    self.assertNotIn("verified", err)
+
+    def _fresh(self):
+        """Start a subtest from a new copy of the project."""
+        self.tearDown()
+        self.setUp()
+
+    def test_interrupt_right_after_a_rename_is_judged_from_the_disk(self):
+        # a step counter set after each rename missed this one: the rollback then moved, and named, the wrong folders
+        bi, idx, corpus, state = self._interrupt_env()
+        rc, raised, err, calls = self._run_injected(bi, {2: ("after", KeyboardInterrupt())})
+        self.assertIsInstance(raised, KeyboardInterrupt, err)
+        self.assertEqual(calls[2:], [("rename", "corpus", "stage"), ("rename", "old", "corpus")])
+        self.assertIn("previous outputs are unchanged (verified)", err)
+        self.assertEqual(self._disk(state), self.UNCHANGED)
+
+    def _run_with_unreadable_index(self, bi, idx, fail_replace=None):
+        """The index cannot be read once publishing has begun (the first rename or replace arms the fault)."""
+        real_sha, real_rename = bi._sha, bi.os.rename
+        armed = []
+
+        def sha(path):
+            if armed and Path(path).name == idx.name:
+                raise PermissionError("injected: index unreadable")
+            return real_sha(path)
+
+        def rename(a, b):
+            armed.append(1)
+            return real_rename(a, b)
+
+        with mock.patch.object(bi, "_sha", sha), mock.patch.object(bi.os, "rename", rename):
+            return self._run_failing(bi, fail_replace=fail_replace)
+
+    def test_unreadable_index_during_verification_is_never_verified(self):
+        for fail_replace in (None, PermissionError("injected index replace")):
+            with self.subTest(fail_replace=fail_replace):
+                self._fresh()
+                bi, idx, corpus, state = self._interrupt_env()
+                rc, err = self._run_with_unreadable_index(bi, idx, fail_replace)
+                self.assertEqual(rc, 1, err)
+                self.assertNotIn("verified", err)
+                old, stage = self._paths()
+                self.assertIsNotNone(old)  # the old corpus is still there, under its set-aside name
+                self.assertIn(f"inconsistent: previous corpus at {old}, new build at {corpus}, index is unknown; "
+                              "nothing was deleted; re-run after checking", err)
+                self.assertEqual(sorted(p.name for p in old.iterdir()), state[1])
+                self.assertEqual(sorted(p.name for p in corpus.iterdir()), sorted(state[1] + [self.ADDED]))
+
+    def test_first_run_with_nothing_before(self):
+        bi = self._load_script()
+        rc, raised, err, calls = self._run_injected(bi, {1: ("after", KeyboardInterrupt())})
+        self.assertEqual(calls, [("rename", "stage", "corpus"), ("rename", "corpus", "stage")])
+        self.assertIsInstance(raised, KeyboardInterrupt, err)
+        self.assertIn("previous outputs are unchanged (verified)", err)
+        self.assertEqual(list(self.out.iterdir()), [])
+        rc, raised, err, calls = self._run_injected(bi, {2: ("before", PermissionError("injected"))})
+        self.assertEqual(rc, 1, err)
+        self.assertIn("previous outputs are unchanged (verified)", err)
+        self.assertEqual(list(self.out.iterdir()), [])
+        rc, raised, err, calls = self._run_injected(bi, {})
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["corpus", "rag.sqlite"])
 
 
 if __name__ == "__main__":
