@@ -753,12 +753,12 @@ class GapsPinnedByRulings(unittest.TestCase):
     def test_set_f1_and_citation_details_show_counts_not_items(self):
         """Ruled an accepted property of a score: set_f1's p/r/f1 and the citation scorer's count follow
         from how many items the output holds. The items themselves are withheld."""
-        r = score("set_f1", '["alice.synthetic@example.test", "4111111111111111", "x"]', {"expected": ["x"]})
-        self.assertIn("p=0.333", r["detail"])
-        self.assertIn("extra=<withheld>", r["detail"])
-        r = score("citation_present", "see [alice.synthetic] and [4111111111111111]", allowed=["d"])
-        self.assertIn("cites 2 unknown id(s) <withheld>", r["detail"])
-        for d in (r["detail"],):
+        f1 = score("set_f1", '["alice.synthetic@example.test", "4111111111111111", "x"]', {"expected": ["x"]})
+        self.assertIn("p=0.333", f1["detail"])
+        self.assertIn("extra=<withheld>", f1["detail"])
+        cite = score("citation_present", "see [alice.synthetic] and [4111111111111111]", allowed=["d"])
+        self.assertIn("cites 2 unknown id(s) <withheld>", cite["detail"])
+        for d in (f1["detail"], cite["detail"]):
             self.assertNotIn("alice", d)
             self.assertNotIn("4111", d)
 
@@ -830,6 +830,77 @@ class GapsPinnedByRulings(unittest.TestCase):
             for name in ("results.jsonl", "EVAL.md", "run.json"):
                 path = d / "o" / name
                 self.assertFalse(path.exists(), name)                  # so the address is in none of them
+
+    @unittest.skipUnless(HAS_LC, "llm-client sibling missing")
+    def test_a_kept_span_straddling_n_is_cut_at_n(self):
+        """A span the policy keeps is not a replacement, so `retained` treats its characters as plain text
+        and cuts them at n like any other: no character at n or later appears, even from a kept value."""
+        policy = json.loads((LC_DIR / "tests" / "fixtures" / "llm-policy.json").read_text(encoding="utf-8"))
+        policy["classes"]["person_identifier"]["rules"] = {"llm": "keep"}
+        address = "alice.synthetic@example.test"
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "policy.json").write_text(json.dumps(policy), encoding="utf-8")
+            gate = ev.sibling("outbound_privacy").load({"policy": str(Path(d) / "policy.json"), "approval_ref": "D-1"},
+                                                       sends=True, base_dir=Path(d), who="test")
+        for n in (60, 300):
+            text = "x" * (n - 11) + " " + address + " AFTER_LIMIT"
+            self.assertEqual(gate.redaction_spans(text), [])
+            self.assertEqual(ev.retained(gate, text, n), text[:n])
+
+
+OP_DIR = resolve("outbound-privacy", start=MOD, optional=True, fallback="tests that need it are skipped")
+
+
+@unittest.skipUnless(OP_DIR is not None, "outbound-privacy sibling missing")
+class ParkedAtTheRoundCap(unittest.TestCase):
+    """Findings of the last adversary pass on Task 7 (e835b3c). The fix-round cap was reached, so a
+    controller ruling parked them; each is routed to the final review's fix wave, because each fails
+    open on what the task exists to guarantee. The tests assert what a user would want."""
+    ADDRESS = "alice.synthetic@example.test"
+    POLICY = OP_DIR / "tests" / "fixtures" / "policy.json" if OP_DIR else None
+
+    def run_one(self, cfg, client):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "c.jsonl").write_text('{"id": "a", "input": "x", "scorers": ["exact"], "expected": "x"}\n',
+                                             encoding="utf-8")
+            cfg = dict(cfg, cases=str(Path(d) / "c.jsonl"), model_under_test="m", out_dir=str(Path(d) / "o"))
+            return ev.run_eval(cfg, client)["results"][0]
+
+    @unittest.expectedFailure
+    def test_a_client_gate_loaded_outside_sys_modules_still_wins_over_an_eval_opt_out(self):
+        """Gap (e835b3c F1): `_is_gate` finds a Gate's source through sys.modules, so the client's real
+        policy gate, loaded with runpy, is not recognised and the eval's opt-out lets the address through.
+        Parked at the round cap by a controller ruling; routed to the final review's fix wave."""
+        import runpy
+        op = runpy.run_path(str(OP_DIR / "outbound_privacy.py"))
+        client = ev.ScriptedClient({"a": self.ADDRESS})
+        client.privacy = op["load"]({"policy": str(self.POLICY), "approval_ref": "C"}, sends=True,
+                                    base_dir=Path("."), who="client")
+        self.assertEqual(client.privacy.redact_text(self.ADDRESS), "[EMAIL]")
+        row = self.run_one({"retain_output_preview": True, "privacy": {"policy": None, "approval_ref": "E"}}, client)
+        self.assertEqual(row["output_preview"], "[EMAIL]")
+
+    @unittest.expectedFailure
+    def test_a_card_cut_short_by_an_overlapping_detection_is_not_exposed(self):
+        """Gap (e835b3c F2): on the full text an email that starts in a card's last group takes those
+        digits, so the card is not detected; the rest of the card before n is kept and twelve digits show.
+        Parked at the round cap by a controller ruling; routed to the final review's fix wave."""
+        gate = ev.sibling("outbound_privacy").load({"policy": str(self.POLICY), "approval_ref": "T"}, sends=True,
+                                                   base_dir=Path("."), who="test")
+        text = " " * 281 + "4111 1111 1111 1111-abc@example.test"
+        got = ev.retained(gate, text, 300)
+        self.assertNotIn("4111", got)
+        self.assertNotIn("1111", got)
+
+    @unittest.expectedFailure
+    def test_a_gate_with_a_blank_approval_ref_is_not_a_privacy_decision(self):
+        """Gap (e835b3c F3): Gate's constructor accepts a blank approval_ref that `load` refuses, and
+        `_is_gate` checks only the class, so such a hand-built opt-out turns retention on with no decision.
+        Parked at the round cap by a controller ruling; routed to the final review's fix wave."""
+        client = ev.ScriptedClient({})
+        client.privacy = ev.sibling("outbound_privacy").Gate(approval_ref=" ", policy=None, _redact=None)
+        with self.assertRaises(ev.ConfigError):
+            ev.preview_gate({"retain_output_preview": True}, client)
 
 
 if __name__ == "__main__":
