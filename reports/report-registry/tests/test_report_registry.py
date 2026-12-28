@@ -355,6 +355,51 @@ class DeclaredColumnsTest(Case):
         with self.assertRaisesRegex(rc.ReportError, "No approved source"):
             self.run_all(FakeStatements([("id", "INT")], []))
 
+    def test_returned_name_differing_only_in_case_is_accepted(self):
+        """Brief, Review Focus: the warehouse may fold case; positions and types still decide."""
+        r = self.run_all(FakeStatements([("ID", "INT"), ("ACTIVE", "BOOLEAN"), ("Country", "STRING"),
+                                         ("QTY", "INT")], []))
+        self.assertEqual(r.columns, ["ID", "ACTIVE", "Country", "QTY"])
+        self.assertEqual(r.basis, "certified")
+
+    @unittest.expectedFailure
+    def test_fewer_driver_types_than_columns_are_refused(self):
+        """Open gap: zip() stops at the shorter list, so columns the driver sent no type for are never type-checked.
+        A user would want a partial type list refused (or the rest checked); left open because the brief only
+        checks types 'where the driver returned one'."""
+        names = [n for n, _t in DECLARED]
+        with self.execute_returning(names, [], types=["INT", "BOOLEAN"]):
+            with self.assertRaises(rc.ReportError):
+                self.run_all(FakeStatements(DECLARED, []))
+
+    def test_alias_table_fails_closed_on_a_real_driver_synonym(self):
+        """Pins the ruling (aliases only for identical engine types, fail closed): Spark's TIMESTAMP_LTZ is a
+        synonym of TIMESTAMP but is not in the table, so a certified report declaring TIMESTAMP is refused
+        until the table gains it."""
+        self.declare([{"name": "at", "type": "TIMESTAMP", "label": "at"}])
+        with self.assertRaises(rc.ReportError):
+            self.run_all(FakeStatements([("at", "TIMESTAMP_LTZ")], []))
+
+    def test_every_alias_pair_sits_in_one_value_check_family(self):
+        """The alias table and the value-check families are two vocabularies; an alias across families would
+        let a changed type through."""
+        c = rc.report_contract
+        families = (c.STRING_TYPES, c.INT_TYPES, c.NUM_TYPES, c.DATE_TYPES, c.TS_TYPES, c.BOOL_TYPES)
+        for alias, canonical in c.TYPE_ALIASES.items():
+            known = [any(t in f for f in families) for t in (alias, canonical)]
+            if all(known):
+                with self.subTest(alias=alias):
+                    self.assertTrue(any(alias in f and canonical in f for f in families))
+
+    @unittest.expectedFailure
+    def test_every_alias_name_is_a_known_type(self):
+        """Open gap: SHORT, BYTE and DEC are aliases here but not in the value-check families, so a contract
+        cannot declare them (validation rejects them) although the driver can report them. Left open: adding
+        them changes the contract's accepted types, which this task was not asked to do."""
+        c = rc.report_contract
+        unknown = sorted(n for pair in c.TYPE_ALIASES.items() for n in pair if n not in c.ALL_TYPES)
+        self.assertEqual(unknown, [])
+
     def test_malformed_column_entry_is_a_report_error(self):
         self.declare(["id"])
         with self.assertRaises(rc.ReportError):
@@ -364,6 +409,39 @@ class DeclaredColumnsTest(Case):
         sx = FakeStatements([("qty", "INT"), ("id", "INT")], [])
         r = self.run_all(sx, columns=["qty", "id"])
         self.assertEqual(r.columns, ["qty", "id"])
+
+
+@unittest.skipUnless(HAVE_OPENPYXL, "needs openpyxl")
+class ExcelRefusalTest(Case):
+    """The same refusals hold on the xlsx path, before any file exists."""
+
+    def refused(self, sx):
+        with self.assertRaises(rc.ReportError) as ctx:
+            self.service(sx).export_report("RPT-001", fmt="xlsx")
+        exports = self.dir / "exports"
+        self.assertEqual(list(exports.iterdir()) if exports.exists() else [], [])
+        return str(ctx.exception)
+
+    def test_extra_column_refused_before_a_workbook_exists(self):
+        self.assertIn("extra_col", self.refused(FakeStatements(DECLARED + [("extra_col", "STRING")], [])))
+
+    def test_reordered_columns_refused(self):
+        self.refused(FakeStatements([DECLARED[1], DECLARED[0]] + DECLARED[2:], []))
+
+    def test_type_change_refused(self):
+        self.refused(FakeStatements([("id", "STRING")] + DECLARED[1:], []))
+
+    def test_wide_and_narrow_rows_refused(self):
+        self.refused(FakeStatements(DECLARED, [ROW + ["extra"]]))
+        self.refused(FakeStatements(DECLARED, [ROW[:2]]))
+
+    def test_dict_row_refused(self):
+        sx = FakeStatements(DECLARED, [{"a": 1, "b": 2, "c": 3, "d": 4}])
+        self.refused(sx)
+
+    def test_conforming_result_still_exports(self):
+        out = self.service(FakeStatements(DECLARED, [ROW])).export_report("RPT-001", fmt="xlsx")
+        self.assertTrue(Path(out["path"]).is_file())
 
 
 def fake_server_deps() -> dict:
