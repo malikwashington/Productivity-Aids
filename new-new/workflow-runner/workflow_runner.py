@@ -7,10 +7,15 @@ State lives in one SQLite file (runs, steps, outputs, approvals, effects), so `r
 already succeeded and a side-effect step whose explicit idempotency key has succeeded before - in ANY
 run - returns its recorded output instead of running again. The effect is recorded as `started` before
 dispatch and `done` after; a step left `started` by a crash becomes `needs_review` on resume and runs
-only when re-run with `--force <step>`.
+only when re-run with `--force <step>`. A force applies to that one resume of that one run; for a
+`handler` step it runs the handler even though its trigger (a failed step's goto) did not fire.
 
 Step fields:
     id, type          cmd (argv list, no shell) | python ("module:function") | approval | llm | branch
+                      cmd return code: 0 = success; > 0 = the command reported failure (CmdExit, a
+                      NotApplied: retried); < 0 = killed by a signal on POSIX (ambiguous, see effect).
+                      On a non-zero code stdout is not read. On 0, output that does not decode fails the
+                      step and is not passed on; output.json only if stdout is JSON.
     needs             ids this step waits for
     retry             {"max": 2, "backoff": 5}   retries after the first attempt; exponential backoff s
     timeout           seconds (cmd/python/llm: per attempt; approval: deadline, then REJECTED)
@@ -19,7 +24,26 @@ Step fields:
     on_fail           stop (default) | continue | goto:<step-id>  (run that step, its descendants, stop)
     handler           true = only ever runs as a goto target (rollback / cleanup / alert)
     effect            read | write | irreversible.  write/irreversible steps are idempotency-cached.
+                      Such a step is NOT retried after an ambiguous failure (any exception that is not
+                      NotApplied, and not a positive cmd exit code, e.g. a lost reply after the call
+                      went out, or a cmd killed by a signal):
+                      it goes to needs_review with the effect kept 'started'; recover with --force <step>.
+                      A python step raises NotApplied (a StepFailed subclass) to say it changed nothing,
+                      which keeps the retry.
                       An irreversible step must have an approval among its transitive needs.
+    dedupes           true = the destination deduplicates on the key the runner passes, so an ambiguous
+                      failure is retried anyway. Must be the JSON boolean true or false; any other value
+                      is a validation error. For a python step the target must declare idempotency_key,
+                      or run/resume refuses the workflow (WorkflowError naming the step). This check
+                      is a preflight, with these costs: the target module of every such step is
+                      imported before any step runs, so its import side effects happen before approvals
+                      and earlier steps; an import failure stops the run (exit 2) even if that step is
+                      never reached; a module that an earlier step generates cannot be used with
+                      dedupes; and the check runs again on every resume.
+The key is passed only to a cached step (non-read effect, or an idempotency_key): to cmd as env
+WORKFLOW_IDEMPOTENCY_KEY, to python as keyword idempotency_key, and only if the callable actually called
+(its own signature, not followed through __wrapped__) declares it as a keyword-passable parameter.
+A bare **kwargs is not a declaration. An uncached read step never gets a key.
 Templates: "{{params.x}}", "{{steps.<id>.output.<key>}}", "{{steps.<id>.status}}", "{{run.id}}".
 Unknown names are errors. A string that is exactly one placeholder keeps the value's JSON type.
 
@@ -52,7 +76,9 @@ import datetime as dt
 import hashlib
 import importlib
 import importlib.util
+import inspect
 import json
+import locale
 import os
 import re
 import sqlite3
@@ -73,6 +99,9 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 from _kitpath import resolve as resolve_module  # noqa: E402
 
+if __name__ == "__main__":  # a step doing `import workflow_runner` must get this module, not a second copy
+    sys.modules.setdefault("workflow_runner", sys.modules[__name__])
+
 
 class WorkflowError(Exception):
     """Bad workflow definition or bad input (exit 2)."""
@@ -82,8 +111,39 @@ class StepFailed(Exception):
     pass
 
 
+class NotApplied(StepFailed):
+    """The step says definitively that it changed nothing, so a retry cannot repeat an effect."""
+
+
+class CmdExit(NotApplied):
+    """A cmd step exited non-zero. Treated as not applied: the process reported a refusal, not a lost reply."""
+
+
 class StepTimeout(StepFailed):
     """The attempt was abandoned or killed at its deadline; it may have acted before that."""
+
+
+class CmdSignalled(StepFailed):
+    """A cmd step was ended by a signal (negative return code). It reported nothing, so it may have acted."""
+
+
+def declares_keyword(fn, name) -> bool:
+    """True if the callable that will actually be called names `name` as a keyword-passable parameter.
+
+    The signature is not followed through `__wrapped__` (a decorator may be the one that takes the key),
+    and a bare **kwargs is not a declaration (it may forward the keyword somewhere that rejects it).
+    """
+    try:
+        p = inspect.signature(fn, follow_wrapped=False).parameters.get(name)
+    except (TypeError, ValueError):
+        return False
+    return p is not None and p.kind in (inspect.Parameter.KEYWORD_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+
+
+def decode_output(data: bytes, errors="strict") -> str:
+    """Decode captured output as `subprocess.run(text=True)` would: locale encoding, universal newlines."""
+    text = data.decode(locale.getpreferredencoding(False), errors)
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def utcnow() -> str:
@@ -239,6 +299,8 @@ def validate(wf) -> list:
                         errs.append(f"{sid}: '{tid}' is in {side} so it must list '{sid}' in needs")
         if t == "approval" and effect_of(s) == "irreversible":
             errs.append(f"{sid}: an approval step cannot itself be irreversible")
+        if "dedupes" in s and not isinstance(s["dedupes"], bool):
+            errs.append(f"{sid}: dedupes must be the JSON boolean true or false, not {s['dedupes']!r}")
         of = s.get("on_fail", "stop")
         if not (of in ("stop", "continue") or goto_target(s)):
             errs.append(f"{sid}: on_fail must be stop | continue | goto:<step-id>")
@@ -469,7 +531,7 @@ class Runner:
         self.sleep, self.clock = sleep, clock
         self.steps = step_map(wf)
         self.order = topo_order(wf)
-        self.force = set()
+        self.force_run, self.force = None, frozenset()  # set only for the length of one forced resume
         self.log = log or (lambda msg: print(msg, file=sys.stderr))
 
     # -- public
@@ -477,6 +539,7 @@ class Runner:
         errs = validate(self.wf)
         if errs:
             raise WorkflowError("invalid workflow:\n  " + "\n  ".join(errs))
+        self.check_dedupes_targets()
         run_id = run_id or dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S-") + uuid.uuid4().hex[:6]
         if self.state.run(run_id):
             raise WorkflowError(f"run '{run_id}' exists - use resume")
@@ -500,7 +563,38 @@ class Runner:
                 raise WorkflowError(f"--force {sorted(force)[0]}: run is {run['status']}, no step is needs_review")
             self.log(f"run {run_id} already {run['status']}")
             return run["status"]
-        self.force = set(force or ())
+        self.check_dedupes_targets()
+        self.force_run, self.force = run_id, frozenset(force or ())
+        try:
+            return self.resume_run(run_id)
+        finally:  # however the resume ends, the force does not outlive it
+            self.force_run, self.force = None, frozenset()
+
+    def check_dedupes_targets(self):
+        """A python step with "dedupes": true must have a target that declares idempotency_key."""
+        for s in self.wf["steps"]:
+            if s.get("dedupes") is True and s.get("type") == "python":
+                try:
+                    fn = self.load_target(s["target"])
+                except Exception as exc:
+                    raise WorkflowError(f"{s['id']}: \"dedupes\": true but target {s['target']} cannot be "
+                                        f"loaded to check it: {type(exc).__name__}: {exc}") from None
+                if not declares_keyword(fn, "idempotency_key"):
+                    raise WorkflowError(f"{s['id']}: \"dedupes\": true but {s['target']} does not declare an "
+                                        f"idempotency_key parameter, so the destination cannot deduplicate")
+
+    def load_target(self, target):
+        mod_name, fn_name = target.split(":")
+        wf_dir = str(Path(self.wf["_path"]).parent)
+        if wf_dir not in sys.path:
+            sys.path.insert(0, wf_dir)
+        return getattr(importlib.import_module(mod_name), fn_name)
+
+    def forced(self, run_id, sid):
+        """True only for a step named by --force, inside the resume of the run it was given for."""
+        return run_id == self.force_run and sid in self.force
+
+    def resume_run(self, run_id):
         for sid, row in self.state.steps(run_id).items():
             if row["status"] == "running" and self.effect_started(row["idem_key"]):
                 # the process died after the effect was recorded as started and before it was marked done
@@ -514,7 +608,7 @@ class Runner:
                 raise WorkflowError(f"--force {sid}: step is {steps_now[sid]['status']}, not needs_review")
         for sid, row in self.state.steps(run_id).items():
             if row["status"] == "needs_review":
-                if sid not in self.force and self.effect_started(row["idem_key"]):
+                if not self.forced(run_id, sid) and self.effect_started(row["idem_key"]):
                     self.log(self.review_message(sid))  # still unresolved: stays needs_review
                 else:  # forced, or another run finished the shared key since: run_step decides
                     self.state.set_step(run_id, sid, status="pending", error=None)
@@ -561,7 +655,7 @@ class Runner:
                     continue
                 if allowed is not None and sid not in allowed:
                     continue
-                if allowed is None and sid in handlers:
+                if allowed is None and sid in handlers and not self.forced(run_id, sid):
                     continue
                 step = self.steps[sid]
                 need_st = [rows[n]["status"] for n in step.get("needs", [])]
@@ -597,6 +691,12 @@ class Runner:
         for sid in handlers:
             if self.state.steps(run_id)[sid]["status"] == "pending" and (allowed is None or sid not in allowed):
                 self.state.set_step(run_id, sid, status="skipped", error="handler not triggered")
+        for sid in sorted(self.force if run_id == self.force_run else ()):
+            # a forced step the loop never ran stays awaiting review
+            if self.state.steps(run_id)[sid]["status"] in ("pending", "skipped"):
+                msg = f"{self.review_message(sid)} (forced, but not reached in this run)"
+                self.state.set_step(run_id, sid, status="needs_review", error=msg)
+                self.log(msg)
         rows = self.state.steps(run_id)
         statuses = {r["status"] for r in rows.values()}
         if stopped or allowed is not None:
@@ -652,7 +752,7 @@ class Runner:
         cached = effect_of(step) != "read" or "idempotency_key" in step
         if cached:
             hit = self.state.q("SELECT * FROM effects WHERE idem_key=?", (key,))
-            if hit and hit[0]["status"] == "started" and sid not in self.force:
+            if hit and hit[0]["status"] == "started" and not self.forced(run_id, sid):
                 msg = self.review_message(sid)
                 self.state.set_step(run_id, sid, status="needs_review", error=msg)
                 self.log(msg)
@@ -676,7 +776,7 @@ class Runner:
             attempts += 1
             self.state.set_step(run_id, sid, status="running", attempts=attempts, started_at=utcnow())
             try:
-                output = self.dispatch(step, inputs)
+                output = self.dispatch(step, inputs, key if cached else None)  # no key, no effect record
             except StepTimeout as exc:
                 if cached:  # the attempt may still be running or have acted: keep 'started', no retry
                     msg = f"{self.review_message(sid)} ({exc})"
@@ -689,6 +789,13 @@ class Runner:
                     self.sleep(backoff * (2 ** i))
                 continue
             except Exception as exc:  # a failing step is data, not a crash
+                if cached and effect_of(step) != "read" and step.get("dedupes") is not True \
+                        and not isinstance(exc, NotApplied):
+                    # the attempt may have acted and only the reply was lost: keep 'started', no retry
+                    msg = f"{self.review_message(sid)} ({type(exc).__name__}: {exc})"
+                    self.state.set_step(run_id, sid, status="needs_review", ended_at=utcnow(), error=msg)
+                    self.log(msg)
+                    return "needs_review"
                 last = f"{type(exc).__name__}: {exc}"
                 self.log(f"{sid}: attempt {attempts} failed: {last}")
                 if i < max_retries and backoff:
@@ -729,33 +836,45 @@ class Runner:
             basis = {"run": ctx["run"]["id"], "inputs": inputs}  # no key: once per run, not once ever
         return sha256(step["id"] + "\n" + canon(basis))
 
-    def dispatch(self, step, inp):
+    def dispatch(self, step, inp, key=None):
         t, timeout = step["type"], step.get("timeout")
         if t == "cmd":
             env = dict(os.environ, **{k: str(v) for k, v in inp["env"].items()})
+            if key:
+                env["WORKFLOW_IDEMPOTENCY_KEY"] = key
             cwd = inp["cwd"] or str(Path(self.wf["_path"]).parent)
             try:
-                p = subprocess.run(inp["argv"], capture_output=True, text=True, timeout=timeout, env=env, cwd=cwd)
+                p = subprocess.run(inp["argv"], capture_output=True, timeout=timeout, env=env, cwd=cwd)
             except subprocess.TimeoutExpired:
                 raise StepTimeout(f"timed out after {timeout}s (process killed)")
-            out = {"returncode": p.returncode, "stdout": p.stdout[-20000:], "stderr": p.stderr[-4000:]}
+            if p.returncode != 0:  # classified by the return code alone; stdout is not looked at
+                err = decode_output(p.stderr, "replace").strip()[-300:]
+                if p.returncode < 0:  # POSIX: killed by signal -returncode, it reported nothing
+                    raise CmdSignalled(f"killed by signal {-p.returncode}: {err}")
+                raise CmdExit(f"exit {p.returncode}: {err}")
+            out = {"returncode": 0}
+            for stream, data in (("stdout", p.stdout), ("stderr", p.stderr)):
+                try:  # the output is passed on to later steps, so it is never altered to make it decode
+                    out[stream] = decode_output(data)
+                except UnicodeDecodeError as exc:
+                    raise StepFailed(f"exit 0 but {stream} is not valid {exc.encoding} "
+                                     f"(byte {exc.start}): output not passed on") from None
+            stdout = out["stdout"]
+            out["stdout"], out["stderr"] = stdout[-20000:], out["stderr"][-4000:]
             try:
-                out["json"] = json.loads(p.stdout)
-            except ValueError:
+                out["json"] = json.loads(stdout)
+            except Exception:  # ValueError, or RecursionError on deep nesting: there is no JSON output
                 pass
-            if p.returncode != 0:
-                raise StepFailed(f"exit {p.returncode}: {p.stderr.strip()[-300:]}")
             return out
         if t == "python":
-            mod_name, fn_name = inp["target"].split(":")
-            wf_dir = str(Path(self.wf["_path"]).parent)
-            if wf_dir not in sys.path:
-                sys.path.insert(0, wf_dir)
-            fn = getattr(importlib.import_module(mod_name), fn_name)
-            return self.with_timeout(lambda: fn(**inp["args"]), timeout)
+            fn = self.load_target(inp["target"])
+            kwargs = dict(inp["args"])
+            if key and declares_keyword(fn, "idempotency_key"):
+                kwargs["idempotency_key"] = key
+            return self.with_timeout(lambda: fn(**kwargs), timeout)
         if t == "llm":
             if self.client is None:
-                raise StepFailed("llm step needs a client (--client-config, or Runner(client=...))")
+                raise NotApplied("llm step needs a client (--client-config, or Runner(client=...))")
             req = make_request(inp["model"], [{"role": "user", "content": inp["prompt"]}],
                                inp["system"], inp["max_tokens"])
             resp = self.with_timeout(lambda: self.client.call(req), timeout)
@@ -765,7 +884,7 @@ class Runner:
             return {"text": get("text", ""), "stop_reason": get("stop_reason"),
                     "usage": usage if isinstance(usage, (dict, type(None))) else getattr(usage, "__dict__", str(usage)),
                     "cost_usd": get("cost_usd")}
-        raise StepFailed(f"unknown type {t}")
+        raise NotApplied(f"unknown type {t}")
 
     @staticmethod
     def with_timeout(fn, timeout):

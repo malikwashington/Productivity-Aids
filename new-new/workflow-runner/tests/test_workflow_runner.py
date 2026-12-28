@@ -1,5 +1,7 @@
 import io
 import json
+import os
+import re
 import sqlite3
 import sys
 import tempfile
@@ -38,7 +40,7 @@ class Base(unittest.TestCase):
         self.dir = Path(self.tmp.name)
         self.mod = "steps_" + uuid.uuid4().hex[:8]
         (self.dir / f"{self.mod}.py").write_text(
-            "import json, pathlib\n"
+            "import json, os, pathlib\n"
             "CALLS = {'flaky': 0}\n"
             "def bump(path, tag='x'):\n"
             "    p = pathlib.Path(path); n = int(p.read_text()) if p.exists() else 0\n"
@@ -47,8 +49,11 @@ class Base(unittest.TestCase):
             "    CALLS['flaky'] += 1\n"
             "    if CALLS['flaky'] <= fails: raise RuntimeError('transient')\n"
             "    return {'calls': CALLS['flaky']}\n"
+            "def _app(path, text):\n"
+            "    with open(path, 'a') as f: f.write(text)\n"
             "def boom():\n"
-            "    raise ValueError('broken')\n"
+            "    import workflow_runner\n"
+            "    raise workflow_runner.NotApplied('broken')\n"
             "def gate(path):\n"
             "    if not pathlib.Path(path).exists(): raise RuntimeError('not ready')\n"
             "    return {'ready': True}\n", encoding="utf-8")
@@ -162,6 +167,330 @@ class TestRun(Base):
         wf = self.wf([{"id": "f", "type": "python", "target": f"{self.mod}:boom", "retry": {"max": 1}}])
         self.assertEqual(self.runner(wf).start(run_id="r1"), "failed")
         self.assertEqual(self.state.steps("r1")["f"]["attempts"], 2)
+
+    def delivery_mod(self, body):
+        (self.dir / f"{self.mod}.py").write_text(
+            (self.dir / f"{self.mod}.py").read_text() + body, encoding="utf-8")
+
+    def test_lost_ack_not_redelivered(self):
+        log = self.dir / "deliveries.txt"
+        self.delivery_mod(
+            "def send(path, idempotency_key=None):\n"
+            "    _app(path, 'x')\n"
+            "    raise RuntimeError('connection reset after send')\n")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:send", "args": {"path": str(log)},
+                       "effect": "write", "idempotency_key": "k1", "retry": {"max": 1}}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "needs_review")
+        self.assertEqual(log.read_text(), "x")  # one delivery, not two
+        self.assertEqual(self.status("r1")["w"], "needs_review")
+        self.assertEqual(self.state.q("SELECT status FROM effects")[0]["status"], "started")
+        code, _, _ = self.cli("resume", "--workflow", wf["_path"], "--run", "r1")
+        self.assertEqual(code, 1)
+
+    def test_not_applied_is_retried(self):
+        log = self.dir / "deliveries.txt"
+        self.delivery_mod(
+            "import workflow_runner as _wr\n"
+            "def send(path, idempotency_key=None):\n"
+            "    if not os.path.exists(path + '.tried'):\n"
+            "        pathlib.Path(path + '.tried').write_text('1')\n"
+            "        raise _wr.NotApplied('refused before sending')\n"
+            "    _app(path, 'x'); return {'ok': True}\n")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:send", "args": {"path": str(log)},
+                       "effect": "write", "idempotency_key": "k1", "retry": {"max": 1}}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
+        self.assertEqual(log.read_text(), "x")
+        self.assertEqual(self.state.steps("r1")["w"]["attempts"], 2)
+
+    def test_dedupes_step_retried_with_same_key(self):
+        log = self.dir / "keys.txt"
+        self.delivery_mod(
+            "def send(path, idempotency_key=None):\n"
+            "    _app(path, str(idempotency_key) + '\\n')\n"
+            "    if pathlib.Path(path).read_text().count('\\n') < 2: raise RuntimeError('lost ack')\n"
+            "    return {'ok': True}\n")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:send", "args": {"path": str(log)},
+                       "effect": "write", "idempotency_key": "k1", "dedupes": True, "retry": {"max": 1}}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
+        keys = log.read_text().split()
+        self.assertEqual(len(keys), 2)
+        self.assertEqual(keys[0], keys[1])
+        self.assertNotEqual(keys[0], "None")
+
+    def test_cmd_receives_idempotency_key_env(self):
+        out = self.dir / "env.txt"
+        wf = self.wf([{"id": "c", "type": "cmd", "effect": "write", "idempotency_key": "k1",
+                       "argv": [PY, "-c", f"import os, pathlib; pathlib.Path({str(out)!r}).write_text(os.environ['WORKFLOW_IDEMPOTENCY_KEY'])"]}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
+        self.assertEqual(out.read_text(), self.state.steps("r1")["c"]["idem_key"])
+
+    def test_cmd_nonzero_exit_still_retried(self):
+        wf = self.wf([{"id": "c", "type": "cmd", "effect": "write", "retry": {"max": 1},
+                       "argv": [PY, "-c", "import sys; sys.exit(3)"]}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "failed")
+        self.assertEqual(self.state.steps("r1")["c"]["attempts"], 2)
+
+    def test_recovery_after_review(self):
+        log = self.dir / "deliveries.txt"
+        self.delivery_mod(
+            "def send(path, idempotency_key=None):\n"
+            "    first = not os.path.exists(path)\n"
+            "    _app(path, 'x')\n"
+            "    if first: raise RuntimeError('lost ack')\n"
+            "    return {'ok': True}\n")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:send", "args": {"path": str(log)},
+                       "effect": "write", "idempotency_key": "k1", "retry": {"max": 1}}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "needs_review")
+        code, _, _ = self.cli("resume", "--workflow", wf["_path"], "--run", "r1", "--force", "w")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.status("r1")["w"], "succeeded")
+        self.assertEqual(log.read_text(), "xx")
+
+    def test_dedupes_must_be_boolean(self):
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:boom", "dedupes": "false"}])
+        errs = wr.validate(wf)
+        self.assertTrue(any("w" in e and "dedupes" in e for e in errs), errs)
+        with self.assertRaises(wr.WorkflowError):
+            self.runner(wf).start(run_id="r1")
+
+    def test_string_dedupes_never_retries(self):
+        log = self.dir / "deliveries.txt"
+        self.delivery_mod(
+            "def send(path):\n"
+            "    _app(path, 'x')\n"
+            "    raise RuntimeError('lost ack')\n")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:send", "args": {"path": str(log)},
+                       "effect": "write", "idempotency_key": "k1", "dedupes": "false", "retry": {"max": 1}}])
+        with self.assertRaises(wr.WorkflowError):
+            self.runner(wf).start(run_id="r1")
+        self.assertFalse(log.exists())
+
+    def test_positional_only_idempotency_key_not_passed_by_keyword(self):
+        self.delivery_mod("def send(idempotency_key=None, /):\n    return {'ok': True}\n")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:send", "effect": "write",
+                       "idempotency_key": "k1"}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
+
+    def test_key_goes_to_the_decorator_that_declares_it(self):
+        log = self.dir / "deliveries.txt"
+        self.delivery_mod(
+            "import functools\n"
+            "def deduplicate(send):\n"
+            "    seen = set()\n"
+            "    @functools.wraps(send)\n"
+            "    def wrapped(path, *, idempotency_key=None):\n"
+            "        _app(path, 'k:' + str(idempotency_key) + '\\n')\n"
+            "        if idempotency_key is not None and idempotency_key in seen: return {'dup': True}\n"
+            "        seen.add(idempotency_key)\n"
+            "        return send(path)\n"
+            "    return wrapped\n"
+            "@deduplicate\n"
+            "def publish(path):\n"
+            "    _app(path, 'sent\\n')\n"
+            "    if pathlib.Path(path).read_text().count('sent') == 1: raise RuntimeError('lost reply')\n")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:publish", "args": {"path": str(log)},
+                       "idempotency_key": "k1", "dedupes": True, "retry": {"max": 1}}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
+        key = self.state.steps("r1")["w"]["idem_key"]
+        self.assertEqual(log.read_text().split(), [f"k:{key}", "sent", f"k:{key}"])
+
+    def test_var_kwargs_is_not_a_declaration_of_the_key(self):
+        log = self.dir / "kwargs.txt"
+        self.delivery_mod("def send(path, **kw):\n    _app(path, repr(sorted(kw)))\n    return {'ok': True}\n")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:send", "args": {"path": str(log)},
+                       "effect": "write", "idempotency_key": "k1"}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
+        self.assertEqual(log.read_text(), "[]")
+
+    def test_uncached_read_step_gets_no_key(self):
+        out = self.dir / "env.txt"
+        program = (f"import os, pathlib; "
+                   f"pathlib.Path({str(out)!r}).write_text(repr(os.environ.get('WORKFLOW_IDEMPOTENCY_KEY')))")
+        wf = self.wf([{"id": "parse", "type": "python", "effect": "read", "target": "json:loads",
+                       "args": {"s": "[1]"}},
+                      {"id": "c", "type": "cmd", "effect": "read", "argv": [PY, "-B", "-c", program]}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
+        self.assertEqual(self.state.outputs("r1")["parse"], [1])
+        self.assertEqual(out.read_text(), "None")
+
+    def test_dedupes_python_target_must_declare_the_key(self):
+        log = self.dir / "deliveries.txt"
+        self.delivery_mod("def send(path, **kw):\n    _app(path, 'x')\n    raise RuntimeError('lost ack')\n")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:send", "args": {"path": str(log)},
+                       "effect": "write", "idempotency_key": "k1", "dedupes": True, "retry": {"max": 1}}])
+        with self.assertRaises(wr.WorkflowError) as cm:
+            self.runner(wf).start(run_id="r1")
+        self.assertIn("w:", str(cm.exception))
+        self.assertIn("idempotency_key", str(cm.exception))
+        self.assertFalse(log.exists())
+        self.assertIsNone(self.state.run("r1"))
+
+    def test_signal_killed_write_cmd_needs_review(self):
+        program = "import os, signal; print('sent', flush=True); os.kill(os.getpid(), signal.SIGTERM)"
+        wf = self.wf([{"id": "w", "type": "cmd", "effect": "write", "retry": {"max": 1},
+                       "argv": [PY, "-B", "-c", program]}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "needs_review")
+        self.assertEqual(self.state.steps("r1")["w"]["attempts"], 1)
+        self.assertIn("signal", self.state.steps("r1")["w"]["error"])
+        self.assertEqual([r["status"] for r in self.state.q("SELECT status FROM effects")], ["started"])
+
+    def test_signal_killed_read_cmd_fails(self):
+        program = "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"
+        wf = self.wf([{"id": "c", "type": "cmd", "effect": "read", "argv": [PY, "-B", "-c", program]}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "failed")
+        self.assertIn("signal", self.state.steps("r1")["c"]["error"])
+
+    def test_not_applied_retried_through_the_cli_script(self):
+        import subprocess
+        log = self.dir / "deliveries.txt"
+        self.delivery_mod(
+            "def send(path):\n"
+            "    from workflow_runner import NotApplied\n"
+            "    marker = pathlib.Path(path + '.tried')\n"
+            "    if not marker.exists():\n"
+            "        marker.write_text('1')\n"
+            "        raise NotApplied('refused before send')\n"
+            "    _app(path, 'x')\n"
+            "    return {'ok': True}\n")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:send", "args": {"path": str(log)},
+                       "effect": "write", "idempotency_key": "k1", "retry": {"max": 1}}])
+        p = subprocess.run([PY, "-B", str(HERE / "workflow_runner.py"), "run", "--workflow", wf["_path"],
+                            "--run-id", "r1", "--state-dir", str(self.dir / "clistate")],
+                           capture_output=True, text=True, cwd=str(self.dir))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(log.read_text(), "x")
+
+    def test_lookalike_not_applied_is_still_ambiguous(self):
+        log = self.dir / "deliveries.txt"
+        self.delivery_mod(
+            "class NotApplied(RuntimeError):\n"
+            "    pass\n"
+            "NotApplied.__module__ = '__main__'\n"
+            "def send(path):\n"
+            "    _app(path, 'x')\n"
+            "    raise NotApplied('reply lost')\n")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:send", "args": {"path": str(log)},
+                       "idempotency_key": "k1", "retry": {"max": 1}}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "needs_review")
+        self.assertEqual(log.read_text(), "x")
+        self.assertEqual([r["status"] for r in self.state.q("SELECT status FROM effects")], ["started"])
+
+    def test_forced_handler_runs_after_upstream_recovers(self):
+        log = self.dir / "deliveries.txt"
+        flag = self.dir / "check.flag"
+        self.delivery_mod(
+            "def check(flag):\n"
+            "    if not pathlib.Path(flag).exists():\n"
+            "        pathlib.Path(flag).write_text('1')\n"
+            "        raise RuntimeError('offline')\n"
+            "def send(path):\n"
+            "    first = not os.path.exists(path)\n"
+            "    _app(path, 'x')\n"
+            "    if first: raise RuntimeError('reply lost')\n"
+            "    return {'ok': True}\n")
+        wf = self.wf([{"id": "a", "type": "python", "target": f"{self.mod}:check", "args": {"flag": str(flag)},
+                       "effect": "read", "on_fail": "goto:w"},
+                      {"id": "w", "type": "python", "target": f"{self.mod}:send", "args": {"path": str(log)},
+                       "handler": True, "idempotency_key": "k1", "retry": {"max": 1}}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "needs_review")
+        self.assertEqual(self.runner(wf).resume("r1", force=["w"]), "succeeded")
+        self.assertEqual(self.status("r1")["w"], "succeeded")
+        self.assertEqual([r["status"] for r in self.state.q("SELECT status FROM effects")], ["done"])
+        self.assertEqual(log.read_text(), "xx")
+
+    def test_cmd_nonzero_exit_with_invalid_utf8_stderr_is_retried(self):
+        program = "import sys; sys.stderr.buffer.write(bytes([255])); sys.exit(3)"
+        wf = self.wf([{"id": "c", "type": "cmd", "effect": "write", "retry": {"max": 1},
+                       "argv": [PY, "-B", "-c", program]}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "failed")
+        self.assertEqual(self.state.steps("r1")["c"]["attempts"], 2)
+        self.assertEqual(self.state.q("SELECT status FROM effects"), [])
+
+    def rollback_wf(self, log):
+        # 'a' fails only in run "one" and then triggers rollback 'w'; the first rollback loses its reply
+        self.delivery_mod(
+            "def check(run):\n"
+            "    if run == 'one': raise RuntimeError('offline')\n"
+            "def rollback(path):\n"
+            "    first = not os.path.exists(path)\n"
+            "    _app(path, 'x')\n"
+            "    if first: raise workflow_runner_timeout('lost reply')\n"
+            "def workflow_runner_timeout(msg):\n"
+            "    import workflow_runner\n"
+            "    return workflow_runner.StepTimeout(msg)\n")
+        return self.wf([{"id": "a", "type": "python", "target": f"{self.mod}:check", "effect": "read",
+                         "args": {"run": "{{run.id}}"}, "on_fail": "goto:w"},
+                        {"id": "w", "type": "python", "target": f"{self.mod}:rollback",
+                         "args": {"path": str(log)}, "handler": True}])
+
+    def test_force_does_not_leak_into_a_later_run(self):
+        log = self.dir / "rollbacks.txt"
+        r = self.runner(self.rollback_wf(log))
+        self.assertEqual(r.start(run_id="one"), "needs_review")
+        r.resume("one", force=["w"])
+        self.assertEqual(log.read_text(), "xx")
+        self.assertEqual(r.start(run_id="two"), "succeeded")
+        self.assertEqual(self.status("two")["w"], "skipped")
+        self.assertEqual(log.read_text(), "xx")
+
+    def test_guard_reused_runner_unforced_resume_does_not_run_an_earlier_forced_handler(self):
+        """Guard, not a regression test: it passes at every earlier commit (resume always reset the force);
+        it pins the round-4 ruling that a resume of another run never sees an earlier force."""
+        log = self.dir / "rollbacks.txt"
+        r = self.runner(self.rollback_wf(log))
+        self.assertEqual(r.start(run_id="one"), "needs_review")
+        self.assertEqual(r.start(run_id="two"), "succeeded")
+        r.resume("one", force=["w"])
+        self.state.set_run("two", "failed")  # make run "two" resumable
+        self.assertEqual(r.resume("two"), "succeeded")
+        self.assertEqual(self.status("two")["w"], "skipped")
+        self.assertEqual(log.read_text(), "xx")
+
+    def test_refused_force_does_not_leak_into_a_later_run(self):
+        log = self.dir / "rollbacks.txt"
+        wf = self.rollback_wf(log)
+        r = self.runner(wf)
+        self.assertEqual(r.start(run_id="one"), "needs_review")
+        self.runner(wf).resume("one", force=["w"])  # another runner resolves the review
+        with self.assertRaises(wr.WorkflowError):
+            r.resume("one", force=["w"])  # refused: 'w' is no longer in needs_review
+        self.assertEqual(r.start(run_id="two"), "succeeded")
+        self.assertEqual(self.status("two")["w"], "skipped")
+        self.assertEqual(log.read_text(), "xx")
+
+    def test_cmd_undecodable_stdout_fails_and_is_not_passed_on(self):
+        sent = self.dir / "sent.txt"
+        self.delivery_mod("def write(path, value):\n    _app(path, repr(value))\n")
+        program = "import sys; sys.stdout.buffer.write(bytes([34, 255, 34]))"
+        wf = self.wf([{"id": "read", "type": "cmd", "effect": "read", "argv": [PY, "-B", "-c", program]},
+                      {"id": "write", "type": "python", "needs": ["read"], "target": f"{self.mod}:write",
+                       "args": {"path": str(sent), "value": "{{steps.read.output.json}}"}}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "failed")
+        self.assertEqual(self.status("r1"), {"read": "failed", "write": "skipped"})
+        self.assertIn("stdout", self.state.steps("r1")["read"]["error"])
+        self.assertIsNone(self.state.outputs("r1").get("read"))
+        self.assertFalse(sent.exists())
+
+    def test_cmd_write_with_undecodable_stdout_needs_review(self):
+        program = "import sys; sys.stdout.buffer.write(bytes([34, 255, 34]))"
+        wf = self.wf([{"id": "c", "type": "cmd", "effect": "write", "retry": {"max": 1},
+                       "argv": [PY, "-B", "-c", program]}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "needs_review")
+        self.assertEqual(self.state.steps("r1")["c"]["attempts"], 1)
+        self.assertEqual([r["status"] for r in self.state.q("SELECT status FROM effects")], ["started"])
+
+    def test_cmd_nonzero_exit_with_unparseable_stdout_is_retried(self):
+        program = "print('[' * 1000000); raise SystemExit(3)"
+        wf = self.wf([{"id": "c", "type": "cmd", "retry": {"max": 1}, "argv": [PY, "-B", "-c", program]}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "failed")
+        self.assertEqual(self.state.steps("r1")["c"]["attempts"], 2)
+        self.assertEqual(self.state.q("SELECT status FROM effects"), [])
+
+    def test_cmd_success_with_parser_breaking_stdout_has_no_json(self):
+        program = "print('[' * 1000000)"
+        wf = self.wf([{"id": "c", "type": "cmd", "effect": "read", "argv": [PY, "-B", "-c", program]}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
+        self.assertNotIn("json", self.state.outputs("r1")["c"])
 
     def bump_wf(self, counter, **extra):
         step = {"id": "w", "type": "python", "target": f"{self.mod}:bump", "args": {"path": counter},
@@ -523,6 +852,313 @@ class TestPlanGraphExport(Base):
         self.assertIn("timeout-minutes", gha)
         self.assertIn("needs.has_rows.outputs.take == 'then'", gha)
         self.assertNotIn("${{ github", gha)
+
+
+class TestCoverageGaps(Base):
+    """One test per gap found while verifying Task 8 that no earlier test pins."""
+
+    delivery_mod, cli = TestRun.delivery_mod, TestRun.cli
+
+    def effects(self):
+        return [r["status"] for r in self.state.q("SELECT status FROM effects")]
+
+    def extra_mod(self, body):
+        name = f"{self.mod}_{uuid.uuid4().hex[:6]}"
+        (self.dir / f"{name}.py").write_text(body, encoding="utf-8")
+        return name
+
+    # -- the dedupes preflight (ruling: it stays a preflight; its costs are pinned, not changed)
+
+    def test_preflight_import_side_effects_happen_before_approvals_and_earlier_steps(self):
+        """Pins the ruling: a dedupes target module is imported before any step, so its import side
+        effects happen while an approval earlier in the workflow is still pending."""
+        marker = self.dir / "imported.txt"
+        mod = self.extra_mod(f"import pathlib\npathlib.Path({str(marker)!r}).write_text('x')\n"
+                             "def send(idempotency_key=None):\n    return {'ok': True}\n")
+        wf = self.wf([{"id": "ok", "type": "approval", "timeout": 3600, "message": "go?"},
+                      {"id": "w", "type": "python", "target": f"{mod}:send", "needs": ["ok"],
+                       "idempotency_key": "k1", "dedupes": True}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "paused")
+        self.assertEqual(self.status("r1")["w"], "pending")
+        self.assertTrue(marker.exists())
+
+    def test_preflight_import_failure_stops_the_run_even_if_the_step_is_never_reached(self):
+        """Pins the ruling: a dedupes target that cannot be imported stops run with exit 2 before any
+        step runs, even when a branch would never have reached that step."""
+        counter = self.dir / "count.txt"
+        wf = self.wf([{"id": "b", "type": "branch", "expr": "params.go == 'y'", "then": ["a"], "else": ["w"]},
+                      {"id": "a", "type": "python", "target": f"{self.mod}:bump", "args": {"path": str(counter)},
+                       "needs": ["b"]},
+                      {"id": "w", "type": "python", "target": f"{self.mod}_missing:send", "needs": ["b"],
+                       "idempotency_key": "k1", "dedupes": True}], params={"go": "y"})
+        code, _, err = self.cli("run", "--workflow", wf["_path"], "--run-id", "r1")
+        self.assertEqual(code, 2)
+        self.assertIn('w: "dedupes": true', err)
+        self.assertIn("cannot be loaded", err)
+        self.assertFalse(counter.exists())
+        self.assertIsNone(self.state.run("r1"))
+
+    def test_preflight_rejects_a_dedupes_module_that_an_earlier_step_generates(self):
+        """Pins the ruling: a module written by an earlier step cannot be a dedupes target, because the
+        preflight looks for it before that step has run."""
+        name = f"{self.mod}_generated"
+        source = "def send(idempotency_key=None):\n    return {'ok': True}\n"
+        program = f"import pathlib; pathlib.Path({str(self.dir / (name + '.py'))!r}).write_text({source!r})"
+        wf = self.wf([{"id": "gen", "type": "cmd", "effect": "read", "argv": [PY, "-B", "-c", program]},
+                      {"id": "w", "type": "python", "target": f"{name}:send", "needs": ["gen"],
+                       "idempotency_key": "k1", "dedupes": True}])
+        with self.assertRaises(wr.WorkflowError) as cm:
+            self.runner(wf).start(run_id="r1")
+        self.assertIn("cannot be loaded", str(cm.exception))
+        self.assertFalse((self.dir / f"{name}.py").exists())
+
+    def test_preflight_runs_again_on_every_resume(self):
+        """Pins the ruling: resume repeats the dedupes check, so a target that no longer declares the
+        key is refused on resume even though the run started with a valid one."""
+        mod = self.extra_mod("def send(idempotency_key=None):\n    return {'ok': True}\n")
+        wf = self.wf([{"id": "ok", "type": "approval", "timeout": 3600, "message": "go?"},
+                      {"id": "w", "type": "python", "target": f"{mod}:send", "needs": ["ok"],
+                       "idempotency_key": "k1", "dedupes": True}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "paused")
+        sys.modules[mod].send = lambda: {"ok": True}
+        with self.assertRaises(wr.WorkflowError) as cm:
+            self.runner(wf).resume("r1")
+        self.assertIn("does not declare", str(cm.exception))
+
+    @unittest.expectedFailure
+    def test_preflight_import_raising_system_exit_is_a_workflow_error(self):
+        """Open gap: a dedupes target whose import raises SystemExit escapes the preflight unconverted
+        (it catches Exception only), so the CLI can exit with that code, even 0, without running."""
+        mod = self.extra_mod("raise SystemExit(0)\n")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{mod}:send", "idempotency_key": "k1",
+                       "dedupes": True}])
+        got = None
+        try:
+            self.runner(wf).start(run_id="r1")
+        except BaseException as exc:  # noqa: B902 - the point is what escapes
+            got = exc
+        self.assertIsInstance(got, wr.WorkflowError)
+
+    def test_preflight_lets_keyboard_interrupt_through(self):
+        """Pins the choice: Ctrl-C during a preflight import is the operator stopping the process, so it
+        is not turned into a WorkflowError; no run is created."""
+        mod = self.extra_mod("raise KeyboardInterrupt\n")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{mod}:send", "idempotency_key": "k1",
+                       "dedupes": True}])
+        with self.assertRaises(KeyboardInterrupt):
+            self.runner(wf).start(run_id="r1")
+        self.assertIsNone(self.state.run("r1"))
+
+    # -- key passing
+
+    def test_cached_step_with_unsignaturable_builtin_gets_no_key(self):
+        """Pins the key rule: a callable inspect cannot read (a builtin type) does not declare the key,
+        so a cached step calls it without one and succeeds."""
+        wf = self.wf([{"id": "w", "type": "python", "target": "builtins:dict", "args": {"a": 1},
+                       "idempotency_key": "k1"}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
+        self.assertEqual(self.state.outputs("r1")["w"], {"a": 1})
+
+    def test_cached_step_with_partial_target_gets_the_key_it_declares(self):
+        """Pins the key rule for a functools.partial: its own signature (follow_wrapped=False) still
+        shows idempotency_key from the function it binds, so the key is passed."""
+        log = self.dir / "keys.txt"
+        self.delivery_mod("import functools\n"
+                          "def _send(path, tag, idempotency_key=None):\n"
+                          "    _app(path, tag + ':' + str(idempotency_key))\n    return {'ok': True}\n"
+                          "send_p = functools.partial(_send, tag='p')\n")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:send_p", "args": {"path": str(log)},
+                       "idempotency_key": "k1", "dedupes": True}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
+        self.assertEqual(log.read_text(), "p:" + self.state.steps("r1")["w"]["idem_key"])
+
+    # -- return codes and output
+
+    def test_signal_killed_cached_read_step_is_retried(self):
+        """Pins the brief: the ambiguous-failure rule covers non-read effects only, so a read step with a
+        declared idempotency_key (cached) is retried after a signal kill, then fails."""
+        program = "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"
+        wf = self.wf([{"id": "c", "type": "cmd", "effect": "read", "idempotency_key": "k1", "retry": {"max": 1},
+                       "argv": [PY, "-B", "-c", program]}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "failed")
+        self.assertEqual(self.state.steps("r1")["c"]["attempts"], 2)
+        self.assertEqual(self.effects(), [])
+
+    def test_signal_killed_dedupes_write_cmd_is_retried(self):
+        """Pins the dedupes promise: the destination deduplicates on WORKFLOW_IDEMPOTENCY_KEY, so even an
+        ambiguous signal kill of a write step is retried rather than sent to review."""
+        program = "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"
+        wf = self.wf([{"id": "w", "type": "cmd", "effect": "write", "idempotency_key": "k1", "dedupes": True,
+                       "retry": {"max": 1}, "argv": [PY, "-B", "-c", program]}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "failed")
+        self.assertEqual(self.state.steps("r1")["w"]["attempts"], 2)
+        self.assertEqual(self.effects(), [])
+
+    @unittest.skipIf(os.name != "nt", "Windows only: there a killed process has a positive exit code")
+    @unittest.expectedFailure
+    def test_windows_killed_write_cmd_needs_review(self):
+        """Open gap, untestable here: on Windows a killed process exits with a positive code, so it
+        looks like CmdExit and a write step is retried instead of going to review."""
+        program = "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"
+        wf = self.wf([{"id": "w", "type": "cmd", "effect": "write", "retry": {"max": 1},
+                       "argv": [PY, "-B", "-c", program]}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "needs_review")
+
+    def test_write_cmd_with_invalid_utf8_stderr_at_exit_0_needs_review(self):
+        """Pins the documented choice (same as before the task): on exit 0 stderr must decode too, as it
+        is passed on; if it does not, a write step that did run goes to review."""
+        program = "import sys; sys.stderr.buffer.write(bytes([255])); print('{}')"
+        wf = self.wf([{"id": "w", "type": "cmd", "effect": "write", "argv": [PY, "-B", "-c", program]}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "needs_review")
+        self.assertIn("stderr", self.state.steps("r1")["w"]["error"])
+        self.assertEqual(self.effects(), ["started"])
+
+    # -- deterministic failures before any effect (deferred in review)
+
+    @unittest.expectedFailure
+    def test_write_step_with_missing_module_fails_without_review(self):
+        """Open gap (deferred): an ImportError means the step never ran, yet a write step goes to
+        needs_review because every non-NotApplied exception is treated as ambiguous."""
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}_absent:send", "effect": "write"}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "failed")
+
+    @unittest.expectedFailure
+    def test_write_step_with_bad_arguments_fails_without_review(self):
+        """Open gap (deferred): arguments the target does not accept fail before it runs, yet a write
+        step goes to needs_review."""
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:bump", "args": {"nope": 1},
+                       "effect": "write"}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "failed")
+
+    @unittest.expectedFailure
+    def test_write_cmd_with_missing_binary_fails_without_review(self):
+        """Open gap (deferred): a binary that does not exist never ran, yet a write cmd step goes to
+        needs_review."""
+        wf = self.wf([{"id": "w", "type": "cmd", "effect": "write", "argv": [str(self.dir / "no-such-binary")]}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "failed")
+
+    # -- forced handlers
+
+    def test_forced_handler_without_needs_runs_at_its_declaration_position(self):
+        """Pins the documented --force behaviour: a forced handler runs although its trigger did not fire,
+        in topological order, so one with no needs declared first runs before its trigger reruns."""
+        log = self.dir / "order.txt"
+        flag = self.dir / "check.flag"
+        self.delivery_mod(
+            "def check(path, flag):\n"
+            "    _app(path, 'a ')\n"
+            "    if not pathlib.Path(flag).exists():\n"
+            "        pathlib.Path(flag).write_text('1')\n"
+            "        raise RuntimeError('offline')\n"
+            "def roll(path):\n"
+            "    first = 'w' not in pathlib.Path(path).read_text()\n"
+            "    _app(path, 'w ')\n"
+            "    if first: raise RuntimeError('reply lost')\n")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:roll", "args": {"path": str(log)},
+                       "handler": True, "idempotency_key": "k1"},
+                      {"id": "a", "type": "python", "target": f"{self.mod}:check", "effect": "read",
+                       "args": {"path": str(log), "flag": str(flag)}, "on_fail": "goto:w"}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "needs_review")
+        self.assertEqual(self.runner(wf).resume("r1", force=["w"]), "succeeded")
+        self.assertEqual(log.read_text().split(), ["a", "w", "w", "a"])
+
+    # -- parked at the round cap (final adversary, eed54e7)
+
+    @unittest.expectedFailure
+    def test_llm_dedupes_write_retry_passes_the_key(self):
+        """Parked gap (adversary eed54e7 F1): an llm write with dedupes is retried after a lost reply but the
+        key never reaches the client, so the destination cannot deduplicate and delivers twice. Parked at the
+        round cap by a controller ruling; routed to the final review's fix wave (it retries a write without
+        the key the task exists to require)."""
+        state, calls, deliveries = self.state, [], []
+
+        class Client:
+            def call(self, req):
+                key = state.steps("r1")["w"]["idem_key"]
+                received = key if key in repr(req) else None
+                if received is None or received not in calls:
+                    deliveries.append("sent")
+                calls.append(received)
+                if len(calls) == 1:
+                    raise RuntimeError("lost reply")
+                return {"text": "ok"}
+
+        wf = self.wf([{"id": "w", "type": "llm", "effect": "write", "prompt": "submit", "dedupes": True,
+                       "idempotency_key": "order42", "retry": {"max": 1}}])
+        try:
+            self.runner(wf, client=Client()).start(run_id="r1")
+        except wr.WorkflowError:  # refusing the configuration before any call is also acceptable
+            self.assertEqual(calls, [])
+            return
+        self.assertLessEqual(len(deliveries), 1)
+
+    @unittest.expectedFailure
+    def test_python_retry_never_calls_a_replacement_without_the_key(self):
+        """Parked gap (adversary eed54e7 F2): the preflight checks the target once, but each attempt loads it
+        again, so a target replaced after the first attempt by one that does not declare the key is retried
+        without it and the run succeeds. Parked at the round cap by a controller ruling; routed to the final
+        review's fix wave (it retries a write without the key the task exists to require)."""
+        log = self.dir / "keys.txt"
+        self.delivery_mod(
+            "def fallback(path):\n"
+            "    _app(path, 'None\\n')\n"
+            "def send(path, idempotency_key):\n"
+            "    _app(path, idempotency_key + '\\n')\n"
+            "    globals()['send'] = fallback\n"
+            "    raise RuntimeError('lost reply')\n")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:send", "args": {"path": str(log)},
+                       "dedupes": True, "idempotency_key": "order42", "retry": {"max": 1}}])
+        result = self.runner(wf).start(run_id="r1")
+        key = self.state.steps("r1")["w"]["idem_key"]
+        calls = log.read_text().split()
+        self.assertTrue(calls == [key, key] or (calls == [key] and result != "succeeded"), (result, calls))
+
+    @unittest.expectedFailure
+    def test_exception_with_undecodable_text_still_records_needs_review(self):
+        """Parked gap (adversary eed54e7 F3): an exception whose message holds a lone surrogate makes SQLite
+        refuse the needs_review error text, so the run and step stay 'running'. Parked at the round cap by a
+        controller ruling."""
+        self.delivery_mod(
+            "def send(path):\n"
+            "    _app(path, 'x')\n"
+            "    raise RuntimeError(b'lost reply \\xff'.decode('utf-8', 'surrogateescape'))\n")
+        log = self.dir / "deliveries.txt"
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:send", "args": {"path": str(log)},
+                       "idempotency_key": "order42", "retry": {"max": 1}}])
+        try:
+            result = self.runner(wf).start(run_id="r1")
+        except UnicodeEncodeError as exc:
+            result = f"raised {type(exc).__name__}"
+        got = (result, self.state.run("r1")["status"], self.status("r1")["w"], self.effects(), log.read_text())
+        self.assertEqual(got, ("needs_review", "needs_review", "needs_review", ["started"], "x"))
+
+    # -- documentation and hygiene findings
+
+    def test_docstring_keeps_the_irreversible_rule_under_effect(self):
+        """Regression (review, round 1): the irreversible-needs-approval line had drifted under dedupes."""
+        doc = wr.__doc__
+        self.assertLess(doc.index("An irreversible step must have an approval"), doc.index("    dedupes "))
+
+    def test_docs_say_force_is_scoped_and_runs_an_untriggered_handler(self):
+        """Regression (review, round 3): the docs did not say --force runs a handler whose trigger did not
+        fire, nor that a force applies to one resume of one run."""
+        for text in (wr.__doc__, (HERE / "README.md").read_text(encoding="utf-8")):
+            flat = " ".join(text.split())
+            self.assertIn("one resume of", flat)
+            self.assertIn("trigger", flat)
+
+    def test_docs_state_the_dedupes_preflight_costs(self):
+        """Pins the ruling that the preflight's costs are documented in the README and docstring."""
+        for text in (wr.__doc__, (HERE / "README.md").read_text(encoding="utf-8")):
+            flat = " ".join(text.split())
+            for phrase in ("before any step runs", "even if that step is never reached",
+                           "earlier step generates", "every resume"):
+                self.assertIn(phrase, flat)
+
+    def test_this_suite_opens_no_file_without_closing_it(self):
+        """Regression (checks, round 1): new tests leaked open files (ResourceWarning in the gate)."""
+        src = Path(__file__).read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"\bopen\([^)]*\)\.(?:read|write)\(", src), [])
 
 
 if __name__ == "__main__":
