@@ -223,7 +223,7 @@ class DeclaredColumnsTest(Case):
             self.assertEqual(self.run_all(sx).rows, [])
 
     def test_type_synonyms_accepted(self):
-        for decl, got in (("BIGINT", "LONG"), ("VARCHAR(20)", "STRING"), ("INTEGER", "INT"), ("BOOL", "BOOLEAN"),
+        for decl, got in (("BIGINT", "LONG"), ("INTEGER", "INT"), ("BOOL", "BOOLEAN"),
                           ("NUMERIC(10,2)", "DECIMAL"), ("REAL", "FLOAT")):
             with self.subTest(decl=decl, got=got):
                 self.registry.write_text(json.dumps({
@@ -244,7 +244,8 @@ class DeclaredColumnsTest(Case):
 
     def test_neighbouring_types_are_not_aliases(self):
         for decl, got in (("DECIMAL(18,2)", "DOUBLE"), ("INT", "BIGINT"), ("DOUBLE", "FLOAT"),
-                          ("TIMESTAMP", "TIMESTAMP_NTZ"), ("DATE", "TIMESTAMP")):
+                          ("TIMESTAMP", "TIMESTAMP_NTZ"), ("DATE", "TIMESTAMP"),
+                          ("VARCHAR(20)", "STRING"), ("CHAR(2)", "STRING"), ("TIMESTAMP", "DATETIME")):
             with self.subTest(decl=decl, got=got):
                 self.declare([{"name": "c", "type": decl, "label": "c"}])
                 with self.assertRaises(rc.ReportError):
@@ -266,6 +267,22 @@ class DeclaredColumnsTest(Case):
         with self.assertRaises(rc.ReportError):
             self.run_all(sx)
         self.assertEqual(sx.calls, [])
+
+    def test_row_width_must_match_declared_columns(self):
+        for rows in ([["1", "x", "JP", "2", "extra"]], [["1", "true"]], [ROW, ROW + ["extra"]]):
+            with self.subTest(rows=rows):
+                sx = FakeStatements(DECLARED, rows)
+                with self.assertRaises(rc.ReportError):
+                    self.run_all(sx)
+                with self.assertRaises(rc.ReportError):
+                    self.service(sx).export_report("RPT-001", fmt="csv")
+        exports = self.dir / "exports"
+        self.assertEqual(list(exports.iterdir()) if exports.exists() else [], [])
+
+    def test_malformed_column_entry_is_a_report_error(self):
+        self.declare(["id"])
+        with self.assertRaises(rc.ReportError):
+            self.run_all(FakeStatements([("id", "INT")], []))
 
     def test_picked_subset_is_checked_against_the_subset(self):
         sx = FakeStatements([("qty", "INT"), ("id", "INT")], [])

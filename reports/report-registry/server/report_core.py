@@ -268,13 +268,15 @@ class ReportRegistry:
                 f"Report {r['id']} has no contract fields ({', '.join(missing)}), so it cannot be run. "
                 "Each report in reports.json needs status, runnable, columns, parameters, approved_filters and "
                 "missing_columns; see reports.example.json.")
-        if any(not (c or {}).get('name') for c in r['columns']):
-            raise ReportError(f"Report {r['id']} declares a column with no name, so it cannot be run.")
         try:
             binding = report_contract.Report(r).resolve(params=params, filters=self._triples(filters),
                                                         columns=columns)
         except report_contract.ContractError as e:
             raise ReportError(str(e))
+        except (AttributeError, TypeError):
+            raise ReportError(f"Report {r['id']} has a malformed column declaration, so it cannot be run.")
+        if not all(isinstance(c, dict) and c.get('name') for c in r['columns']):
+            raise ReportError(f"Report {r['id']} declares a column with no name, so it cannot be run.")
         if not binding.columns:
             raise ReportError(f"Report {r['id']} resolves to no columns, so it cannot be run.")
         return binding
@@ -313,11 +315,14 @@ class ReportRegistry:
                 where = (where + ' AND ' if where else ' WHERE ') + ' AND '.join(conds)
         return f"SELECT {cols} FROM {source}{where}", bound + params
 
-    def _check_returned(self, r: dict, binding, cols: list[str], types: list | None) -> None:
+    def _check_returned(self, r: dict, binding, cols: list[str], types: list | None, rows: list) -> None:
         """Refuse a result whose shape differs from the contract: names, order, and declared types."""
         want = list(binding.columns)
         if [c.lower() for c in cols] != [c.lower() for c in want]:
             self._changed_view(r, binding, cols, want)
+        for row in rows:
+            if len(row) != len(want):
+                self._changed_view(r, binding, [f"a row of {len(row)} values"], [f"{len(want)} columns"])
         declared = [c for c in r.get('columns') or [] if c.get('name')]
         if [str(c['name']) for c in declared] != want:      # a picked subset: look each up by its exact name
             by_name = {str(c['name']): c for c in declared}
@@ -349,7 +354,7 @@ class ReportRegistry:
         binding = self._admit(r, filters, columns, params)
         sql, bound = self._select(r, filters, binding.columns, binding)
         cols, rows, _, types = self._execute(sql, bound, limit)
-        self._check_returned(r, binding, cols, types)
+        self._check_returned(r, binding, cols, types, rows)
         truncated = len(rows) > limit
         # with a row limit the warehouse cannot report the full count: total is known only when not truncated
         return Result(r['name'], cols, rows[:limit], None if truncated else len(rows), truncated, sql,
@@ -365,7 +370,7 @@ class ReportRegistry:
         binding = self._admit(r, filters, columns, params)
         sql, bound = self._select(r, filters, binding.columns, binding)
         cols, rows, _, types = self._execute(sql, bound, MAX_ROWS_EXPORT)
-        self._check_returned(r, binding, cols, types)
+        self._check_returned(r, binding, cols, types, rows)
         total = len(rows)
         if total > MAX_ROWS_EXPORT:
             raise ReportError(f'More than {MAX_ROWS_EXPORT:,} rows: add filters to export a smaller part of the report.')
