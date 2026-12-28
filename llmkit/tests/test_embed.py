@@ -125,6 +125,14 @@ class HTTPEmbedderTest(unittest.TestCase):
             self.assertNotIn(SECRET, sent)
             self.assertIn("contact", sent)
 
+    def test_missing_key_is_reported_before_the_privacy_decision(self):
+        """Pins the order: the key is read before the gate loads, so a missing key is the
+        error even when privacy is also missing; either way nothing is built."""
+        with mock.patch.dict(os.environ, {"OPENAI_API_KEY": ""}):
+            with self.assertRaises(embed.EmbedError) as cm:
+                embed.OpenAIEmbedder(privacy=None)
+        self.assertIn("OPENAI_API_KEY", str(cm.exception))
+
     def test_missing_key_names_variable(self):
         with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "  "}):
             with self.assertRaises(embed.EmbedError) as cm:

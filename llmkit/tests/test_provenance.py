@@ -246,6 +246,40 @@ class CliTest(unittest.TestCase):
             old.update(s.encode("utf-8") + b"\x01")
         self.assertEqual(core.content_hash(" Built it. ", ["s2 ", " s1"]), old.hexdigest())
 
+    def test_statement_ids_that_redact_alike_fail_the_whole_batch(self):
+        """Pins a ruling: two ids that redact to the same placeholder are refused (ValueError
+        in the gate), so the batch fails and nothing is sent, rather than one verdict being
+        given to the wrong statement."""
+        from llmkit.runners import claude_cli
+        from llmkit.tests.test_runners import FakeRun, POLICY, SECRET
+        run = FakeRun(stdout="{}")
+        runner = claude_cli(cwd=".", run=run, privacy={"policy": POLICY, "approval_ref": "D"})
+        items = [{"id": f"item-{SECRET}", "text": "a", "sources": ["s"]},
+                 {"id": "item-bob.synthetic@example.test", "text": "b", "sources": ["s"]}]
+        from unittest import mock
+        with mock.patch.object(judge.time, "sleep"):
+            out, failures = judge.judge_items(items, runner, attempts=2, log=lambda *_: None)
+        self.assertEqual(run.calls, [])
+        self.assertEqual(out["responses"], {})
+        self.assertEqual(len(failures), 1)
+        self.assertIn("same after redaction", failures[0][1])
+
+    def test_approval_ref_without_policy_is_an_explicit_opt_out(self):
+        """Pins a ruling: `--approval-ref` alone opts out under that approval and sends text
+        unredacted; it is a recorded decision, not a missing one."""
+        from functools import partial
+        from unittest import mock
+        from llmkit import runners
+        from llmkit.tests.test_runners import FakeRun, SECRET
+        item = {"id": "item-0001", "text": "Contact us", "sources": [SECRET]}
+        run = FakeRun(stdout='{"responses":{"item-0001":{"verdict":"supported","claims":[]}}}')
+        with mock.patch.object(runners, "claude_cli", partial(runners.claude_cli, cwd=".", run=run)), \
+             mock.patch.object(cli, "_load", return_value={"items": [item]}), \
+             mock.patch.object(cli.fsio, "atomic_write_json"):
+            code, _ = self.run_cli("judge", "--out-dir", ".", "--approval-ref", "D")
+        self.assertEqual(code, 0)
+        self.assertIn(SECRET, run.calls[0][1]["input"])
+
     def test_ungated_runner_without_redact_is_refused(self):
         items = core.build_worklist([{"ref": "a", "text": "t", "sources": ["s"]}], {})[0]
         with self.assertRaises(ValueError):

@@ -259,5 +259,80 @@ class SendPartsTest(unittest.TestCase):
         self.assertTrue(fake.calls)                   # the sends above did go out, redacted
 
 
+class CoverageTest(unittest.TestCase):
+    """Gaps found in verification that the tests above do not already hold."""
+
+    def test_model_names_outside_the_pattern_are_refused(self):
+        """Pins a ruling: `model` uses the same deliberate allowlist pattern as flag values
+        (a letter or digit, then letters, digits and . _ : -), so names with "/", "@" or a
+        bracketed suffix are refused rather than widening what reaches argv."""
+        for name in ("anthropic/claude-x", "claude@2025", "opus[1m]"):
+            with self.subTest(model=name):
+                with self.assertRaises(ValueError):
+                    claude_cli(name, run=FakeRun(), privacy=OPT_OUT)
+
+    def test_label_never_reaches_the_provider(self):
+        """`label` is not redacted because it is never sent: it names the call in logs and
+        errors only."""
+        fake = FakeRun()
+        runner = claude_cli(cwd=".", run=fake, privacy=GATED)
+        runner("hi", label=f"call {SECRET}")
+        runner.send_parts(["hi ", Json({"a": 1})], label=f"call {SECRET}")
+        self.assertEqual(len(fake.calls), 2)
+        self.assertNotIn(SECRET, repr(fake.calls))
+
+    def test_every_public_name_is_a_gated_factory_or_sends_nothing(self):
+        """A runner added to llmkit.runners (codex_cli, agy_cli, kimi_cli) without being
+        classified here fails, and every factory must return the gated runner type."""
+        from llmkit import runners
+        factories = {"claude_cli", "gated"}
+        sends_nothing = {"Runner", "RunnerError", "Json", "FencedJson", "redact_json",
+                         "render_parts"}
+        own = {n for n, v in vars(runners).items()
+               if not n.startswith("_") and getattr(v, "__module__", None) == runners.__name__}
+        self.assertEqual(own | set(runners.__all__), factories | sends_nothing,
+                         "classify each new public name; a runner factory must return gated(...)")
+        gated_type = type(gated(lambda p, *, label="": p, privacy=OPT_OUT, who="x"))
+        self.assertIs(type(claude_cli(run=FakeRun(), privacy=OPT_OUT)), gated_type)
+        self.assertNotIn("_claude_cli_raw", runners.__all__)
+
+    def test_relative_policy_path_is_read_from_the_working_directory(self):
+        """load_privacy resolves a relative policy path against the current directory."""
+        import os
+        rel = os.path.relpath(POLICY)
+        self.assertFalse(os.path.isabs(rel))
+        inner, seen = recording()
+        gated(inner, privacy={"policy": rel, "approval_ref": "D"}, who="x")(SECRET)
+        self.assertEqual(seen, ["[EMAIL]"])
+
+    def test_fixture_policy_redacts_the_synthetic_values(self):
+        """The copied fixture policy must keep redacting what these tests rely on."""
+        inner, seen = recording()
+        gated(inner, privacy=GATED, who="x")(f"{SECRET} {PHONE} {IBAN}")
+        self.assertEqual(seen, ["[EMAIL] [PHONE] [IBAN]"])
+
+    @unittest.skip("llm-client's fixture policy can be reached only by a path into that module, "
+                   "which the path lint rejects; the copy can drift (open for the final review)")
+    def test_fixture_policy_matches_llm_clients(self):
+        """Gap: llmkit/tests/fixtures/llm-policy.json is a copy of llm-client's fixture."""
+
+    @unittest.expectedFailure
+    def test_no_route_from_a_gated_runner_reaches_the_inner_runner(self):
+        """Gap: Python has no private memory; the inner runner stays reachable through
+        private slots and function closures (`runner._call.__closure__`). Public attributes
+        are covered above; introspection is a documented limit."""
+        inner, _ = recording()
+        runner = gated(inner, privacy=GATED, who="x")
+        seen, todo = set(), [runner._call, runner._send_parts]
+        while todo:
+            obj = todo.pop()
+            if id(obj) in seen:
+                continue
+            seen.add(id(obj))
+            self.assertIsNot(obj, inner)
+            for cell in getattr(obj, "__closure__", None) or ():
+                todo.append(cell.cell_contents)
+
+
 if __name__ == "__main__":
     unittest.main()
