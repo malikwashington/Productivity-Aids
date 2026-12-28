@@ -631,5 +631,162 @@ class FixRound3Test(unittest.TestCase):
         self.assertEqual(dp.current(incomplete, "dev").get("action"), "deploy")
 
 
+class CoverageTest(unittest.TestCase):
+    """Gaps found in verification that are pinned rulings, documented limits or open: one test each.
+    expectedFailure tests state what a user would want; they flip to unexpected success when fixed."""
+
+    def gate(self, approvers, who="ops", committer="", need=1):
+        gates = dp.evaluate({"envs": [{"name": "prod", "approvals_required": need}], "_ledger": Path("none.jsonl")},
+                            GOOD, "prod", approvers, who, "", committer)
+        return dict((g, (ok, d)) for g, ok, d in gates)["approvals"]
+
+    # -- identities the key keeps distinct, by ruling: the key unifies spelling, not people
+    def assert_distinct(self, a, b):
+        self.assertNotEqual(dp.identity_key(a), dp.identity_key(b), (a, b))
+        self.assertTrue(self.gate([a], committer=b)[0], (a, b))
+        self.assertTrue(self.gate([a, b], need=2)[0], (a, b))
+
+    def test_pin_trailing_dot_is_a_different_identity(self):
+        """Ruling: the key is not a fuzzy matcher; 'dev-1.' may be another account."""
+        self.assert_distinct("dev-1.", "dev-1")
+
+    def test_pin_underscore_is_not_a_hyphen(self):
+        """Ruling: only dash-like characters (Pd and U+2212) are unified; '_' is a different character."""
+        self.assert_distinct("dev_1", "dev-1")
+
+    def test_pin_doubled_hyphen_is_a_different_identity(self):
+        """Ruling: hyphens are mapped one for one, never collapsed."""
+        self.assert_distinct("dev--1", "dev-1")
+
+    def test_pin_cyrillic_homoglyph_is_a_different_identity(self):
+        """Ruling: NFKC does not fold scripts; a Cyrillic 'e' is another character. Confusable detection
+        needs an identity source the tool does not have (see the caller-asserted limit)."""
+        self.assert_distinct("d\u0435v-1", "dev-1")
+
+    # -- people the key merges, by ruling
+    def assert_merged(self, a, b):
+        self.assertEqual(dp.identity_key(a), dp.identity_key(b), (a, b))
+        self.assertFalse(self.gate([a], committer=b)[0], (a, b))
+        self.assertFalse(self.gate([a, b], need=2)[0], (a, b))
+
+    def test_pin_sharp_s_merges_with_ss(self):
+        """Ruling: casefold maps U+00DF to 'ss'; refusing a rare false merge is safer than a missed one."""
+        self.assert_merged("stra\u00dfe", "strasse")
+
+    def test_pin_kelvin_sign_merges_with_k(self):
+        """Ruling: NFKC maps U+212A KELVIN SIGN to 'K'; it is the same letter to a reader."""
+        self.assert_merged("\u212aim", "kim")
+
+    def test_pin_final_sigma_merges_with_sigma(self):
+        """Ruling: casefold maps the final sigma to sigma, so word-final form does not make a new person."""
+        self.assert_merged("\u03c3\u03b1\u03c2", "\u03c3\u03b1\u03c3")
+
+    def test_pin_zero_width_joiner_is_ignored(self):
+        """Ruling: every format character (Cf) is removed, ZWJ included, because it is invisible."""
+        self.assert_merged("dev\u200d-1", "dev-1")
+
+    # -- the "@" suffix
+    def test_pin_email_domain_made_of_time_characters_is_refused(self):
+        """Ruling: a suffix made only of time characters is a mistyped time, so 'bob@z.t' exits 2; the
+        approver must be named some other way. Accepted cost of never letting a mistyped time into a name."""
+        with self.assertRaises(dp.ConfigError):
+            dp.parse_approval("bob@z.t")
+
+    # -- the evidence record
+    def _record(self, approvals, who="ops", committer=""):
+        args = dp.build_parser().parse_args(["apply", "--config", "unused", "--artifact", GOOD, "--to", "prod",
+                                             "--who", who, "--committer", committer])
+        return dp.evidence_record({}, args, GOOD, approvals, "healthy", "2026-12-28T12:00:00Z")
+
+    def test_pin_evidence_record_carries_approver_names_as_given(self):
+        """Ruling: the record states what was asserted, including a spelling of the committer and duplicate
+        spellings, when another approver satisfied the gate; deploy-evidence sod and segregation-check
+        are the second layer that judges the record."""
+        rec = self._record([("alice", None), ("Dev-1", None), ("dev-1", None)], committer="dev-1")
+        self.assertEqual([a["name"] for a in rec["approvers"]], ["alice", "Dev-1", "dev-1"])
+        self.assertEqual(rec["committer"], "dev-1")
+
+    @unittest.expectedFailure
+    def test_gap_evidence_record_who_and_committer_are_stripped(self):
+        """Open: the ruling says the ledger and evidence keep the name 'as given (stripped)', but who and
+        committer are written unstripped (approver names are stripped); deferred as minor in review."""
+        rec = self._record([], who=" ops ", committer=" dev-1 ")
+        self.assertEqual((rec["who"], rec["committer"]), ("ops", "dev-1"))
+
+    def test_pin_ledger_gets_non_deploy_rows_that_readers_must_skip(self):
+        """Ruling: the outcome is its own row ({action: evidence}, no env/result); status, rollback and the
+        predecessor gate skip it. Outside readers that assume every row has an env must skip it too."""
+        row = {"action": "evidence", "evidence": "incomplete", "for_env": "dev", "digest": GOOD}
+        rows = [{"env": "dev", "digest": GOOD, "result": "healthy", "action": "deploy"}, row]
+        self.assertEqual(dp.current(rows, "dev")["action"], "deploy")
+        self.assertEqual(dp.last_healthy(rows, "dev")["digest"], GOOD)
+        self.assertTrue(dp.healthy_in(rows, "dev", GOOD))
+        self.assertNotIn("env", row)
+        self.assertNotIn("result", row)
+
+    def _script_that_appends(self, body):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        script = d / "deploy_evidence.py"
+        script.write_text(body, encoding="utf-8")
+        return d, script
+
+    @unittest.expectedFailure
+    def test_gap_another_promotes_identical_record_is_not_ours(self):
+        """Open: a concurrent second promote of the same digest, env and deployer in the same second writes a
+        record identical in every matched field, so it satisfies the match even if our own hook wrote
+        nothing. Telling them apart needs a unique run id in the record, which deploy-evidence has no field for."""
+        record = {"who": "ops", "env": "prod", "commit": "", "result": "healthy", "change_ref": "",
+                  "deployed_at": "2026-12-28T12:00:00Z", "artifacts": [{"name": "", "sha256": GOOD}]}
+        d, script = self._script_that_appends(
+            "import sys\na=sys.argv\nopen(a[a.index('--ledger')+1],'a').write(%r)\n" % (json.dumps(record) + "\n"))
+        # our hook "succeeds" but the line it appended is the other promote's, so this deploy has no record
+        saved = dp.sibling
+        dp.sibling = mock.Mock(return_value=script)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                ok = dp.hook_evidence({"_evidence": d / "evidence.jsonl"}, dict(record, trigger="manual"))
+        finally:
+            dp.sibling = saved
+        self.assertFalse(ok)
+
+    @unittest.expectedFailure
+    def test_gap_both_ledgers_configured_to_one_file_is_refused(self):
+        """Open: `ledger` and `evidence_ledger` pointing at one file interleave deploy rows into the
+        hash-chained evidence ledger and break `deploy-evidence verify`; config loading does not refuse it."""
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        cfg = {"envs": [{"name": "dev"}], "deploy": [sys.executable, "-c", "pass"],
+               "smoke": [sys.executable, "-c", "pass"], "ledger": "both.jsonl", "evidence_ledger": "both.jsonl"}
+        (d / "promote.json").write_text(json.dumps(cfg), encoding="utf-8")
+        with self.assertRaises(dp.ConfigError):
+            dp.load_config(str(d / "promote.json"))
+
+    # -- the documented limit
+    def test_pin_two_asserted_names_for_one_person_count_twice(self):
+        """Documented limit: names are what the caller asserts. 'alice' and 'a.smith' may be one person and
+        count as two; the gate does not verify who the caller is, and the usage text says so."""
+        self.assertTrue(self.gate(["alice", "a.smith"], need=2)[0])
+        self.assertIn("does not verify who the caller is", " ".join(dp.__doc__.split()))
+
+    def test_usage_docstring_states_exit_3_for_missing_evidence_module(self):
+        doc = " ".join(dp.__doc__.split())
+        self.assertIn("evidence: incomplete", doc)
+        self.assertIn("3 deployed healthy but the evidence record is incomplete", doc)
+        self.assertNotIn("else skipped with a note", doc)
+
+    def test_readme_ledger_schema_lists_the_evidence_row(self):
+        with open(str(MODULE / "README.md"), encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("action: evidence", text)
+
+    def test_gate_notes_name_the_deployer_and_the_committer(self):
+        self.assertIn("deployer ops not counted", self.gate(["Ops"], who="ops", need=0)[1])
+        self.assertIn("committer dev-1 not counted", self.gate(["dev-1"], committer="dev-1", need=0)[1])
+        both = self.gate(["ops"], who="ops", committer="ops", need=0)[1]
+        self.assertIn("deployer ops not counted", both)
+        self.assertNotIn("committer", both)   # one person in both roles is named once
+
+
 if __name__ == "__main__":
     unittest.main()
