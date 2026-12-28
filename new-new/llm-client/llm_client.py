@@ -353,7 +353,7 @@ def _lib_file(name: str, export: str):
     """A required lib that is one file (outbound-privacy), as the module object of the file this
     module's registry names for it. Every call looks the file up and reads it; only executing it
     is kept, per resolved file and content, so that every Client built on one file holds the same
-    classes (one `Gate`: isinstance holds across Clients, and a Client pickles). A file that has
+    classes (one `Gate`: isinstance holds across Clients). A file that has
     changed is executed again. The module is never taken by its bare name: a module some other
     code imported as `export` is used only if it was imported from this same file as it is now.
 
@@ -377,11 +377,13 @@ def _lib_file(name: str, export: str):
             spec = importlib.util.spec_from_file_location(alias, str(path),
                                                           loader=SourceFileLoader(alias, str(path)))
             mod = importlib.util.module_from_spec(spec)
-            sys.modules[alias] = mod    # its dataclasses, and pickle, look the module up by name
+            sys.modules[alias] = mod    # its dataclasses look the module up by name
             try:                        # the bytes read above, so the key names what was executed
                 exec(spec.loader.source_to_code(source, str(path)), mod.__dict__)
-            except Exception as e:      # a SyntaxError, or anything the lib raises importing
-                sys.modules.pop(alias, None)
+            except BaseException as e:  # a SyntaxError, or anything the lib raises importing
+                sys.modules.pop(alias, None)        # no half-built module is left, whatever ended it
+                if not isinstance(e, Exception):
+                    raise                           # SystemExit, KeyboardInterrupt: not a config error
                 raise ConfigError(f"required module {name!r} in {path} could not be imported: "
                                   f"{type(e).__name__}: {e}")
         _FILE_LIBS[key] = mod
@@ -551,6 +553,19 @@ class Client:
         self.prices_configured = (config or {}).get("pricing") is not None
         self.prices = load_price_table(cfg["pricing"], self.base, required=self.prices_configured)
         self.spend = self._load_budget(cfg.get("budget_usd"))
+
+    def __getstate__(self):
+        """A pickled Client carries its configuration, not its privacy decision: a Gate holds a
+        policy and a redact module that belong to this process and this kit."""
+        state = dict(self.__dict__)
+        del state["privacy"]
+        return state
+
+    def __setstate__(self, state):
+        """The privacy decision is made again where the Client is unpickled, by the checks a new
+        Client makes there: a kit that is broken in that process refuses as a first construction does."""
+        self.__dict__.update(state)
+        self.privacy = self._load_privacy(self.cfg.get("privacy"))
 
     @classmethod
     def from_config(cls, path_or_dict: Any, **kw) -> "Client":

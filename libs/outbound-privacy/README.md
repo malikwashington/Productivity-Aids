@@ -18,6 +18,8 @@ Nothing of redact is kept between loads. Every `load` with a policy looks `redac
 
 llm-client passes its own registry lookup as `resolver`. It executes this lib from the file its own registry names, once per file and content, so every Client built on one file holds the same `Gate` class; it never takes the lib by its bare module name. A module already imported as `outbound_privacy` is used only when it came from that same file and its `SOURCE_SHA256` (the file's bytes when it was imported) is the file's content now.
 
+A `Gate` refuses to be pickled (`pickle.PicklingError`): it is a decision made in one process against one kit. llm-client pickles a Client without its gate and calls `load` again when the Client is unpickled, so the receiving process makes its own decision by the same checks.
+
 Users: llm-client (`Client.privacy` is a `Gate`).
 
 Copied files:

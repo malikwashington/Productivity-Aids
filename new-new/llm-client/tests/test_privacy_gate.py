@@ -39,9 +39,9 @@ class OneGateClass(unittest.TestCase):
 
     def test_an_opt_out_client_pickles_after_another_is_built(self):
         a = lc.Client(OPT_OUT)
-        pickle.dumps(a.privacy)
+        pickle.dumps(a)
         lc.Client(OPT_OUT)
-        self.assertEqual(pickle.loads(pickle.dumps(a.privacy)), a.privacy)
+        self.assertEqual(pickle.loads(pickle.dumps(a)).privacy, a.privacy)
 
 
 class TheClientsRegistryDecidesTheLib(unittest.TestCase):

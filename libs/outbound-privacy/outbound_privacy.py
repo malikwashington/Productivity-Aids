@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import os
+import pickle
 import sys
 from dataclasses import dataclass
 from importlib.machinery import SourceFileLoader
@@ -68,6 +69,12 @@ class Gate:
         if self.policy is None:
             return f"opt-out ({self.approval_ref})"
         return f"policy {self.policy.version} {self.policy.sha256}"
+
+    def __reduce__(self):
+        """A gate is a decision made in one process against one kit's redact and policy file, so it
+        is not pickled: the receiver would have to trust it. Send the configuration instead."""
+        raise pickle.PicklingError("a privacy Gate is not pickled: send the \"privacy\" configuration and "
+                                   "its base folder, and call load() again where it is needed")
 
     def __getitem__(self, key: str):
         """Read `gate["policy"]` and `gate["approval_ref"]` as callers did when this was a dict."""

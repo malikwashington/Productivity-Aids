@@ -276,6 +276,18 @@ class Rulings(unittest.TestCase):
             self.assertEqual([g.redact_text("x") for g in gates], ["x-one", "x-two"])
         load(self.SPEC)                 # the real redact holds the name again for later tests
 
+    def test_a_gate_refuses_to_be_pickled(self):
+        """Round 5: a gate is a decision made in one process against one kit, and its class may live in
+        a module no other process can import; a caller pickles the configuration and loads again."""
+        import copy
+        import pickle
+        for spec in ({"policy": None, "approval_ref": "D-1"}, self.SPEC):
+            gate = load(spec)
+            with self.subTest(spec=spec):
+                for send in (pickle.dumps, copy.deepcopy):
+                    with self.assertRaisesRegex(pickle.PicklingError, "call load\\(\\) again"):
+                        send(gate)
+
     def test_source_sha256_is_this_files_content(self):
         """Round 4: a caller that finds the lib already imported compares this with the file's bytes."""
         import hashlib
