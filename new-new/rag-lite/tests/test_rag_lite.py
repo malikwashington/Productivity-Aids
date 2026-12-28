@@ -156,6 +156,89 @@ class RootCollision(Base):
             gc.collect()
         self.assertEqual([w for w in caught if issubclass(w.category, ResourceWarning)], [])
 
+class SourceReadErrors(Base):
+    """A source that cannot be listed or read stops the build; it never counts as "no documents there"."""
+
+    def _unreadable(self, folder):
+        folder.chmod(0o000)
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)  # cleanups run after tearDown: LIFO,
+        self.addCleanup(folder.chmod, 0o755)                         # so the folder is readable first
+        if os.access(str(folder), os.R_OK):
+            self.skipTest("running with permissions that ignore chmod 000")
+
+    def _sources(self, idx):
+        with contextlib.closing(sqlite3.connect(idx)) as con:
+            return sorted(r[0] for r in con.execute("SELECT source FROM files"))
+
+    def test_listing_failure_in_the_collision_check_stops_before_the_index(self):
+        """Adversary F2 at bc6d90e: a listing of the second root that failed once was skipped by the
+        collision pre-pass, and the indexing walk then overwrote the first root's a.md."""
+        a, b = self.tmp / "ra", self.tmp / "rb"
+        for r in (a, b):
+            r.mkdir()
+            (r / "a.md").write_text("# T\n\nbody " + r.name + "\n")
+        real, failed = os.scandir, []
+
+        def flaky(path):
+            if not isinstance(path, int) and Path(path).resolve() == b.resolve() and not failed:
+                failed.append(path)
+                raise PermissionError(f"injected: cannot list {path}")
+            return real(path)
+
+        idx = self.tmp / "flaky.sqlite"
+        with mock.patch.object(rl.os, "scandir", flaky), mock.patch.object(rl, "open_index", wraps=rl.open_index) as opened:
+            with self.assertRaises((rl.ConfigError, OSError)) as cm:
+                rl.build_index(str(idx), [str(a), str(b)], self.cfg, log=lambda *_: None)
+        self.assertIn(str(b), str(cm.exception))
+        opened.assert_not_called()
+        self.assertFalse(idx.exists())
+
+    def test_unreadable_subfolder_at_depth_2_stops_the_build(self):
+        deep = self.docs / "a" / "b"
+        deep.mkdir(parents=True)
+        (deep / "deep.md").write_text("# Deep\n\nbody\n")
+        self.build()
+        before = self._sources(self.idx)
+        self._unreadable(deep)
+        with self.assertRaises(OSError) as cm:
+            self.build(prune=True)
+        self.assertIn(str(deep), str(cm.exception))
+        self.assertEqual(self._sources(self.idx), before)  # nothing pruned
+
+    def test_file_vanishing_between_listing_and_reading_stops_the_build(self):
+        gone = self.docs / "vanishing.md"
+        gone.write_text("# Gone\n\nbody\n")
+        self.build()
+        before = self._sources(self.idx)
+        real = rl.iter_files
+
+        def vanishing(root, cfg):
+            for path, rel in real(root, cfg):
+                yield path, rel
+                if path == gone:
+                    gone.unlink()  # listed, then removed before it is read
+
+        with mock.patch.object(rl, "iter_files", vanishing), self.assertRaises(OSError) as cm:
+            self.build(prune=True)
+        self.assertIn(str(gone), str(cm.exception))
+        self.assertEqual(self._sources(self.idx), before)
+
+    def test_broken_symlink_in_a_root_stops_the_build(self):
+        link = self.docs / "dangling.md"
+        os.symlink(str(self.tmp / "missing.md"), str(link))
+        with self.assertRaises(OSError) as cm:
+            self.build()
+        self.assertIn(str(link), str(cm.exception))
+
+    def test_cli_index_reports_an_unreadable_folder_as_exit_2(self):
+        deep = self.docs / "a" / "b"
+        deep.mkdir(parents=True)
+        (deep / "deep.md").write_text("# Deep\n\nbody\n")
+        self._unreadable(deep)
+        code, out, err = run_cli("index", "--index", self.idx, "--path", str(self.docs), "--prune")
+        self.assertEqual(code, 2, out + err)
+        self.assertIn(str(deep), err)
+
 class ChunkingTests(unittest.TestCase):
     CH = dict(rl.DEFAULT_CHUNKING)
 

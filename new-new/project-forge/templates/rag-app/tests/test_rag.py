@@ -771,5 +771,103 @@ class Rebuild(unittest.TestCase):
                       "nothing was deleted; re-run after checking", err)
         self.assertEqual(self._disk(state), {"corpus": "new", "old": "old", "index": "new"})
 
+    # --- source read errors (adversary at bc6d90e) --------------------------------------------------
+    def _unreadable(self, folder):
+        folder.chmod(0o000)
+        self.addCleanup(lambda: folder.exists() and folder.chmod(0o755))
+        if os.access(str(folder), os.R_OK):
+            self.skipTest("running with permissions that ignore chmod 000")
+
+    def _assert_build_stopped(self, rc, err, state, path):
+        self.assertEqual(rc, 1, err)
+        self.assertIn(str(path), err)
+        self.assertIn("build failed", err)
+        self.assertIn("previous outputs are unchanged (verified)", err)
+        self.assertEqual(self._disk(state), self.UNCHANGED)
+
+    def test_unlistable_source_folder_keeps_the_outputs(self):
+        """Adversary F1 at bc6d90e, on a real disk: a source folder that cannot be listed looked empty, so the
+        rebuild published an empty corpus and pruned the index to nothing."""
+        bi, idx, corpus, state = self._publish_env()
+        src = self.proj / "docs/source"
+        self._unreadable(src)
+        rc, out, err = self.build()
+        self._assert_build_stopped(rc, err, state, src.resolve())
+
+    def test_failed_source_listing_keeps_the_outputs(self):
+        """Adversary F1 at bc6d90e, as the proof injected it: listing the source folder raises."""
+        bi, idx, corpus, state = self._publish_env()
+        src, real = (self.proj / "docs/source").resolve(), os.scandir
+
+        def listing(path):
+            if not isinstance(path, int) and Path(path).resolve() == src:
+                raise PermissionError(f"injected: cannot list {path}")
+            return real(path)
+
+        rc, raised, err = self._main(bi, mock.patch.object(bi.os, "scandir", listing))
+        self.assertIsNone(raised, err)
+        self._assert_build_stopped(rc, err, state, src)
+
+    def test_unreadable_subfolder_at_depth_2_stops_the_build(self):
+        deep = self.proj / "docs/source/a/b"
+        deep.mkdir(parents=True)
+        (deep / "deep.md").write_text("Deep policy text.\n")
+        bi, idx, corpus, state = self._publish_env()
+        self._unreadable(deep)
+        rc, out, err = self.build()
+        self._assert_build_stopped(rc, err, state, deep.resolve())
+
+    def test_file_vanishing_before_redaction_is_named(self):
+        """A source file listed and then removed before redact reads it stops the build, naming its path."""
+        bi, idx, corpus, state = self._publish_env()
+        gone = (self.proj / "docs/source/retention.md").resolve()
+        quiet = bi.subprocess.call
+
+        def call(argv, **kw):
+            if str(gone) in argv and gone.exists():
+                gone.unlink()
+            return quiet(argv, **kw)
+
+        rc, raised, err = self._main(bi, mock.patch.object(bi.subprocess, "call", call))
+        self.assertIsNone(raised, err)
+        self._assert_build_stopped(rc, err, state, gone)
+
+    def test_source_folder_that_cannot_be_examined_is_bad_input(self):
+        """A source folder whose type cannot be read (stat fails) is refused as bad input, exit 2, naming it."""
+        bi = self._load_script()
+        src, real = (self.proj / "docs/source").resolve(), Path.is_dir
+
+        def is_dir(path):
+            if path == src:
+                raise PermissionError(f"injected: cannot stat {path}")
+            return real(path)
+
+        rc, raised, err = self._main(bi, mock.patch.object(Path, "is_dir", is_dir))
+        self.assertIsNone(raised, err)
+        self.assertEqual(rc, 2)
+        self.assertIn(str(src), err)
+        self.assertFalse(self.out.exists())
+
+    def test_emptied_source_publishes_an_empty_corpus(self):
+        """Pins the chosen behaviour: zero documents where the previous corpus had some is published, but only
+        because every source folder was read without error (the tests above cover the error cases)."""
+        bi, idx, corpus, state = self._publish_env()
+        for p in (self.proj / "docs/source").iterdir():
+            p.unlink()
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("0 document(s)", out)
+        self.assertEqual(list((self.out / "corpus").iterdir()), [])
+
+    def test_publish_order_puts_the_index_replace_last(self):
+        """Pins a ruling (round 4), deviating from the brief's wording ("replace the index, then swap the
+        corpus"): the index replace is the only step that cannot be rolled back, so it goes last, which is
+        what keeps "unchanged (verified)" reachable after any failure. The cost is a short window in which the
+        new corpus is visible with the old index."""
+        bi, idx, corpus, state = self._interrupt_env()
+        rc, raised, err, calls = self._run_injected(bi, {})
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(calls, [("rename", "corpus", "old"), ("rename", "stage", "corpus"), ("replace", "tmp", "index")])
+
 if __name__ == "__main__":
     unittest.main()
