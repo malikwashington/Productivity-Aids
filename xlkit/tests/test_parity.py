@@ -329,6 +329,21 @@ class ReaderCacheTest(unittest.TestCase):
         self.assertFalse(report.ok)
         assert_matches(self, report.uncached, ["Inputs!C2"])
 
+    def test_empty_formula_element_without_cache_is_uncached(self):
+        # A data-table cell: <f/> with no text and no cached value.
+        xml = books.SHEET1.replace("""<c r="G1" s="3"/>""", """<c r="G1"><f t="dataTable" ref="G1"/></c>""")
+        book = read_workbook(books.make_xlsx(**{"xl/worksheets/sheet1.xml": xml}))
+        report = check(book, {"g": 1}, [Link("Inputs!G1", "g")], cover=[])
+        assert_matches(self, report.status("Inputs!G1"), "uncached")
+        self.assertFalse(report.ok)
+        report = check(book, {"a": 600}, [Link("Inputs!B2", "a")])
+        self.assertIn("Inputs!G1", report.uncached)
+
+    def test_empty_v_on_a_non_formula_string_cell_is_still_omitted(self):
+        xml = books.SHEET1.replace("""<c r="G1" s="3"/>""", """<c r="G1" t="str"><v/></c>""")
+        book = read_workbook(books.make_xlsx(**{"xl/worksheets/sheet1.xml": xml}))
+        self.assertNotIn("G1", book.to_dict()["sheets"]["Inputs"]["cells"])
+
 
 if __name__ == "__main__":
     unittest.main()
