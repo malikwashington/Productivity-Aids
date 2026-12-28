@@ -69,6 +69,7 @@ Copy `workflow-runner.example.json`. Step fields:
 | `timeout` | seconds per attempt; for an approval, the decision deadline |
 | `effect` | `read`, `write` or `irreversible`. Default `write` for cmd/python, `read` otherwise. Only `write`/`irreversible` (or any step with an `idempotency_key`) are cached |
 | `idempotency_key` | template whose rendered value, with the step id, forms the key, e.g. `publish-{{params.env}}-{{steps.build.output.json.artifact}}`. Cross-run: the same key in another run reuses the recorded output. Omit it and the key includes the run id, so each run executes the step again |
+| `dedupes` | `true`: the destination deduplicates on the idempotency key the runner passes (env `WORKFLOW_IDEMPOTENCY_KEY` for `cmd`; keyword `idempotency_key` for `python`, only if the function accepts it). Such a step keeps retrying after an ambiguous failure |
 | `on_fail` | `stop` (default), `continue` (dependents skipped, others carry on), `goto:<id>` (run that step and its descendants, then stop) |
 | `handler` | `true`: the step only ever runs as a goto target (rollback, cleanup, alert) |
 
@@ -102,6 +103,11 @@ problems, 2 bad input or config.
 - **No daemon.** An approval timeout is evaluated whenever the run is touched (`run`, `resume`,
   `approve`). Schedule `resume` (cron, CI, or `webhook-intake`) if a run must time out on its own.
   A late `approve` after the deadline is recorded as a rejection.
+- **Ambiguous write failures are not retried.** For a cached write/irreversible step, an exception
+  that is not `NotApplied` (raise it from a python step to say nothing changed) and not a non-zero `cmd`
+  exit, such as a lost reply after the call went out, leaves the effect `started` and the step
+  `needs_review`; recover with `resume --force <step>`. Set `"dedupes": true` when the destination
+  deduplicates on the key, to keep the retry.
 - **Python step timeouts** abandon the worker thread (Python cannot kill a thread). Use a `cmd`
   step for work that must be hard-killed.
 - Steps run sequentially in topological order. There is no parallelism; that is deliberate, for

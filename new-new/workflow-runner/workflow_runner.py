@@ -19,6 +19,14 @@ Step fields:
     on_fail           stop (default) | continue | goto:<step-id>  (run that step, its descendants, stop)
     handler           true = only ever runs as a goto target (rollback / cleanup / alert)
     effect            read | write | irreversible.  write/irreversible steps are idempotency-cached.
+                      Such a step is NOT retried after an ambiguous failure (any exception that is not
+                      NotApplied, and not a non-zero cmd exit, e.g. a lost reply after the call went out):
+                      it goes to needs_review with the effect kept 'started'; recover with --force <step>.
+                      A python step raises NotApplied (a StepFailed subclass) to say it changed nothing,
+                      which keeps the retry.
+    dedupes           true = the destination deduplicates on the key the runner passes, so an ambiguous
+                      failure is retried anyway. The key reaches cmd as env WORKFLOW_IDEMPOTENCY_KEY and
+                      python as keyword idempotency_key (only if the function accepts it).
                       An irreversible step must have an approval among its transitive needs.
 Templates: "{{params.x}}", "{{steps.<id>.output.<key>}}", "{{steps.<id>.status}}", "{{run.id}}".
 Unknown names are errors. A string that is exactly one placeholder keeps the value's JSON type.
@@ -52,6 +60,7 @@ import datetime as dt
 import hashlib
 import importlib
 import importlib.util
+import inspect
 import json
 import os
 import re
@@ -82,8 +91,24 @@ class StepFailed(Exception):
     pass
 
 
+class NotApplied(StepFailed):
+    """The step says definitively that it changed nothing, so a retry cannot repeat an effect."""
+
+
+class CmdExit(NotApplied):
+    """A cmd step exited non-zero. Treated as not applied: the process reported a refusal, not a lost reply."""
+
+
 class StepTimeout(StepFailed):
     """The attempt was abandoned or killed at its deadline; it may have acted before that."""
+
+
+def accepts_keyword(fn, name) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
 def utcnow() -> str:
@@ -676,7 +701,7 @@ class Runner:
             attempts += 1
             self.state.set_step(run_id, sid, status="running", attempts=attempts, started_at=utcnow())
             try:
-                output = self.dispatch(step, inputs)
+                output = self.dispatch(step, inputs, key)
             except StepTimeout as exc:
                 if cached:  # the attempt may still be running or have acted: keep 'started', no retry
                     msg = f"{self.review_message(sid)} ({exc})"
@@ -689,6 +714,13 @@ class Runner:
                     self.sleep(backoff * (2 ** i))
                 continue
             except Exception as exc:  # a failing step is data, not a crash
+                if cached and effect_of(step) != "read" and not step.get("dedupes") \
+                        and not isinstance(exc, NotApplied):
+                    # the attempt may have acted and only the reply was lost: keep 'started', no retry
+                    msg = f"{self.review_message(sid)} ({type(exc).__name__}: {exc})"
+                    self.state.set_step(run_id, sid, status="needs_review", ended_at=utcnow(), error=msg)
+                    self.log(msg)
+                    return "needs_review"
                 last = f"{type(exc).__name__}: {exc}"
                 self.log(f"{sid}: attempt {attempts} failed: {last}")
                 if i < max_retries and backoff:
@@ -729,10 +761,12 @@ class Runner:
             basis = {"run": ctx["run"]["id"], "inputs": inputs}  # no key: once per run, not once ever
         return sha256(step["id"] + "\n" + canon(basis))
 
-    def dispatch(self, step, inp):
+    def dispatch(self, step, inp, key=None):
         t, timeout = step["type"], step.get("timeout")
         if t == "cmd":
             env = dict(os.environ, **{k: str(v) for k, v in inp["env"].items()})
+            if key:
+                env["WORKFLOW_IDEMPOTENCY_KEY"] = key
             cwd = inp["cwd"] or str(Path(self.wf["_path"]).parent)
             try:
                 p = subprocess.run(inp["argv"], capture_output=True, text=True, timeout=timeout, env=env, cwd=cwd)
@@ -744,7 +778,7 @@ class Runner:
             except ValueError:
                 pass
             if p.returncode != 0:
-                raise StepFailed(f"exit {p.returncode}: {p.stderr.strip()[-300:]}")
+                raise CmdExit(f"exit {p.returncode}: {p.stderr.strip()[-300:]}")
             return out
         if t == "python":
             mod_name, fn_name = inp["target"].split(":")
@@ -752,10 +786,13 @@ class Runner:
             if wf_dir not in sys.path:
                 sys.path.insert(0, wf_dir)
             fn = getattr(importlib.import_module(mod_name), fn_name)
-            return self.with_timeout(lambda: fn(**inp["args"]), timeout)
+            kwargs = dict(inp["args"])
+            if key and accepts_keyword(fn, "idempotency_key"):
+                kwargs["idempotency_key"] = key
+            return self.with_timeout(lambda: fn(**kwargs), timeout)
         if t == "llm":
             if self.client is None:
-                raise StepFailed("llm step needs a client (--client-config, or Runner(client=...))")
+                raise NotApplied("llm step needs a client (--client-config, or Runner(client=...))")
             req = make_request(inp["model"], [{"role": "user", "content": inp["prompt"]}],
                                inp["system"], inp["max_tokens"])
             resp = self.with_timeout(lambda: self.client.call(req), timeout)
@@ -765,7 +802,7 @@ class Runner:
             return {"text": get("text", ""), "stop_reason": get("stop_reason"),
                     "usage": usage if isinstance(usage, (dict, type(None))) else getattr(usage, "__dict__", str(usage)),
                     "cost_usd": get("cost_usd")}
-        raise StepFailed(f"unknown type {t}")
+        raise NotApplied(f"unknown type {t}")
 
     @staticmethod
     def with_timeout(fn, timeout):
