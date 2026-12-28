@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from contextlib import closing
 from pathlib import Path
 
@@ -99,6 +100,55 @@ class Rebuild(unittest.TestCase):
         self.assertEqual(hashlib.sha256(idx.read_bytes()).hexdigest(), before)
         self.assertEqual(sorted(p.name for p in (self.out / "corpus").iterdir()), corpus_before)
         self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["corpus", "rag.sqlite"])
+
+    def test_source_inside_out_is_refused_and_untouched(self):
+        keep = self.out / ".corpus-old"
+        keep.mkdir(parents=True)
+        (keep / "a.md").write_text("original\n")
+        p = subprocess.run([sys.executable, "scripts/build_index.py", "--source", str(keep), "--out", str(self.out)],
+                           cwd=str(self.proj), capture_output=True, text=True)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertEqual((keep / "a.md").read_text(), "original\n")
+
+    def test_unrelated_dotdir_in_out_survives_a_rebuild(self):
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        other = self.out / ".corpus-old"
+        other.mkdir()
+        (other / "x.md").write_text("mine\n")
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual((other / "x.md").read_text(), "mine\n")
+
+    def test_failed_publish_rolls_back_both_outputs(self):
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        idx, corpus = self.out / "rag.sqlite", self.out.resolve() / "corpus"
+        sha = hashlib.sha256(idx.read_bytes()).hexdigest()
+        names = sorted(p.name for p in corpus.iterdir())
+        sys.path.insert(0, str(self.proj / "scripts"))
+        try:
+            import build_index as bi
+        finally:
+            sys.path.pop(0)
+        real = bi.os.rename
+
+        def flaky(a, b):
+            if Path(b) == corpus and Path(a).name.startswith(".corpus-") and "old" not in Path(a).name:
+                raise PermissionError("cannot install staged corpus")
+            return real(a, b)
+
+        with mock.patch.object(bi.os, "rename", flaky):
+            rc = bi.main(["--out", str(self.out)])
+        self.assertEqual(rc, 1)
+        self.assertEqual(hashlib.sha256(idx.read_bytes()).hexdigest(), sha)
+        self.assertEqual(sorted(p.name for p in corpus.iterdir()), names)
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["corpus", "rag.sqlite"])
+
+    def test_published_corpus_is_not_private(self):
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        self.assertTrue((self.out / "corpus").stat().st_mode & 0o055 == 0o055)
 
 
 if __name__ == "__main__":

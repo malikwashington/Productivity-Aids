@@ -79,6 +79,18 @@ class RootCollision(Base):
         self.assertIn(str(b), msg)
         self.assertFalse(idx.exists())  # refused before the index was even created
 
+    def test_iterator_roots_do_not_prune_everything(self):
+        idx = str(self.tmp / "it.sqlite")
+        rl.build_index(idx, [str(self.docs)], self.cfg, log=lambda *_: None)
+        before = rl.build_index(idx, [str(self.docs)], self.cfg, log=lambda *_: None)["files_unchanged"]
+        stats = rl.build_index(idx, iter([str(self.docs)]), self.cfg, prune=True, log=lambda *_: None)
+        self.assertEqual(stats["files_removed"], 0)
+        self.assertEqual(stats["files_unchanged"], before)
+
+    def test_same_root_spelled_two_ways_is_not_a_collision(self):
+        idx = str(self.tmp / "sp.sqlite")
+        rl.build_index(idx, [str(self.docs), str(self.docs) + "/../docs"], self.cfg, log=lambda *_: None)
+
     def test_collision_leaves_existing_index_unchanged(self):
         a, b = self.tmp / "ra", self.tmp / "rb"
         for r in (a, b):

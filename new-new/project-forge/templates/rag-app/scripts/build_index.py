@@ -16,11 +16,13 @@ Both outputs are published only after a complete rebuild; a failure leaves the o
 Exit codes: 0 ok, 1 a redact or index step failed, 2 bad input.
 """
 import argparse
+import contextlib
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -35,15 +37,23 @@ def main(argv=None) -> int:
     if not src.is_dir():
         print(f"build_index: no source folder {src}", file=sys.stderr)
         return 2
+    if src == out or out in src.parents or src in out.parents:
+        print(f"build_index: --source {src} and --out {out} must not contain one another", file=sys.stderr)
+        return 2
     out.mkdir(parents=True, exist_ok=True)
     corpus, index = out / "corpus", out / "rag.sqlite"
     stage = Path(tempfile.mkdtemp(dir=str(out), prefix=".corpus-"))
     tmp_index = out / ".rag.sqlite.tmp"
+    with contextlib.suppress(OSError):
+        os.chmod(stage, 0o755)  # mkdtemp makes it 0700; the published corpus keeps normal permissions
     try:
         rc, staged = build(src, stage, tmp_index, index)
         if rc != 0:
             return 1
         publish(stage, corpus, tmp_index, index)
+    except OSError as e:
+        print(f"build_index: publishing failed ({e}); the previous outputs are unchanged", file=sys.stderr)
+        return 1
     finally:
         shutil.rmtree(stage, ignore_errors=True)
         if tmp_index.exists():
@@ -77,15 +87,28 @@ def build(src: Path, stage: Path, tmp_index: Path, index: Path):
 
 
 def publish(stage: Path, corpus: Path, tmp_index: Path, index: Path) -> None:
-    """Swap the finished build in. The index goes first; the corpus is renamed aside, then the new one in."""
-    os.replace(tmp_index, index)
-    old = None
-    if corpus.exists():
-        old = corpus.with_name(".corpus-old")
-        shutil.rmtree(old, ignore_errors=True)
+    """Swap the finished build in; if any step fails, put back whatever was moved and re-raise.
+
+    The old corpus is set aside under a name made for this run, so no other directory is ever deleted.
+    """
+    old = corpus.with_name(f".corpus-old-{uuid.uuid4().hex}")
+    moved_old = corpus.exists()
+    if moved_old:
         os.rename(corpus, old)
-    os.rename(stage, corpus)
-    if old is not None:
+    try:
+        os.rename(stage, corpus)
+    except OSError:
+        if moved_old:
+            os.rename(old, corpus)
+        raise
+    try:
+        os.replace(tmp_index, index)
+    except OSError:
+        os.rename(corpus, stage)
+        if moved_old:
+            os.rename(old, corpus)
+        raise
+    if moved_old:
         shutil.rmtree(old, ignore_errors=True)
 
 

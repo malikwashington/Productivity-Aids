@@ -480,12 +480,14 @@ def _drop_chunks(con, ids):
 
 def build_index(index_path, roots: list, cfg: dict, mode: str = "auto", prune: bool = False, log=print) -> dict:
     # two roots may not supply the same relative name: the second would silently overwrite the first
+    roots = list(roots)  # the pre-pass and the indexing loop both walk it; an iterator would be spent
     first_root = {}
     for root in roots:
+        where = str(Path(root).resolve())
         for _path, rel in iter_files(Path(root), cfg):
-            if rel in first_root and first_root[rel] != str(root):
-                raise ConfigError(f"two roots both contain {rel}: {first_root[rel]} and {root}")
-            first_root.setdefault(rel, str(root))
+            if rel in first_root and first_root[rel] != where:
+                raise ConfigError(f"two roots both contain {rel}: {first_root[rel]} and {where}")
+            first_root.setdefault(rel, where)
     con = open_index(index_path, create=True)
     ch = cfg["chunking"]
     chunk_sig = hashlib.sha256(json.dumps([VERSION, ch, mode, cfg["tags"]], sort_keys=True).encode()).hexdigest()
