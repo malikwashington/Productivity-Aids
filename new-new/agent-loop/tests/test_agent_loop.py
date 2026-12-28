@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 import shutil
 import sqlite3
@@ -439,6 +440,166 @@ class LoopTests(unittest.TestCase):
             self.assertIn(rep["status"], ("error", "budget_exhausted"))
             rep = self.agent([accepted, bad], budgets={"max_tokens": 8, "max_cost_usd": 1}).run("t")
             self.assertEqual((name, rep["final_text"], len(self.client.requests)), (name, "first", 2))
+
+    # ---- coverage of every gap found in verification (task 9); open gaps are expected failures
+    def test_openai_fixture_cached_tokens_stop_the_run(self):
+        """Port of adversary proof 5818825/F1: the openai adapter's 170 tokens (50 of them cached)
+        stop a 150-token budget at step 1, through the real adapter and fixture."""
+        lc = llm_client()
+        f = Path(lc.__file__).parent / "tests" / "fixtures" / "openai_tool_call.json"
+        resp = lc.parse_reply("openai-compatible", json.loads(f.read_text(encoding="utf-8")), {})
+        ran = []
+        tool = al.Tool("lookup", "lookup", {"type": "object"}, "read", lambda a, c: ran.append(a) or "ok")
+        client = al.MockClient([resp.to_dict(), {"text": "done"}])
+        rep = al.Agent(client, {"lookup": tool}, model="m", request_cls=al._Req,
+                       budgets={"max_tokens": 150}).run("t")
+        self.assertEqual((rep["status"], rep["reason"], ran, [q.max_tokens for q in client.requests],
+                          [e["decision"] for e in rep["tool_log"]]),
+                         ("budget_exhausted", "max_tokens 150 exceeded by step 1 (170 used)", [], [150],
+                          ["budget_stopped"]))
+
+    def test_token_overrun_outranks_unpriced(self):
+        """Port of adversary proof 5818825/F3: a known token overrun on an unpriced response, with a
+        cost limit set, reports the overrun (budget_exhausted), not the unpriced error."""
+        rep, calls = self.overrun({"usage": {"input_tokens": 6, "output_tokens": 4},
+                                   "tool_calls": [{"id": "1", "name": "echo", "input": {"x": "a"}}]})
+        self.assertStopped(rep, calls, "budget_exhausted")
+        self.assertEqual(rep["reason"], "max_tokens 5 exceeded by step 1 (10 used)")
+
+    def test_infinite_usage_count_fails_closed(self):
+        """Re-review of 0721048: int(float('inf')) raised OverflowError out of run(); an infinite count
+        is now malformed usage."""
+        rep, calls = self.overrun(turn(("echo", {"x": "a"}), usage={"output_tokens": float("inf")}, cost=0))
+        self.assertStopped(rep, calls, "error")
+        self.assertEqual(rep["reason"], "malformed usage: output_tokens=inf")
+
+    def test_refusal_with_overspend_reports_budget_exhausted(self):
+        """Pins the brief's order: the spend check runs before the refusal branch, so a refusal that
+        overspends reports budget_exhausted."""
+        t = dict(turn(text="no", usage={"input_tokens": 10}, cost=0), stop_reason="refusal")
+        a = self.agent([], budgets={"max_tokens": 5})
+        a.client.call = lambda req: (self.client.requests.append(req), t)[1]
+        rep = a.run("t")
+        self.assertEqual((rep["status"], rep["reason"], rep["final_text"]),
+                         ("budget_exhausted", "max_tokens 5 exceeded by step 1 (10 used)", ""))
+
+    def test_pre_call_check_stops_at_exactly_the_cost_limit(self):
+        """Pins the brief's split: after a response, spend must exceed a limit (strict >); before the
+        next call, spend that has reached it (>=) stops the run, since any further call would exceed it."""
+        rep = self.agent([turn(("echo", {"x": "1"}), cost=0.10), turn(("echo", {"x": "2"}), cost=0.20),
+                          turn(text="never")], budgets={"max_cost_usd": 0.30}).run("t")
+        self.assertEqual((rep["status"], rep["reason"], len(self.client.requests), rep["cost_usd"]),
+                         ("budget_exhausted", "max_cost_usd 0.3 reached", 2, 0.30))
+
+    def test_response_failure_reason_names_stage_and_exception(self):
+        """Pins the round-4 ruling: run() returns a report instead of raising, so the traceback is not
+        kept; the reason carries the stage, the exception type and its message."""
+        rep, _ = self.overrun(turn(("echo", {("a",): 1}), usage={"input_tokens": 1}, cost=0))
+        self.assertEqual(rep["reason"], "response at step 1 failed while hashing the response: "
+                                        "TypeError: keys must be str, int, float, bool or None, not tuple")
+
+    @unittest.expectedFailure
+    def test_non_numeric_cost_limit_is_a_config_error(self):
+        """Open gap (re-review of 0721048, minor, deferred): a non-numeric max_cost_usd raises
+        decimal.InvalidOperation from run() instead of a ConfigError (exit 2)."""
+        try:
+            self.agent([turn(text="x", cost=0)], budgets={"max_cost_usd": "two dollars"}).run("t")
+        except al.ConfigError:
+            return
+        except Exception as e:      # noqa: BLE001
+            self.fail(f"raised {type(e).__name__}, not ConfigError")
+        self.fail("accepted a non-numeric cost limit")
+
+    @unittest.expectedFailure
+    def test_non_finite_float_limit_is_read_by_value(self):
+        """Open gap (re-review of 2df595d): _cost_limit falls back to Decimal(str(x)) for a non-finite
+        float, so a float subclass's own string form is read as the limit."""
+        Shown = type("Shown", (float,), {"__str__": lambda x: "0.5", "__repr__": lambda x: "0.5"})
+        rep = self.agent([turn(text="done", cost=0.7)], budgets={"max_cost_usd": Shown(float("inf"))}).run("t")
+        self.assertEqual(rep["status"], "completed")       # an infinite limit cannot be exceeded
+
+    @unittest.expectedFailure
+    def test_max_tokens_limit_is_read_by_value(self):
+        """Open gap (re-review of 2df595d): max_tokens is read with int(), which calls an int
+        subclass's own __int__, so the limit checked is not the value given."""
+        Lim = type("Lim", (int,), {"__int__": lambda x: 10 ** 9, "__index__": lambda x: 10 ** 9})
+        rep, calls = self.overrun(turn(("echo", {"x": "a"}), usage={"input_tokens": 10}, cost=0),
+                                  budgets={"max_tokens": Lim(5)})
+        self.assertEqual((rep["status"], calls), ("budget_exhausted", []))
+
+    @unittest.expectedFailure
+    def test_max_steps_limit_is_read_by_value(self):
+        """Open gap (re-review of 2df595d): max_steps is read with int(), which calls an int
+        subclass's own __int__, so more steps run than the value given."""
+        Lim = type("Lim", (int,), {"__int__": lambda x: 5, "__index__": lambda x: 5})
+        rep = self.agent([turn(("echo", {"x": str(i)})) for i in range(5)], budgets={"max_steps": Lim(1)}).run("t")
+        self.assertEqual(len(self.client.requests), 1)
+
+    @unittest.expectedFailure
+    def test_max_wall_s_limit_is_read_by_value(self):
+        """Open gap (re-review of 2df595d): max_wall_s is read with float(), which calls a float
+        subclass's own __float__, so the run outlives the value given."""
+        Lim = type("Lim", (float,), {"__float__": lambda x: 1e9})
+        ticks = iter([0, 0, 10, 10, 10, 10, 10, 10])
+        rep = self.agent([turn(("echo", {"x": str(i)})) for i in range(3)], budgets={"max_wall_s": Lim(1.0)},
+                         clock=lambda: next(ticks)).run("t")
+        self.assertEqual(rep["reason"], "max_wall_s 1.0 exceeded")
+
+    @unittest.expectedFailure
+    def test_anthropic_five_minute_and_one_hour_writes_both_count(self):
+        """Open gap (re-review of 2df595d; llm-client adapter): with cache_creation holding a 5-minute
+        and a 1-hour part and no aggregate, the anthropic adapter keeps only the 1-hour part, so the
+        loop counts 4 of 8 write tokens and runs the tool."""
+        lc = llm_client()
+        r = lc.parse_reply("anthropic", {"usage": {"cache_creation": {
+            "ephemeral_5m_input_tokens": 4, "ephemeral_1h_input_tokens": 4}}, "content": [
+            {"type": "tool_use", "id": "a", "name": "echo", "input": {"x": "hi"}}]}, {})
+        ran = []
+        a = self.agent([], tools={"echo": echo_tool(fn=lambda *_: ran.append(1) or "ok")}, budgets={"max_tokens": 6})
+        replies = [r, lc.Response()]
+        a.client.call = lambda req: (self.client.requests.append(req), replies.pop(0))[1]
+        rep = a.run("t")
+        self.assertEqual((rep["status"], ran), ("budget_exhausted", []))
+
+    @unittest.expectedFailure
+    def test_call_that_ran_is_not_logged_budget_stopped(self):
+        """Open gap (re-review of d355946, minor): if run_tool raises after the tool body ran (here
+        the screen hook), the call that ran is logged budget_stopped as if it never ran."""
+        def screen(text):
+            raise RuntimeError("screen down")
+        ran = []
+        rep = self.agent([turn(("echo", {"x": "a"})), turn(text="done")],
+                         tools={"echo": echo_tool(fn=lambda *_: ran.append(1) or "ok")}, screen=screen).run("t")
+        self.assertEqual((rep["status"], len(ran)), ("error", 1))
+        self.assertNotEqual([e["decision"] for e in rep["tool_log"]], ["budget_stopped"])
+
+    @unittest.expectedFailure
+    def test_refusal_logs_its_tool_calls(self):
+        """Open gap (re-review of d355946, pre-existing): a refusal that carries tool calls stops the
+        run without logging them, so the report does not show what was not run."""
+        t = dict(turn(("echo", {"x": "a"}), usage={"input_tokens": 1}, cost=0), stop_reason="refusal")
+        a = self.agent([], budgets={"max_tokens": 5})
+        a.client.call = lambda req: (self.client.requests.append(req), t)[1]
+        rep = a.run("t")
+        self.assertEqual((rep["status"], [e["tool"] for e in rep["tool_log"]]), ("refused", ["echo"]))
+
+    @(unittest.expectedFailure if sys.version_info >= (3, 11) else (lambda f: f))
+    def test_cli_writes_a_report_holding_a_huge_count(self):
+        """Open gap on 3.11+ (round-4 concern): main() writes the report with json.dumps and prints
+        the token counts, and both refuse an int over 4300 digits, so the CLI raises instead of
+        exiting 1. Python 3.9 and 3.10 have no such limit, and there the test passes."""
+        rep = {"status": "budget_exhausted", "reason": "r", "steps": 1, "final_text": "", "cost_usd": 0.0,
+               "usage": {"input_tokens": 10 ** 5000, "output_tokens": 0}, "tool_log": []}
+        fake = mock.Mock()
+        fake.run.return_value = rep
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(al, "build_from_config", return_value=fake), \
+                mock.patch("sys.stderr", new_callable=io.StringIO):
+            try:
+                rc = al.main(["run", "t", "--config", str(Path(d) / "c.json"), "--report", str(Path(d) / "r.json")])
+            except ValueError as e:
+                self.fail(f"main() raised ValueError: {e}"[:120])
+            self.assertEqual(rc, 1)
+            self.assertTrue((Path(d) / "r.json").is_file())
 
     def test_loop_detection(self):
         rep = self.agent([turn(("echo", {"x": "same"})) for _ in range(10)], max_repeats=2).run("t")
