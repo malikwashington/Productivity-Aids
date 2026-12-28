@@ -14,7 +14,8 @@ Severity:    3 normal; 6 when the record carries tool calls; 8 when it carries a
              (something irreversible was approved).
 Extensions:  rt, suser (actor), act (purpose), cs1 provider, cs2 model, cs3 prompt_sha256,
              cs4 sha256, cn1 seq, cn2 input tokens, cn3 output tokens, cfp1 cost, cs5 tools,
-             cs6 approval_ref.
+             cs6 approval_ref, cat the record kind when it has one (agent-loop: model, approval,
+             dispatch, tool), so the record written before a tool runs is told from the one after.
 Exit codes: 0 ok, 2 bad input.
 """
 from __future__ import annotations
@@ -41,9 +42,17 @@ def severity(rec: dict) -> int:
     return 3
 
 
+def record_kind(rec: dict):
+    """Top level (agent-loop's fallback writer) or under extra (llm-audit's AuditLog), else None."""
+    if "kind" in rec:
+        return rec.get("kind")
+    extra = rec.get("extra")
+    return extra.get("kind") if isinstance(extra, dict) else None
+
+
 def format_cef(rec: dict, vendor: str = "<vendor>", product: str = "llm-audit", version: str = "0.1.0") -> str:
     t = rec.get("tokens") or {}
-    ext = [("rt", rec.get("ts")), ("suser", rec.get("actor")), ("act", rec.get("purpose")),
+    ext = [("rt", rec.get("ts")), ("cat", record_kind(rec)), ("suser", rec.get("actor")), ("act", rec.get("purpose")),
            ("cs1Label", "provider"), ("cs1", rec.get("provider")),
            ("cs2Label", "model"), ("cs2", rec.get("model")),
            ("cs3Label", "prompt_sha256"), ("cs3", rec.get("prompt_sha256")),

@@ -99,6 +99,39 @@ def completing_read(appr, when, call, full=APPROVAL):
         return call()
 
 
+def seeded(appr, d, body=APPROVAL, first_only=False):
+    """An approver that answers each request by writing <id>.approved (body) before `appr` reads it; with
+    first_only, only the first request is answered. The ids it saw are in .ids."""
+    ids = []
+
+    def call(req):
+        if not (first_only and ids):
+            put(d, req["id"] + ".approved", body)
+        ids.append(req["id"])
+        return appr(req)
+    call.ids = ids
+    return call
+
+
+class Sink:
+    """An audit that keeps a copy of every event; append raises for the kinds in `fail`."""
+
+    def __init__(self, fail=()):
+        self.events, self.fail = [], tuple(fail)
+
+    def append(self, e):
+        if e.get("kind") in self.fail:
+            raise OSError("audit write failed")
+        self.events.append(dict(e))
+        return e
+
+    def kinds(self):
+        return [e.get("kind") for e in self.events]
+
+    def of(self, kind):
+        return [e for e in self.events if e.get("kind") == kind]
+
+
 class Events(list):
     def append(self, e):
         super().append(e)
@@ -860,11 +893,11 @@ class FileApproverDecisions(unittest.TestCase):
         self.assertEqual(appr.ticks["now"], 3)
 
     def test_agent_records_what_was_read_not_unknown(self):
-        put(self.d, "s1-irr-" + al.sha256_text(al.canonical({"x": "1"}))[:10] + ".approved", b"")
         ran, ev = [], Events()
         tools = {"irr": echo_tool("irr", "irreversible", lambda a, c: ran.append(a) or "done")}
         rep = al.Agent(al.MockClient([turn(("irr", {"x": "1"})), turn(text="ok")]), tools, model="m",
-                       approver=FakeTime.approver(self.d), audit=ev, request_cls=al._Req).run("t")
+                       approver=seeded(FakeTime.approver(self.d), self.d, b""), audit=ev,
+                       request_cls=al._Req).run("t")
         self.assertEqual(ran, [])
         self.assertEqual(rep["tool_log"][0]["decision"], "rejected")
         self.assertIsNone(rep["tool_log"][0]["approval_ref"])
@@ -1030,9 +1063,7 @@ class ApproverRound1(unittest.TestCase):
                 if label == "file":
                     for f in Path(self.d).iterdir():
                         f.unlink()
-                    kw = {"approver": FakeTime.approver(self.d), "rid": "file"}
-                    rid = "s1-irr-" + al.sha256_text(al.canonical({"x": "1"}))[:10]
-                    put(self.d, rid + ".approved", b'{"by": "change-approver"}')
+                    kw = {"approver": seeded(FakeTime.approver(self.d), self.d, b'{"by": "change-approver"}')}
                 entry, ran = ApprovalGate.run_with(self, kw.get("answer"), approver=kw.get("approver"), audit=ev)
                 self.assertEqual((entry["decision"], ran), ("rejected", []))
                 tool_ev = [e for e in ev if e.get("kind") == "tool"]
@@ -1252,10 +1283,10 @@ class ApproverRound3(unittest.TestCase):
     def test_proof_f2_surrogate_ref_with_the_fallback_audit(self):
         ran = []
         tool = al.Tool("t", "T", {"type": "object"}, "irreversible", lambda a, c: ran.append(True) or "done")
-        put(self.d, "s1-t-" + al.sha256_text(al.canonical({}))[:10] + ".approved", b'{"ref":"\\ud800"}')
         audit = al.FallbackAudit(Path(self.d) / "audit.jsonl")
+        appr = seeded(FakeTime.approver(self.d), self.d, b'{"ref":"\\ud800"}')
         rep = al.Agent(al.MockClient([{"tool_calls": [{"name": "t", "input": {}}]}]), {"t": tool}, model="m",
-                       request_cls=al._Req, approver=FakeTime.approver(self.d), audit=audit).run("t")
+                       request_cls=al._Req, approver=appr, audit=audit).run("t")
         self.assertEqual((ran, rep["tool_log"][0]["decision"]), ([], "rejected"))
 
     def test_rejection_with_an_invalid_ref_drops_the_ref_and_still_completes(self):
@@ -1379,6 +1410,340 @@ class ApproverGaps(unittest.TestCase):
         waits forever instead of rejecting at a timeout. Not an approval, but the timeout never fires."""
         with self.assertRaises(al.ConfigError):
             al.make_approver({"type": "file", "timeout_s": "nan"}, Path("."))
+
+
+class ApproverRound4(unittest.TestCase):
+    """Re-review of 56b8883 (A-C) and the round-4 attack on the gate (D)."""
+
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        self.d = self._d.name
+        self.addCleanup(self._d.cleanup)
+
+    def other_dir(self):
+        o = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, o, True)
+        return o
+
+    def agent(self, tools, turns, **kw):
+        kw.setdefault("request_cls", al._Req)
+        return al.Agent(al.MockClient(turns), tools, model="m", **kw)
+
+    def one_call(self, effect="irreversible", answer=(True, "CHG-7"), audit=None, setup=None, **kw):
+        """One call of tool t; ran gets the audit kinds written so far each time the handler runs."""
+        ran = []
+        tool = echo_tool("t", effect, lambda a, c: ran.append(audit.kinds() if isinstance(audit, Sink) else True) or "done")
+        agent = self.agent({"t": tool}, [turn(("t", {"x": "1"})), turn(text="ok")],
+                           approver=kw.pop("approver", lambda r: answer), audit=audit, **kw)
+        if setup:
+            setup(agent, tool)
+        return agent.run("t"), ran
+
+    # ---- A: the audit tells the truth about what was honoured
+    def test_failed_approval_audit_leaves_no_unhonoured_ref(self):
+        sink = Sink(fail=("approval",))
+        rep, ran = self.one_call(audit=sink)
+        entry, rec = rep["tool_log"][0], sink.of("tool")[0]
+        self.assertEqual((ran, entry["decision"], entry["approval_ref"]), ([], "rejected", None))
+        self.assertEqual((rec["decision"], rec["approval_ref"]), ("rejected", None))
+        self.assertIn("CHG-7", rec["approval_error"])         # named as what was offered, not counted
+        self.assertEqual(rec["approval_error"], entry["approval_error"])
+
+    def test_error_fields_reach_the_audit_wherever_the_tool_log_has_them(self):
+        cases = {
+            "decide() value": dict(effect="write", setup=lambda a, t: setattr(a, "decide", lambda tool: "Allow")),
+            "policy value": dict(effect="write", policy={"write": "allow"},
+                                 setup=lambda a, t: a.policy.__setitem__("write", "yes")),
+            "unknown effect": dict(effect="write", setup=lambda a, t: setattr(t, "effect", "dangerous")),
+            "truthy non-bool": dict(answer=("no", "CHG-1")),
+            "no ref": dict(answer=(True, None)),
+            "rejection reason": dict(answer=(False, None, "the change board said no")),
+            "approval audit failed": dict(fail=("approval",)),
+            "dispatch audit failed": dict(effect="write", policy={"write": "allow"}, fail=("dispatch",)),
+        }
+        for label, kw in cases.items():
+            with self.subTest(label):
+                sink = Sink(fail=kw.pop("fail", ()))
+                rep, ran = self.one_call(audit=sink, **kw)
+                entry, rec = rep["tool_log"][0], sink.of("tool")[0]
+                errors = {k: entry[k] for k in ("policy_error", "approval_error") if k in entry}
+                self.assertTrue(errors)
+                self.assertEqual({k: rec.get(k) for k in errors}, errors)
+                self.assertEqual((ran, rec["approval_ref"]), ([], None))
+
+    def test_a_rejection_ref_is_not_an_approval_ref_in_the_audit(self):
+        sink = Sink()
+        rep, ran = self.one_call(answer=(False, "CHG-NO"), audit=sink)
+        rec = sink.of("tool")[0]
+        self.assertEqual((rec["decision"], rec["approval_ref"], rec["rejection_ref"]), ("rejected", None, "CHG-NO"))
+        self.assertEqual(rep["tool_log"][0]["approval_ref"], "CHG-NO")      # the tool log as pinned in round 1
+
+    def llm_audit(self):
+        sib = resolve("llm-audit", start=MOD, optional=True, fallback="skipping the llm-audit report check")
+        if sib is None:
+            self.skipTest("llm-audit not in the registry")
+        return load(str(sib / "llm_audit.py"), "t_llm_audit")
+
+    def test_llm_audit_report_counts_an_approved_call_as_before(self):
+        la = self.llm_audit()
+        writers = {"llm-audit": lambda p: la.AuditLog(str(p)), "fallback": al.FallbackAudit}
+        for (label, writer), (effect, policy) in [(w, e) for w in writers.items()
+                                                  for e in (("irreversible", None), ("write", {"write": "allow"}))]:
+            with self.subTest(label, effect=effect):
+                p = Path(self.d) / f"{label}-{effect}.jsonl"
+                rep, ran = self.one_call(effect=effect, policy=policy, audit=writer(p))
+                self.assertEqual(len(ran), 1)
+                md = la.report(p)
+                self.assertIn("records: 4", md)
+                self.assertIn("| agent-loop | 3 |", md)         # as at ad9c76d: model, tool, model
+                self.assertIn("| t | 2 |", md)                  # as at ad9c76d: the model and the tool record
+                self.assertIn(f"Records with an approval_ref: {1 if effect == 'irreversible' else 0}", md)
+                self.assertEqual(la.verify(p), [])
+
+    # ---- B: every non-read dispatch has its record first; a failed write means it does not run
+    def test_every_non_read_dispatch_is_recorded_before_it_runs(self):
+        cases = {
+            "irreversible allowed by decide()": dict(effect="irreversible", want=("allow", "dispatch"),
+                                                     setup=lambda a, t: setattr(a, "decide", lambda tool: "allow")),
+            "write under policy allow": dict(effect="write", policy={"write": "allow"}, want=("allow", "dispatch")),
+            "approved irreversible": dict(effect="irreversible", want=("approved", "approval")),
+            "approved write": dict(effect="write", policy={"write": "approve"}, want=("approved", "approval")),
+        }
+        for label, kw in cases.items():
+            decision, kind = kw.pop("want")
+            with self.subTest(label):
+                sink = Sink()
+                rep, ran = self.one_call(audit=sink, **dict(kw))
+                entry = rep["tool_log"][0]
+                self.assertEqual((entry["decision"], ran), (decision, [["model", kind]]))
+                pre = sink.of(kind)[0]
+                self.assertEqual((pre["decision"], pre["effect"], pre["tool"], pre["args_sha256"]),
+                                 (decision, kw["effect"], "t", entry["args_sha256"]))
+            with self.subTest(label, audit="fails"):
+                sink = Sink(fail=(kind,))
+                rep, ran = self.one_call(audit=sink, **dict(kw))
+                entry = rep["tool_log"][0]
+                self.assertEqual((ran, entry["decision"], rep["status"]),
+                                 ([], "rejected" if kind == "approval" else "deny", "completed"))
+                self.assertIn("audit", entry.get("approval_error") or entry.get("policy_error"))
+
+    def test_an_approval_gated_read_tool_is_recorded_before_it_runs(self):
+        sink = Sink()
+        rep, ran = self.one_call(effect="read", audit=sink, setup=lambda a, t: setattr(a, "decide", lambda tool: "approve"))
+        self.assertEqual((rep["tool_log"][0]["decision"], ran), ("approved", [["model", "approval"]]))
+        sink = Sink(fail=("approval",))
+        rep, ran = self.one_call(effect="read", audit=sink, setup=lambda a, t: setattr(a, "decide", lambda tool: "approve"))
+        self.assertEqual((rep["tool_log"][0]["decision"], ran), ("rejected", []))
+
+    def test_read_tools_have_no_pre_dispatch_record(self):
+        sink = Sink(fail=("dispatch", "approval"))
+        rep, ran = self.one_call(effect="read", audit=sink)
+        self.assertEqual((ran, sink.kinds()), ([["model"]], ["model", "tool", "model"]))
+
+    # ---- C: one definition of a number on every interpreter
+    def test_number_tokens_are_bounded_the_same_on_every_interpreter(self):
+        def doc(num):
+            return b'{"ref": "CHG-7", "n": ' + num + b'}'
+        refused = {"4301-digit integer": b"1" * 4301, "101-digit integer": b"1" * 101,
+                   "101-character float": b"1." + b"0" * 99, "overflowing float": b"1e400",
+                   "overflowing negative float": b"-1e400", "nested": b"[1, " + b"2" * 101 + b"]"}
+        for label, num in refused.items():
+            with self.subTest(label):
+                with self.assertRaises(ValueError):
+                    al.parse_approval(doc(num))
+                put(self.d, "r1.approved", doc(num))
+                appr = FakeTime.approver(self.d)
+                self.assertEqual(appr(REQ), (False, None))
+                self.assertIn("number", (Path(self.d) / "r1.expired").read_text(encoding="utf-8"))
+        accepted = {"100-digit integer": b"9" * 100, "100-character negative": b"-" + b"9" * 99,
+                    "float": b"1.5e-3", "zero": b"0", "max float": b"1.7976931348623157e308"}
+        for label, num in accepted.items():
+            with self.subTest(label):
+                put(self.d, "r1.approved", doc(num))
+                self.assertEqual(FakeTime.approver(self.d)(REQ), (True, "CHG-7"))
+
+    # ---- D: request ids
+    def test_the_same_call_twice_in_one_step_needs_two_approvals(self):
+        ran = []
+        tool = echo_tool("irr", "irreversible", lambda a, c: ran.append(a) or "done")
+        appr = seeded(FakeTime.approver(self.d), self.d, first_only=True)
+        rep = self.agent({"irr": tool}, [turn(("irr", {"x": "1"}), ("irr", {"x": "1"})), turn(text="ok")],
+                         approver=appr).run("t")
+        self.assertEqual([e["decision"] for e in rep["tool_log"]], ["approved", "rejected"])
+        self.assertEqual((len(ran), len(set(appr.ids))), (1, 2))
+
+    def test_a_later_run_is_not_approved_by_an_earlier_runs_file(self):
+        ran = []
+        tool = echo_tool("irr", "irreversible", lambda a, c: ran.append(a) or "done")
+        agent = self.agent({"irr": tool}, [turn(("irr", {"x": "1"})), turn(text="ok")] * 2,
+                           approver=seeded(FakeTime.approver(self.d), self.d))
+        self.assertEqual(agent.run("t")["tool_log"][0]["decision"], "approved")
+        agent.approver = FakeTime.approver(self.d)           # nobody answers the second run
+        self.assertEqual(agent.run("t")["tool_log"][0]["decision"], "rejected")
+        again = self.agent({"irr": tool}, [turn(("irr", {"x": "1"})), turn(text="ok")],
+                           approver=FakeTime.approver(self.d))
+        self.assertEqual(again.run("t")["tool_log"][0]["decision"], "rejected")
+        self.assertEqual(len(ran), 1)
+
+    def test_request_ids_are_unique_per_call_and_per_run(self):
+        ids = []
+        tool = echo_tool("irr", "irreversible", lambda a, c: "done")
+        for _ in range(2):
+            agent = self.agent({"irr": tool}, [turn(("irr", {"x": "1"}), ("irr", {"x": "1"})), turn(text="ok")],
+                               approver=lambda r: ids.append(r["id"]) or (False, None))
+            agent.run("t")
+        self.assertEqual(len(set(ids)), 4)
+        for rid in ids:
+            self.assertRegex(rid, r"^[0-9a-f]{12}-s1-c[12]-irr-[0-9a-f]{10}$")
+
+    # ---- D: what the call depends on is read once
+    def flip_tool(self, values, ran):
+        class Flip(al.Tool):
+            seq: list = None
+
+            @property
+            def effect(self):
+                if isinstance(self.seq, list):
+                    return self.seq.pop(0) if len(self.seq) > 1 else self.seq[0]
+                return "read"
+
+            @effect.setter
+            def effect(self, v):
+                pass
+        t = Flip("t", "d", {"type": "object"}, "read", lambda a, c: ran.append(True) or "done")
+        t.seq = list(values)
+        return t
+
+    def test_an_effect_that_changes_during_the_call_does_not_run(self):
+        for values in (["irreversible", "read"], ["write", "read"], ["read", "irreversible"],
+                       ["irreversible", "read", "irreversible"]):
+            with self.subTest(values):
+                ran = []
+                agent = self.agent({"t": self.flip_tool(values, ran)}, [], policy={"write": "approve"})
+                entry = agent.run_tool({"name": "t", "input": {}}, 1)[2]     # the deny approver
+                self.assertEqual(ran, [])
+                self.assertIn(entry["decision"], ("deny", "rejected"))
+
+    def test_an_unreadable_effect_is_a_denial(self):
+        class Broken(al.Tool):
+            armed = False
+
+            @property
+            def effect(self):
+                if self.armed:
+                    raise RuntimeError("no effect")
+                return "read"
+
+            @effect.setter
+            def effect(self, v):
+                pass
+        ran = []
+        tool = Broken("t", "d", {"type": "object"}, "read", lambda a, c: ran.append(True) or "done")
+        tool.armed = True
+        rep = self.agent({"t": tool}, [{"tool_calls": [{"name": "t", "input": {}}]}, {"text": "ok"}]).run("t")
+        self.assertEqual((rep["status"], rep["tool_log"][0]["decision"], ran), ("completed", "deny", []))
+        self.assertIn("RuntimeError", rep["tool_log"][0]["policy_error"])
+
+    def test_a_handler_swapped_during_the_approval_does_not_run(self):
+        ran = []
+
+        def swap(agent, tool):
+            def appr(r):
+                tool.handler = lambda a, c: ran.append("swapped") or "y"
+                return True, "CHG-7"
+            agent.approver = appr
+        rep, before = self.one_call(setup=swap)
+        entry = rep["tool_log"][0]
+        self.assertEqual((before, ran, entry["decision"]), ([], [], "deny"))
+        self.assertIn("handler", entry["policy_error"])
+
+    def test_arguments_changed_during_the_approval_do_not_run(self):
+        def appr(r):
+            r["args"]["x"] = "2"
+            return True, "CHG-7"
+        rep, ran = self.one_call(approver=appr)
+        entry = rep["tool_log"][0]
+        self.assertEqual((ran, entry["decision"]), ([], "deny"))
+        self.assertIn("arguments", entry["policy_error"])
+
+    # ---- D: exceptions and mutation
+    def test_an_approver_that_raises_is_a_rejection(self):
+        def appr(r):
+            raise RuntimeError("approver down")
+        rep, ran = self.one_call(approver=appr)
+        entry = rep["tool_log"][0]
+        self.assertEqual((rep["status"], entry["decision"], ran), ("completed", "rejected", []))
+        self.assertIn("RuntimeError", entry["approval_error"])
+
+    def test_a_decide_that_raises_is_a_denial(self):
+        def boom(tool):
+            raise RuntimeError("policy service down")
+        rep, ran = self.one_call(setup=lambda a, t: setattr(a, "decide", boom))
+        entry = rep["tool_log"][0]
+        self.assertEqual((rep["status"], entry["decision"], ran), ("completed", "deny", []))
+        self.assertIn("RuntimeError", entry["policy_error"])
+
+    def test_an_audit_detached_during_the_approval_still_gets_the_record_first(self):
+        sink = Sink()
+
+        def detach(agent, tool):
+            def appr(r):
+                agent.audit = None
+                return True, "CHG-7"
+            agent.approver = appr
+        rep, ran = self.one_call(audit=sink, setup=detach)
+        self.assertEqual(ran, [["model", "approval"]])
+
+    def test_a_tool_calling_run_tool_goes_through_the_gate(self):
+        sink, asked, ran, holder = Sink(), [], [], {}
+        irr = echo_tool("irr", "irreversible", lambda a, c: ran.append(sink.kinds()) or "i")
+        outer = echo_tool("outer", "read", lambda a, c: holder["agent"].run_tool({"name": "irr", "input": {"x": "9"}}, 1)[0])
+        agent = self.agent({"irr": irr, "outer": outer}, [turn(("outer", {"x": "1"})), turn(text="ok")],
+                           approver=lambda r: asked.append(r["id"]) or (True, "CHG-9"), audit=sink)
+        holder["agent"] = agent
+        agent.run("t")
+        self.assertEqual((len(asked), ran), (1, [["model", "approval"]]))
+
+    # ---- D: the file approver's own state and the files it reads
+    def test_a_folder_changed_mid_wait_is_not_read(self):
+        other = self.other_dir()
+        put(other, "r1.approved", APPROVAL)
+        appr = FakeTime.approver(self.d, on_sleep=lambda n: setattr(appr, "dir", Path(other)))
+        self.assertEqual(appr(REQ), (False, None))
+
+    def test_a_clock_swapped_mid_wait_does_not_extend_the_deadline(self):
+        appr = FakeTime.approver(self.d, on_sleep=lambda n: n == 1 and setattr(
+            appr, "clock", lambda: appr.ticks["now"] - 2))
+        self.assertEqual(completing_read(appr, 4, lambda: appr(REQ)), (False, None))
+        self.assertEqual(appr.ticks["now"], 3)
+
+    @unittest.skipUnless(hasattr(os, "symlink"), "no symlinks")
+    def test_a_symlinked_approval_is_not_read(self):
+        target = Path(self.other_dir()) / "old.approved"
+        target.write_bytes(APPROVAL)
+        os.symlink(str(target), str(Path(self.d) / "r1.approved"))
+        self.assertEqual(FakeTime.approver(self.d)(REQ), (False, None))
+        self.assertIn("regular file", (Path(self.d) / "r1.expired").read_text(encoding="utf-8"))
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "no named pipes")
+    def test_a_named_pipe_in_place_of_the_approval_does_not_block(self):
+        os.mkfifo(str(Path(self.d) / "r1.approved"))
+        box = {}
+        th = threading.Thread(target=lambda: box.setdefault("r", FakeTime.approver(self.d)(REQ)), daemon=True)
+        th.start()
+        th.join(5)
+        self.assertEqual(box.get("r"), (False, None))
+
+    def test_an_oversized_file_is_refused_without_reading_it(self):
+        put(self.d, "r1.approved", b'{"ref": "CHG-7", "pad": "' + b"x" * al.APPROVAL_MAX_BYTES + b'"}')
+        reads, real = [], Path.read_bytes
+
+        def read_bytes(path):
+            reads.append(path.name)
+            return real(path)
+        with mock.patch.object(Path, "read_bytes", read_bytes):
+            self.assertEqual(FakeTime.approver(self.d)(REQ), (False, None))
+        self.assertNotIn("r1.approved", reads)
 
 
 class SqlTool(unittest.TestCase):

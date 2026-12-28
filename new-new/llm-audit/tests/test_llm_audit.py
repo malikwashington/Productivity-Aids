@@ -348,5 +348,64 @@ class ChainVerifyTests(unittest.TestCase):
         self.assertNotIn('rec.get("prev_sha256") != prev_sha', source)
 
 
+
+class RecordKinds(unittest.TestCase):
+    """agent-loop writes a record before an approved or allowed tool runs (kind approval/dispatch) and
+    one after (kind tool). The report counts calls; it must not count the pre-dispatch record again."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.log = Path(self.tmp.name) / "a.jsonl"
+
+    def agent_run(self, extra_kinds=()):
+        """One approved call as agent-loop writes it: model, approval, tool, model."""
+        log = la.AuditLog(self.log)
+        base = {"actor": "agent-loop", "purpose": "agent-task", "model": "m"}
+        log.append(dict(base, kind="model", tool_calls=["t"], step=1))
+        log.append(dict(base, kind="approval", tool_calls=["t"], approval_ref="CHG-7", decision="approved"))
+        for k in extra_kinds:
+            log.append(dict(base, kind=k, tool_calls=["t"], approval_ref="CHG-8"))
+        log.append(dict(base, kind="tool", tool_calls=["t"], approval_ref="CHG-7", decision="approved"))
+        log.append(dict(base, kind="model", tool_calls=[], step=2))
+
+    def test_report_counts_an_approved_call_as_before_the_approval_record(self):
+        self.agent_run()
+        md = la.report(self.log)
+        self.assertIn("records: 4", md)                     # the chain still holds every record
+        self.assertIn("| agent-loop | 3 |", md)             # calls: model, tool, model
+        self.assertIn("| t | 2 |", md)                      # as before: the model record and the tool record
+        self.assertIn("Records with an approval_ref: 1", md)
+        self.assertIn("Not counted as calls: 1 record (approval 1)", md)
+
+    def test_report_ignores_any_kind_it_does_not_know(self):
+        self.agent_run(extra_kinds=("dispatch", "something-new"))
+        md = la.report(self.log)
+        self.assertIn("| agent-loop | 3 |", md)
+        self.assertIn("| t | 2 |", md)
+        self.assertIn("Records with an approval_ref: 1", md)
+        self.assertIn("Not counted as calls: 3 records (approval 1, dispatch 1, something-new 1)", md)
+
+    def test_kind_is_read_at_the_top_level_or_under_extra(self):
+        self.assertEqual(la.record_kind({"kind": "approval"}), "approval")     # agent-loop's fallback writer
+        self.assertEqual(la.record_kind({"extra": {"kind": "tool"}}), "tool")  # AuditLog puts it in extra
+        self.assertIsNone(la.record_kind({"extra": "x"}))
+        self.assertIsNone(la.record_kind({}))
+
+    def test_export_and_cef_tell_the_approval_record_from_the_tool_record(self):
+        self.agent_run()
+        out = Path(self.tmp.name) / "out.csv"
+        la.export_csv(self.log, out)
+        import csv as _csv
+        with out.open(encoding="utf-8", newline="") as fh:
+            rows = list(_csv.DictReader(fh))
+        self.assertEqual([r["kind"] for r in rows], ["model", "approval", "tool", "model"])
+        lines = [cef.format_cef(r) for r in la.records(self.log)]
+        self.assertIn("cat=approval", lines[1])
+        self.assertIn("cat=tool", lines[2])
+        self.assertIn("cat=approval", cef.format_cef({"kind": "approval", "seq": 1}))
+        self.assertNotIn("cat=", cef.format_cef({"seq": 1}))             # an llm-client record has no kind
+
+
 if __name__ == "__main__":
     unittest.main()
