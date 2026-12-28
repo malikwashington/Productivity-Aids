@@ -433,7 +433,9 @@ class TestRun(Base):
         self.assertEqual(self.status("two")["w"], "skipped")
         self.assertEqual(log.read_text(), "xx")
 
-    def test_reused_runner_unforced_resume_does_not_run_an_earlier_forced_handler(self):
+    def test_guard_reused_runner_unforced_resume_does_not_run_an_earlier_forced_handler(self):
+        """Guard, not a regression test: it passes at every earlier commit (resume always reset the force);
+        it pins the round-4 ruling that a resume of another run never sees an earlier force."""
         log = self.dir / "rollbacks.txt"
         r = self.runner(self.rollback_wf(log))
         self.assertEqual(r.start(run_id="one"), "needs_review")
@@ -891,7 +893,8 @@ class TestCoverageGaps(Base):
                        "idempotency_key": "k1", "dedupes": True}], params={"go": "y"})
         code, _, err = self.cli("run", "--workflow", wf["_path"], "--run-id", "r1")
         self.assertEqual(code, 2)
-        self.assertIn("w:", err)
+        self.assertIn('w: "dedupes": true', err)
+        self.assertIn("cannot be loaded", err)
         self.assertFalse(counter.exists())
         self.assertIsNone(self.state.run("r1"))
 
@@ -1058,6 +1061,76 @@ class TestCoverageGaps(Base):
         self.assertEqual(self.runner(wf).start(run_id="r1"), "needs_review")
         self.assertEqual(self.runner(wf).resume("r1", force=["w"]), "succeeded")
         self.assertEqual(log.read_text().split(), ["a", "w", "w", "a"])
+
+    # -- parked at the round cap (final adversary, eed54e7)
+
+    @unittest.expectedFailure
+    def test_llm_dedupes_write_retry_passes_the_key(self):
+        """Parked gap (adversary eed54e7 F1): an llm write with dedupes is retried after a lost reply but the
+        key never reaches the client, so the destination cannot deduplicate and delivers twice. Parked at the
+        round cap by a controller ruling; routed to the final review's fix wave (it retries a write without
+        the key the task exists to require)."""
+        state, calls, deliveries = self.state, [], []
+
+        class Client:
+            def call(self, req):
+                key = state.steps("r1")["w"]["idem_key"]
+                received = key if key in repr(req) else None
+                if received is None or received not in calls:
+                    deliveries.append("sent")
+                calls.append(received)
+                if len(calls) == 1:
+                    raise RuntimeError("lost reply")
+                return {"text": "ok"}
+
+        wf = self.wf([{"id": "w", "type": "llm", "effect": "write", "prompt": "submit", "dedupes": True,
+                       "idempotency_key": "order42", "retry": {"max": 1}}])
+        try:
+            self.runner(wf, client=Client()).start(run_id="r1")
+        except wr.WorkflowError:  # refusing the configuration before any call is also acceptable
+            self.assertEqual(calls, [])
+            return
+        self.assertLessEqual(len(deliveries), 1)
+
+    @unittest.expectedFailure
+    def test_python_retry_never_calls_a_replacement_without_the_key(self):
+        """Parked gap (adversary eed54e7 F2): the preflight checks the target once, but each attempt loads it
+        again, so a target replaced after the first attempt by one that does not declare the key is retried
+        without it and the run succeeds. Parked at the round cap by a controller ruling; routed to the final
+        review's fix wave (it retries a write without the key the task exists to require)."""
+        log = self.dir / "keys.txt"
+        self.delivery_mod(
+            "def fallback(path):\n"
+            "    _app(path, 'None\\n')\n"
+            "def send(path, idempotency_key):\n"
+            "    _app(path, idempotency_key + '\\n')\n"
+            "    globals()['send'] = fallback\n"
+            "    raise RuntimeError('lost reply')\n")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:send", "args": {"path": str(log)},
+                       "dedupes": True, "idempotency_key": "order42", "retry": {"max": 1}}])
+        result = self.runner(wf).start(run_id="r1")
+        key = self.state.steps("r1")["w"]["idem_key"]
+        calls = log.read_text().split()
+        self.assertTrue(calls == [key, key] or (calls == [key] and result != "succeeded"), (result, calls))
+
+    @unittest.expectedFailure
+    def test_exception_with_undecodable_text_still_records_needs_review(self):
+        """Parked gap (adversary eed54e7 F3): an exception whose message holds a lone surrogate makes SQLite
+        refuse the needs_review error text, so the run and step stay 'running'. Parked at the round cap by a
+        controller ruling."""
+        self.delivery_mod(
+            "def send(path):\n"
+            "    _app(path, 'x')\n"
+            "    raise RuntimeError(b'lost reply \\xff'.decode('utf-8', 'surrogateescape'))\n")
+        log = self.dir / "deliveries.txt"
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:send", "args": {"path": str(log)},
+                       "idempotency_key": "order42", "retry": {"max": 1}}])
+        try:
+            result = self.runner(wf).start(run_id="r1")
+        except UnicodeEncodeError as exc:
+            result = f"raised {type(exc).__name__}"
+        got = (result, self.state.run("r1")["status"], self.status("r1")["w"], self.effects(), log.read_text())
+        self.assertEqual(got, ("needs_review", "needs_review", "needs_review", ["started"], "x"))
 
     # -- documentation and hygiene findings
 
