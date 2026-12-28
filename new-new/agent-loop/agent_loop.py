@@ -344,6 +344,64 @@ def load_tools(path: Path) -> Dict[str, Tool]:
 
 
 # --------------------------------------------------------------------------------------- approvers
+# A valid approval, the closed definition every approver's answer is held to (README: Approval files):
+#   the document (file approver): at most APPROVAL_MAX_BYTES of strict UTF-8 JSON - no NaN/Infinity,
+#     no duplicate key in any object, nesting at most APPROVAL_MAX_DEPTH - whose top level is an object;
+#   the reference: a str of 1..REF_MAX_CHARS characters, not blank after stripping, that encodes to
+#     UTF-8 strictly (no unpaired surrogate) and whose every character is printable (str.isprintable:
+#     no control, format, line or paragraph separator, private-use or unassigned character).
+APPROVAL_MAX_BYTES = 64 * 1024
+APPROVAL_MAX_DEPTH = 32
+REF_MAX_CHARS = 200
+FINAL_READ_GUARD_S = 0.05       # the last read starts this long before the deadline and must end by it
+
+
+def _strict_object(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate key {_shown(k)}")
+        out[k] = v
+    return out
+
+
+def _no_constant(name):
+    raise ValueError(f"{name} is not JSON")
+
+
+def parse_approval(data: bytes) -> Any:
+    """The approval document as strict JSON, or ValueError/RecursionError. Size and depth are bounded."""
+    if len(data) > APPROVAL_MAX_BYTES:
+        raise ValueError(f"{len(data)} bytes, more than {APPROVAL_MAX_BYTES}")
+    body = json.loads(data.decode("utf-8"), parse_constant=_no_constant, object_pairs_hook=_strict_object)
+    stack = [(body, 1)]
+    while stack:
+        o, d = stack.pop()
+        if isinstance(o, (dict, list)):
+            if d > APPROVAL_MAX_DEPTH:
+                raise ValueError(f"nested deeper than {APPROVAL_MAX_DEPTH}")
+            stack.extend((v, d + 1) for v in (o.values() if isinstance(o, dict) else o))
+    return body
+
+
+def ref_problem(ref: Any) -> Optional[str]:
+    """None when ref is a valid approval reference (see above), else what is wrong with it."""
+    if type(ref) is not str:
+        return f"ref is {_shown(ref)}, not a string"
+    if not ref.strip():
+        return f"ref {_shown(ref)} is blank"
+    if len(ref) > REF_MAX_CHARS:
+        return f"ref is {len(ref)} characters, more than {REF_MAX_CHARS}"
+    try:
+        ref.encode("utf-8")
+    except UnicodeEncodeError:
+        return "ref is not valid UTF-8 (an unpaired surrogate)"
+    bad = next((c for c in ref if not c.isprintable()), None)
+    if bad is not None:
+        return f"ref holds the non-printable character U+{ord(bad):04X}"
+    return None
+
+
 def deny_approver(req: dict) -> Tuple[bool, Optional[str]]:
     return False, None
 
@@ -392,16 +450,17 @@ class FileApprover:
             return rejected
         f = self.dir / f"{rid}.approved"
         try:
-            body = json.loads(f.read_bytes().decode("utf-8"))
+            body = parse_approval(f.read_bytes())
         except FileNotFoundError:
             return None, None
-        except Exception as e:      # noqa: BLE001 - unreadable or not yet complete: no decision
-            return None, f"{f.name} is not a readable approval: {_failure(e)}"
+        except Exception as e:      # noqa: BLE001 - unreadable, not yet complete or not strict JSON
+            return None, f"{f.name} is not a valid approval document: {_failure(e)}"
         if not isinstance(body, dict):
             return None, f"{f.name} holds a JSON {type(body).__name__}, not an object"
         ref = body.get("ref")
-        if not isinstance(ref, str) or not ref.strip():
-            return (False, None), f"{f.name} was refused: it has no \"ref\" (got {_shown(ref)})"
+        problem = ref_problem(ref)
+        if problem:
+            return (False, None), f"{f.name} was refused: {problem}"
         rejected = self._rejection(rid)         # a rejection written while the approval was being read
         if rejected is not False:
             return rejected
@@ -436,9 +495,11 @@ class FileApprover:
         if failed:
             return False, None, failed          # nobody can see the request, so nobody can approve it
         deadline = self.clock() + self.timeout_s     # decided once
-        note = None
+        note, last = None, False
         # A read counts only if it started and finished before the deadline by self.clock: once the
         # clock reaches it (a slow poll, an overrunning sleep, a jump) nothing more is read or honoured.
+        # Sleeps are clamped so that, however long poll_s is, one last read starts FINAL_READ_GUARD_S
+        # before the deadline; after it the approver only waits out the deadline, reading nothing.
         while self.clock() < deadline:
             decision, note = self.read_decision(rid)
             if decision is not None and decision[0] is True and self.clock() >= deadline:
@@ -447,7 +508,16 @@ class FileApprover:
             if decision is not None:
                 failed = self._mark(f"{rid}.refused", f"{now()}\n{note}\n") if note else None
                 return decision + ((f"{note}; {failed}",) if failed else ())
-            self.sleep(self.poll_s)
+            remaining = deadline - self.clock()
+            if last or remaining <= FINAL_READ_GUARD_S:
+                if remaining > 0:
+                    self.sleep(remaining)
+                break
+            if remaining > self.poll_s + FINAL_READ_GUARD_S:
+                self.sleep(self.poll_s)
+            else:
+                self.sleep(remaining - FINAL_READ_GUARD_S)
+                last = True
         failed = self._mark(f"{rid}.expired", now() + (f"\n{note}\n" if note else ""))
         return (False, None) + ((f"timed out; {failed}",) if failed else ())
 
@@ -457,16 +527,19 @@ def _approval(answer) -> Tuple[bool, Optional[str], Optional[str]]:
     a truthy non-bool, a missing ref or a malformed answer, is a rejection with the problem named.
     A rejection may carry its reason as a third element: (False, ref, "why")."""
     if isinstance(answer, tuple) and len(answer) == 3 and answer[0] is False and isinstance(answer[2], str):
-        return False, answer[1], answer[2]
+        return False, (answer[1] if answer[1] is None or ref_problem(answer[1]) is None else None), answer[2]
     if not (isinstance(answer, tuple) and len(answer) == 2):
         return False, None, f"approver answer is not (ok, ref): {_shown(answer)}"
     ok, ref = answer
-    if ok is False:
-        return False, ref, None             # a plain rejection keeps whatever the approver recorded
+    if ok is False:                         # a plain rejection keeps its ref if it is a valid one
+        if ref is None or ref_problem(ref) is None:
+            return False, ref, None
+        return False, None, f"rejection ref dropped: {ref_problem(ref)}"
     if ok is not True:
         return False, None, f"approver answer ok={_shown(ok)} is not True"
-    if not isinstance(ref, str) or not ref.strip():
-        return False, None, f"approval refused: the approver gave no reference (ref={_shown(ref)})"
+    problem = ref_problem(ref)
+    if problem:
+        return False, None, f"approval refused: the approver gave no valid reference ({problem})"
     return True, ref, None
 
 
@@ -659,6 +732,15 @@ class Agent:
             entry["approval_ref"] = ref
             if problem:
                 entry["approval_error"] = problem
+            if decision == "approved" and self.audit is not None:
+                # No approval-gated call runs before its approval is on the audit record.
+                try:
+                    self._audit({"kind": "approval", "step": step, "tool_calls": [name], "tool": name,
+                                 "effect": tool.effect, "decision": "approved", "approval_ref": ref,
+                                 "args_sha256": entry["args_sha256"], "model": self.model})
+                except Exception as e:      # noqa: BLE001
+                    decision = "rejected"
+                    entry["approval_error"] = f"the approval could not be audited, so the tool did not run: {_failure(e)}"
         if decision not in ("allow", "approved", "rejected"):
             decision = "deny"                   # only an exact allow or approved dispatches
         entry["decision"] = decision

@@ -87,6 +87,18 @@ class FakeTime:
         return a
 
 
+def completing_read(appr, when, call, full=APPROVAL):
+    """Runs call() with <id>.approved reading as partial until appr's fake clock reaches `when`."""
+    real = Path.read_bytes
+
+    def read_bytes(path):
+        if path.name.endswith(".approved"):
+            return full if appr.ticks["now"] >= when else full[:len(full) // 2]
+        return real(path)
+    with mock.patch.object(Path, "read_bytes", read_bytes):
+        return call()
+
+
 class Events(list):
     def append(self, e):
         super().append(e)
@@ -1122,14 +1134,9 @@ class ApproverRound2(unittest.TestCase):
 
     # ---- F3: nothing read at or after the deadline approves
     def completed_at(self, when, timeout_s=3, poll_s=1):
-        put(self.d, "r1.approved", APPROVAL[:10])
-        t = {}
-
-        def on_sleep(n):
-            if t["a"].ticks["now"] + poll_s == when:
-                put(self.d, "r1.approved", APPROVAL)
-        t["a"] = FakeTime.approver(self.d, timeout_s=timeout_s, poll_s=poll_s, on_sleep=on_sleep)
-        return t["a"](REQ)
+        """The approval file reads as partial until the approver's clock reaches `when`, then complete."""
+        a = FakeTime.approver(self.d, timeout_s=timeout_s, poll_s=poll_s)
+        return completing_read(a, when, lambda: a(REQ))
 
     def test_completed_before_exactly_at_and_after_the_deadline(self):
         self.assertEqual(self.completed_at(2), (True, "CHG-7"))
@@ -1169,6 +1176,180 @@ class ApproverRound2(unittest.TestCase):
         with mock.patch.object(Path, "read_bytes", read_bytes):
             self.assertEqual(a(REQ), (False, None))
         self.assertTrue((Path(self.d) / "r1.expired").exists())
+
+
+class ApproverRound3(unittest.TestCase):
+    """Adversary findings at 38def1b (F1-F3): the closed definition of an approval, the audit before
+    dispatch, and the final read before a short deadline."""
+
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        self.d = self._d.name
+        self.addCleanup(self._d.cleanup)
+
+    def clear(self):
+        for f in Path(self.d).iterdir():
+            f.unlink()
+
+    # ---- F1: strict JSON, bounded
+    def test_non_strict_json_is_not_a_decision(self):
+        bodies = {"NaN": b'{"by": NaN, "ref": "CHG-7"}', "Infinity": b'{"by": Infinity, "ref": "CHG-7"}',
+                  "-Infinity": b'{"by": -Infinity, "ref": "CHG-7"}',
+                  "nested NaN": b'{"ref": "CHG-7", "x": [1, {"y": NaN}]}',
+                  "duplicate ref": b'{"ref": "CHG-1", "ref": "CHG-2"}',
+                  "duplicate nested": b'{"ref": "CHG-7", "x": {"a": 1, "a": 2}}',
+                  "10 MB": b'{"ref": "CHG-7", "pad": "' + b"x" * (10 * 1024 * 1024) + b'"}',
+                  "deep": b'{"ref": "CHG-7", "x": ' + b"[" * 40 + b"]" * 40 + b"}",
+                  "very deep": b'{"ref": "CHG-7", "x": ' + b"[" * 100000 + b"]" * 100000 + b"}"}
+        for label, body in bodies.items():
+            with self.subTest(label):
+                put(self.d, "r1.approved", body)
+                appr = FakeTime.approver(self.d)
+                self.assertEqual(appr(REQ), (False, None))
+                self.assertEqual(appr.ticks["now"], 3)          # waited out the timeout
+                self.clear()
+
+    def test_proof_f1_nan(self):
+        t = [0]
+        a = al.FileApprover(self.d, 3, 1, lambda s: t.append(t[-1] + s), lambda: t[-1])
+        put(self.d, "r1.approved", b'{"by":NaN,"ref":"CHG-7"}')
+        self.assertEqual((a(REQ), t[-1]), ((False, None), 3))
+
+    def test_within_the_bounds_still_approves(self):
+        body = json.dumps({"ref": "CHG-7", "by": "x", "pad": "y" * 60000, "n": [[[1]]]}).encode()
+        put(self.d, "r1.approved", body)
+        self.assertEqual(FakeTime.approver(self.d)(REQ), (True, "CHG-7"))
+
+    # ---- F2: the reference is a closed set
+    BAD_REFS = {"newline": "CHG\n7", "nul": "CHG\x007", "tab": "CHG\t7", "U+2028": "CHG\u20287",
+                "U+2029": "CHG\u20297", "U+0085": "CHG\x857", "lone low surrogate": "CHG\udc00",
+                "lone high surrogate": "\ud800", "bidi override": "CHG\u202e7", "zero width": "CHG\u200b7",
+                "10000 chars": "C" * 10000, "201 chars": "C" * 201, "blank": "   ", "empty": ""}
+
+    def test_bad_refs_in_a_file_are_refused(self):
+        for label, ref in self.BAD_REFS.items():
+            with self.subTest(label):
+                put(self.d, "r1.approved", json.dumps({"ref": ref}).encode("ascii"))
+                appr = FakeTime.approver(self.d)
+                self.assertEqual(appr(REQ), (False, None))
+                self.assertEqual(appr.ticks["now"], 0)          # complete and refused: no waiting
+                self.assertIn("ref", (Path(self.d) / "r1.refused").read_text(encoding="utf-8"))
+                self.clear()
+
+    def test_bad_refs_from_a_callable_are_refused(self):
+        for label, ref in self.BAD_REFS.items():
+            with self.subTest(label):
+                entry, ran = ApprovalGate.run_with(self, (True, ref))
+                self.assertEqual((entry["decision"], entry["approval_ref"], ran), ("rejected", None, []))
+                self.assertIn("ref", entry["approval_error"])
+
+    def test_good_refs_still_approve(self):
+        for ref in ("CHG-7", "C" * 200, "CHG-é-7", "变更-7", " CHG 7 "):
+            with self.subTest(ref):
+                entry, ran = ApprovalGate.run_with(self, (True, ref))
+                self.assertEqual((entry["decision"], entry["approval_ref"], len(ran)), ("approved", ref, 1))
+
+    def test_proof_f2_surrogate_ref_with_the_fallback_audit(self):
+        ran = []
+        tool = al.Tool("t", "T", {"type": "object"}, "irreversible", lambda a, c: ran.append(True) or "done")
+        put(self.d, "s1-t-" + al.sha256_text(al.canonical({}))[:10] + ".approved", b'{"ref":"\\ud800"}')
+        audit = al.FallbackAudit(Path(self.d) / "audit.jsonl")
+        rep = al.Agent(al.MockClient([{"tool_calls": [{"name": "t", "input": {}}]}]), {"t": tool}, model="m",
+                       request_cls=al._Req, approver=FakeTime.approver(self.d), audit=audit).run("t")
+        self.assertEqual((ran, rep["tool_log"][0]["decision"]), ([], "rejected"))
+
+    def test_rejection_with_an_invalid_ref_drops_the_ref_and_still_completes(self):
+        for answer in ((False, "\ud800"), (False, "CHG\n7", "no")):
+            with self.subTest(answer):
+                ev = Events()
+                entry, ran = ApprovalGate.run_with(self, answer, audit=ev)
+                self.assertEqual((entry["decision"], entry["approval_ref"], ran), ("rejected", None, []))
+                self.assertIn("approval_error", entry)
+
+    # ---- F2: the approval is audited before the tool runs
+    def approved_run(self, audit):
+        seen = []
+        tool = al.Tool("t", "T", {"type": "object"}, "irreversible",
+                       lambda a, c: seen.append([e.get("kind") for e in getattr(audit, "events", [])]) or "done")
+        rep = al.Agent(al.MockClient([{"tool_calls": [{"name": "t", "input": {}}]}, {"text": "ok"}]), {"t": tool},
+                       model="m", request_cls=al._Req, approver=lambda r: (True, "CHG-7"), audit=audit).run("t")
+        return rep, seen
+
+    def test_approval_audit_record_is_written_before_dispatch(self):
+        class Sink:
+            events = []
+
+            def append(self, e):
+                self.events.append(e)
+                return e
+        sink = Sink()
+        rep, seen = self.approved_run(sink)
+        self.assertEqual(seen, [["model", "approval"]])            # at dispatch, the approval is recorded
+        appr = [e for e in sink.events if e["kind"] == "approval"]
+        self.assertEqual([(e["decision"], e["approval_ref"], e["tool"]) for e in appr], [("approved", "CHG-7", "t")])
+
+    def test_failing_approval_audit_means_the_tool_does_not_run(self):
+        for err in (OSError("read-only file system"), UnicodeEncodeError("utf-8", "\ud800", 0, 1, "surrogate")):
+            with self.subTest(type(err).__name__):
+                class Broken:
+                    events = []
+
+                    def append(self, e, err=err):
+                        if e["kind"] == "approval":
+                            raise err
+                        self.events.append(e)
+                        return e
+                rep, seen = self.approved_run(Broken())
+                entry = rep["tool_log"][0]
+                self.assertEqual((seen, entry["decision"]), ([], "rejected"))
+                self.assertIn("audit", entry["approval_error"])
+
+    @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "root writes a mode-400 file")
+    def test_read_only_audit_file_means_the_tool_does_not_run(self):
+        p = Path(self.d) / "audit.jsonl"
+        p.write_text("", encoding="utf-8")
+        p.chmod(0o400)
+        self.addCleanup(p.chmod, 0o600)
+        rep, seen = self.approved_run(al.FallbackAudit(p))
+        self.assertEqual(seen, [])
+        self.assertNotEqual(rep["status"], "completed")
+
+    def test_unencodable_value_elsewhere_in_the_record_means_the_tool_does_not_run(self):
+        ran = []
+        tool = al.Tool("t", "T", {"type": "object"}, "irreversible", lambda a, c: ran.append(True) or "done")
+        rep = al.Agent(al.MockClient([{"tool_calls": [{"name": "t", "input": {}}]}, {"text": "ok"}]), {"t": tool},
+                       model="m\ud800", request_cls=al._Req, approver=lambda r: (True, "CHG-7"),
+                       audit=al.FallbackAudit(Path(self.d) / "audit.jsonl")).run("t")
+        self.assertEqual(ran, [])
+        self.assertNotEqual(rep["status"], "completed")
+
+    # ---- F3: a short timeout still gets a read after the file could have been completed
+    def test_poll_longer_than_the_timeout_sees_a_completed_file(self):
+        for frac in (0.1, 0.5, 0.9):
+            with self.subTest(frac):
+                a = FakeTime.approver(self.d, timeout_s=1, poll_s=10)
+                self.assertEqual(completing_read(a, frac, lambda: a(REQ)), (True, "CHG-7"))
+                self.assertLess(a.ticks["now"], 1)
+                self.clear()
+
+    def test_poll_longer_than_the_timeout_still_times_out_at_the_deadline(self):
+        a = FakeTime.approver(self.d, timeout_s=1, poll_s=10)
+        self.assertEqual(completing_read(a, 1.0, lambda: a(REQ)), (False, None))
+        self.assertEqual(a.ticks["now"], 1)
+
+    def test_proof_f3_default_poll_half_second_timeout(self):
+        t = [0.0]
+        a = al.FileApprover(self.d, timeout_s=0.5, clock=lambda: t[-1], sleep=lambda s: t.append(t[-1] + s))
+        a.ticks = {}
+        real = Path.read_bytes
+        full = b'{"ref":"CHG-7"}'
+
+        def read(path):
+            if path.name.endswith(".approved"):
+                return full if t[-1] >= 0.1 else full[:len(full) // 2]
+            return real(path)
+        with mock.patch.object(Path, "read_bytes", read):
+            self.assertEqual(a(REQ), (True, "CHG-7"))
 
 
 class ApproverGaps(unittest.TestCase):
