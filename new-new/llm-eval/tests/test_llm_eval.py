@@ -73,7 +73,7 @@ class Scorers(unittest.TestCase):
         self.assertTrue(score("json_schema", '```json\n{"a": 1}\n```', schema=schema)["pass"])
         r = score("json_schema", '{"a": "x"}', schema=schema)
         self.assertFalse(r["pass"])
-        self.assertIn("/a", r["detail"])
+        self.assertIn("sha256:", r["detail"])      # the schema errors quote the output, so they are withheld
 
 
 class Judge(unittest.TestCase):
