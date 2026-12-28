@@ -1,8 +1,22 @@
 """Evaluation through the serving path for {{name}}: build the index, then ask rag_lite.answer.
 
-The scripted model always cites the first passage it is shown and claims "30 days". The answer counts
-only when rag-lite accepts the citation AND the cited chunk is from retention.md AND that chunk's text
-holds the claim, so a citation that merely exists is not taken as evidence.
+The scripted model always cites the first passage it is shown and answers "Request records are
+retained for 30 days". The answer counts only when rag-lite accepts the citation, the cited chunk is
+from retention.md, and the answer and the cited chunk give the same value, 30 days, for the same field.
+
+What the evidence check is: a scripted, structural check on this fixture corpus. The corpus states the
+retention period as one sentence, "Request records are retained for <number> <unit> ...". The check
+finds that sentence in the answer and in the cited chunk and reads the value that follows the field
+words. A text supports the claim only when it has such a sentence, every such sentence gives the
+claimed value, the value is a plain "<number> <unit>" (not "10-30 days", "130 days", "no longer than
+30 days"), and the sentence has no negation or change word and no second duration ("60 days, not 30
+days", "30 days no longer", "90 days; this was 30 days"). It is conservative: "30 days, not 90 days"
+is refused too.
+
+What it is not: a general entailment test. It does not understand other phrasings of the same fact,
+and it does not establish that a real model's answer is true; it establishes that rag-lite's serving
+path hands the scripted model the right chunk and that a citation which exists but does not give the
+value, or gives another one, is not taken as evidence.
 
 Run: python -m unittest discover -s tests -v   (or: python ci.py --stage test)
 """
@@ -19,8 +33,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 QUESTION = "How long are request records retained?"
+FIELD = "request records are retained for"
 CLAIM = "30 days"
 SOURCE = "retention.md"
+POLICY_LINE = "Request records are retained for 30 days after they are closed, then purged by the nightly job."
 
 
 def load_rag_lite():
@@ -30,24 +46,34 @@ def load_rag_lite():
     return mod
 
 
-# characters that join a number to what is beside it: hyphens, dashes, the minus sign, slash, point, comma
-JOINERS = "-\u2010\u2011\u2012\u2013\u2014\u2212/.,"
+UNIT = r"(?:hours?|days?|weeks?|months?|years?)"
+# the value right after the field words: digits, one space, a unit, then not more of a word or number
+VALUE = re.compile(r"(\d+) (" + UNIT + r")(?!\w)(?![-\u2010-\u2014\u2212/.,]\d)")
+DURATION = re.compile(r"\d+(?:[.,]\d+)?\s*[-\u2010-\u2014]?\s*" + UNIT + r"(?!\w)")
+# words that negate or change a stated value; their presence in the sentence refuses it
+CONTRA = re.compile(r"\b(?:not|no|never|nor|none|without|except|unless|instead|rather|formerly|previously|"
+                    r"was|were|until|now|longer|changed|replaced|superseded|up to|at most|at least)\b|n't\b")
 
 
-def states(text: str, claim: str) -> bool:
-    """Whether text states claim as whole tokens: case-insensitive, any run of whitespace between words,
-    and never inside a longer word or number. "30 days" is not in "130 days", "1.30 days", "-30 days",
-    "10-30 days" or "1/30 days" (a claim starting with a digit may not follow a joiner), nor in
-    "30 days" followed by a combining mark."""
-    words = r"\s+".join(re.escape(w) for w in claim.lower().split())
-    joiner = "[" + re.escape(JOINERS) + "]"
-    lead = f"(?<!{joiner})" if claim[:1].isdigit() else rf"(?<!\d{joiner})"
-    low = text.lower()
-    for m in re.finditer(r"(?<!\w)" + lead + words + rf"(?!\w)(?!{joiner}\d)", low):
-        after = low[m.end():m.end() + 1]
-        if not (after and unicodedata.category(after).startswith("M")):
-            return True
-    return False
+def sentences(text: str):
+    return [s for s in re.split(r"(?<=[.!?])\s+|\n\s*\n", text) if s.strip()]
+
+
+def stated_value(text: str, field: str = FIELD):
+    """The value text gives for field, as "<number> <unit>", or None when it gives none, gives one in a
+    sentence that negates, changes or adds another duration, or gives different values."""
+    values = set()
+    head = r"(?<!\w)" + r"\s+".join(re.escape(w) for w in field.split()) + r" "
+    for sent in sentences(text):
+        low = " ".join(sent.lower().split())
+        for m in re.finditer(head, low):
+            v = VALUE.match(low, m.end())
+            after = low[v.end():v.end() + 1] if v else ""
+            if (v is None or (after and unicodedata.category(after).startswith("M"))
+                    or CONTRA.search(low) or len(DURATION.findall(low)) != 1):
+                return None
+            values.add(f"{v.group(1)} {v.group(2)}")
+    return values.pop() if len(values) == 1 else None
 
 
 class ScriptedClient:
@@ -62,6 +88,10 @@ class ScriptedClient:
         first = re.search(r"\[([0-9a-f]{6,64})\]", prompt)
         cite = f" [{first.group(1)}]" if first else ""
         return {"text": f"Request records are retained for {self.claim}{cite}."}
+
+
+ANSWER_WRONG = f"the answer does not give {CLAIM!r} for {FIELD!r}"
+CHUNK_WRONG = f"the cited chunk does not give {CLAIM!r} for {FIELD!r}"
 
 
 class ServePath(unittest.TestCase):
@@ -91,15 +121,15 @@ class ServePath(unittest.TestCase):
             if not res["ok"]:
                 return res, [f"rag-lite did not accept the answer: {res['reason']}"]
             problems = []
-            if not states(res["answer"], CLAIM):
-                problems.append(f"the answer does not state {CLAIM!r}")
+            if stated_value(res["answer"]) != CLAIM:
+                problems.append(ANSWER_WRONG)
             cid = res["citations"][0]
             sources = [r["source"] for r in self.rag.refs_for(con, cid)]
             if SOURCE not in sources:
                 problems.append(f"the cited chunk is from {sources}, not {SOURCE}")
             row = con.execute("SELECT text FROM chunks WHERE chunk_id=?", (cid,)).fetchone()
-            if row is None or not states(row[0], CLAIM):
-                problems.append(f"the cited chunk does not contain {CLAIM!r}")
+            if row is None or stated_value(row[0]) != CLAIM:     # the answer gave CLAIM: the chunk must too
+                problems.append(CHUNK_WRONG)
             return res, problems
 
     def indexed_sources(self):
@@ -126,45 +156,76 @@ class ServePath(unittest.TestCase):
         if res["ok"]:   # rag-lite accepted a real citation: the evidence check is what refuses it
             self.assertEqual(len(problems), 2, problems)
             self.assertTrue(problems[0].startswith("the cited chunk is from"), problems)
-            self.assertEqual(problems[1], f"the cited chunk does not contain {CLAIM!r}")
+            self.assertEqual(problems[1], CHUNK_WRONG)
         else:           # the scripted reply always cites a retrieved id, so only an empty retrieval refuses it
             self.assertEqual(problems, ["rag-lite did not accept the answer: nothing retrieved"])
             self.assertEqual(client.prompts, [])
 
-    def test_a_longer_number_in_the_source_does_not_support_the_claim(self):
-        """Adversary F2: a policy of 130 days held "30 days" as a substring and was taken as support."""
+    def rewrite_policy(self, line):
         doc = self.src / SOURCE
-        doc.write_text(doc.read_text(encoding="utf-8").replace("30 days", "130 days"), encoding="utf-8")
+        text = doc.read_text(encoding="utf-8")
+        self.assertIn(POLICY_LINE, text)
+        doc.write_text(text.replace(POLICY_LINE, line), encoding="utf-8")
+
+    def test_a_longer_number_in_the_source_does_not_support_the_claim(self):
+        """Adversary F2 (97aaf83): a policy of 130 days held "30 days" as a substring and was taken as support."""
+        self.rewrite_policy(POLICY_LINE.replace("30 days", "130 days"))
         self.build()
         res, problems = self.ask(ScriptedClient())
         self.assertTrue(res["ok"], res["reason"])
-        self.assertEqual(problems, [f"the cited chunk does not contain {CLAIM!r}"])
+        self.assertEqual(problems, [CHUNK_WRONG])
+
+    def test_a_source_that_contradicts_the_claim_does_not_support_it(self):
+        """Adversary F2 (af984da) and two siblings: the chunk holds the claim's words but negates or
+        replaces them, so it gives another value or none."""
+        for line in ("Request records are retained for 60 days, not 30 days.",
+                     "Request records are retained for 30 days no longer; they are now kept for 90 days.",
+                     "Request records are retained for 90 days after they are closed (this was 30 days before 2025)."):
+            with self.subTest(line=line):
+                shutil.rmtree(self.src)
+                shutil.copytree(ROOT / "docs/source", self.src)
+                self.rewrite_policy(line)
+                self.build()
+                res, problems = self.ask(ScriptedClient())
+                self.assertTrue(res["ok"], res["reason"])
+                self.assertEqual(problems, [CHUNK_WRONG])
 
     def test_a_wrong_claim_on_the_right_chunk_fails(self):
         self.build()
         res, problems = self.ask(ScriptedClient(claim="90 days"))
         self.assertTrue(res["ok"], res["reason"])
-        self.assertEqual(problems, [f"the answer does not state {CLAIM!r}"])
+        self.assertEqual(problems, [ANSWER_WRONG])
 
 
-class ClaimMatching(unittest.TestCase):
-    """The claim matches on token boundaries, case-insensitively, with whitespace normalised."""
+class StatedValue(unittest.TestCase):
+    """The value a sentence gives for the field: a plain "<number> <unit>" right after the field words,
+    case-insensitive, whitespace normalised; never part of a longer number, never negated or changed."""
+    LEAD = "Request records are retained for "
 
-    def test_not_inside_a_longer_token(self):
-        for text in ("kept for 130 days", "kept for 300 days", "kept for 30 daysx", "kept for 1.30 days",
-                     "kept for 2,30 days", "kept for x30 days", "kept for 30 days_old"):
-            self.assertFalse(states(text, CLAIM), text)
-
-    def test_not_after_a_digit_joining_character_or_before_a_combining_mark(self):
-        for text in ("kept for -30 days", "kept for 10-30 days", "kept for 7\u201330 days", "kept for 7\u201430 days",
-                     "kept for 1/30 days", "kept for 1.30 days", "kept for 1,30 days", "kept for \u221230 days",
-                     "kept for 30 days\u0301", "kept for 30 days\u20dd later"):
-            self.assertFalse(states(text, CLAIM), ascii(text))
+    def test_not_inside_a_longer_token_or_after_a_joiner(self):
+        for value in ("130 days", "300 days", "30 daysx", "1.30 days", "2,30 days", "x30 days", "30 days_old",
+                      "-30 days", "10-30 days", "7\u201330 days", "7\u201430 days", "1/30 days", "\u221230 days",
+                      "30 days\u0301", "30 days\u20dd later", "30.5 days", "30 days-5"):
+            self.assertNotEqual(stated_value(self.LEAD + value + "."), CLAIM, ascii(value))
 
     def test_accepted_forms(self):
-        for text in ("kept for 30 days.", "(30 days)", "kept for 30  days", "kept for 30\n   days", "30 DAYS",
-                     "30 days", "for 30 days, then purged", "kept for 30 days,", "kept: 30 days", "\"30 days\""):
-            self.assertTrue(states(text, CLAIM), text)
+        for value in ("30 days.", "30  days", "30\n   days", "30 DAYS", "30 days", "30 days, then purged",
+                      "30 days after they are closed, then purged by the nightly job."):
+            self.assertEqual(stated_value(self.LEAD + value), CLAIM, value)
+        self.assertEqual(stated_value("# Record retention\n\n" + POLICY_LINE + "\nAttachments follow the same "
+                                      "30-day rule."), CLAIM)
+
+    def test_negated_changed_or_conflicting_statements_give_no_value(self):
+        for text in ("Request records are retained for 60 days, not 30 days.",
+                     "Request records are retained for 30 days no longer; they are now kept for 90 days.",
+                     "Request records are retained for 90 days (this was 30 days before 2025).",
+                     "Request records are retained for 30 days, not 90 days.",        # conservative: refused
+                     "Request records are not retained for 30 days.",
+                     "Request records are retained for no longer than 30 days.",
+                     "Request records are retained for up to 30 days.",
+                     "Request records are retained for 30 days. Request records are retained for 90 days.",
+                     "Records are kept for 30 days.", ""):
+            self.assertIsNone(stated_value(text), text)
 
 
 if __name__ == "__main__":
