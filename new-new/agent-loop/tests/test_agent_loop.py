@@ -862,11 +862,15 @@ class FileApproverDecisions(unittest.TestCase):
 class ApprovalGate(unittest.TestCase):
     """Every approver's answer passes through Agent.run_tool: only (True, non-blank ref) runs the tool."""
 
-    def run_with(self, answer):
+    def run_with(self, answer, approver=None, audit=None, rid=None):
+        """Runs one irreversible call through the gate. rid="r1" renames the request id to REQ's."""
         ran = []
         tools = {"irr": echo_tool("irr", "irreversible", lambda a, c: ran.append(a) or "done")}
+        appr = approver or (lambda r: answer)
+        if rid == "r1":
+            appr = (lambda inner: lambda r: inner(dict(r, id="r1")))(appr)
         rep = al.Agent(al.MockClient([turn(("irr", {"x": "1"})), turn(text="ok")]), tools, model="m",
-                       approver=lambda r: answer, request_cls=al._Req).run("t")
+                       approver=appr, audit=audit, request_cls=al._Req).run("t")
         return rep["tool_log"][0], ran
 
     def test_only_true_with_a_ref_approves(self):
@@ -892,6 +896,134 @@ class ApprovalGate(unittest.TestCase):
             with self.subTest(answer):
                 entry, ran = self.run_with(answer)
                 self.assertEqual((entry["decision"], ran), ("rejected", []))
+
+
+class PolicyGate(unittest.TestCase):
+    """Dispatch happens only for an exact "allow" or "approved"; any other decision is a denial."""
+
+    def run_with(self, effect="write", policy_change=None, tool_change=None, answer=(True, "CHG-1")):
+        ran = []
+        tool = echo_tool("t", effect, lambda a, c: ran.append(a) or "done")
+        agent = al.Agent(al.MockClient([turn(("t", {"x": "1"})), turn(text="ok")]), {"t": tool}, model="m",
+                         policy={"write": "allow"}, approver=lambda r: answer, request_cls=al._Req)
+        if policy_change:
+            policy_change(agent.policy)
+        if tool_change:
+            tool_change(tool)
+        return agent.run("t")["tool_log"][0], ran
+
+    def test_policy_values_changed_after_init_do_not_dispatch(self):
+        for label, value in {"capitalised": "Approve", "unknown": "yes", "none": None, "list": ["allow"],
+                             "number": 1, "str subclass": type("S", (str,), {})("allow")}.items():
+            with self.subTest(label):
+                entry, ran = self.run_with(policy_change=lambda p: p.__setitem__("write", value))
+                self.assertEqual((entry["decision"], ran), ("deny", []))
+                self.assertIn("policy.write", entry["policy_error"])
+
+    def test_missing_policy_key_does_not_dispatch(self):
+        entry, ran = self.run_with(policy_change=lambda p: p.pop("write"))
+        self.assertEqual((entry["decision"], ran), ("deny", []))
+        self.assertIn("policy.write", entry["policy_error"])
+
+    def test_unknown_irreversible_policy_is_a_denial_not_an_approval_request(self):
+        for value in ("nope", None, ["approve"]):
+            with self.subTest(value):
+                entry, ran = self.run_with("irreversible", policy_change=lambda p: p.__setitem__("irreversible", value))
+                self.assertEqual((entry["decision"], ran), ("deny", []))
+                self.assertIn("policy.irreversible", entry["policy_error"])
+        entry, ran = self.run_with("irreversible", policy_change=lambda p: p.pop("irreversible"))
+        self.assertEqual((entry["decision"], ran), ("deny", []))
+
+    def test_unknown_tool_effect_does_not_dispatch(self):
+        for effect in ("dangerous", "Read", None):
+            with self.subTest(effect):
+                entry, ran = self.run_with(tool_change=lambda t: setattr(t, "effect", effect))
+                self.assertEqual((entry["decision"], ran), ("deny", []))
+                self.assertIn("effect", entry["policy_error"])
+
+    def test_valid_policies_still_work(self):
+        self.assertEqual(self.run_with()[0]["decision"], "allow")
+        self.assertEqual(self.run_with("read")[0]["decision"], "allow")
+        entry, ran = self.run_with("irreversible")
+        self.assertEqual((entry["decision"], entry["approval_ref"], len(ran)), ("approved", "CHG-1", 1))
+        entry, ran = self.run_with("irreversible", policy_change=lambda p: p.__setitem__("irreversible", "allow"))
+        self.assertEqual((entry["decision"], len(ran)), ("approved", 1))     # allow is still approval-gated
+        entry, ran = self.run_with(policy_change=lambda p: p.__setitem__("write", "deny"))
+        self.assertEqual((entry["decision"], ran, "policy_error" in entry), ("deny", [], False))
+
+
+class ApproverRound1(unittest.TestCase):
+    """Review round 1: write failures, a .rejected directory, and pins on the gate's other branches."""
+
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        self.d = self._d.name
+        self.addCleanup(self._d.cleanup)
+
+    def test_read_only_folder_rejects_with_the_write_failure(self):
+        folder = Path(self.d) / "ro"
+        folder.mkdir()
+        folder.chmod(0o500)
+        self.addCleanup(folder.chmod, 0o700)
+        try:
+            (folder / "probe").write_text("x")
+        except OSError:
+            pass
+        else:
+            self.skipTest("chmod does not deny writes here")
+        got = FakeTime.approver(folder)(REQ)
+        self.assertEqual(got[:2], (False, None))
+        self.assertIn("r1.request.json", got[2])
+
+    def test_marker_write_failures_reject_with_the_reason(self):
+        (Path(self.d) / "r1.expired").mkdir()
+        got = FakeTime.approver(self.d)(REQ)
+        self.assertEqual(got[:2], (False, None))
+        self.assertIn("r1.expired", got[2])
+        (Path(self.d) / "r1.refused").mkdir()
+        put(self.d, "r1.approved", b'{"by": "x"}')
+        got = FakeTime.approver(self.d)(REQ)
+        self.assertEqual(got[:2], (False, None))
+        self.assertIn("r1.refused", got[2])
+        self.assertIn("ref", got[2])
+
+    def test_write_failure_reason_reaches_the_tool_log(self):
+        (Path(self.d) / "r1.expired").mkdir()
+        entry, ran = ApprovalGate.run_with(self, None, approver=FakeTime.approver(self.d), rid="r1")
+        self.assertEqual((entry["decision"], ran), ("rejected", []))
+        self.assertIn("r1.expired", entry["approval_error"])
+
+    def test_rejected_directory_rejects(self):
+        (Path(self.d) / "r1.rejected").mkdir()
+        put(self.d, "r1.approved", APPROVAL)
+        appr = FakeTime.approver(self.d)
+        self.assertEqual(appr(REQ), (False, None))
+        self.assertEqual(appr.ticks["now"], 0)
+
+    def test_plain_rejection_keeps_its_ref(self):
+        entry, ran = ApprovalGate.run_with(self, (False, "CHG-NO"))
+        self.assertEqual((entry["decision"], entry["approval_ref"], ran), ("rejected", "CHG-NO", []))
+        self.assertNotIn("approval_error", entry)
+
+    def test_list_answer_is_a_rejection_with_the_reason(self):
+        entry, ran = ApprovalGate.run_with(self, [True, "x"])
+        self.assertEqual((entry["decision"], entry["approval_ref"], ran), ("rejected", None, []))
+        self.assertIn("not (ok, ref)", entry["approval_error"])
+
+    def test_audit_for_a_refused_no_ref_approval(self):
+        for label, kw in {"file": {}, "callable": {"answer": (True, None)}}.items():
+            with self.subTest(label):
+                ev = Events()
+                if label == "file":
+                    for f in Path(self.d).iterdir():
+                        f.unlink()
+                    kw = {"approver": FakeTime.approver(self.d), "rid": "file"}
+                    rid = "s1-irr-" + al.sha256_text(al.canonical({"x": "1"}))[:10]
+                    put(self.d, rid + ".approved", b'{"by": "change-approver"}')
+                entry, ran = ApprovalGate.run_with(self, kw.get("answer"), approver=kw.get("approver"), audit=ev)
+                self.assertEqual((entry["decision"], ran), ("rejected", []))
+                tool_ev = [e for e in ev if e.get("kind") == "tool"]
+                self.assertEqual([(e["decision"], e["approval_ref"]) for e in tool_ev], [("rejected", None)])
 
 
 class ApproverGaps(unittest.TestCase):

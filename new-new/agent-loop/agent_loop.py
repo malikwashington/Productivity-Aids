@@ -401,26 +401,39 @@ class FileApprover:
             return (False, None), f"{f.name} was refused: it has no \"ref\" (got {_shown(ref)})"
         return (True, ref), None
 
-    def __call__(self, req: dict) -> Tuple[bool, Optional[str]]:
-        self.dir.mkdir(parents=True, exist_ok=True)
+    def _mark(self, name: str, text: str) -> Optional[str]:
+        """Writes <dir>/<name>; returns the failure instead of raising (a read-only folder)."""
+        try:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            (self.dir / name).write_text(text, encoding="utf-8")
+        except (OSError, ValueError) as e:
+            return f"could not write {name}: {_failure(e)}"
+        return None
+
+    def __call__(self, req: dict) -> tuple:
+        """(True, ref) or (False, None); (False, None, reason) when a file could not be written."""
         rid = req["id"]
-        (self.dir / f"{rid}.request.json").write_text(json.dumps(req, indent=2, default=str), encoding="utf-8")
+        failed = self._mark(f"{rid}.request.json", json.dumps(req, indent=2, default=str))
+        if failed:
+            return False, None, failed          # nobody can see the request, so nobody can approve it
         deadline = self.clock() + self.timeout_s
         while True:
             decision, note = self.read_decision(rid)
             if decision is not None:
-                if note:
-                    (self.dir / f"{rid}.refused").write_text(f"{now()}\n{note}\n", encoding="utf-8")
-                return decision
+                failed = self._mark(f"{rid}.refused", f"{now()}\n{note}\n") if note else None
+                return decision + ((f"{note}; {failed}",) if failed else ())
             if self.clock() >= deadline:
-                (self.dir / f"{rid}.expired").write_text(now() + (f"\n{note}\n" if note else ""), encoding="utf-8")
-                return False, None
+                failed = self._mark(f"{rid}.expired", now() + (f"\n{note}\n" if note else ""))
+                return (False, None) + ((f"timed out; {failed}",) if failed else ())
             self.sleep(self.poll_s)
 
 
 def _approval(answer) -> Tuple[bool, Optional[str], Optional[str]]:
     """The one rule every approver's answer passes: (True, non-blank str ref) approves; anything else,
-    a truthy non-bool, a missing ref or a malformed answer, is a rejection with the problem named."""
+    a truthy non-bool, a missing ref or a malformed answer, is a rejection with the problem named.
+    A rejection may carry its reason as a third element: (False, ref, "why")."""
+    if isinstance(answer, tuple) and len(answer) == 3 and answer[0] is False and isinstance(answer[2], str):
+        return False, answer[1], answer[2]
     if not (isinstance(answer, tuple) and len(answer) == 2):
         return False, None, f"approver answer is not (ok, ref): {_shown(answer)}"
     ok, ref = answer
@@ -552,11 +565,22 @@ class Agent:
 
     # ---- policy
     def decide(self, tool: Tool) -> str:
-        if tool.effect == "read":
-            return "allow"
-        if tool.effect == "irreversible":
-            return "deny" if self.policy["irreversible"] == "deny" else "approve"   # never auto-allowed
-        return self.policy["write"]
+        return self._decide(tool)[0]
+
+    def _decide(self, tool: Tool) -> Tuple[str, Optional[str]]:
+        """(allow|approve|deny, problem). The policy dict and tool.effect can be changed after __init__,
+        so they are checked here, at every call: an unknown value is a denial naming it."""
+        effect = tool.effect
+        if type(effect) is not str or effect not in EFFECTS:
+            return "deny", f"tool effect {_shown(effect)} is not one of {'|'.join(EFFECTS)}"
+        if effect == "read":
+            return "allow", None
+        v = self.policy.get(effect) if isinstance(self.policy, dict) else None
+        if type(v) is not str or v not in ("allow", "approve", "deny"):
+            return "deny", f"policy.{effect}={_shown(v)} is not allow|approve|deny"
+        if effect == "irreversible":
+            return ("deny" if v == "deny" else "approve"), None     # never auto-allowed
+        return v, None
 
     def wrap(self, name: str, text: str) -> Tuple[str, dict]:
         meta: dict = {}
@@ -595,7 +619,9 @@ class Agent:
         if errs:
             entry.update(decision="invalid_args", is_error=True)
             return "Invalid arguments:\n" + "\n".join(errs[:10]), True, entry
-        decision = self.decide(tool)
+        decision, problem = self._decide(tool)
+        if problem:
+            entry["policy_error"] = problem
         if decision == "approve":
             rid = f"s{step}-{name}-{entry['args_sha256'][:10]}"
             ok, ref, problem = _approval(self.approver({"id": rid, "tool": name, "effect": tool.effect,
@@ -604,6 +630,8 @@ class Agent:
             entry["approval_ref"] = ref
             if problem:
                 entry["approval_error"] = problem
+        if decision not in ("allow", "approved", "rejected"):
+            decision = "deny"                   # only an exact allow or approved dispatches
         entry["decision"] = decision
         if decision in ("deny", "rejected"):
             entry["is_error"] = True
