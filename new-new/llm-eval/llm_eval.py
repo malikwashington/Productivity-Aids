@@ -214,12 +214,24 @@ def _r(ok: bool, detail: str = "", score: Optional[float] = None) -> dict:
     return {"pass": bool(ok), "score": float(score if score is not None else (1.0 if ok else 0.0)), "detail": detail}
 
 
+def withheld(text) -> str:
+    """Stands in for model output in a detail when output is not retained: what it was, not what it said."""
+    text = str(text)
+    return f"<{len(text)} chars sha256:{sha256_text(text)[:12]}>"
+
+
+def echo(ctx: dict, text) -> str:
+    """Model output as a scorer's detail may show it. run_eval puts the rule in ctx: withheld by
+    default, redacted by the privacy gate (before the cut) when retain_output_preview is on."""
+    return ctx.get("echo", withheld)(str(text))
+
+
 def sc_exact(out: Output, case, spec, ctx):
     exp = spec.get("value", case.get("expected"))
     got = out.text.strip()
     if spec.get("ignore_case"):
         return _r(got.lower() == str(exp).strip().lower(), f"expected {str(exp)[:60]!r}")
-    return _r(got == str(exp).strip(), f"expected {str(exp)[:60]!r}, got {got[:60]!r}")
+    return _r(got == str(exp).strip(), f"expected {str(exp)[:60]!r}, got {echo(ctx, got)}")
 
 
 def sc_contains_all(out, case, spec, ctx):
@@ -257,7 +269,8 @@ def sc_json_schema(out, case, spec, ctx):
     except ValueError as e:
         return _r(False, f"no JSON: {e}")
     errs = so.validate(value, schema)
-    return _r(not errs, "; ".join(f"{e['path']}: {e['message']}" for e in errs[:5]))
+    # paths hold the model's own keys and messages quote its values
+    return _r(not errs, echo(ctx, "; ".join(f"{e['path']}: {e['message']}" for e in errs[:5])) if errs else "")
 
 
 NUM = re.compile(r"-?\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][-+]?\d+)?")
@@ -269,7 +282,7 @@ def sc_numeric_tolerance(out, case, spec, ctx):
         try:
             got = float(_json_of(out.text)[spec["json_key"]])
         except (ValueError, KeyError, TypeError) as e:
-            return _r(False, f"no number at {spec['json_key']}: {e}")
+            return _r(False, f"no number at {spec['json_key']}: {echo(ctx, e)}")
     else:
         m = NUM.search(out.text)
         if not m:
@@ -278,7 +291,7 @@ def sc_numeric_tolerance(out, case, spec, ctx):
     tol = max(float(spec.get("abs", 0)), abs(exp) * float(spec.get("rel", 0)))
     if not spec.get("abs") and not spec.get("rel"):
         tol = 1e-9
-    return _r(abs(got - exp) <= tol, f"got {got}, expected {exp} +/- {tol}")
+    return _r(abs(got - exp) <= tol, f"got {echo(ctx, got)}, expected {exp} +/- {tol}")
 
 
 def _items(text: str) -> List[str]:
@@ -300,7 +313,7 @@ def sc_set_f1(out, case, spec, ctx):
     r = tp / len(exp) if exp else 0.0
     f1 = 2 * p * r / (p + r) if p + r else 0.0
     thr = float(spec.get("min_f1", 1.0))
-    return _r(f1 >= thr, f"f1={f1:.3f} p={p:.3f} r={r:.3f} missing={sorted(exp - got)[:5]} extra={sorted(got - exp)[:5]}", f1)
+    return _r(f1 >= thr, f"f1={f1:.3f} p={p:.3f} r={r:.3f} missing={sorted(exp - got)[:5]} extra={echo(ctx, sorted(got - exp)[:5])}", f1)
 
 
 CITE = re.compile(r"\[([A-Za-z0-9_.:-]+)\]")
@@ -544,6 +557,8 @@ def run_eval(cfg: dict, client=None, judge_client=None, out_dir: Optional[Path] 
     judge_client = judge_client or client
     gate = preview_gate(cfg, client)
     ctx = {"cfg": cfg}
+    if gate:
+        ctx["echo"] = lambda t: repr(gate.redact_text(t)[:60])
     out_dir = Path(out_dir or rel(cfg, cfg.get("out_dir", "out")))
     out_dir.mkdir(parents=True, exist_ok=True)
     results = []

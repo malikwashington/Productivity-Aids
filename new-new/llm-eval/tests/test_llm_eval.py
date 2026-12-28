@@ -373,5 +373,65 @@ class RetainedPreviewTests(unittest.TestCase):
             self.run_cfg(retain_output_preview="yes")
 
 
+class ScorerDetailLeakTests(unittest.TestCase):
+    """A scorer's detail is retained output too: same rule as output_preview."""
+    ADDRESS = "alice.synthetic@example.test"
+    POLICY = LC_DIR / "tests" / "fixtures" / "llm-policy.json" if LC_DIR else None
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_case(self, case, text, **extra):
+        class Client:
+            privacy = None
+
+            def call(self, r):
+                return {"text": text}
+        (self.d / "c.jsonl").write_text(json.dumps(case) + "\n", encoding="utf-8")
+        cfg = {"cases": str(self.d / "c.jsonl"), "model_under_test": "m", "out_dir": str(self.d / "o")}
+        cfg.update(extra)
+        ev.run_eval(cfg, Client())
+        return {n: (self.d / "o" / n).read_text(encoding="utf-8") for n in ("results.jsonl", "EVAL.md", "run.json")}
+
+    def test_exact_detail_does_not_quote_output_by_default(self):
+        files = self.run_case({"id": "a", "input": "x", "scorers": ["exact"], "expected": "y"},
+                              "mail " + self.ADDRESS)
+        for name, text in files.items():
+            self.assertNotIn(self.ADDRESS, text, name)
+            self.assertNotIn("alice", text, name)
+        self.assertIn("sha256:", files["results.jsonl"])      # still says what failed
+
+    @unittest.skipUnless(SO_DIR, "structured-output sibling missing")
+    def test_other_scorers_do_not_quote_output_by_default(self):
+        schema = {"type": "object", "required": ["k"], "additionalProperties": False,
+                  "properties": {"k": {"enum": ["ok"]}}}
+        for scorer, case_extra in [
+                ({"type": "json_schema", "schema": schema}, {}),
+                ({"type": "set_f1"}, {"expected": ["other"]}),
+                ({"type": "numeric_tolerance", "json_key": "n"}, {"expected": 1})]:
+            for text in ('{"k": "%s"}' % self.ADDRESS, '{"n": "%s"}' % self.ADDRESS, "[\"%s\"]" % self.ADDRESS):
+                files = self.run_case(dict({"id": "a", "input": "x", "scorers": [scorer]}, **case_extra), text)
+                for name, body in files.items():
+                    self.assertNotIn(self.ADDRESS, body, f"{scorer['type']} {name}")
+
+    @unittest.skipUnless(HAS_LC, "llm-client sibling missing")
+    def test_detail_is_redacted_by_the_policy_when_retained(self):
+        files = self.run_case({"id": "a", "input": "x", "scorers": ["exact"], "expected": "y"},
+                              "card 4111111111111111", retain_output_preview=True,
+                              privacy={"policy": str(self.POLICY), "approval_ref": "D-1"})
+        for name, text in files.items():
+            self.assertNotIn("4111111111111111", text, name)
+        self.assertIn("[CARD]", files["results.jsonl"])
+
+    def test_detail_quotes_output_under_an_explicit_opt_out(self):
+        files = self.run_case({"id": "a", "input": "x", "scorers": ["exact"], "expected": "y"}, "plain words",
+                              retain_output_preview=True, privacy={"policy": None, "approval_ref": "t"})
+        self.assertIn("plain words", files["results.jsonl"])
+
+
 if __name__ == "__main__":
     unittest.main()
