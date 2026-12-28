@@ -43,6 +43,12 @@ class Load(unittest.TestCase):
         self.assertFalse(gate.changes("nothing personal here"))
         self.assertEqual(gate.profile(), f"policy outbound-privacy-test.1 {gate.policy.sha256}")
 
+    def test_redaction_spans_place_each_replacement_on_the_text(self):
+        gate = load({"policy": "policy.json", "approval_ref": "D-1"})
+        text = f"mail {EMAIL} today"
+        self.assertEqual(gate.redaction_spans(text), [(5, 5 + len(EMAIL), "[EMAIL]")])
+        self.assertEqual(load({"policy": None, "approval_ref": "D-7"}).redaction_spans(text), [])
+
     def test_unknown_key_refused(self):
         for spec in ({"policy": None, "approval_ref": "D-1", "polcy": "x"}, {"approval_ref": "D-1"}, "off"):
             with self.subTest(spec=spec), self.assertRaises(op.PrivacyConfigError) as cm:

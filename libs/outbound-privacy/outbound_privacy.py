@@ -17,7 +17,7 @@ import importlib.util
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -43,6 +43,13 @@ class Gate:
         if self.policy is None:
             return text, {}
         return self._redact.redact_for(text, policy=self.policy, destination=DESTINATION)
+
+    def redaction_spans(self, text: str) -> List[Tuple[int, int, str]]:
+        """What redact_text replaces, as (start, end, replacement) on `text`, in order; none under the opt-out.
+        A span the policy keeps is not listed."""
+        if self.policy is None:
+            return []
+        return self._redact.spans_for(text, policy=self.policy, destination=DESTINATION)
 
     def redact_text(self, text: str) -> str:
         return self.redact_counts(text)[0]

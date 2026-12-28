@@ -39,7 +39,9 @@ Exit codes: 0 ok / gate passed, 1 gate failed (regression) or calibration below 
 2 bad input or config (including judge model == model under test).
 
 Retained output (preview and anything a scorer detail quotes from the model: parsed numbers, matched
-values, cited ids) is withheld by default and, when retained, redacted twice (before and after the cut).
+values, cited ids) is withheld by default and, when retained, cut by `retained`: built from the first N
+characters only, every value the gate redacts in the whole text replaced in place. A json_schema failure
+names the schema path and the type found, never a key the model chose or a value.
 Retained output: results.jsonl keeps a 300-character preview only with "retain_output_preview": true,
 and only through the privacy gate (the client's, or the config's "privacy" key). Default: no preview,
 the sha256 only.
@@ -216,23 +218,40 @@ def _r(ok: bool, detail: str = "", score: Optional[float] = None) -> dict:
     return {"pass": bool(ok), "score": float(score if score is not None else (1.0 if ok else 0.0)), "detail": detail}
 
 
+WITHHELD = "<withheld>"
+
+
 def withheld(text) -> str:
     """Stands in for model output in a detail when output is not retained. Nothing is derived from the
     value (no hash, no length): a short or guessable value would be recoverable from either."""
-    return "<withheld>"
+    return WITHHELD
 
 
 def echo(ctx: dict, text) -> str:
     """Model output as a scorer's detail may show it. run_eval puts the rule in ctx: withheld by
-    default, redacted by the privacy gate (before the cut) when retain_output_preview is on."""
+    default, cut to 60 characters by `retained` when retain_output_preview is on."""
     return ctx.get("echo", withheld)(str(text))
 
 
 def retained(gate, text: str, n: int) -> str:
-    """Model output as it may be kept: redact the whole text, cut, and redact the cut again. The second
-    pass catches an identifier the cut left only partly matched (a card number whose next character,
-    which stopped the detector on the full text, is the one removed)."""
-    return gate.redact_text(gate.redact_text(text)[:n])
+    """At most the first n characters of `text` as they may be kept, built from text[:n] only.
+
+    Each span the gate replaces in the whole text that starts before n becomes its replacement in
+    place, even when it runs past n (a cut never leaves part of a value); the rest of text[:n] is
+    kept. Nothing at position n or later appears. That text is then redacted once more, which
+    catches a value the cut itself completed (a card number whose next character, a hyphen at n,
+    stopped the detector on the whole text). If a further redaction would still change the result,
+    the whole text is withheld."""
+    parts, pos = [], 0
+    for start, end, replacement in gate.redaction_spans(text):
+        if start >= n:
+            break
+        parts += [text[pos:start], replacement]
+        pos = end
+    if pos < n:
+        parts.append(text[pos:n])
+    kept = gate.redact_text("".join(parts))
+    return kept if gate.redact_text(kept) == kept else withheld(text)
 
 
 def sc_exact(out: Output, case, spec, ctx):
@@ -278,8 +297,75 @@ def sc_json_schema(out, case, spec, ctx):
     except ValueError as e:
         return _r(False, f"no JSON: {e}")
     errs = so.validate(value, schema)
-    # paths hold the model's own keys and messages quote its values
-    return _r(not errs, echo(ctx, "; ".join(f"{e['path']}: {e['message']}" for e in errs[:5])) if errs else "")
+    if not errs:
+        return _r(True, "")
+    names = _declared_names(schema)
+    return _r(False, "; ".join(f"{_schema_path(e['path'], value, names)}: {_schema_message(e['message'])}"
+                               for e in errs[:5]))
+
+
+# A schema failure's detail shows what the schema and the type system say, never what the output holds:
+# a path segment only when it is an array index or a property name the schema declares, and a message
+# only in a form known to quote nothing from the output (or with the quoted part withheld).
+TYPE_NAMES = {"null", "boolean", "integer", "number", "string", "array", "object"}
+SCHEMA_MESSAGES = [
+    (re.compile(r"expected [a-z]+(?: or [a-z]+)*, got ([a-z]+)"),
+     lambda m: m.group(0) if m.group(1) in TYPE_NAMES else None),
+    (re.compile(r"value .* is not one of (.*)", re.S), lambda m: f"value {WITHHELD} is not one of {m.group(1)}"),
+    (re.compile(r".* (is less than minimum|is greater than maximum|must be greater than|must be less than) (.*)",
+                re.S), lambda m: f"{WITHHELD} {m.group(1)} {m.group(2)}"),
+    (re.compile(r"additional property .* is not allowed", re.S),
+     lambda m: f"additional property {WITHHELD} is not allowed"),
+    (re.compile(r"does not match any schema in anyOf.*", re.S), lambda m: "does not match any schema in anyOf"),
+    (re.compile(r"(must equal |missing required property |string shorter than minLength |string longer than "
+                r"maxLength |string does not match pattern |array has fewer than minItems |array has more than "
+                r"maxItems |object has fewer than minProperties ).*", re.S), lambda m: m.group(0)),
+    (re.compile(r"array items are not unique|no value is allowed here|must match exactly one schema in oneOf "
+                r"\(matched \d+\)"), lambda m: m.group(0)),
+]
+
+
+def _declared_names(schema) -> set:
+    """Every property name the schema declares, under "properties" or "required", at any depth."""
+    names, todo = set(), [schema]
+    while todo:
+        node = todo.pop()
+        if isinstance(node, dict):
+            if isinstance(node.get("properties"), dict):
+                names.update(node["properties"])
+            if isinstance(node.get("required"), list):
+                names.update(k for k in node["required"] if isinstance(k, str))
+            todo.extend(node.values())
+        elif isinstance(node, list):
+            todo.extend(node)
+    return names
+
+
+def _schema_path(path: str, value, names: set) -> str:
+    """The JSON pointer with each key the model chose (one the schema does not declare) withheld."""
+    if path in ("", "/"):
+        return "/"
+    shown, node = [], value
+    for raw in path.split("/")[1:]:
+        key = raw.replace("~1", "/").replace("~0", "~")
+        if isinstance(node, list) and re.fullmatch(r"\d+", key) and int(key) < len(node):
+            shown.append(key)
+            node = node[int(key)]
+        elif isinstance(node, dict) and key in node:
+            shown.append(raw if key in names else WITHHELD)
+            node = node[key]
+        else:
+            shown.append(WITHHELD)
+            node = None
+    return "/" + "/".join(shown)
+
+
+def _schema_message(message: str) -> str:
+    for rx, render in SCHEMA_MESSAGES:
+        m = rx.fullmatch(message)
+        if m:
+            return render(m) or WITHHELD
+    return WITHHELD
 
 
 NUM = re.compile(r"-?\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][-+]?\d+)?")
@@ -539,15 +625,27 @@ def preview_gate(cfg: dict, client):
         raise ConfigError(f"retain_output_preview must be true or false, got {flag!r}")
     if not flag:
         return None
-    gate = getattr(client, "privacy", None)
-    if gate is not None:
-        return gate
     op = sibling("outbound_privacy", required_for="retain_output_preview")
+    gate = getattr(client, "privacy", None)
+    if _is_gate(gate, op):
+        return gate
     try:
         return op.load(cfg.get("privacy"), sends=True, base_dir=Path(cfg.get("_base", ".")),
                        who="retain_output_preview")
     except op.PrivacyConfigError as e:
         raise ConfigError(str(e))
+
+
+def _is_gate(obj, op) -> bool:
+    """Whether `obj` is an outbound-privacy Gate: that class, or the same class loaded from the same file
+    under another module name (llm-client loads outbound-privacy for itself). Anything else, an empty
+    mapping or an object with a redact_text method included, is not a privacy decision."""
+    cls = type(obj)
+    if cls is op.Gate:
+        return True
+    source = getattr(sys.modules.get(cls.__module__), "__file__", None)
+    return (cls.__qualname__ == "Gate" and source is not None
+            and Path(source).resolve() == Path(op.__file__).resolve())
 
 
 def run_eval(cfg: dict, client=None, judge_client=None, out_dir: Optional[Path] = None) -> dict:
@@ -566,7 +664,7 @@ def run_eval(cfg: dict, client=None, judge_client=None, out_dir: Optional[Path] 
     judge_client = judge_client or client
     gate = preview_gate(cfg, client)
     ctx = {"cfg": cfg}
-    if gate:
+    if gate is not None:
         ctx["echo"] = lambda t: repr(retained(gate, t, 60))
     out_dir = Path(out_dir or rel(cfg, cfg.get("out_dir", "out")))
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -591,7 +689,7 @@ def run_eval(cfg: dict, client=None, judge_client=None, out_dir: Optional[Path] 
             scores.append(r)
         results.append({"id": case["id"], "tags": case["tags"], "pass": all(x["pass"] for x in scores),
                         "scores": scores, "model": mut, "output_sha256": sha256_text(out.text),
-                        "output_preview": retained(gate, out.text, 300) if gate else None,
+                        "output_preview": retained(gate, out.text, 300) if gate is not None else None,
                         "request_sha256": out.request_sha256,
                         "latency_ms": out.latency_ms, "cost_usd": out.cost_usd, "usage": out.usage,
                         "error": out.error, **pmeta})

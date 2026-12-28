@@ -539,6 +539,39 @@ class RedactFor(unittest.TestCase):
                          ("id [EMPLOYEE_ID]", {"EMPLOYEE_ID": 1}))
 
 
+    def test_spans_for_lists_each_replaced_span_and_skips_kept_ones(self):
+        policy = R.parse_policy(policy_doc(person_identifier={"llm": "keep"}, financial={"llm": "redact"},
+                                           credential={"llm": "drop"}))
+        text = "a@example.com 4111111111111111"
+        self.assertEqual(R.spans_for(text, policy=policy, destination="llm"), [(14, 30, "[CARD]")])
+
+    def test_spans_for_fails_closed_and_counts_like_redact_for(self):
+        policy = R.parse_policy(policy_doc(person_identifier={"release": "keep"}, financial={"release": "keep"},
+                                           credential={}))
+        counts = R.Counter()
+        spans = R.spans_for("a@example.com 4111111111111111", policy=policy, destination="llm", counts=counts)
+        self.assertEqual(spans, [(0, 13, "[EMAIL]"), (14, 30, "[CARD]")])
+        self.assertEqual(dict(counts), {"EMAIL": 1, "CARD": 1, "fail_closed:person_identifier": 1,
+                                        "fail_closed:financial": 1})
+
+    def test_spans_for_rebuilds_redact_for_exactly(self):
+        policy = R.parse_policy(policy_doc(person_identifier={"message": "hmac"}, financial={"message": "drop"},
+                                           credential={}))
+        # adjacent and overlapping candidates: URL credentials holding an email, a card next to an email
+        text = ("x https://u:p@a.example.test/b@c.example.test 4111111111111111a@example.com "
+                "+44 20 7946 0958 10.0.0.1 123-45-6789 DE89370400440532013000 born 1990-01-02")
+        spans = R.spans_for(text, policy=policy, destination="message", profile=self.profile)
+        out, pos = [], 0
+        for s, e, repl in spans:
+            out += [text[pos:s], repl]
+            pos = e
+        out.append(text[pos:])
+        self.assertEqual("".join(out), R.redact_for(text, policy=policy, destination="message",
+                                                    profile=self.profile)[0])
+        self.assertEqual([s for s, e, r in spans], sorted(s for s, e, r in spans))
+        self.assertTrue(all(a[1] <= b[0] for a, b in zip(spans, spans[1:])))
+
+
 class MovedToColumnActions(unittest.TestCase):
     def test_tokens_unchanged_after_move(self):
         # the Task 13 golden key and token

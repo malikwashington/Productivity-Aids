@@ -392,30 +392,42 @@ def redact_text(text: str, profile=None, mode: str = None, vault: dict = None, c
     return "".join(out), (vault if mode == "placeholder" else None)
 
 
-def redact_for(text: str, *, policy, destination: str, profile=None) -> Tuple[str, Dict[str, int]]:
-    """Redact `text` for one destination: each detected span gets its class's rule in `policy`.
+def spans_for(text: str, *, policy, destination: str, profile=None, counts: Counter = None) -> list:
+    """The spans redact_for replaces in `text`, as (start, end, replacement), in order and non-overlapping.
 
-    `keep` leaves the span, `hmac` writes its token, any other action writes `[<LABEL>]`. A class
-    with no rule for the destination fails closed: `[<LABEL>]`, also counted as `fail_closed:<class>`.
-    Every class the profile's detectors use is looked up before the text is read, so a class the
-    policy does not define raises PolicyError even when nothing matches. Returns the text and the counts of
-    replaced spans per label.
+    A span whose class's rule is `keep` is not listed: it is not replaced. Every class the profile's
+    detectors use is looked up before the text is read, so a class the policy does not define raises
+    PolicyError even when nothing matches. A class with no rule for the destination fails closed:
+    `[<LABEL>]`, also counted as `fail_closed:<class>`. `counts`, when given, gains the replaced spans
+    per label.
     """
     profile = _as_profile(profile)
     labels = list(profile.detectors) + [label for label, _ in profile.custom]
     rules = rules_for(policy, sorted({profile.classes[label] for label in labels}), destination)  # all, up front
-    counts: Counter = Counter()
-    out, pos = [], 0
+    out = []
     for s, e, label in find_spans(text, profile):
         cls = profile.classes[label]
         rule = rules[cls]
         if rule is not None and rule["action"] == "keep":
             continue
-        value = text[s:e]
-        if rule is None:
+        if rule is None and counts is not None:
             counts[f"fail_closed:{cls}"] += 1
-        repl = _token(profile, value, label) if rule is not None and rule["action"] == "hmac" else f"[{label}]"
-        counts[label] += 1
+        repl = _token(profile, text[s:e], label) if rule is not None and rule["action"] == "hmac" else f"[{label}]"
+        if counts is not None:
+            counts[label] += 1
+        out.append((s, e, repl))
+    return out
+
+
+def redact_for(text: str, *, policy, destination: str, profile=None) -> Tuple[str, Dict[str, int]]:
+    """Redact `text` for one destination: each detected span gets its class's rule in `policy`.
+
+    `keep` leaves the span, `hmac` writes its token, any other action writes `[<LABEL>]`; see
+    spans_for, which decides each span. Returns the text and the counts of replaced spans per label.
+    """
+    counts: Counter = Counter()
+    out, pos = [], 0
+    for s, e, repl in spans_for(text, policy=policy, destination=destination, profile=profile, counts=counts):
         out += [text[pos:s], repl]
         pos = e
     out.append(text[pos:])

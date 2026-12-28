@@ -68,6 +68,8 @@ writes its token and any other action writes `[<LABEL>]`. A class with no rule f
 fails closed: `[<LABEL>]`, also counted as `fail_closed:<class>`. Every class the profile's
 detectors use is checked against the policy before the text is read; one the policy does not define
 raises `PolicyError`.
+`spans_for(text, policy=, destination=)` returns the same decisions as `(start, end, replacement)`
+spans, in order, without the kept ones; `redact_for` is built on it.
 
 ### Inputs
 
