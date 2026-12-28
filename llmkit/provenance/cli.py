@@ -84,11 +84,18 @@ def cmd_judge(args) -> int:
     from ..runners import claude_cli
     from .judge import judge_items
 
+    privacy = None            # neither flag: outbound-privacy says what is missing
+    if args.privacy_policy is not None or args.approval_ref is not None:
+        privacy = {"policy": args.privacy_policy, "approval_ref": args.approval_ref}
+    try:
+        runner = claude_cli(model=args.model, privacy=privacy)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
     doc = _load(_p(args.out_dir, "requests.json"))
     if doc is None:
         print("ERROR: no requests.json; run `emit` first", file=sys.stderr)
         return 2
-    runner = claude_cli(model=args.model)
     failed = False
     for k in range(args.first_run, args.first_run + args.runs):
         print(f"run {k}:")
@@ -133,7 +140,8 @@ def cmd_ingest(args) -> int:
     for r in results:
         if r["verdict"] == "supported" and not r.get("information_lost"):
             continue
-        print(f"  [{r['ref']}] {r['verdict'].upper()}: {r['text'][:110]}")
+        text = r["text"] if isinstance(r["text"], str) else json.dumps(r["text"], ensure_ascii=False)
+        print(f"  [{r['ref']}] {r['verdict'].upper()}: {text[:110]}")
         for c in r["claims"]:
             if c.get("status") != "supported":
                 print(f"      - ({c.get('status')}) {c.get('claim', '')[:110]}")
@@ -166,6 +174,10 @@ def main(argv=None) -> int:
     j.add_argument("--runs", type=int, default=1, help="independent runs (worst wins)")
     j.add_argument("--first-run", type=int, default=1, help="number of the first run file")
     j.add_argument("--model")
+    j.add_argument("--privacy-policy", metavar="PATH",
+                   help="redaction policy file for destination llm; omit to opt out")
+    j.add_argument("--approval-ref", metavar="ID",
+                   help="id of the privacy decision (required to send anything)")
     j.add_argument("--chunk", type=int, default=20, help="statements per call")
     j.add_argument("--workers", type=int, default=4)
     j.add_argument("--attempts", type=int, default=3)

@@ -443,6 +443,7 @@
     },
     "llm-client": {
       "depends_on": [
+        "outbound-privacy",
         "pricing",
         "promptcache",
         "spend"
@@ -451,8 +452,7 @@
         "llm_client": "llm_client.py"
       },
       "optional_depends_on": [
-        "llm-audit",
-        "redact"
+        "llm-audit"
       ],
       "path": "new-new/llm-client"
     },
@@ -473,6 +473,7 @@
     "llmkit": {
       "depends_on": [
         "llm-client",
+        "outbound-privacy",
         "pricing",
         "promptcache",
         "spend",
@@ -543,6 +544,16 @@
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/notify"
+    },
+    "outbound-privacy": {
+      "depends_on": [
+        "redact"
+      ],
+      "exports": {
+        "outbound_privacy": "outbound_privacy.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/outbound-privacy"
     },
     "pipeline-lint": {
       "depends_on": [],

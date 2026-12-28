@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ._kitpath import resolve
 
-__all__ = ["structured_output", "llm_client", "pricing", "spend", "promptcache"]
+__all__ = ["structured_output", "llm_client", "pricing", "spend", "promptcache", "outbound_privacy"]
 
 _LOADED: dict = {}
 
@@ -72,3 +72,23 @@ def promptcache():
         import promptcache as pkg
         _LOADED["promptcache"] = pkg
     return _LOADED["promptcache"]
+
+
+def outbound_privacy():
+    """The outbound-privacy lib (`load`, `Gate`, `PrivacyConfigError`: the privacy decision
+    a sender needs), loaded once. Every runner and HTTP embedder takes its rule from it."""
+    if "outbound_privacy" not in _LOADED:
+        path = resolve("outbound-privacy", "outbound_privacy", start=Path(__file__))
+        spec = importlib.util.spec_from_file_location("llmkit_outbound_privacy", str(path))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+        _LOADED["outbound_privacy"] = mod
+    return _LOADED["outbound_privacy"]
+
+
+def load_privacy(spec, *, who: str):
+    """The Gate for a sending `who`, or a refusal (outbound-privacy's PrivacyConfigError, a
+    ValueError) when `spec` is missing, malformed or has a blank approval_ref."""
+    from pathlib import Path as _P
+    return outbound_privacy().load(spec, sends=True, base_dir=_P.cwd(), who=who)

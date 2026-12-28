@@ -1,0 +1,1 @@
+{"name": "outbound-privacy", "depends_on": ["redact"], "exports": {"outbound_privacy": "outbound_privacy.py"}}

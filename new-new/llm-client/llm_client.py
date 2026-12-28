@@ -9,7 +9,8 @@ One Request shape in, one Response shape out. Provider specifics live in vendor 
 build_request(Request, cfg) -> (url, headers, body) and parse_response(json) -> Response.
 
 This module keeps the wire. Prices and cost come from the pricing lib, the budget ledger from
-spend, and prompt-cache outcomes (Client.runner) from promptcache, all found by name.
+spend, the privacy decision from outbound-privacy, and prompt-cache outcomes (Client.runner) from
+promptcache, all found by name.
 
 Modes
     live     real HTTP call
@@ -516,37 +517,20 @@ class Client:
             return mod.AuditLog(str(self._path(spec["path"])), **opts)
         raise ConfigError(f"audit must be a callable or {{\"path\": ...}}, got {spec!r}")
 
-    def _load_privacy(self, spec) -> Optional[dict]:
-        """The privacy decision a sending mode needs: a redaction policy for destination "llm", or
-        an explicit opt-out ({"policy": null}). Either way an approval_ref, recorded on every audit
-        event. mock and replay send nothing, so they need none."""
-        if spec is None:
-            if self.mode in SENDING_MODES:
-                raise ConfigError(
-                    f'mode {self.mode} sends prompts to a provider, but "privacy" is not set. Set '
-                    '"privacy": {"policy": "<client policy file>", "approval_ref": "<decision id>"} to redact '
-                    'for destination llm, or opt out explicitly with {"policy": null, "approval_ref": '
-                    '"<decision id>"} (fail closed)')
-            return None
-        if not isinstance(spec, dict) or "policy" not in spec or set(spec) - {"policy", "approval_ref"}:
-            raise ConfigError(f'privacy must be {{"policy": <path or null>, "approval_ref": "<decision id>"}}, '
-                              f"got {spec!r}")
-        ref = spec.get("approval_ref")
-        if not isinstance(ref, str) or not ref.strip():
-            raise ConfigError("privacy.approval_ref must name the decision (an id, or who decided); it is "
-                              "recorded on every audit event")
-        if spec["policy"] is None:
-            return {"approval_ref": ref, "policy": None, "redact": None}
-        if not isinstance(spec["policy"], str) or not spec["policy"]:
-            raise ConfigError(f"privacy.policy must be a policy file path or null, got {spec['policy']!r}")
-        redact_path = resolve("redact", "redact", start=HERE)     # required once a policy is set
-        redact = load_file_module(redact_path, "llm_client_redact")
+    def _load_privacy(self, spec):
+        """The privacy decision a sending mode needs, as an outbound-privacy Gate: a redaction policy
+        for destination "llm", or an explicit opt-out ({"policy": null}). Either way an approval_ref,
+        recorded on every audit event. mock and replay send nothing, so they need none (None)."""
+        sends = self.mode in SENDING_MODES
+        if spec is None and not sends:
+            return None           # what load would return; a mock run does not need the lib found
+        op = load_file_module(resolve("outbound-privacy", "outbound_privacy", start=HERE),
+                              "llm_client_outbound_privacy")
+        op.resolve = resolve      # redact is found through llm-client's own registry lookup
         try:
-            policy = redact.load_policy(self._path(spec["policy"]))   # data-classes' load_policy
-            redact.redact_for("", policy=policy, destination="llm")   # every detector's class has a rule
-        except (redact.PolicyError, redact.RedactError) as e:
-            raise ConfigError(f"privacy.policy: {e}")
-        return {"approval_ref": ref, "policy": policy, "redact": redact}
+            return op.load(spec, sends=sends, base_dir=self.base, who=f"mode {self.mode}")
+        except op.PrivacyConfigError as e:
+            raise ConfigError(str(e))
 
     def _load_budget(self, budget):
         """spend's ledger budget when `budget_usd` is set and the mode bills; None otherwise."""
@@ -685,8 +669,9 @@ class Client:
         `extra` that sets messages, system or tools are refused. The approval_ref, the per-label
         counts and the policy's identity go in the metadata for the audit event. The caller's
         Request is not changed."""
-        md = dict(req.metadata or {}, approval_ref=self.privacy["approval_ref"])
-        if self.privacy["policy"] is None:
+        gate = self.privacy
+        md = dict(req.metadata or {}, approval_ref=gate.approval_ref)
+        if gate.policy is None:
             return dataclasses.replace(req, metadata=md)
         overrides = sorted(PRIVACY_FIELDS.intersection(req.extra or {}))
         if overrides:
@@ -697,11 +682,8 @@ class Client:
         def refuse(why):
             raise ConfigError(f"privacy: {why}; refusing rather than sending it unredacted")
 
-        def redact(text: str):
-            return self.privacy["redact"].redact_for(text, policy=self.privacy["policy"], destination="llm")
-
         def clean(text: str) -> str:
-            out, found = redact(text)
+            out, found = gate.redact_counts(text)
             for label, n in found.items():
                 counts[label] = counts.get(label, 0) + n
             return out
@@ -713,7 +695,7 @@ class Client:
             # Also with hyphens as spaces: the detectors skip digits right after a "-" (so a negative
             # or a hyphenated id is not a card), and an identifier is refused, never rewritten, so
             # erring strict costs nothing.
-            if any(redact(v)[0] != v for v in (value, value.replace("-", " "))):
+            if any(gate.changes(v) for v in (value, value.replace("-", " "))):
                 refuse(f"{where} holds data the policy redacts, and an identifier cannot be rewritten")
             return value
 
@@ -813,7 +795,7 @@ class Client:
         if req.temperature is not None and type(req.temperature) not in (int, float):
             refuse(f"temperature must be a number, got {type(req.temperature).__name__}")
         for name, n in (("max_tokens", req.max_tokens), ("temperature", req.temperature)):
-            if n is not None and redact(number_text(n))[0] != number_text(n):
+            if n is not None and gate.changes(number_text(n)):
                 refuse(f"{name} holds data the policy redacts")
 
         system = content(req.system, "system")
@@ -822,7 +804,7 @@ class Client:
         extra = None if req.extra is None else {ident(k, "a Request.extra key"): leaves(v, f"Request.extra {k}")
                                                 for k, v in req.extra.items()}
         md["redaction_counts"] = counts
-        md["redaction_profile"] = f"policy {self.privacy['policy'].version} {self.privacy['policy'].sha256}"
+        md["redaction_profile"] = gate.profile()
         return dataclasses.replace(req, system=system, messages=messages, tools=tools, extra=extra, metadata=md)
 
     def runner(self, model: Optional[str] = None, *, system: Any = None, max_tokens: int = 1024,
@@ -988,9 +970,9 @@ class Client:
         built. An adapter can join separately redacted pieces back into something the policy redacts
         (Chat Completions joins text blocks with ""); any match, or a value of a type the scan cannot
         read, refuses the call."""
-        if not self.privacy or self.privacy["policy"] is None:
+        gate = self.privacy
+        if gate is None or gate.policy is None:
             return
-        redact, policy = self.privacy["redact"], self.privacy["policy"]
         if isinstance(body, (bytes, bytearray)):
             try:
                 body = json.loads(bytes(body).decode("utf-8"))
@@ -998,7 +980,7 @@ class Client:
                 body = bytes(body).decode("utf-8", "replace")
 
         def check(text: str, where: str):
-            if redact.redact_for(text, policy=policy, destination="llm")[0] != text:
+            if gate.changes(text):
                 raise ConfigError(f"privacy: the {self.provider} request body would send data the policy "
                                   f"redacts at {where} (the adapter put redacted pieces back together); "
                                   "refusing, nothing was sent")
@@ -1021,7 +1003,7 @@ class Client:
                                   f"{type(v).__name__} at {where}, which the privacy scan cannot read; "
                                   "refusing, nothing was sent")
         rest = self._url_request_part(url)
-        if redact.redact_for(rest, policy=policy, destination="llm")[0] != rest:
+        if gate.changes(rest):
             raise ConfigError(f"privacy: the {self.provider} request URL would send data the policy redacts "
                               "in the part the request decides (the model or deployment segment); "
                               "refusing, nothing was sent")

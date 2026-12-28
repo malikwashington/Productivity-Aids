@@ -5,6 +5,7 @@
     "llm-client",
     "pricing",
     "spend",
-    "promptcache"
+    "promptcache",
+    "outbound-privacy"
   ]
 }

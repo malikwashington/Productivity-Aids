@@ -33,6 +33,12 @@ is the same hashing, normalised into the array shape the other embedders return.
 deterministic and offline, and texts that share words score higher than texts that do
 not, which is enough to test retrieval plumbing. It knows nothing about meaning.
 
+The HTTP embedders send text to a provider, so they require `privacy=` (see
+outbound-privacy): a redaction policy or an explicit opt-out, each with an approval_ref.
+It is loaded at construction, so a missing decision raises before any text is sent, and
+`embed` sends `gate.redact_text(text)` for every input. The fake and hashing embedders send
+nothing and take none.
+
 The fake and HTTP embedders need numpy, imported on first use so the rest of llmkit
 works without it.
 """
@@ -193,7 +199,8 @@ class _HTTPEmbedder:
                  max_inputs: int, max_characters: int, retries: int,
                  timeout: float = 30.0, query_deadline: float = 8.0,
                  query_timeout: float = 5.0, query_retries: int = 2,
-                 transport=None, sleeper=time.sleep, clock=time.monotonic):
+                 transport=None, sleeper=time.sleep, clock=time.monotonic,
+                 privacy: dict | None):
         self.name = model or self._default_model
         self.dims = int(dims if dims is not None else self._default_dims)
         if self.dims < 1:
@@ -211,6 +218,8 @@ class _HTTPEmbedder:
         self._sleeper = sleeper
         self._clock = clock
         self._key = _read_key(self.key_env)
+        from ._kit import load_privacy      # lazily: the offline embedders need only this file
+        self._gate = load_privacy(privacy, who=type(self).__name__)
 
     def __repr__(self):
         # Spelled out so the key attribute never reaches a log through repr().
@@ -234,7 +243,7 @@ class _HTTPEmbedder:
                    "Content-Type": "application/json"}
         start, batch, characters = 0, [], 0
         for i, text in enumerate(texts):
-            text = text or " "            # providers reject empty input
+            text = self._gate.redact_text(text or " ") or " "   # providers reject empty input
             if batch and (len(batch) == self.max_inputs
                           or characters + len(text) > self.max_characters):
                 self._embed_batch(batch, kind, headers, rows[start:i], deadline, usage)

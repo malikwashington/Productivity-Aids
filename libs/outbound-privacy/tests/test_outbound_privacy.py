@@ -1,0 +1,58 @@
+import _libpath  # noqa: F401  (puts outbound-privacy and redact on sys.path)
+
+import unittest
+from pathlib import Path
+
+import outbound_privacy as op
+
+FIX = Path(__file__).resolve().parent / "fixtures"
+POLICY = FIX / "policy.json"
+EMAIL = "alice.synthetic@example.test"
+
+
+def load(spec, sends=True):
+    return op.load(spec, sends=sends, base_dir=FIX, who="mode live")
+
+
+class Load(unittest.TestCase):
+    def test_sending_without_spec_refused(self):
+        with self.assertRaises(op.PrivacyConfigError) as cm:
+            load(None)
+        message = str(cm.exception)
+        self.assertTrue(message.startswith('mode live sends prompts to a provider, but "privacy" is not set.'),
+                        message)
+        self.assertIn("(fail closed)", message)
+
+    def test_opt_out_passes_text_through(self):
+        gate = load({"policy": None, "approval_ref": "D-7"})
+        self.assertEqual(gate.redact_text(f"mail {EMAIL}"), f"mail {EMAIL}")
+        self.assertFalse(gate.changes(f"mail {EMAIL}"))
+        self.assertEqual(gate.approval_ref, "D-7")
+        self.assertEqual(gate.profile(), "opt-out (D-7)")
+
+    def test_blank_approval_ref_refused(self):
+        for spec in ({"policy": None, "approval_ref": "  "}, {"policy": str(POLICY), "approval_ref": "  "}):
+            with self.subTest(spec=spec), self.assertRaises(op.PrivacyConfigError) as cm:
+                load(spec)
+            self.assertIn("privacy.approval_ref must name the decision", str(cm.exception))
+
+    def test_policy_redacts_synthetic_email(self):
+        gate = load({"policy": "policy.json", "approval_ref": "D-1"})    # relative to base_dir
+        self.assertEqual(gate.redact_text(f"mail {EMAIL} today"), "mail [EMAIL] today")
+        self.assertTrue(gate.changes(f"mail {EMAIL}"))
+        self.assertFalse(gate.changes("nothing personal here"))
+        self.assertEqual(gate.profile(), f"policy outbound-privacy-test.1 {gate.policy.sha256}")
+
+    def test_unknown_key_refused(self):
+        for spec in ({"policy": None, "approval_ref": "D-1", "polcy": "x"}, {"approval_ref": "D-1"}, "off"):
+            with self.subTest(spec=spec), self.assertRaises(op.PrivacyConfigError) as cm:
+                load(spec)
+            self.assertIn('privacy must be {"policy": <path or null>, "approval_ref": "<decision id>"}',
+                          str(cm.exception))
+
+    def test_mock_needs_nothing(self):
+        self.assertIsNone(load(None, sends=False))
+
+
+if __name__ == "__main__":
+    unittest.main()
