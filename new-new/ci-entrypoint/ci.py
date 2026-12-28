@@ -146,7 +146,9 @@ def validate(cfg: dict) -> None:
                 raise ConfigError(f"stage {name!r}: os override {osname!r} must be windows|linux|darwin")
             if set(over) - (STAGE_KEYS - {"os"}):
                 raise ConfigError(f"stage {name!r}: os.{osname} has unknown keys")
-        steps = s.get("steps", [])
+        steps = s.get("steps")
+        if steps is None or steps == []:
+            raise ConfigError(f"stage {name!r} has no steps")
         if not isinstance(steps, list) or not all(isinstance(st, list) and st and all(isinstance(a, str) for a in st)
                                                   for st in steps):
             raise ConfigError(f"stage {name!r}: steps must be a list of argv lists (no shell strings)")
@@ -158,6 +160,16 @@ def validate(cfg: dict) -> None:
             if n not in stages and n != "doctor":
                 raise ConfigError(f"event {ev!r} maps to unknown stage {n!r}")
     resolve_order(cfg, list(stages), with_deps=True)  # raises on cycles
+
+
+def require_steps(cfg: dict, order: list) -> None:
+    """A selected stage with nothing to run on this OS must not pass: refuse before anything runs."""
+    for name in order:
+        if name == "doctor" and name not in cfg["stages"]:
+            continue  # built in
+        if not apply_os(cfg["stages"][name], os_key()).get("steps"):
+            raise ConfigError(f"stage {name!r} has no steps on {os_key()}; "
+                              f"remove it from that OS's event instead of emptying it")
 
 
 def load_config(path, preset):
@@ -504,6 +516,7 @@ def main(argv=None) -> int:
         if not wanted:
             raise ConfigError("nothing to run: pass --stage, --event or --list")
         order = resolve_order(cfg, wanted, with_deps=not args.no_deps)
+        require_steps(cfg, order)
         reports = Path(args.reports_dir or cfg.get("reports_dir", "ci-reports"))
         reports = reports if reports.is_absolute() else root / reports
         print(f"ci: {os_key()} plan: {' -> '.join(order)}" + ("  (dry run)" if args.dry_run else ""))

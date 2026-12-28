@@ -101,7 +101,7 @@ class CiTests(unittest.TestCase):
         cases = [
             {"stages": {"compile": {"steps": [["x"]]}}},                       # not a fixed verb
             {"stages": {"lint": {"steps": ["echo hi"]}}},                      # shell string, not argv
-            {"stages": {"lint": {"needs": ["test"], "steps": []}, "test": {"needs": ["lint"]}}},  # cycle
+            {"stages": {"lint": {"needs": ["test"], "steps": [["x"]]}, "test": {"needs": ["lint"], "steps": [["x"]]}}},  # cycle
             {"stages": {"lint": {"needs": ["nope"]}}},
             {"stages": {"lint": {"step": []}}},                                # unknown key
             {"stages": {"lint": {"os": {"solaris": {}}}}},
@@ -137,6 +137,19 @@ class CiTests(unittest.TestCase):
         code, out, _ = run(["--config", self.write(c), "--stage", "lint", "--no-deps"])
         self.assertEqual(code, 0)
         self.assertIn("from-override", out)
+
+    def test_empty_stage_rejected(self):
+        for cfg in ({"stages": {"test": {"steps": []}}}, {"stages": {"test": {}}}):
+            code, _, err = run(["--config", self.write(cfg), "--stage", "test"])
+            self.assertEqual(code, 2, err)
+            self.assertIn("has no steps", err)
+
+    def test_os_override_to_empty_rejected(self):
+        c = {"stages": {"test": {"steps": [[PY, "-c", "print(1)"]], "os": {ci.os_key(): {"steps": []}}}}}
+        code, _, err = run(["--config", self.write(c), "--stage", "test"])
+        self.assertEqual(code, 2, err)
+        self.assertIn("test", err)
+        self.assertIn(ci.os_key(), err)
 
     def test_github_step_summary_appended(self):
         summary = self.tmp / "summary.md"
