@@ -4,9 +4,12 @@
 asserts what a user would want and is an expected failure, so a fix shows up as an unexpected success.
 """
 import contextlib
+import copy
+import importlib.util
 import io
 import json
 import os
+import pickle
 import py_compile
 import sys
 import tempfile
@@ -26,6 +29,17 @@ EMAIL = "alice.synthetic@example.test"
 STUB_REDACT = ("class PolicyError(Exception): pass\nclass RedactError(Exception): pass\n"
                "def load_policy(path): return 'P'\n"
                "def redact_for(text, policy, destination): return text.upper(), {}\n")
+
+
+SENT = []
+
+
+def capturing_transport(method, url, headers, body, connect_s, read_s):
+    """A module-level transport, so a Client that holds it pickles. Answers as anthropic and ollama do."""
+    SENT.append(json.loads(body))
+    reply = {"content": [{"type": "text", "text": "ok"}], "model": "m", "stop_reason": "end_turn",
+             "usage": {"input_tokens": 1, "output_tokens": 1}, "message": {"content": "ok"}}
+    return 200, {}, json.dumps(reply).encode("utf-8")
 
 
 def run_main(argv):
@@ -235,6 +249,83 @@ class OpenGaps(Isolated):
         other.__file__ = "another-kit/pricing/__init__.py"
         sys.modules["pricing"] = other
         self.assertIsNot(lc._lib("pricing"), other)
+
+
+class ParkedAtTheRoundCap(Isolated):
+    """Reproduced by the final adversary pass and the last re-review at 26cfe6c, after the task's last
+    fix round. A controller ruling parked them: not fixed here, each an expected failure."""
+
+    def setUp(self):
+        super().setUp()
+        SENT.clear()
+        self.addCleanup(SENT.clear)
+
+    @unittest.expectedFailure
+    def test_a_shallow_copy_keeps_the_privacy_decision(self):
+        """Open, fails open (final adversary pass F1): `copy.copy(client)` goes through `__setstate__`,
+        which loads privacy again from `client.cfg`; that holds the caller's own "privacy" dict, so a
+        caller who later sets its policy to None gets a copy that sends unredacted. At 15a6e0f the
+        copy kept the loaded decision. Parked at the round cap by a controller ruling and routed to
+        the final review's fix wave."""
+        spec = {"policy": str(POLICY), "approval_ref": "D-1"}
+        client = lc.Client({"mode": "live", "provider": "ollama", "privacy": spec}, transport=capturing_transport)
+        spec["policy"] = None
+        for each in (client, copy.copy(client)):
+            each.call(lc.Request("m", [{"role": "user", "content": EMAIL}]))
+        self.assertEqual([body["messages"][0]["content"] for body in SENT], ["[EMAIL]", "[EMAIL]"])
+
+    @unittest.expectedFailure
+    def test_a_subclass_with_slots_keeps_them_through_pickle(self):
+        """Open (final adversary pass F2): `__getstate__` returns only `__dict__`, so a value held in a
+        subclass's `__slots__` is dropped without a word by a pickle round trip; default pickling at
+        15a6e0f kept it. Parked at the round cap by a controller ruling."""
+        client = SlottedClient({"mode": "mock"})
+        client.tenant = "tenant-a"
+        self.assertEqual(getattr(pickle.loads(pickle.dumps(client)), "tenant", "<dropped>"), "tenant-a")
+
+    @unittest.expectedFailure
+    def test_two_loaded_copies_of_llm_client_share_one_gate_class(self):
+        """Open (final adversary pass F3): the lib is kept per loaded copy of llm_client.py, and llmkit
+        loads its own copy (`llmkit._kit.llm_client()`, by path, as `llmkit_llm_client`), so the same
+        opt-out built through each has a different Gate class: isinstance is false and the two are
+        unequal. At 15a6e0f both were equal dicts. Parked at the round cap by a controller ruling."""
+        spec = importlib.util.spec_from_file_location("llmkit_llm_client", str(lc.HERE / "llm_client.py"))
+        second = importlib.util.module_from_spec(spec)      # what llmkit._kit.llm_client() does
+        sys.modules[spec.name] = second
+        spec.loader.exec_module(second)
+        a, b = lc.Client(OPT_OUT).privacy, second.Client(OPT_OUT).privacy
+        self.assertIsInstance(a, type(b))
+        self.assertEqual(a, b)
+
+    @unittest.expectedFailure
+    def test_pickled_state_with_an_unknown_mode_and_no_privacy_does_not_send(self):
+        """Open, fails open (last re-review): `__setstate__` loads privacy but does not check the mode
+        again. State edited to `mode="Live"` with no "privacy" gives privacy None (only "live" and
+        "record" count as sending), and `call` treats any mode but mock and replay as live, so the
+        prompt goes out unredacted; a construction refuses that mode. Parked at the round cap by a
+        controller ruling and routed to the final review's fix wave."""
+        with mock.patch.dict(os.environ, {"LLM_TEST_KEY": "synthetic-key"}):
+            client = lc.Client({"mode": "live", "provider": "anthropic", "api_key_env": "LLM_TEST_KEY",
+                                "privacy": {"policy": str(POLICY), "approval_ref": "D-1"}},
+                               transport=capturing_transport, sleep=NO_SLEEP)
+            with self.assertRaisesRegex(lc.ConfigError, "mode must be"):
+                lc.Client(dict(client.cfg, mode="Live"))        # what a construction says
+            client.__dict__["mode"] = "Live"                    # the bytes an edit of the pickled state gives
+            del client.cfg["privacy"]
+            blob = pickle.dumps(client)
+            try:
+                pickle.loads(blob).call(lc.Request("m", [{"role": "user", "content": f"mail {EMAIL}"}]))
+            except lc.ConfigError:
+                return                                          # refused: what a user would want
+        self.assertNotIn(EMAIL, json.dumps(SENT), "the edited state sent the prompt unredacted")
+
+
+class SlottedClient(lc.Client):
+    __slots__ = ("tenant",)
+
+
+def NO_SLEEP(seconds):
+    return None
 
 
 if __name__ == "__main__":
