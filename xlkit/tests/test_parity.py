@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import os
+import tempfile
 import unittest
 
-from devtools.testkit import assert_matches
-from xlkit.parity import Link, PathError, check, get_path, table_links
-from xlkit.workbook import Sheet, Workbook
+from devtools.testkit import assert_matches, captured_output
+from xlkit.parity import Link, PathError, check, get_path, main, table_links
+from xlkit.tests import books
+from xlkit.workbook import Sheet, Workbook, read_workbook
 
 
 def cell(value, formula=None):
@@ -100,7 +103,7 @@ class CheckTest(unittest.TestCase):
     def test_everything_matches(self):
         report = check(workbook(), output(), ITEM_LINKS + TOTAL_LINKS)
         self.assertTrue(report.ok)
-        assert_matches(self, report.counts(), {"match": 10, "mismatch": 0, "missing": 0})
+        assert_matches(self, report.counts(), {"match": 10, "mismatch": 0, "missing": 0, "uncached": 0})
 
     def test_floats_within_tolerance_match_and_ints_equal_floats(self):
         report = check(workbook(), output(), ITEM_LINKS)
@@ -220,11 +223,126 @@ class ReportTest(unittest.TestCase):
         self.assertIn("mismatch\tModel!D3\titems[1].cost\tworkbook 840\toutput 839.99", text)
         self.assertIn("missing\tModel!D4\titems[2].cost", text)
         self.assertIn("unmapped\tModel!D10", text)
-        self.assertTrue(text.rstrip().endswith("9 checked: 7 match, 1 mismatch, 1 missing; 2 formula cells unmapped"))
+        self.assertTrue(text.rstrip().endswith("9 checked: 7 match, 1 mismatch, 1 missing; 2 formula cells unmapped; 0 formula cells without a cached value"))
 
     def test_matches_are_not_listed(self):
         text = check(workbook(), output(), ITEM_LINKS + TOTAL_LINKS).to_text()
         self.assertNotIn("Model!D3", text)
+
+
+class EvidenceTest(unittest.TestCase):
+    """A pass needs a comparison, and a formula with no cached value is not a blank."""
+
+    def book(self, value):
+        return Workbook(sheets={
+            "Sheet1": Sheet("Sheet1", "visible", {"A1": cell(1), "B2": cell(value, "A1*2")}),
+        }, defined_names={}, vba_modules={})
+
+    def test_empty_links_is_invalid(self):
+        with self.assertRaisesRegex(ValueError, "no links: nothing to compare"):
+            check(workbook(), {}, [])
+        with tempfile.TemporaryDirectory() as d:
+            paths = {}
+            for name, text in (("out.json", "{}"), ("links.csv", "cell,path\n")):
+                paths[name] = os.path.join(d, name)
+                with open(paths[name], "w") as f:
+                    f.write(text)
+            with captured_output() as (_, err):
+                code = main([books.save(d), paths["out.json"], paths["links.csv"]])
+            self.assertEqual(code, 2)
+            self.assertIn("no links", err.getvalue())
+
+    def test_unlinked_formula_without_cache_is_uncovered(self):
+        report = check(self.book(None), {"a": 1}, [Link("Sheet1!A1", "a")])
+        self.assertFalse(report.ok)
+        assert_matches(self, report.uncached, ["Sheet1!B2"])
+        self.assertIn("\nuncached\tSheet1!B2\n", "\n" + report.to_text())
+
+    def test_formula_cached_empty_string_still_exempt(self):
+        report = check(self.book(""), {"a": 1}, [Link("Sheet1!A1", "a")])
+        assert_matches(self, report.unmapped, [])
+        assert_matches(self, report.uncached, [])
+        self.assertTrue(report.ok)
+
+    def test_linked_formula_without_cache_not_a_match(self):
+        report = check(self.book(None), {"b": ""}, [Link("Sheet1!B2", "b")], cover=[])
+        assert_matches(self, report.status("Sheet1!B2"), "uncached")
+        self.assertFalse(report.ok)
+        self.assertEqual(report.counts()["uncached"], 1)
+
+    def test_one_shot_cover_iterator_still_scans(self):
+        report = check(self.book(None), {"a": 1}, [Link("Sheet1!A1", "a")], cover=iter(["Sheet1"]))
+        self.assertFalse(report.ok)
+        assert_matches(self, report.uncached, ["Sheet1!B2"])
+
+    def test_two_links_to_one_uncached_cell_list_it_once(self):
+        links = [Link("Sheet1!B2", "x"), Link("Sheet1!B2", "y")]
+        for cover, listed in ((["Sheet1"], ["Sheet1!B2"]), ([], [])):
+            with self.subTest(cover=cover):
+                report = check(self.book(None), {"x": 2, "y": 2}, links, cover=cover)
+                assert_matches(self, [r.status for r in report.results], ["uncached", "uncached"])
+                assert_matches(self, report.uncached, listed)
+                self.assertFalse(report.ok)
+                text = report.to_text()
+                self.assertEqual(text.count("uncached\tSheet1!B2\n"), 1)
+                self.assertIn("1 formula cells without a cached value", text)
+
+    def test_uncached_result_keeps_the_output_value(self):
+        result = check(self.book(None), {"x": 42}, [Link("Sheet1!B2", "x")]).results[0]
+        assert_matches(self, result.status, "uncached")
+        assert_matches(self, result.actual, 42)
+
+    def test_uncached_wins_over_a_missing_path(self):
+        report = check(self.book(None), {}, [Link("Sheet1!B2", "x")], cover=[])
+        assert_matches(self, report.status("Sheet1!B2"), "uncached")
+        assert_matches(self, report.results[0].actual, None)
+        self.assertEqual(report.counts()["uncached"], 1)
+        self.assertIn("uncached\tSheet1!B2\n", report.to_text())
+
+    def test_a_sheet_named_twice_in_cover_is_scanned_once(self):
+        report = check(self.book(None), {"a": 1}, [Link("Sheet1!A1", "a")], cover=["Sheet1", "Sheet1"])
+        assert_matches(self, report.uncached, ["Sheet1!B2"])
+        self.assertEqual(report.to_text().count("uncached\tSheet1!B2\n"), 1)
+        self.assertIn("1 formula cells without a cached value", report.to_text())
+        wb = self.book(7)
+        report = check(wb, {"a": 1}, [Link("Sheet1!A1", "a")], cover=["Sheet1", "Sheet1"])
+        assert_matches(self, report.unmapped, ["Sheet1!B2"])
+
+
+class ReaderCacheTest(unittest.TestCase):
+    """Through a real workbook file: `<v/>` on a string formula is a cached empty
+    string, an absent `<v>` is no cache."""
+
+    def check(self, xml):
+        book = read_workbook(books.make_xlsx(**{"xl/worksheets/sheet1.xml": xml}))
+        return check(book, {"a": 600, "b": 150}, [Link("Inputs!B2", "a"), Link("Inputs!B3", "b")])
+
+    def test_present_but_empty_cached_value_is_not_uncached(self):
+        xml = books.SHEET1.replace("A2=0", "A2=10000").replace("<v>x</v>", "<v/>")
+        report = self.check(xml)
+        self.assertTrue(report.ok, report.to_text())
+        assert_matches(self, report.uncached, [])
+
+    def test_absent_value_element_is_uncached(self):
+        xml = books.SHEET1.replace("<v>x</v>", "")
+        report = self.check(xml)
+        self.assertFalse(report.ok)
+        assert_matches(self, report.uncached, ["Inputs!C2"])
+
+    def test_empty_formula_element_without_cache_is_uncached(self):
+        # A data-table cell: <f/> with no text and no cached value.
+        xml = books.SHEET1.replace("""<c r="G1" s="3"/>""", """<c r="G1"><f t="dataTable" ref="G1"/></c>""")
+        book = read_workbook(books.make_xlsx(**{"xl/worksheets/sheet1.xml": xml}))
+        report = check(book, {"g": 1}, [Link("Inputs!G1", "g")], cover=[])
+        assert_matches(self, report.status("Inputs!G1"), "uncached")
+        self.assertFalse(report.ok)
+        report = check(book, {"a": 600}, [Link("Inputs!B2", "a")])
+        self.assertIn("Inputs!G1", report.uncached)
+
+    def test_empty_v_on_a_non_formula_string_cell_is_still_omitted(self):
+        xml = books.SHEET1.replace("""<c r="G1" s="3"/>""", """<c r="G1" t="str"><v/></c>""")
+        book = read_workbook(books.make_xlsx(**{"xl/worksheets/sheet1.xml": xml}))
+        self.assertNotIn("G1", book.to_dict()["sheets"]["Inputs"]["cells"])
 
 
 if __name__ == "__main__":

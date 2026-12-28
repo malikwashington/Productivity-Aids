@@ -137,11 +137,15 @@ def read_cells(xml: bytes, shared_strings: list[str]) -> dict[str, dict]:
                 (row, col), (master_row, master_col) = split_ref(ref), split_ref(master_ref)
                 formula = shift_formula(master, row - master_row, col - master_col)
             else:
-                formula = f.text
+                # An empty <f/> (a data table cell) is still a formula cell.
+                formula = f.text or ""
 
         if kind == "inlineStr":
             inline = c.find(f"{MAIN}is")
             value = _text(inline) if inline is not None else None
+        elif v is not None and v.text is None and kind == "str" and f is not None:
+            # `<v/>` on a string formula is a cached empty string; no `<v>` at all is no cache.
+            value = ""
         elif v is None or v.text is None:
             value = None
         elif kind == "s":

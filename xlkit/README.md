@@ -21,8 +21,10 @@ python3 -m xlkit.parity BOOK OUTPUT.json LINKS.csv [--cover SHEET,SHEET] [--rel-
 ```
 mismatch	Model!D3	items[1].cost	workbook 840	output 839.99
 unmapped	Model!D10
-2 checked: 1 match, 1 mismatch, 0 missing; 1 formula cells unmapped
+2 checked: 1 match, 1 mismatch, 0 missing; 1 formula cells unmapped; 0 formula cells without a cached value
 ```
+
+A formula cell with no cached value (a file saved without calculating) is reported as `uncached` and fails the check, since there is nothing to compare; a formula cached as an empty string is a known blank. A links file with no links exits 2.
 
 Exit 0 when everything matches and every formula cell on the covered sheets is linked, 1 when not, 2 when an input is missing or unreadable (not a workbook, invalid JSON, a link to a sheet that does not exist). `LINKS.csv` has `cell` and `path` columns; a CSV saved by Excel with a byte-order mark reads fine.
 
@@ -33,7 +35,7 @@ python3 -m unittest discover -s xlkit/tests -t .
 python3 devtools/run_tests.py xlkit/tests --fail-on-resource-warning
 ```
 
-Run from the repo root. 79 tests, all offline, all synthetic; all pass on Python 3.14.8 and 3.9.6. `tests/books.py` builds a small workbook in memory and `tests/cfb.py` builds a `vbaProject.bin` (512-byte sectors, FAT, directory, mini stream, literal and raw compressed chunks), so the VBA path is tested end to end, including a module stream above the 4096-byte mini-stream cutoff. The decompressor is also tested against the three worked examples in MS-OVBA section 3.2.
+Run from the repo root. 83 tests, all offline, all synthetic; all pass on Python 3.14.8 and 3.9.6. `tests/books.py` builds a small workbook in memory and `tests/cfb.py` builds a `vbaProject.bin` (512-byte sectors, FAT, directory, mini stream, literal and raw compressed chunks), so the VBA path is tested end to end, including a module stream above the 4096-byte mini-stream cutoff. The decompressor is also tested against the three worked examples in MS-OVBA section 3.2.
 
 ## Comparison rules
 
