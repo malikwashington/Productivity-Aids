@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import os
+import tempfile
 import unittest
 
-from devtools.testkit import assert_matches
-from xlkit.parity import Link, PathError, check, get_path, table_links
+from devtools.testkit import assert_matches, captured_output
+from xlkit.parity import Link, PathError, check, get_path, main, table_links
+from xlkit.tests import books
 from xlkit.workbook import Sheet, Workbook
 
 
@@ -100,7 +103,7 @@ class CheckTest(unittest.TestCase):
     def test_everything_matches(self):
         report = check(workbook(), output(), ITEM_LINKS + TOTAL_LINKS)
         self.assertTrue(report.ok)
-        assert_matches(self, report.counts(), {"match": 10, "mismatch": 0, "missing": 0})
+        assert_matches(self, report.counts(), {"match": 10, "mismatch": 0, "missing": 0, "uncached": 0})
 
     def test_floats_within_tolerance_match_and_ints_equal_floats(self):
         report = check(workbook(), output(), ITEM_LINKS)
@@ -220,11 +223,52 @@ class ReportTest(unittest.TestCase):
         self.assertIn("mismatch\tModel!D3\titems[1].cost\tworkbook 840\toutput 839.99", text)
         self.assertIn("missing\tModel!D4\titems[2].cost", text)
         self.assertIn("unmapped\tModel!D10", text)
-        self.assertTrue(text.rstrip().endswith("9 checked: 7 match, 1 mismatch, 1 missing; 2 formula cells unmapped"))
+        self.assertTrue(text.rstrip().endswith("9 checked: 7 match, 1 mismatch, 1 missing; 2 formula cells unmapped; 0 formula cells without a cached value"))
 
     def test_matches_are_not_listed(self):
         text = check(workbook(), output(), ITEM_LINKS + TOTAL_LINKS).to_text()
         self.assertNotIn("Model!D3", text)
+
+
+class EvidenceTest(unittest.TestCase):
+    """A pass needs a comparison, and a formula with no cached value is not a blank."""
+
+    def book(self, value):
+        return Workbook(sheets={
+            "Sheet1": Sheet("Sheet1", "visible", {"A1": cell(1), "B2": cell(value, "A1*2")}),
+        }, defined_names={}, vba_modules={})
+
+    def test_empty_links_is_invalid(self):
+        with self.assertRaisesRegex(ValueError, "no links: nothing to compare"):
+            check(workbook(), {}, [])
+        with tempfile.TemporaryDirectory() as d:
+            paths = {}
+            for name, text in (("out.json", "{}"), ("links.csv", "cell,path\n")):
+                paths[name] = os.path.join(d, name)
+                with open(paths[name], "w") as f:
+                    f.write(text)
+            with captured_output() as (_, err):
+                code = main([books.save(d), paths["out.json"], paths["links.csv"]])
+            self.assertEqual(code, 2)
+            self.assertIn("no links", err.getvalue())
+
+    def test_unlinked_formula_without_cache_is_uncovered(self):
+        report = check(self.book(None), {"a": 1}, [Link("Sheet1!A1", "a")])
+        self.assertFalse(report.ok)
+        assert_matches(self, report.uncached, ["Sheet1!B2"])
+        self.assertIn("\nuncached\tSheet1!B2\n", "\n" + report.to_text())
+
+    def test_formula_cached_empty_string_still_exempt(self):
+        report = check(self.book(""), {"a": 1}, [Link("Sheet1!A1", "a")])
+        assert_matches(self, report.unmapped, [])
+        assert_matches(self, report.uncached, [])
+        self.assertTrue(report.ok)
+
+    def test_linked_formula_without_cache_not_a_match(self):
+        report = check(self.book(None), {"b": ""}, [Link("Sheet1!B2", "b")], cover=[])
+        assert_matches(self, report.status("Sheet1!B2"), "uncached")
+        self.assertFalse(report.ok)
+        self.assertEqual(report.counts()["uncached"], 1)
 
 
 if __name__ == "__main__":
