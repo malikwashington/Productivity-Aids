@@ -62,6 +62,7 @@ import time
 import urllib.parse
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -321,30 +322,85 @@ def load_hook(spec: Any, base: Path) -> Optional[Callable]:
 _LIBS: Dict[str, Any] = {}
 
 
-def _lib(name: str, module: Optional[str] = None):
-    """A required lib (pricing, spend, promptcache, outbound-privacy), found by name and imported
-    once per process as `module` (default: the lib's name), so its classes are the same for every
-    Client. One the registry does not name raises LookupError; one whose folder lacks the module,
-    or that raises anything while importing, raises ConfigError and is not cached, so a later call
-    tries again. `main` reports both as exit 2."""
+def _lib(name: str):
+    """A required lib that is a package (pricing, spend, promptcache), found by name and imported
+    on first use. One the registry does not name raises LookupError; one whose folder lacks the
+    package, or that raises anything while importing, raises ConfigError and is not cached, so a
+    later call tries again. `main` reports both as exit 2."""
     if name not in _LIBS:
-        module = module or name
         folder = Path(resolve(name, start=HERE))
-        if not ((folder / module / "__init__.py").is_file() or (folder / f"{module}.py").is_file()):
-            raise ConfigError(f"required module {name!r}: module file not found: no {module}/__init__.py "
-                              f"or {module}.py in {folder}")
+        if not ((folder / name / "__init__.py").is_file() or (folder / f"{name}.py").is_file()):
+            raise ConfigError(f"required module {name!r}: module file not found: no {name}/__init__.py "
+                              f"or {name}.py in {folder}")
         if str(folder) not in sys.path:
             sys.path.insert(0, str(folder))
         before = set(sys.modules)
         try:
-            _LIBS[name] = importlib.import_module(module)
+            _LIBS[name] = importlib.import_module(name)
         except Exception as e:          # ImportError, a SyntaxError, or anything the lib raises importing
             for key in set(sys.modules) - before:       # no half-built package or submodule is kept
-                if key == module or key.startswith(module + "."):
+                if key == name or key.startswith(name + "."):
                     del sys.modules[key]
             raise ConfigError(f"required module {name!r} in {folder} could not be imported: "
                               f"{type(e).__name__}: {e}")
     return _LIBS[name]
+
+
+_FILE_LIBS: Dict[tuple, Any] = {}       # (resolved file, sha256 of its bytes) -> the module made from it
+
+
+def _lib_file(name: str, export: str):
+    """A required lib that is one file (outbound-privacy), as the module object of the file this
+    module's registry names for it. Every call looks the file up and reads it; only executing it
+    is kept, per resolved file and content, so that every Client built on one file holds the same
+    classes (one `Gate`: isinstance holds across Clients, and a Client pickles). A file that has
+    changed is executed again. The module is never taken by its bare name: a module some other
+    code imported as `export` is used only if it was imported from this same file as it is now.
+
+    A lib the registry does not name raises LookupError; a file that is missing, unreadable or
+    fails while it executes raises ConfigError, and nothing of the failure is kept. `main` reports
+    both as exit 2."""
+    path = Path(resolve(name, export, start=HERE))
+    if not path.is_file():
+        raise ConfigError(f"required module {name!r}: module file not found: {path}")
+    try:
+        source = path.read_bytes()
+        real = str(path.resolve())
+    except OSError as e:
+        raise ConfigError(f"required module {name!r}: cannot read module file {path}: {e}")
+    key = (real, hashlib.sha256(source).hexdigest())
+    if key not in _FILE_LIBS:
+        mod = _imported_from(export, *key)
+        if mod is None:
+            # Loaded under the registered path, so the loader sees its .py name even when it is a link.
+            alias = f"{export}_{hashlib.sha256(chr(0).join(key).encode('utf-8')).hexdigest()[:16]}"
+            spec = importlib.util.spec_from_file_location(alias, str(path),
+                                                          loader=SourceFileLoader(alias, str(path)))
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[alias] = mod    # its dataclasses, and pickle, look the module up by name
+            try:                        # the bytes read above, so the key names what was executed
+                exec(spec.loader.source_to_code(source, str(path)), mod.__dict__)
+            except Exception as e:      # a SyntaxError, or anything the lib raises importing
+                sys.modules.pop(alias, None)
+                raise ConfigError(f"required module {name!r} in {path} could not be imported: "
+                                  f"{type(e).__name__}: {e}")
+        _FILE_LIBS[key] = mod
+    return _FILE_LIBS[key]
+
+
+def _imported_from(export: str, real: str, digest: str):
+    """The module other code imported as `export`, if its import spec says it came from the source
+    file `real` and it recorded, as SOURCE_SHA256, the content that file has now; else None."""
+    mod = sys.modules.get(export)
+    spec = getattr(mod, "__spec__", None)
+    origin = getattr(spec, "origin", None)
+    if not origin or not isinstance(getattr(spec, "loader", None), SourceFileLoader):
+        return None
+    try:
+        same = str(Path(origin).resolve()) == real
+    except OSError:
+        return None
+    return mod if same and getattr(mod, "SOURCE_SHA256", None) == digest else None
 
 
 # Keys of the price table llm-client read before the pricing lib owned it. No reader is kept.
@@ -539,7 +595,7 @@ class Client:
         sends = self.mode in SENDING_MODES
         if spec is None and not sends:
             return None           # what load would return; a mock run does not need the lib found
-        op = _lib("outbound-privacy", "outbound_privacy")
+        op = _lib_file("outbound-privacy", "outbound_privacy")
         try:      # redact comes from llm-client's own registry, as when llm-client loaded it itself
             return op.load(spec, sends=sends, base_dir=self.base, who=f"mode {self.mode}",
                            resolver=lambda name, export: resolve(name, export, start=HERE))

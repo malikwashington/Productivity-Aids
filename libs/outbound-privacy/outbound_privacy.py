@@ -7,19 +7,23 @@ replay) may have none. With a policy set, the gate rewrites text with redact's r
 destination "llm"; with `"policy": null`, it passes text through unchanged, under the recorded
 `approval_ref`. A malformed value raises `PrivacyConfigError`.
 
-redact is found by name, and only once a policy is set: a missing redact raises LookupError
-(exit 2 in the callers), and an export that is not a readable file, or that fails while it is
-imported, raises PrivacyConfigError. It is
-looked up through `load`'s `resolver(name, export)`, so the caller's registry decides; without one,
-this lib's `_kitpath.resolve` starting from this lib's folder. The file is checked on every `load`;
-only its import is kept, once per resolved path per process.
+redact is found by name, and only once a policy is set. It is looked up through `load`'s
+`resolver(name, export)`, so the caller's registry decides; without one, this lib's
+`_kitpath.resolve` starting from this lib's folder. Every `load` with a policy looks redact up,
+checks the file and executes it again: nothing of redact is kept between loads, so a redact, or a
+module redact needs, that has gone missing or broken since an earlier load is refused. A missing
+redact, or a LookupError redact raises for a module it needs, is LookupError (exit 2 in the
+callers); an export that is not a readable file, or that fails otherwise while it is imported, is
+PrivacyConfigError.
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import os
 import sys
 from dataclasses import dataclass
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
 
@@ -29,7 +33,10 @@ if str(HERE) not in sys.path:
 from _kitpath import resolve  # noqa: E402
 
 DESTINATION = "llm"
-_REDACT: Dict[Path, object] = {}        # redact module per resolved file, imported once per process
+# The bytes of this file as this module was imported. A caller that finds the module already
+# imported can tell whether it is the file's current version (llm-client does).
+SOURCE_SHA256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+REDACT_MODULE = "outbound_privacy_redact"   # the name redact is imported under; the latest load holds it
 
 
 class PrivacyConfigError(ValueError):
@@ -114,24 +121,29 @@ def _own_registry(name: str, export: str) -> Path:
 
 
 def _load_redact(resolver):
-    path = Path(resolver("redact", "redact")).resolve()
+    """redact, executed from the file `resolver` names. The path is used as the registry gives it
+    (a link is not followed to pick the loader), and nothing is kept between calls."""
+    path = Path(resolver("redact", "redact"))
     if not path.is_file():
         raise PrivacyConfigError(f"module file not found: {path}")
     if not os.access(path, os.R_OK):
         raise PrivacyConfigError(f"cannot read module file {path}: permission denied")
-    if path in _REDACT:
-        return _REDACT[path]
-    name = "outbound_privacy_redact"
-    spec = importlib.util.spec_from_file_location(name, str(path))
+    spec = importlib.util.spec_from_file_location(REDACT_MODULE, str(path),
+                                                  loader=SourceFileLoader(REDACT_MODULE, str(path)))
     mod = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod             # dataclasses in redact look their module up by name
+    missing = object()
+    before = sys.modules.get(REDACT_MODULE, missing)
+    sys.modules[REDACT_MODULE] = mod    # dataclasses in redact look their module up by name
     try:
         spec.loader.exec_module(mod)
-    except OSError as e:
-        sys.modules.pop(name, None)
-        raise PrivacyConfigError(f"cannot read module file {path}: {e}")
-    except Exception as e:              # a SyntaxError, or anything redact raises while importing
-        sys.modules.pop(name, None)
+    except BaseException as e:
+        if before is missing:           # no half-built module is left under the name
+            sys.modules.pop(REDACT_MODULE, None)
+        else:
+            sys.modules[REDACT_MODULE] = before
+        if isinstance(e, LookupError) or not isinstance(e, Exception):
+            raise                       # a module redact needs is missing: the caller's exit 2, as it is
+        if isinstance(e, OSError):
+            raise PrivacyConfigError(f"cannot read module file {path}: {e}")
         raise PrivacyConfigError(f"cannot load module file {path}: {type(e).__name__}: {e}")
-    _REDACT[path] = mod
     return mod
