@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import decimal
 import hashlib
 import importlib.util
 import json
@@ -430,7 +431,7 @@ class Agent:
         b = self.budgets
         messages: List[dict] = [{"role": "user", "content": task}]
         usage = {"input_tokens": 0, "output_tokens": 0, "cache_read": 0, "cache_write": 0}
-        cost, cost_known = 0.0, True
+        cost, cost_known = decimal.Decimal(0), True    # exact: summed floats drift (0.1 + 0.2 > 0.3)
         seen: Dict[str, int] = {}
         tool_log: List[dict] = []
         final_text, status, reason, step = "", "budget_exhausted", "max_steps reached", 0
@@ -444,7 +445,7 @@ class Agent:
                 return f"max_wall_s {b['max_wall_s']} exceeded"
             if used_tokens() >= int(b["max_tokens"]):
                 return f"max_tokens {b['max_tokens']} reached"
-            if b.get("max_cost_usd") is not None and cost >= float(b["max_cost_usd"]):
+            if b.get("max_cost_usd") is not None and cost >= decimal.Decimal(str(b["max_cost_usd"])):
                 return f"max_cost_usd {b['max_cost_usd']} reached"
             return None
 
@@ -453,9 +454,8 @@ class Agent:
             # (reaching a limit exactly is still within it) and runs before the response is acted on.
             if used_tokens() > int(b["max_tokens"]):
                 return f"max_tokens {b['max_tokens']} exceeded by step {step} ({used_tokens()} used)"
-            # Summed floats drift (0.1 + 0.2 > 0.3); 1e-6 USD is far below any real overspend.
-            if b.get("max_cost_usd") is not None and cost > float(b["max_cost_usd"]) + 1e-6:
-                return f"max_cost_usd {b['max_cost_usd']} exceeded by step {step} (${cost:g} spent)"
+            if b.get("max_cost_usd") is not None and cost > decimal.Decimal(str(b["max_cost_usd"])):
+                return f"max_cost_usd {b['max_cost_usd']} exceeded by step {step} (${cost} spent)"
             return None
 
         for step in range(1, int(b["max_steps"]) + 1):
@@ -478,10 +478,14 @@ class Agent:
                 break
             u = _get(resp, "usage") or {}
             for k in usage:
-                usage[k] += int(u.get(k) or 0)
+                try:
+                    n = int(u.get(k) or 0)
+                except (TypeError, ValueError):
+                    n = 0
+                usage[k] += max(0, n)      # a malformed negative count must not hand budget back
             c = _get(resp, "cost_usd")
-            if isinstance(c, (int, float)):
-                cost += c
+            if isinstance(c, (int, float)) and not isinstance(c, bool) and c == c and abs(c) != float("inf"):
+                cost += max(decimal.Decimal(0), decimal.Decimal(str(c)))
             else:
                 cost_known = False
             text, calls = _get(resp, "text") or "", _get(resp, "tool_calls") or []
@@ -537,7 +541,7 @@ class Agent:
             why = over()
             reason = why or f"max_steps {b['max_steps']} reached"
         return {"status": status, "reason": reason, "steps": step, "final_text": final_text,
-                "usage": usage, "cost_usd": round(cost, 8) if cost_known else None,
+                "usage": usage, "cost_usd": round(float(cost), 8) if cost_known else None,
                 "wall_s": round(self.clock() - t0, 3), "tool_log": tool_log, "messages": len(messages),
                 "model": self.model, "finished_at": now()}
 

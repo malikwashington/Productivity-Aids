@@ -229,8 +229,25 @@ class LoopTests(unittest.TestCase):
                          budgets={"max_cost_usd": 0.30}).run("t")
         self.assertEqual(rep["status"], "completed")
         self.assertEqual(rep["cost_usd"], 0.30)
-        rep = self.agent([turn(text="done", cost=0.3002)], budgets={"max_cost_usd": 0.30}).run("t")
+        rep = self.agent([turn(text="done", cost=0.300001)], budgets={"max_cost_usd": 0.30}).run("t")
         self.assertEqual(rep["status"], "budget_exhausted")
+
+    def test_tiny_cost_overspend_is_not_tolerated(self):
+        calls = []
+        tool = echo_tool(fn=lambda a, c: calls.append(a) or "ok")
+        rep = self.agent([turn(("echo", {"x": "hi"}), cost=1.000001)], tools={"echo": tool},
+                         budgets={"max_cost_usd": 1}).run("t")
+        self.assertEqual((rep["status"], calls, [e["decision"] for e in rep["tool_log"]]),
+                         ("budget_exhausted", [], ["budget_stopped"]))
+        rep = self.agent([turn(text="done", cost=1.000002)], budgets={"max_cost_usd": 1}).run("t")
+        self.assertEqual(rep["reason"], "max_cost_usd 1 exceeded by step 1 ($1.000002 spent)")
+
+    def test_negative_usage_count_cannot_restore_budget(self):
+        a = self.agent([turn(("echo", {"x": "hi"}), usage={"input_tokens": 5, "cache_read": -1}),
+                        turn(text="done")], budgets={"max_tokens": 5})
+        rep = a.run("t")
+        self.assertEqual(len(self.client.requests), 1)
+        self.assertEqual(rep["usage"]["cache_read"], 0)
 
     def test_token_overrun_outranks_unpriced(self):
         calls = []
