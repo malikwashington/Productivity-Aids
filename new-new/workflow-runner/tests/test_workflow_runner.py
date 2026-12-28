@@ -244,6 +244,51 @@ class TestRun(Base):
         self.assertEqual(self.status("r1")["w"], "succeeded")
         self.assertEqual(log.read_text(), "xx")
 
+    def test_dedupes_must_be_boolean(self):
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:boom", "dedupes": "false"}])
+        errs = wr.validate(wf)
+        self.assertTrue(any("w" in e and "dedupes" in e for e in errs), errs)
+        with self.assertRaises(wr.WorkflowError):
+            self.runner(wf).start(run_id="r1")
+
+    def test_string_dedupes_never_retries(self):
+        log = self.dir / "deliveries.txt"
+        self.delivery_mod(
+            "def send(path):\n"
+            "    _app(path, 'x')\n"
+            "    raise RuntimeError('lost ack')\n")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:send", "args": {"path": str(log)},
+                       "effect": "write", "idempotency_key": "k1", "dedupes": "false", "retry": {"max": 1}}])
+        with self.assertRaises(wr.WorkflowError):
+            self.runner(wf).start(run_id="r1")
+        self.assertFalse(log.exists())
+
+    def test_positional_only_idempotency_key_not_passed_by_keyword(self):
+        self.delivery_mod("def send(idempotency_key=None, /):\n    return {'ok': True}\n")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:send", "effect": "write",
+                       "idempotency_key": "k1"}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
+
+    def test_not_applied_retried_through_the_cli_script(self):
+        import subprocess
+        log = self.dir / "deliveries.txt"
+        self.delivery_mod(
+            "def send(path):\n"
+            "    from workflow_runner import NotApplied\n"
+            "    marker = pathlib.Path(path + '.tried')\n"
+            "    if not marker.exists():\n"
+            "        marker.write_text('1')\n"
+            "        raise NotApplied('refused before send')\n"
+            "    _app(path, 'x')\n"
+            "    return {'ok': True}\n")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:send", "args": {"path": str(log)},
+                       "effect": "write", "idempotency_key": "k1", "retry": {"max": 1}}])
+        p = subprocess.run([PY, "-B", str(HERE / "workflow_runner.py"), "run", "--workflow", wf["_path"],
+                            "--run-id", "r1", "--state-dir", str(self.dir / "clistate")],
+                           capture_output=True, text=True, cwd=str(self.dir))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(log.read_text(), "x")
+
     def bump_wf(self, counter, **extra):
         step = {"id": "w", "type": "python", "target": f"{self.mod}:bump", "args": {"path": counter},
                 "effect": "write"}

@@ -24,10 +24,11 @@ Step fields:
                       it goes to needs_review with the effect kept 'started'; recover with --force <step>.
                       A python step raises NotApplied (a StepFailed subclass) to say it changed nothing,
                       which keeps the retry.
+                      An irreversible step must have an approval among its transitive needs.
     dedupes           true = the destination deduplicates on the key the runner passes, so an ambiguous
                       failure is retried anyway. The key reaches cmd as env WORKFLOW_IDEMPOTENCY_KEY and
-                      python as keyword idempotency_key (only if the function accepts it).
-                      An irreversible step must have an approval among its transitive needs.
+                      python as keyword idempotency_key (only if the function accepts it by keyword).
+                      Must be the JSON boolean true or false; any other value is a validation error.
 Templates: "{{params.x}}", "{{steps.<id>.output.<key>}}", "{{steps.<id>.status}}", "{{run.id}}".
 Unknown names are errors. A string that is exactly one placeholder keeps the value's JSON type.
 
@@ -82,6 +83,9 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 from _kitpath import resolve as resolve_module  # noqa: E402
 
+if __name__ == "__main__":  # a step doing `import workflow_runner` must get this module, not a second copy
+    sys.modules.setdefault("workflow_runner", sys.modules[__name__])
+
 
 class WorkflowError(Exception):
     """Bad workflow definition or bad input (exit 2)."""
@@ -103,12 +107,21 @@ class StepTimeout(StepFailed):
     """The attempt was abandoned or killed at its deadline; it may have acted before that."""
 
 
+def is_not_applied(exc) -> bool:
+    """NotApplied by class, or by name from this file under either module name (script vs import)."""
+    return isinstance(exc, NotApplied) or any(
+        c.__name__ == "NotApplied" and c.__module__ in ("__main__", "workflow_runner") for c in type(exc).__mro__)
+
+
 def accepts_keyword(fn, name) -> bool:
     try:
         params = inspect.signature(fn).parameters
     except (TypeError, ValueError):
         return False
-    return name in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+    p = params.get(name)
+    if p is not None and p.kind in (inspect.Parameter.KEYWORD_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD):
+        return True
+    return any(q.kind is inspect.Parameter.VAR_KEYWORD for q in params.values())
 
 
 def utcnow() -> str:
@@ -264,6 +277,8 @@ def validate(wf) -> list:
                         errs.append(f"{sid}: '{tid}' is in {side} so it must list '{sid}' in needs")
         if t == "approval" and effect_of(s) == "irreversible":
             errs.append(f"{sid}: an approval step cannot itself be irreversible")
+        if "dedupes" in s and not isinstance(s["dedupes"], bool):
+            errs.append(f"{sid}: dedupes must be the JSON boolean true or false, not {s['dedupes']!r}")
         of = s.get("on_fail", "stop")
         if not (of in ("stop", "continue") or goto_target(s)):
             errs.append(f"{sid}: on_fail must be stop | continue | goto:<step-id>")
@@ -714,8 +729,8 @@ class Runner:
                     self.sleep(backoff * (2 ** i))
                 continue
             except Exception as exc:  # a failing step is data, not a crash
-                if cached and effect_of(step) != "read" and not step.get("dedupes") \
-                        and not isinstance(exc, NotApplied):
+                if cached and effect_of(step) != "read" and step.get("dedupes") is not True \
+                        and not is_not_applied(exc):
                     # the attempt may have acted and only the reply was lost: keep 'started', no retry
                     msg = f"{self.review_message(sid)} ({type(exc).__name__}: {exc})"
                     self.state.set_step(run_id, sid, status="needs_review", ended_at=utcnow(), error=msg)
