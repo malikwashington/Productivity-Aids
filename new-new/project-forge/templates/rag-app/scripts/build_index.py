@@ -17,6 +17,7 @@ Exit codes: 0 ok, 1 a redact or index step failed, 2 bad input.
 """
 import argparse
 import contextlib
+import hashlib
 import os
 import shutil
 import subprocess
@@ -46,18 +47,29 @@ def main(argv=None) -> int:
     tmp_index = out / ".rag.sqlite.tmp"
     with contextlib.suppress(OSError):
         os.chmod(stage, 0o755)  # mkdtemp makes it 0700; the published corpus keeps normal permissions
+    keep = False  # set when a failed rollback leaves the only copy of something in the staging or aside folders
     try:
-        rc, staged = build(src, stage, tmp_index, index)
+        try:
+            rc, staged = build(src, stage, tmp_index, index)
+        except OSError as e:
+            print(f"build_index: build failed ({e}); the previous outputs are unchanged", file=sys.stderr)
+            return 1
         if rc != 0:
             return 1
-        publish(stage, corpus, tmp_index, index)
-    except OSError as e:
-        print(f"build_index: publishing failed ({e}); the previous outputs are unchanged", file=sys.stderr)
-        return 1
+        try:
+            publish(stage, corpus, tmp_index, index)
+        except PublishError as e:
+            keep = True
+            print(f"build_index: {e}", file=sys.stderr)
+            return 1
+        except OSError as e:
+            print(f"build_index: publishing failed ({e}); the previous outputs are unchanged (verified)", file=sys.stderr)
+            return 1
     finally:
-        shutil.rmtree(stage, ignore_errors=True)
-        if tmp_index.exists():
-            tmp_index.unlink()
+        if not keep:
+            shutil.rmtree(stage, ignore_errors=True)
+            if tmp_index.exists():
+                tmp_index.unlink()
     print(f"build_index: {staged} document(s) redacted and indexed into {index}")
     return 0
 
@@ -86,27 +98,47 @@ def build(src: Path, stage: Path, tmp_index: Path, index: Path):
     return 0, sum(1 for p in stage.rglob("*") if p.is_file())
 
 
+class PublishError(Exception):
+    """Publishing failed and the rollback did not restore the previous outputs; nothing was deleted."""
+
+
+def _sha(path: Path):
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+
+
 def publish(stage: Path, corpus: Path, tmp_index: Path, index: Path) -> None:
-    """Swap the finished build in; if any step fails, put back whatever was moved and re-raise.
+    """Swap the finished build in. On any failure (interrupts included) restore the previous outputs and
+    re-raise; if restoring fails or cannot be verified, raise PublishError and delete nothing.
 
     The old corpus is set aside under a name made for this run, so no other directory is ever deleted.
     """
+    index_before = _sha(index)
     old = corpus.with_name(f".corpus-old-{uuid.uuid4().hex}")
     moved_old = corpus.exists()
-    if moved_old:
-        os.rename(corpus, old)
+    step = 0  # 1: old corpus set aside, 2: staged corpus installed
     try:
+        if moved_old:
+            os.rename(corpus, old)
+        step = 1
         os.rename(stage, corpus)
-    except OSError:
-        if moved_old:
-            os.rename(old, corpus)
-        raise
-    try:
+        step = 2
         os.replace(tmp_index, index)
-    except OSError:
-        os.rename(corpus, stage)
-        if moved_old:
-            os.rename(old, corpus)
+    except BaseException as failure:
+        try:
+            if step >= 2:
+                os.rename(corpus, stage)
+                step = 1
+            if moved_old and step >= 1:
+                os.rename(old, corpus)
+        except Exception as rollback:
+            new_at = corpus if step >= 2 else stage
+            raise PublishError(
+                f"publish failed ({failure}) and could not be rolled back ({rollback}): "
+                f"previous corpus is at {old if moved_old else '(none existed)'}, new build is at {new_at}, "
+                f"index is old") from failure
+        if corpus.exists() != moved_old or _sha(index) != index_before:
+            raise PublishError(f"publish failed ({failure}) and the previous outputs could not be verified: "
+                               f"corpus {corpus}, index {index}, new build at {stage}") from failure
         raise
     if moved_old:
         shutil.rmtree(old, ignore_errors=True)

@@ -2,8 +2,12 @@
 
 Run: python -m unittest discover -s tests -v   (or: python ci.py --stage test)
 """
+import contextlib
 import hashlib
+import importlib.util
+import io
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -126,11 +130,7 @@ class Rebuild(unittest.TestCase):
         idx, corpus = self.out / "rag.sqlite", self.out.resolve() / "corpus"
         sha = hashlib.sha256(idx.read_bytes()).hexdigest()
         names = sorted(p.name for p in corpus.iterdir())
-        sys.path.insert(0, str(self.proj / "scripts"))
-        try:
-            import build_index as bi
-        finally:
-            sys.path.pop(0)
+        bi = self._load_script()
         real = bi.os.rename
 
         def flaky(a, b):
@@ -149,6 +149,113 @@ class Rebuild(unittest.TestCase):
         rc, out, err = self.build()
         self.assertEqual(rc, 0, out + err)
         self.assertTrue((self.out / "corpus").stat().st_mode & 0o055 == 0o055)
+
+    # --- publish failure handling -------------------------------------------------------------
+    def _load_script(self):
+        """A fresh copy of this test's own build_index.py, so ROOT is the temp project and not a stale one."""
+        spec = importlib.util.spec_from_file_location("build_index_under_test", str(self.proj / "scripts/build_index.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def _publish_env(self):
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        idx, corpus = self.out / "rag.sqlite", self.out.resolve() / "corpus"
+        bi = self._load_script()
+        state = (hashlib.sha256(idx.read_bytes()).hexdigest(), sorted(p.name for p in corpus.iterdir()))
+        return bi, idx, corpus, state
+
+    @staticmethod
+    def _kind(path):
+        n = Path(path).name
+        if n == "corpus":
+            return "corpus"
+        if n.startswith(".corpus-old-"):
+            return "old"
+        if n.startswith(".corpus-"):
+            return "stage"
+        return "other"
+
+    def _run_failing(self, bi, fail_rename=(), fail_replace=None):
+        """fail_rename: (source kind, target kind) pairs whose os.rename raises; fail_replace: exception."""
+        real_rename = bi.os.rename
+
+        def rename(a, b):
+            if (self._kind(a), self._kind(b)) in fail_rename:
+                raise PermissionError(f"injected: {self._kind(a)} -> {self._kind(b)}")
+            return real_rename(a, b)
+
+        def replace(a, b):
+            if fail_replace is not None:
+                raise fail_replace
+            return os.replace(a, b)
+
+        err = io.StringIO()
+        with mock.patch.object(bi.os, "rename", rename), mock.patch.object(bi.os, "replace", replace), \
+                contextlib.redirect_stderr(err):
+            rc = bi.main(["--out", str(self.out)])
+        return rc, err.getvalue()
+
+    def _assert_unchanged(self, idx, corpus, state, err):
+        self.assertIn("previous outputs are unchanged", err)
+        self.assertEqual(hashlib.sha256(idx.read_bytes()).hexdigest(), state[0])
+        self.assertEqual(sorted(p.name for p in corpus.iterdir()), state[1])
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["corpus", "rag.sqlite"])
+
+    def test_failed_index_replace_rolls_back_the_corpus_swap(self):
+        bi, idx, corpus, state = self._publish_env()
+        rc, err = self._run_failing(bi, fail_replace=PermissionError("injected index replace"))
+        self.assertEqual(rc, 1)
+        self._assert_unchanged(idx, corpus, state, err)
+
+    def test_interrupt_during_publish_rolls_back(self):
+        bi, idx, corpus, state = self._publish_env()
+        with self.assertRaises(KeyboardInterrupt):
+            self._run_failing(bi, fail_replace=KeyboardInterrupt())
+        self.assertEqual(hashlib.sha256(idx.read_bytes()).hexdigest(), state[0])
+        self.assertEqual(sorted(p.name for p in corpus.iterdir()), state[1])
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["corpus", "rag.sqlite"])
+
+    def test_restore_of_old_corpus_failing_keeps_everything(self):
+        bi, idx, corpus, state = self._publish_env()
+        rc, err = self._run_failing(bi, fail_rename=[("stage", "corpus"), ("old", "corpus")])
+        self.assertEqual(rc, 1)
+        self.assertIn("could not be rolled back", err)
+        self.assertNotIn("previous outputs are unchanged", err)
+        olds = [p for p in self.out.iterdir() if p.name.startswith(".corpus-old-")]
+        stages = [p for p in self.out.iterdir() if p.name.startswith(".corpus-") and p not in olds]
+        self.assertEqual(len(olds), 1)
+        self.assertEqual(len(stages), 1)
+        self.assertEqual(sorted(p.name for p in olds[0].iterdir()), state[1])
+        self.assertIn(str(olds[0]), err)
+        self.assertIn(str(stages[0]), err)
+        self.assertIn("index is old", err)
+        self.assertEqual(hashlib.sha256(idx.read_bytes()).hexdigest(), state[0])
+
+    def test_undoing_the_corpus_swap_failing_keeps_everything(self):
+        bi, idx, corpus, state = self._publish_env()
+        rc, err = self._run_failing(bi, fail_rename=[("corpus", "stage")], fail_replace=PermissionError("injected"))
+        self.assertEqual(rc, 1)
+        self.assertIn("could not be rolled back", err)
+        self.assertNotIn("previous outputs are unchanged", err)
+        olds = [p for p in self.out.iterdir() if p.name.startswith(".corpus-old-")]
+        self.assertEqual(len(olds), 1)
+        self.assertEqual(sorted(p.name for p in olds[0].iterdir()), state[1])
+        self.assertTrue(corpus.is_dir())  # the new build, named as such in the message
+        self.assertIn(str(olds[0]), err)
+        self.assertIn("index is old", err)
+        self.assertTrue((self.out / ".rag.sqlite.tmp").exists())
+
+    def test_build_phase_oserror_is_not_reported_as_publishing(self):
+        bi, idx, corpus, state = self._publish_env()
+        err = io.StringIO()
+        with mock.patch.object(bi, "build", side_effect=PermissionError("injected build")), \
+                contextlib.redirect_stderr(err):
+            rc = bi.main(["--out", str(self.out)])
+        self.assertEqual(rc, 1)
+        self.assertIn("build failed", err.getvalue())
+        self.assertNotIn("publishing failed", err.getvalue())
 
 
 if __name__ == "__main__":
