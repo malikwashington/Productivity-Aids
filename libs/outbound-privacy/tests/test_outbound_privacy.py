@@ -1,5 +1,7 @@
 import _libpath  # noqa: F401  (puts outbound-privacy and redact on sys.path)
 
+import json
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -65,6 +67,21 @@ class Load(unittest.TestCase):
             out += [text[pos:start], replacement]
             pos = end
         self.assertEqual("".join(out) + text[pos:], gate.redact_text(text))
+
+    @unittest.expectedFailure
+    def test_hmac_policy_without_a_key_is_refused_at_load(self):
+        """Gap: a policy whose llm rule is hmac loads, because load checks the rules on empty text only, and
+        the gate raises RedactError on the first value it redacts, since redact's default profile names no
+        key. Wanted: refused when the gate is loaded, naming the missing key. Open: the Gate has no way to
+        name a key yet."""
+        doc = json.loads(POLICY.read_text(encoding="utf-8"))
+        doc["classes"]["person_identifier"]["rules"] = {"llm": "hmac"}
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "hmac-policy.json"
+            path.write_text(json.dumps(doc), encoding="utf-8")
+            with self.assertRaises(op.PrivacyConfigError) as cm:
+                load({"policy": str(path), "approval_ref": "D-1"})
+        self.assertIn("key", str(cm.exception))
 
     def test_unknown_key_refused(self):
         for spec in ({"policy": None, "approval_ref": "D-1", "polcy": "x"}, {"approval_ref": "D-1"}, "off"):

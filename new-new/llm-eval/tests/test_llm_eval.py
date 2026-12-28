@@ -799,6 +799,38 @@ class GapsPinnedByRulings(unittest.TestCase):
             os.environ.pop("LLM_EVAL_TEST_KEY", None)
             sys.modules.pop(spec.name, None)
 
+    @unittest.skipUnless(HAS_LC, "llm-client sibling missing")
+    def test_retained_preview_under_an_hmac_policy_with_no_key_writes_nothing(self):
+        """Today a policy whose llm rule is hmac loads, and the gate fails on the first value it redacts (the
+        Gate's redact profile names no key; outbound-privacy holds the expected-failure test for refusing
+        it at load). For a retained preview the run raises before any file is written, so no value is
+        kept unredacted."""
+        policy = json.loads((LC_DIR / "tests" / "fixtures" / "llm-policy.json").read_text(encoding="utf-8"))
+        policy["classes"]["person_identifier"]["rules"] = {"llm": "hmac"}
+        address = "alice.synthetic@example.test"
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "policy.json").write_text(json.dumps(policy), encoding="utf-8")
+            (d / "c.jsonl").write_text('{"id": "a", "input": "x", "scorers": ["contains_all"], '
+                                       '"expected": ["x"]}\n', encoding="utf-8")
+
+            class Client:
+                privacy = None
+
+                def call(self, r):
+                    return {"text": "mail " + address}
+            cfg = {"cases": str(d / "c.jsonl"), "model_under_test": "m", "out_dir": str(d / "o"),
+                   "retain_output_preview": True,
+                   "privacy": {"policy": str(d / "policy.json"), "approval_ref": "D-1"}}
+            self.assertIsNotNone(ev.preview_gate(cfg, Client()))       # loads without complaint
+            with self.assertRaises(Exception) as cm:                   # each load imports redact afresh
+                ev.run_eval(cfg, Client())
+            self.assertEqual(type(cm.exception).__name__, "RedactError")
+            self.assertIn("key", str(cm.exception))
+            for name in ("results.jsonl", "EVAL.md", "run.json"):
+                path = d / "o" / name
+                self.assertFalse(path.exists(), name)                  # so the address is in none of them
+
 
 if __name__ == "__main__":
     unittest.main()
