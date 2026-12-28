@@ -536,6 +536,24 @@ class FixRound3Test(unittest.TestCase):
         self.assertFalse(self._approvals_gate(["Ops\u200b"], who="ops")[0])
         self.assertFalse(self._approvals_gate(["\uff24ev-1"], committer="dev-1")[0])   # fullwidth D
 
+    def test_round5_lookalike_time_suffix_is_still_a_time(self):
+        fullwidth = "dev-1@\uff12\uff10\uff12\uff16-12-28T12:00:00Z"
+        zwsp = "dev-1@2026-12-28T12:00:00Z\u200b"
+        for item in (fullwidth, zwsp):
+            self.assertEqual(dp.parse_approval(item), ("dev-1", "2026-12-28T12:00:00Z"), item)
+            ok, detail = self._approvals_gate([dp.parse_approval(item)[0]], committer="dev-1")
+            self.assertFalse(ok, (item, detail))
+        with self.assertRaises(dp.ConfigError):                       # two times, the first in full-width digits
+            dp.parse_approval("dev-1@\uff12\uff10\uff12\uff16-12-28T12:00:00Z@2026-12-28T13:00:00Z")
+        # a mistyped look-alike time is refused, not kept in the name
+        with self.assertRaises(dp.ConfigError):
+            dp.parse_approval("dev-1@\uff12\uff10\uff12\uff16\uff0d13\uff0d45")
+
+    def test_round5_minus_sign_and_control_characters(self):
+        self.assertEqual(dp.identity_key("dev\u22121"), dp.identity_key("dev-1"))
+        self.assertEqual(dp.identity_key("dev\x001"), dp.identity_key("dev1"))
+        self.assertEqual(dp.identity_key("dev\xad-1"), dp.identity_key("dev-1"))   # soft hyphen dropped
+
     def test_round4_spellings_of_one_approver_count_once(self):
         ok, detail = self._approvals_gate(["Alice", "alice\u200b", "ALICE"], need=2)
         self.assertFalse(ok, detail)

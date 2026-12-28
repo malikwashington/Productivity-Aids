@@ -221,13 +221,21 @@ def run_argv(argv: list, timeout: int, cwd: Path) -> tuple:
         return 124, "timed out after %ss" % timeout
 
 
+def _strip_format(text: str) -> str:
+    return "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+
+
 def identity_key(name: str) -> str:
-    """The one rule for comparing two identities: NFKC, casefold, drop format characters (Cf), map
-    dash-like characters (Pd) to "-", collapse whitespace. Names are kept as given; only this key is compared."""
-    text = unicodedata.normalize("NFKC", name).casefold()
-    text = "".join("-" if unicodedata.category(ch) == "Pd" else ch for ch in text
-                   if unicodedata.category(ch) != "Cf")
-    return " ".join(text.split())
+    """The one rule for comparing two identities: NFKC, casefold, drop format characters (Cf) and
+    control characters (Cc, except whitespace), map dash-like characters (Pd) and U+2212 to "-",
+    collapse whitespace. Names are kept as given; only this key is compared."""
+    out = []
+    for ch in unicodedata.normalize("NFKC", name).casefold():
+        cat = unicodedata.category(ch)
+        if cat == "Cf" or (cat == "Cc" and not ch.isspace()):
+            continue
+        out.append("-" if cat == "Pd" or ch == "\u2212" else ch)
+    return " ".join("".join(out).split())
 
 
 def evaluate(cfg: dict, digest: str, to: str, approvers: list, who: str, version: str, committer: str = "") -> list:
@@ -457,6 +465,7 @@ def parse_approval(item: str) -> tuple:
     name, sep, when = item.rpartition("@")
     if not sep:
         return item.strip(), None
+    when = _strip_format(unicodedata.normalize("NFKC", when))   # look-alike digits and invisible characters
     ts = parse_iso(when)
     if ts is None:
         if not when.strip() or set(when) <= _TIME_CHARS:
@@ -466,7 +475,8 @@ def parse_approval(item: str) -> tuple:
         raise ConfigError("--approved-by time needs a timezone (e.g. a Z suffix): %r" % item)
     if not name.strip():
         raise ConfigError("--approved-by needs a name before the time: %r" % item)
-    if parse_iso(name.rpartition("@")[2]) is not None and "@" in name:
+    earlier = _strip_format(unicodedata.normalize("NFKC", name.rpartition("@")[2]))
+    if "@" in name and parse_iso(earlier) is not None:
         raise ConfigError("--approved-by takes one time per approver: %r" % item)
     utc = ts.astimezone(dt.timezone.utc).replace(microsecond=0)
     return name.strip(), utc.strftime("%Y-%m-%dT%H:%M:%SZ")
