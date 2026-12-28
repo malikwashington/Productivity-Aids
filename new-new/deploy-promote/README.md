@@ -81,7 +81,7 @@ Exit codes: 0 allowed / deployed healthy with evidence recorded (or `--no-hooks`
 
 A missing deploy-evidence sibling prints a note, and a failing evidence record prints a warning; the deploy ledger
 entry still stands, but the run ends `release: healthy; evidence: incomplete` with exit 3. `--no-hooks` is
-`evidence: skipped (--no-hooks)` and exits 0. The committer (`--committer`) never counts as an approver, as the deployer
+`evidence: skipped (--no-hooks)` and exits 0. Either way the deploy ledger gets a follow-up row (`action: evidence`, `evidence: recorded|incomplete|skipped (--no-hooks)`, no `env` key, so status and rollback ignore it). A record counts as written only when a line appended to the evidence ledger parses and matches this deploy (who, env, digest, `deployed_at`, result). In `--approved-by NAME@TIME` the name is everything before the last `@`; the time must be ISO-8601 with a timezone (extended or compact), else exit 2. The committer (`--committer`) never counts as an approver, as the deployer
 does not. `PROMOTE_TRIGGER` sets the evidence `trigger` (default `manual`).
 
 ## Vendor wrappers (not executed here)

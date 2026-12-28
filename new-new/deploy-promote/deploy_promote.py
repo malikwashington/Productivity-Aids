@@ -65,7 +65,6 @@ import tempfile
 from pathlib import Path
 
 LEDGER_VERSION = "0.1.0"
-ISO_DATE_RE = re.compile(r"^\s*\d{4}-\d{2}-\d{2}T")
 DIGEST_RE = re.compile(r"^(?:sha256:)?([0-9a-fA-F]{64})$")
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -340,22 +339,36 @@ def hook_change_window(cfg: dict, env: str) -> bool:
     return undecided("exit %d, not a decision" % rc)
 
 
-def _ledger_lines(path) -> int:
+def _ledger_bytes(path) -> bytes:
     try:
-        return len(Path(path).read_bytes().splitlines())
+        return Path(path).read_bytes()
     except OSError:
-        return 0
+        return b""
+
+
+def _is_this_record(line: bytes, record: dict) -> bool:
+    """True when `line` is JSON that carries this deploy's identifying fields back."""
+    try:
+        got = json.loads(line.decode("utf-8"))
+    except ValueError:
+        return False
+    if not isinstance(got, dict):
+        return False
+    shas = lambda r: sorted(str(a.get("sha256", "")) for a in (r.get("artifacts") or []) if isinstance(a, dict))
+    same = all(got.get(k, "") == record.get(k, "") for k in ("who", "env", "deployed_at", "result", "commit",
+                                                              "change_ref"))
+    return same and shas(got) == shas(record)
 
 
 def hook_evidence(cfg: dict, record: dict) -> bool:
-    """Run the evidence hook. True only when the record was written: the script exited 0 and the
-    evidence ledger gained a line. Any failure here is "incomplete", never a crash."""
+    """Run the evidence hook. True only when the record was written: the script exited 0 and a line
+    appended to the evidence ledger is this deploy's record. Any failure here is "incomplete", never a crash."""
     try:
         script = sibling("deploy-evidence", "deploy_evidence.py", "the evidence record is skipped")
         if script is None or not script.is_file():
             print("note: deploy-evidence module not found; evidence record skipped")
             return False
-        before = _ledger_lines(cfg["_evidence"])
+        before = len(_ledger_bytes(cfg["_evidence"]))
         fd, tmp = tempfile.mkstemp(suffix=".json", prefix="promote-evidence-")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -370,9 +383,10 @@ def hook_evidence(cfg: dict, record: dict) -> bool:
         if rc != 0:
             print("WARNING: deploy-evidence record exited %d; the deploy ledger entry stands\n%s" % (rc, out.strip()))
             return False
-        if _ledger_lines(cfg["_evidence"]) <= before:
-            print("WARNING: deploy-evidence record exited 0 but %s gained no line; the deploy ledger entry stands"
-                  % cfg["_evidence"])
+        added = _ledger_bytes(cfg["_evidence"])[before:].splitlines()
+        if not any(_is_this_record(line, record) for line in added):
+            print("WARNING: deploy-evidence record exited 0 but %s gained no record for this deploy; "
+                  "the deploy ledger entry stands" % cfg["_evidence"])
             return False
         print("evidence: recorded in %s" % cfg["_evidence"])
         return True
@@ -381,17 +395,39 @@ def hook_evidence(cfg: dict, record: dict) -> bool:
         return False
 
 
+_ISO_FORMATS = ("%Y%m%dT%H%M%S.%f%z", "%Y%m%dT%H%M%S%z", "%Y%m%dT%H%M%z",
+                "%Y%m%dT%H%M%S.%f", "%Y%m%dT%H%M%S", "%Y%m%dT%H%M")
+
+
+def parse_iso(text: str):
+    """An ISO-8601 date-time, extended (2026-12-19T10:00:00Z) or compact (20261219T100000Z); None if neither.
+    The result may be naive; the caller decides whether that is acceptable."""
+    text = text.strip()
+    try:
+        return dt.datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text)
+    except ValueError:
+        pass
+    for fmt in _ISO_FORMATS:
+        try:
+            return dt.datetime.strptime(text.replace("z", "Z"), fmt)
+        except ValueError:
+            continue
+    return None
+
+
 def parse_approval(item: str) -> tuple:
     """`NAME` or `NAME@<ISO-8601>` -> (name, approved_at or None).
 
-    The time is stored in UTC as YYYY-MM-DDTHH:MM:SSZ, the form `deployed_at` uses, so
-    readers that compare the two (segregation-check, deploy-evidence) see one clock."""
+    The name is everything before the last "@". When an "@" is present the part after it must be an
+    ISO-8601 time with a timezone, or the argument is refused, so a name can never carry a time
+    that the approval gate fails to strip. The time is stored in UTC as YYYY-MM-DDTHH:MM:SSZ, the
+    form `deployed_at` uses, so readers that compare the two (segregation-check, deploy-evidence)
+    see one clock."""
     name, sep, when = item.rpartition("@")
-    if not sep or not ISO_DATE_RE.match(when):
+    if not sep:
         return item.strip(), None
-    try:
-        ts = dt.datetime.fromisoformat(when.strip().replace("Z", "+00:00"))
-    except ValueError:
+    ts = parse_iso(when)
+    if ts is None:
         raise ConfigError("--approved-by time is not ISO-8601: %r" % item)
     if ts.tzinfo is None:
         raise ConfigError("--approved-by time needs a timezone (e.g. a Z suffix): %r" % item)
@@ -516,6 +552,12 @@ def cmd_apply(cfg, args) -> int:
             print("WARNING: evidence step failed (%s: %s)" % (type(exc).__name__, exc))
             wrote = False
         evidence = "recorded" if wrote else "incomplete"
+    try:
+        append_ledger(cfg["_ledger"], {"ledger_version": LEDGER_VERSION, "action": "evidence", "evidence": evidence,
+                                       "for_env": args.to, "digest": digest, "version": args.version,
+                                       "who": args.who, "when": now()})
+    except OSError as exc:
+        print("WARNING: could not record the evidence outcome in the deploy ledger (%s)" % exc)
     print("release: %s; evidence: %s" % (result, evidence))
     if not ok:
         return 1

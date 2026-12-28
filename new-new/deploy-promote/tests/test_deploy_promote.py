@@ -55,9 +55,10 @@ class PromoteTest(unittest.TestCase):
         self.path = str(self.tmp / "promote.json")
         Path(self.path).write_text(json.dumps(self.cfg), encoding="utf-8")
 
-    def ledger(self):
+    def ledger(self, evidence_rows=False):
         p = self.tmp / "ledger.jsonl"
-        return [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
+        rows = [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
+        return rows if evidence_rows else [r for r in rows if r.get("action") != "evidence"]
 
     def apply(self, digest, env, *extra):
         return run("apply", "--config", self.path, "--artifact", digest, "--to", env,
@@ -106,6 +107,15 @@ class PromoteTest(unittest.TestCase):
         self.assertIn("committer dev-1 not counted", out)
         self.assertEqual(self.ledger(), before)
         self.assertEqual((self.tmp / "deployed.txt").read_text(), deployed)
+
+    def test_no_hooks_run_leaves_a_skipped_evidence_row(self):
+        self.assertEqual(self.apply(GOOD, "dev")[0], 0)
+        rows = self.ledger(evidence_rows=True)
+        self.assertEqual([r["action"] for r in rows], ["deploy", "evidence"])
+        self.assertEqual(rows[1]["evidence"], "skipped (--no-hooks)")
+        self.assertEqual(self.apply(GOOD, "dev")[0], 0)      # the evidence row does not disturb later runs
+        rc, out = run("status", "--config", self.path)
+        self.assertIn("healthy", out)
 
     def test_path_check_missing(self):
         self.assertEqual(self.apply(GOOD, "dev")[0], 0)
@@ -270,7 +280,8 @@ class HookTest(unittest.TestCase):
     def stub_evidence(self):
         """A deploy-evidence stand-in that records, so tests about other hooks reach exit 0."""
         self.sibling("deploy-evidence", "deploy_evidence.py",
-                     "import sys\na=sys.argv\nopen(a[a.index('--ledger')+1],'w').write('{}')\n")
+                     "import sys\na=sys.argv\n"
+                     "open(a[a.index('--ledger')+1],'w').write(open(a[a.index('--from-json')+1]).read())\n")
 
     def test_missing_siblings_skip_with_note(self):
         rc, out = self.run_script()
@@ -467,6 +478,91 @@ class FixRound1Test(unittest.TestCase):
         self.assertEqual(rc, 3, buf.getvalue())
         self.assertIn("release: healthy; evidence: incomplete", buf.getvalue())
         dp.release_lock.assert_called()
+
+
+class FixRound3Test(unittest.TestCase):
+    """Regression tests from the verifier's proofs for 4a9abc2."""
+
+    def setUp(self):
+        self._saved = {k: getattr(dp, k) for k in ("read_ledger", "acquire_lock", "release_lock", "append_ledger",
+                                                   "deploy_and_smoke", "hook_change_window", "hook_evidence", "now",
+                                                   "run_argv")}
+        dp.read_ledger = mock.Mock(return_value=[])
+        dp.acquire_lock, dp.release_lock, dp.append_ledger = mock.Mock(), mock.Mock(), mock.Mock()
+        dp.deploy_and_smoke = mock.Mock(return_value=("healthy", "ok"))
+        dp.hook_change_window = mock.Mock(return_value=True)
+        self.cfg = dp.load_config(str(MODULE / "promote.example.json"))
+
+    def tearDown(self):
+        for k, v in self._saved.items():
+            setattr(dp, k, v)
+
+    def test_f1_compact_iso_time_does_not_hide_the_committer(self):
+        self.cfg["envs"] = [{"name": "prod", "approvals_required": 1}]
+        for ts in ("2026-12-19T10:00:00Z", "20261219T100000Z"):
+            dp.deploy_and_smoke.reset_mock()
+            dp.append_ledger.reset_mock()
+            args = dp.build_parser().parse_args([
+                "apply", "--config", "unused", "--artifact", "a" * 64, "--to", "prod", "--who", "ops",
+                "--committer", "dev-1", "--approved-by", "dev-1@" + ts, "--apply", "--no-hooks"])
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = dp.cmd_apply(self.cfg, args)
+            self.assertEqual((rc, dp.deploy_and_smoke.call_count, dp.append_ledger.call_count), (1, 0, 0), ts)
+
+    def test_f1_parse_approval_forms(self):
+        self.assertEqual(dp.parse_approval("alice@20261219T100000Z"), ("alice", "2026-12-19T10:00:00Z"))
+        self.assertEqual(dp.parse_approval("alice@20261219T100000+0530"), ("alice", "2026-12-19T04:30:00Z"))
+        for bad in ("alice@20261219T100000", "alice@2026-12-19T10:00:00", "alice@bob", "@2026-12-19T10:00:00Z",
+                    "alice@"):
+            with self.assertRaises(dp.ConfigError, msg=bad):
+                dp.parse_approval(bad)
+
+    def _hook(self, writer):
+        """Run hook_evidence with a script that appends `writer(record_json_text)` to the ledger."""
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        script = d / "deploy_evidence.py"
+        script.write_text("import sys\na=sys.argv\nsrc=open(a[a.index('--from-json')+1]).read()\n"
+                          "open(a[a.index('--ledger')+1],'a').write(%s)\n" % writer, encoding="utf-8")
+        record = {"who": "ops", "env": "dev", "commit": "", "result": "healthy", "change_ref": "",
+                  "deployed_at": "2026-12-19T10:00:00Z", "artifacts": [{"name": "", "sha256": "a" * 64}]}
+        saved = dp.sibling
+        dp.sibling = mock.Mock(return_value=script)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                return dp.hook_evidence({"_evidence": d / "evidence.jsonl"}, record)
+        finally:
+            dp.sibling = saved
+
+    def test_f2_only_this_deploys_record_counts(self):
+        self.assertIs(self._hook("'\\n'"), False)                                    # blank line
+        self.assertIs(self._hook("'{\"env\": \"other\"}\\n'"), False)             # unrelated JSON
+        self.assertIs(self._hook("'not json\\n'"), False)
+        self.assertIs(self._hook("src.replace('\"dev\"', '\"prod\"') + '\\n'"), False)  # another env
+        self.assertIs(self._hook("src + '\\n'"), True)
+
+    def test_f3_ledger_records_the_evidence_outcome(self):
+        dp.now = lambda: "2026-12-19T10:00:00Z"
+
+        def outcome(hook_result, *extra):
+            dp.hook_evidence = mock.Mock(return_value=hook_result)
+            dp.append_ledger.reset_mock()
+            args = dp.build_parser().parse_args([
+                "apply", "--config", "unused", "--artifact", "a" * 64, "--to", "dev", "--who", "ops",
+                "--apply", *extra])
+            with contextlib.redirect_stdout(io.StringIO()):
+                dp.cmd_apply(self.cfg, args)
+            return [c.args[1] for c in dp.append_ledger.call_args_list]
+
+        incomplete, skipped, recorded = outcome(False), outcome(False, "--no-hooks"), outcome(True)
+        self.assertNotEqual(incomplete, skipped)
+        self.assertEqual([r.get("evidence") for r in incomplete][-1], "incomplete")
+        self.assertEqual([r.get("evidence") for r in skipped][-1], "skipped (--no-hooks)")
+        self.assertEqual([r.get("evidence") for r in recorded][-1], "recorded")
+        # the outcome row must not look like a deployment to status / rollback / the predecessor gate
+        self.assertEqual(incomplete[-1].get("env"), None)
+        self.assertNotIn("healthy", [incomplete[-1].get("result")])
+        self.assertEqual(dp.current(incomplete, "dev").get("action"), "deploy")
 
 
 if __name__ == "__main__":
