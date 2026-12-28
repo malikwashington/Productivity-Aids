@@ -98,27 +98,68 @@ def _usd(d: decimal.Decimal) -> str:
     return s if len(s) <= 30 else format(d, ".6E")
 
 
+def _plain(v: Any):
+    """The plain int or float value of a number (None for anything else, bool included). The base
+    type's own methods are used, so a subclass's __str__, __int__, __float__ or __index__ cannot
+    change the value a budget is checked against."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return int.__index__(v)
+    if isinstance(v, float):
+        return float.__float__(v)
+    return None
+
+
+def _finite_decimal(n) -> Optional[decimal.Decimal]:
+    """A plain finite int or float as an exact Decimal. An int converts directly (str() of one past
+    4300 digits raises on 3.11+); a float through float.__repr__, so 0.1 is 0.1, not its binary value."""
+    if n is None or n != n or n in (float("inf"), float("-inf")):
+        return None
+    return decimal.Decimal(n) if isinstance(n, int) else decimal.Decimal(float.__repr__(n))
+
+
 def _exact_cost(c: Any) -> Optional[decimal.Decimal]:
     """The cost as an exact Decimal, or None when it is not a finite non-negative number."""
-    if isinstance(c, bool) or not isinstance(c, (int, float)) or c != c or abs(c) == float("inf") or c < 0:
+    d = _finite_decimal(_plain(c))
+    return d if d is not None and d >= 0 else None
+
+
+def _cost_limit(x: Any) -> Optional[decimal.Decimal]:
+    """max_cost_usd as an exact Decimal (None when unset). A number converts by value; anything else
+    (a string in the config) as before, through Decimal(str(x))."""
+    if x is None:
         return None
-    # An int converts directly: str() of one past 4300 digits raises on 3.11+. A float goes through
-    # its shortest repr, so 0.1 is 0.1 and not the binary value Decimal(0.1) would give.
-    return decimal.Decimal(int(c)) if isinstance(c, int) else decimal.Decimal(str(c))
+    d = _finite_decimal(_plain(x))
+    return d if d is not None else decimal.Decimal(str(x))
 
 
 def _usage_count(v: Any) -> Optional[int]:
     """A usage count as an int, 0 if absent, or None when it is not a non-negative whole number."""
     if v is None:
         return 0
-    if isinstance(v, bool) or not isinstance(v, (int, float)):
+    n = _plain(v)
+    if n is None:
         return None
-    if isinstance(v, float) and (v != v or abs(v) == float("inf") or not v.is_integer()):
+    if isinstance(n, float) and (n != n or n in (float("inf"), float("-inf")) or not n.is_integer()):
         return None
-    return int(v) if v >= 0 else None
+    return int(n) if n >= 0 else None
 
 
-USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read", "cache_write")
+# Every key a `usage` dict can carry. Source: llm-client's norm_usage, which every adapter's
+# parse_response goes through: input_tokens and output_tokens always, plus llm_client.CACHE_USAGE
+# when reported (anthropic, bedrock, vertex: all three; openai-compatible, azure-openai: cache_read;
+# ollama: none). cache_write is every cache write and cache_write_1h the 1-hour part of it, so the
+# budget counts cache_write, or cache_write_1h when cache_write is absent (see _billed_tokens).
+# A numeric key not listed here fails closed as malformed usage; the test
+# test_loop_knows_every_usage_key_llm_client_yields keeps this list in step with llm-client.
+USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read", "cache_write", "cache_write_1h")
+
+
+def _billed_tokens(counts: Dict[str, int]) -> int:
+    """The tokens one response spends: every class, each cache write counted once."""
+    return (counts["input_tokens"] + counts["output_tokens"] + counts["cache_read"]
+            + max(counts["cache_write"], counts["cache_write_1h"]))
 
 
 def _shown(v: Any, cap: int = 60) -> str:
@@ -163,6 +204,15 @@ def _read_usage(resp) -> Tuple[Dict[str, int], Optional[str]]:
             bad = bad or f"{k}={_shown(v)}"
         else:
             counts[k] = n
+    try:        # a count the loop does not know is spend it cannot judge: it is not ignored
+        for k in list(dict.keys(u)):
+            if not (isinstance(k, str) and k in USAGE_KEYS):
+                n = _plain(dict.get(u, k))
+                if n is not None:
+                    name = k[:60] if isinstance(k, str) else _shown(k)
+                    bad = bad or f"unknown field {name}={_shown(n)}"
+    except Exception as e:      # noqa: BLE001
+        bad = bad or f"usage unreadable ({_failure(e)})"
     return counts, bad
 
 
@@ -542,6 +592,8 @@ class Agent:
         messages: List[dict] = [{"role": "user", "content": task}]
         usage = dict.fromkeys(USAGE_KEYS, 0)
         cost, cost_known = decimal.Decimal(0), True    # exact: summed floats drift (0.1 + 0.2 > 0.3)
+        limit = _cost_limit(b.get("max_cost_usd"))
+        billed = 0      # tokens spent so far; `usage` keeps the per-class totals for the report
         seen: Dict[str, int] = {}
         tool_log: List[dict] = []
         final_text, status, reason, step = "", "budget_exhausted", "max_steps reached", 0
@@ -549,15 +601,15 @@ class Agent:
 
         def used_tokens() -> int:
             # Every class the provider bills counts: cached reads and writes are not free of the budget.
-            return sum(usage.values())
+            return billed
 
         def over() -> Optional[str]:
             if self.clock() - t0 > float(b["max_wall_s"]):
                 return f"max_wall_s {b['max_wall_s']} exceeded"
             if used_tokens() >= int(b["max_tokens"]):
                 return f"max_tokens {b['max_tokens']} reached"
-            if b.get("max_cost_usd") is not None and cost >= decimal.Decimal(str(b["max_cost_usd"])):
-                return f"max_cost_usd {b['max_cost_usd']} reached"
+            if limit is not None and cost >= limit:
+                return f"max_cost_usd {_usd(limit)} reached"
             return None
 
         def exceeded() -> Optional[str]:
@@ -565,8 +617,8 @@ class Agent:
             # (reaching a limit exactly is still within it) and runs before the response is acted on.
             if used_tokens() > int(b["max_tokens"]):
                 return f"max_tokens {b['max_tokens']} exceeded by step {step} ({_shown(used_tokens())} used)"
-            if b.get("max_cost_usd") is not None and cost > decimal.Decimal(str(b["max_cost_usd"])):
-                return f"max_cost_usd {b['max_cost_usd']} exceeded by step {step} (${_usd(cost)} spent)"
+            if limit is not None and cost > limit:
+                return f"max_cost_usd {_usd(limit)} exceeded by step {step} (${_usd(cost)} spent)"
             return None
 
         for step in range(1, int(b["max_steps"]) + 1):
@@ -592,6 +644,7 @@ class Agent:
             counts, bad = _read_usage(resp)
             for k, n in counts.items():
                 usage[k] += n
+            billed += _billed_tokens(counts)
             c, exact = _read_cost(resp)
             if exact is None:
                 cost_known = False
@@ -606,7 +659,7 @@ class Agent:
                 verdict = ("budget_exhausted", spent)
             elif bad:                           # unreadable spend fails closed
                 verdict = ("error", f"malformed usage: {bad}")
-            elif b.get("max_cost_usd") is not None and not cost_known:
+            elif limit is not None and not cost_known:
                 verdict = ("error", "max_cost_usd is set but the model call has no cost (unpriced); stopping")
             names = _tool_call_names(resp)
             # 2. The rest of the response. Any failure here ends the run with "error"; when step 1
@@ -635,8 +688,6 @@ class Agent:
                     {"type": "tool_use", "id": x.get("id"), "name": x.get("name"), "input": x.get("input") or {}}
                     for x, _ in prepared]
                 messages.append({"role": "assistant", "content": content or text})
-                if text:
-                    final_text = text
             except Exception as e:      # noqa: BLE001 - what a response contains must not raise out of run()
                 failure = f"response at step {step} failed while {stage}: {_failure(e)}"
                 if verdict is None:
@@ -648,6 +699,8 @@ class Agent:
                 for n in names:
                     tool_log.append({"step": step, "tool": n, "decision": "budget_stopped", "is_error": True})
                 break
+            if text:        # only a response that passed every check may give the final answer
+                final_text = text
             if refused:
                 status, reason = "refused", "model refused"
                 break

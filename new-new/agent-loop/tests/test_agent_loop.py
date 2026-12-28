@@ -47,6 +47,14 @@ def turn(*calls, text="", usage=None, cost=None):
     return t
 
 
+def llm_client():
+    """llm-client, found and loaded the way agent_loop finds it (the registry), not by a path."""
+    folder = resolve("llm-client", start=MOD, optional=True, fallback="skipping llm-client checks")
+    if folder is None:
+        raise unittest.SkipTest("llm-client not in the registry")
+    return al.load_path_module(folder / "llm_client.py", "agent_llm_client")
+
+
 class Events(list):
     def append(self, e):
         super().append(e)
@@ -358,6 +366,79 @@ class LoopTests(unittest.TestCase):
         self.assertEqual((rep["status"], len(calls), len(self.client.requests)), ("error", 1, 1))
         self.assertEqual([e["decision"] for e in rep["tool_log"]], ["allow", "budget_stopped"])
         self.assertIn("OSError", rep["reason"])
+
+    def test_one_hour_cache_writes_count_toward_max_tokens(self):
+        lc = llm_client()
+        r = lc.parse_reply("anthropic", {"usage": {"cache_creation": {"ephemeral_1h_input_tokens": 10}}, "content": [
+            {"type": "tool_use", "id": "a", "name": "echo", "input": {"x": "hi"}}]}, {})
+        self.assertEqual(r.usage.get("cache_write_1h"), 10)
+        ran = []
+        a = self.agent([], tools={"echo": echo_tool(fn=lambda *_: ran.append(1) or "ok")}, budgets={"max_tokens": 5})
+        replies = [r, lc.Response()]
+        a.client.call = lambda req: (self.client.requests.append(req), replies.pop(0))[1]
+        rep = a.run("t")
+        self.assertStopped(rep, ran, "budget_exhausted")
+        self.assertEqual(rep["reason"], "max_tokens 5 exceeded by step 1 (10 used)")
+        # the 1-hour count is part of cache_write when both are given: counted once, not twice
+        a = self.agent([turn(("echo", {"x": "1"}), usage={"input_tokens": 1, "cache_write": 10, "cache_write_1h": 10}),
+                        turn(text="d")], budgets={"max_tokens": 12})
+        a.run("t")
+        self.assertEqual([q.max_tokens for q in self.client.requests], [12, 1])
+
+    def test_unknown_numeric_usage_field_fails_closed(self):
+        rep, calls = self.overrun(turn(("echo", {"x": "a"}), usage={"cache_creation_input_tokens": 10}, cost=0))
+        self.assertStopped(rep, calls, "error")
+        self.assertEqual(rep["reason"], "malformed usage: unknown field cache_creation_input_tokens=10")
+        rep, calls = self.overrun(turn(text="ok", usage={"service_tier": "standard"}, cost=0))
+        self.assertEqual(rep["status"], "completed")      # a field that is not a count is not spend
+
+    def test_loop_knows_every_usage_key_llm_client_yields(self):
+        lc = llm_client()
+        self.assertLessEqual({"input_tokens", "output_tokens", *lc.CACHE_USAGE}, set(al.USAGE_KEYS))
+        by_prefix = {"anthropic_": ("anthropic", "bedrock", "vertex"), "openai_": ("openai-compatible", "azure-openai"),
+                     "ollama_": ("ollama",)}
+        not_replies = {"llm-policy.json"}
+        covered = set()
+        for f in sorted((Path(lc.__file__).parent / "tests" / "fixtures").glob("*.json")):
+            if f.name in not_replies:
+                continue
+            providers = [p for pre, ps in by_prefix.items() if f.name.startswith(pre) for p in ps]
+            self.assertTrue(providers, f"fixture {f.name} has no adapter mapped in this test")
+            for p in providers:
+                usage = lc.parse_reply(p, json.loads(f.read_text(encoding="utf-8")), {}).usage
+                self.assertLessEqual(set(usage), set(al.USAGE_KEYS), f"{p} via {f.name}: {usage}")
+                covered.add(p)
+        self.assertEqual(covered, set(lc.PROVIDERS))
+
+    def test_number_subclass_display_cannot_hide_spend(self):
+        USD = type("USD", (float,), {"__str__": lambda x: format(x, ".2f"), "__repr__": lambda x: format(x, ".2f"),
+                                     "__float__": lambda x: 0.0})
+        rep, calls = self.overrun(turn(("echo", {"x": "a"}), cost=USD(1.001)))
+        self.assertStopped(rep, calls, "budget_exhausted")
+        self.assertEqual(rep["reason"], "max_cost_usd 1 exceeded by step 1 ($1.001 spent)")
+        rep, calls = self.overrun(turn(("echo", {"x": "a"}), cost=0.9995),
+                                  budgets={"max_cost_usd": USD(0.999), "max_tokens": 5})
+        self.assertStopped(rep, calls, "budget_exhausted")
+        Small = type("Small", (int,), {"__str__": lambda x: "1", "__repr__": lambda x: "1", "__int__": lambda x: 1,
+                                       "__index__": lambda x: 1})
+        rep, calls = self.overrun(turn(("echo", {"x": "a"}), usage={"input_tokens": Small(10)}, cost=0))
+        self.assertStopped(rep, calls, "budget_exhausted")
+        self.assertEqual(rep["reason"], "max_tokens 5 exceeded by step 1 (10 used)")
+
+    def test_stopped_response_does_not_publish_its_text(self):
+        accepted = turn(("echo", {"x": "a"}), text="first", usage={"input_tokens": 1}, cost=0)
+        cases = {"unpriced": turn(text="second", usage={"input_tokens": 1}),
+                 "over budget": turn(text="second", usage={"input_tokens": 10}, cost=0),
+                 "malformed usage": turn(text="second", usage={"input_tokens": -1}, cost=0),
+                 "unknown usage field": turn(text="second", usage={"other_tokens": 1}, cost=0),
+                 "response failure": {"text": "second", "tool_calls": ["junk"], "usage": {"input_tokens": 1},
+                                      "cost_usd": 0}}
+        for name, bad in cases.items():
+            rep = self.agent([bad], budgets={"max_tokens": 5, "max_cost_usd": 1}).run("t")
+            self.assertEqual((name, rep["final_text"]), (name, ""))
+            self.assertIn(rep["status"], ("error", "budget_exhausted"))
+            rep = self.agent([accepted, bad], budgets={"max_tokens": 8, "max_cost_usd": 1}).run("t")
+            self.assertEqual((name, rep["final_text"], len(self.client.requests)), (name, "first", 2))
 
     def test_loop_detection(self):
         rep = self.agent([turn(("echo", {"x": "same"})) for _ in range(10)], max_repeats=2).run("t")
