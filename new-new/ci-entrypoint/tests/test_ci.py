@@ -219,6 +219,21 @@ class CiTests(unittest.TestCase):
         _, plan, _ = run(["--config", self.write(c), "--stage", "build", "--dry-run"])
         self.assertTrue(plan.split("plan: ")[1].startswith("deploy -> build"))
 
+    def test_cycle_is_found_on_every_host(self):
+        step = [["x"]]
+        here = ci.os_key()
+        hidden = {"stages": {"test": {"steps": step, "needs": ["build"], "os": {here: {"needs": []}}},
+                             "build": {"steps": step, "needs": ["test"]}}}
+        code, _, err = run(["--config", self.write(hidden), "--stage", "build", "--dry-run"])
+        self.assertEqual(code, 2, err)
+        self.assertIn("dependency cycle (base)", err)
+        other = next(o for o in ("windows", "linux", "darwin") if o != here)
+        only_there = {"stages": {"test": {"steps": step, "os": {other: {"needs": ["build"]}}},
+                                 "build": {"steps": step, "needs": ["test"]}}}
+        code, _, err = run(["--config", self.write(only_there), "--stage", "build", "--dry-run"])
+        self.assertEqual(code, 2, err)
+        self.assertIn(f"dependency cycle (os {other})", err)
+
     def test_github_step_summary_appended(self):
         summary = self.tmp / "summary.md"
         summary.write_text("# before\n", encoding="utf-8")

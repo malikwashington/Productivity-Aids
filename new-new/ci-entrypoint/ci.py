@@ -173,7 +173,13 @@ def validate(cfg: dict) -> None:
         for n in names:
             if n not in stages and n != "doctor":
                 raise ConfigError(f"event {ev!r} maps to unknown stage {n!r}")
-    resolve_order(cfg, list(stages), with_deps=True)  # raises on cycles
+    for view in (None, "windows", "linux", "darwin"):  # base, then every OS the config can name
+        try:
+            resolve_order(cfg, list(stages), with_deps=True, osname=view)
+        except ConfigError as e:
+            if not str(e).startswith("dependency cycle"):
+                raise
+            raise ConfigError(str(e).replace("dependency cycle", "dependency cycle (" + (f"os {view}" if view else "base") + ")", 1))
 
 
 def require_steps(cfg: dict, order: list) -> None:
@@ -203,13 +209,15 @@ def load_config(path, preset):
 
 # ----------------------------------------------------------------------------- planning
 
-def resolve_order(cfg: dict, wanted: list, with_deps: bool) -> list:
+def resolve_order(cfg: dict, wanted: list, with_deps: bool, osname="host") -> list:
+    """osname: "host" (default) is this machine; None is the base config; else a named OS."""
     stages = cfg["stages"]
+    osname = os_key() if osname == "host" else osname
     order, state = [], {}
 
     def deps(n):
         # the built-in doctor has no stage entry and no needs
-        return apply_os(stages[n], os_key()).get("needs", []) if with_deps and n in stages else []
+        return apply_os(stages[n], osname).get("needs", []) if with_deps and n in stages else []
 
     def visit(root):
         # iterative so a long dependency chain cannot hit the interpreter's recursion limit
