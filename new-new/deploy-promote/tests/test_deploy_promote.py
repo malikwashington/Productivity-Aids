@@ -7,6 +7,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 MODULE = Path(__file__).resolve().parents[1]
@@ -406,6 +407,62 @@ class HookTest(unittest.TestCase):
         self.assertEqual((rec["env"], rec["tenant"], rec["who"]), ("dev", "tenant-a", "deployer"))
         for key in ("trigger", "committer", "approvers", "commit", "plan_sha256", "deployed_at", "change_ref"):
             self.assertIn(key, rec)
+
+
+class FixRound1Test(unittest.TestCase):
+    """Regression tests from the verifier's proofs F1-F3."""
+
+    def setUp(self):
+        self._saved = {k: getattr(dp, k) for k in ("read_ledger", "acquire_lock", "release_lock", "append_ledger",
+                                                   "deploy_and_smoke", "hook_change_window", "sibling", "tempfile")}
+        dp.read_ledger = mock.Mock(return_value=[])
+        dp.acquire_lock, dp.release_lock, dp.append_ledger = mock.Mock(), mock.Mock(), mock.Mock()
+        dp.deploy_and_smoke = mock.Mock(return_value=("healthy", "ok"))
+
+    def tearDown(self):
+        for k, v in self._saved.items():
+            setattr(dp, k, v)
+
+    def test_f1_whitespace_committer_is_still_the_committer(self):
+        cfg = dp.load_config(str(MODULE / "promote.example.json"))
+        cfg["envs"] = [{"name": "prod", "approvals_required": 1}]
+        args = dp.build_parser().parse_args([
+            "apply", "--config", "unused", "--artifact", "a" * 64, "--to", "prod", "--who", "ops",
+            "--committer", "dev-1 ", "--approved-by", "dev-1 ", "--apply", "--no-hooks"])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = dp.cmd_apply(cfg, args)
+        self.assertEqual((rc, dp.deploy_and_smoke.call_count, dp.append_ledger.call_count), (1, 0, 0))
+
+    def test_f1_whitespace_deployer_is_still_the_deployer(self):
+        gates = dp.evaluate({"envs": [{"name": "prod", "approvals_required": 1}], "_ledger": Path("none.jsonl")},
+                            GOOD, "prod", ["ops"], "ops ", "")
+        self.assertFalse(dict((g, ok) for g, ok, _ in gates)["approvals"])
+
+    def test_f2_exit_0_without_a_record_is_incomplete(self):
+        dp.sibling = mock.Mock(return_value=MODULE / "_kitpath.py")   # exits 0, writes nothing
+        ledger = Path(tempfile.mkdtemp()) / "missing.jsonl"
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                ok = dp.hook_evidence({"_evidence": ledger}, {"who": "ops"})
+            self.assertIs(ok, False)
+            self.assertFalse(ledger.exists())
+        finally:
+            shutil.rmtree(ledger.parent, ignore_errors=True)
+
+    def test_f3_oserror_in_evidence_step_is_incomplete_not_a_crash(self):
+        import errno
+        dp.hook_change_window = mock.Mock(return_value=True)
+        dp.sibling = mock.Mock(return_value=MODULE.parent / "deploy-evidence" / "deploy_evidence.py")
+        dp.tempfile = mock.Mock()
+        dp.tempfile.mkstemp.side_effect = OSError(errno.ENOSPC, "No space left on device")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = dp.main(["apply", "--config", str(MODULE / "promote.example.json"), "--artifact", "a" * 64,
+                          "--to", "dev", "--who", "ops", "--apply"])
+        self.assertEqual(rc, 3, buf.getvalue())
+        self.assertIn("release: healthy; evidence: incomplete", buf.getvalue())
+        dp.release_lock.assert_called()
 
 
 if __name__ == "__main__":

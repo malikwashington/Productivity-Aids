@@ -43,7 +43,8 @@ Outputs:
                    ../deploy-evidence/deploy_evidence.py record ...      after the deploy
                    the change-window check is required by default: a missing script or any exit
                    other than 0 or 1 refuses (hooks.change_window "optional" skips with a note
-                   instead); deploy-evidence is used only if present, else skipped with a note.
+                   instead); a missing deploy-evidence script, a failing one, or one that writes no record
+                   leaves the evidence incomplete: `evidence: incomplete`, exit 3.
 
 Exit codes: 0 allowed / deployed healthy with evidence recorded (or --no-hooks), 1 refused or failed
 (or rolled back), 2 bad input, 3 deployed healthy but the evidence record is incomplete (the deploy
@@ -225,8 +226,10 @@ def evaluate(cfg: dict, digest: str, to: str, approvers: list, who: str, version
     else:
         gates.append(("predecessor", True, "%s is the entry environment" % to))
     need = int(e.get("approvals_required", 0))
+    who, committer = who.strip(), committer.strip()
+    approvers = [a.strip() for a in approvers]
     excluded = {who, committer} - {""}
-    distinct = sorted({a.strip() for a in approvers if a.strip()} - excluded)
+    distinct = sorted({a for a in approvers if a} - excluded)
     self_note = "".join(" (%s %s not counted)" % (role, name)
                         for role, name in (("deployer", who), ("committer", committer))
                         if name in excluded and name in approvers and (role == "deployer" or name != who))
@@ -337,25 +340,45 @@ def hook_change_window(cfg: dict, env: str) -> bool:
     return undecided("exit %d, not a decision" % rc)
 
 
-def hook_evidence(cfg: dict, record: dict) -> bool:
-    """Run the evidence hook. True only when the record was written."""
-    script = sibling("deploy-evidence", "deploy_evidence.py", "the evidence record is skipped")
-    if script is None or not script.is_file():
-        print("note: deploy-evidence module not found; evidence record skipped")
-        return False
-    fd, tmp = tempfile.mkstemp(suffix=".json", prefix="promote-evidence-")
+def _ledger_lines(path) -> int:
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(record, fh)
-        rc, out = run_argv([sys.executable, str(script), "record", "--from-json", tmp,
-                            "--ledger", str(cfg["_evidence"])], 120, script.parent)
-        if rc == 0:
-            print("evidence: recorded in %s" % cfg["_evidence"])
-            return True
-        print("WARNING: deploy-evidence record exited %d; the deploy ledger entry stands\n%s" % (rc, out.strip()))
+        return len(Path(path).read_bytes().splitlines())
+    except OSError:
+        return 0
+
+
+def hook_evidence(cfg: dict, record: dict) -> bool:
+    """Run the evidence hook. True only when the record was written: the script exited 0 and the
+    evidence ledger gained a line. Any failure here is "incomplete", never a crash."""
+    try:
+        script = sibling("deploy-evidence", "deploy_evidence.py", "the evidence record is skipped")
+        if script is None or not script.is_file():
+            print("note: deploy-evidence module not found; evidence record skipped")
+            return False
+        before = _ledger_lines(cfg["_evidence"])
+        fd, tmp = tempfile.mkstemp(suffix=".json", prefix="promote-evidence-")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(record, fh)
+            rc, out = run_argv([sys.executable, str(script), "record", "--from-json", tmp,
+                                "--ledger", str(cfg["_evidence"])], 120, script.parent)
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        if rc != 0:
+            print("WARNING: deploy-evidence record exited %d; the deploy ledger entry stands\n%s" % (rc, out.strip()))
+            return False
+        if _ledger_lines(cfg["_evidence"]) <= before:
+            print("WARNING: deploy-evidence record exited 0 but %s gained no line; the deploy ledger entry stands"
+                  % cfg["_evidence"])
+            return False
+        print("evidence: recorded in %s" % cfg["_evidence"])
+        return True
+    except Exception as exc:   # noqa: BLE001 - the release is already healthy; this only marks evidence incomplete
+        print("WARNING: evidence step failed (%s: %s); the deploy ledger entry stands" % (type(exc).__name__, exc))
         return False
-    finally:
-        os.unlink(tmp)
 
 
 def parse_approval(item: str) -> tuple:
@@ -486,10 +509,13 @@ def cmd_apply(cfg, args) -> int:
         release_lock(cfg["_lock"])
     if args.no_hooks:
         evidence = "skipped (--no-hooks)"
-    elif hook_evidence(cfg, evidence_record(cfg, args, digest, approvals, result, deployed_at, gated_at)):
-        evidence = "recorded"
     else:
-        evidence = "incomplete"
+        try:
+            wrote = hook_evidence(cfg, evidence_record(cfg, args, digest, approvals, result, deployed_at, gated_at))
+        except Exception as exc:   # noqa: BLE001 - a healthy release is never turned into a crash here
+            print("WARNING: evidence step failed (%s: %s)" % (type(exc).__name__, exc))
+            wrote = False
+        evidence = "recorded" if wrote else "incomplete"
     print("release: %s; evidence: %s" % (result, evidence))
     if not ok:
         return 1
