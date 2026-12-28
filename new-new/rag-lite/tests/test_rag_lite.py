@@ -63,6 +63,37 @@ class Base(unittest.TestCase):
         return rl.build_index(self.idx, [str(self.docs)], cfg or self.cfg, log=lambda *_: None, **kw)
 
 
+
+class RootCollision(Base):
+    def test_same_relative_name_in_two_roots_refused(self):
+        a, b = self.tmp / "ra", self.tmp / "rb"
+        for r in (a, b):
+            r.mkdir()
+            (r / "a.md").write_text("# T\n\nbody " + r.name + "\n")
+        idx = self.tmp / "coll.sqlite"
+        with self.assertRaises(rl.ConfigError) as cm:
+            rl.build_index(str(idx), [str(a), str(b)], self.cfg, log=lambda *_: None)
+        msg = str(cm.exception)
+        self.assertIn("two roots both contain a.md", msg)
+        self.assertIn(str(a), msg)
+        self.assertIn(str(b), msg)
+        self.assertFalse(idx.exists())  # refused before the index was even created
+
+    def test_collision_leaves_existing_index_unchanged(self):
+        a, b = self.tmp / "ra", self.tmp / "rb"
+        for r in (a, b):
+            r.mkdir()
+            (r / "a.md").write_text("# T\n\nbody\n")
+        idx = self.tmp / "keep.sqlite"
+        rl.build_index(str(idx), [str(a)], self.cfg, log=lambda *_: None)
+        with contextlib.closing(sqlite3.connect(str(idx))) as con:
+            before = con.execute("SELECT source, sha256 FROM files").fetchall()
+        with self.assertRaises(rl.ConfigError):
+            rl.build_index(str(idx), [str(a), str(b)], self.cfg, log=lambda *_: None)
+        with contextlib.closing(sqlite3.connect(str(idx))) as con:
+            self.assertEqual(con.execute("SELECT source, sha256 FROM files").fetchall(), before)
+
+
 class ChunkingTests(unittest.TestCase):
     CH = dict(rl.DEFAULT_CHUNKING)
 

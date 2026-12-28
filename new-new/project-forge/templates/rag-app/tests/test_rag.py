@@ -2,7 +2,9 @@
 
 Run: python -m unittest discover -s tests -v   (or: python ci.py --stage test)
 """
+import hashlib
 import json
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -51,6 +53,52 @@ class Rag(unittest.TestCase):
     def test_index_integrity(self):
         rc, out, err = run("tools/rag-lite/rag_lite.py", "verify", "--index", self.index)
         self.assertEqual(rc, 0, out + err)
+
+
+class Rebuild(unittest.TestCase):
+    """Rebuilds run against a private copy of the project, so the shared fixture above stays intact."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.proj = Path(self.tmp.name) / "proj"
+        shutil.copytree(ROOT, self.proj, ignore=shutil.ignore_patterns("out", ".git", "__pycache__"))
+        self.out = Path(self.tmp.name) / "out"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def build(self):
+        p = subprocess.run([sys.executable, "scripts/build_index.py", "--out", str(self.out)],
+                           cwd=str(self.proj), capture_output=True, text=True)
+        return p.returncode, p.stdout, p.stderr
+
+    def test_withdrawn_document_not_retrievable(self):
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        self.assertTrue((self.out / "corpus" / "retention.md").exists())
+        (self.proj / "docs/source/retention.md").rename(Path(self.tmp.name) / "retention.md")
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("2 document(s)", out)
+        self.assertFalse((self.out / "corpus" / "retention.md").exists())
+        p = subprocess.run([sys.executable, "tools/rag-lite/rag_lite.py", "query", "--index", str(self.out / "rag.sqlite"),
+                            "--q", "how long are request records retained", "-k", "3", "--json"],
+                           cwd=str(self.proj), capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("retention.md", p.stdout)
+
+    def test_failed_rebuild_keeps_old_index(self):
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        idx = self.out / "rag.sqlite"
+        before = hashlib.sha256(idx.read_bytes()).hexdigest()
+        corpus_before = sorted(p.name for p in (self.out / "corpus").iterdir())
+        (self.proj / "tools/redact/redact.json").write_text("{not json")
+        rc, out, err = self.build()
+        self.assertEqual(rc, 1, out + err)
+        self.assertEqual(hashlib.sha256(idx.read_bytes()).hexdigest(), before)
+        self.assertEqual(sorted(p.name for p in (self.out / "corpus").iterdir()), corpus_before)
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["corpus", "rag.sqlite"])
 
 
 if __name__ == "__main__":

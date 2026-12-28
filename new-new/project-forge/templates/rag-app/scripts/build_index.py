@@ -11,11 +11,16 @@ Outputs:
     <out>/corpus/   redacted copies (mask mode: no vault, nothing reversible kept)
     <out>/rag.sqlite   the rag-lite index over <out>/corpus
 
+Both outputs are published only after a complete rebuild; a failure leaves the old ones as they were.
+
 Exit codes: 0 ok, 1 a redact or index step failed, 2 bad input.
 """
 import argparse
+import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -30,21 +35,58 @@ def main(argv=None) -> int:
     if not src.is_dir():
         print(f"build_index: no source folder {src}", file=sys.stderr)
         return 2
-    corpus = out / "corpus"
-    corpus.mkdir(parents=True, exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
+    corpus, index = out / "corpus", out / "rag.sqlite"
+    stage = Path(tempfile.mkdtemp(dir=str(out), prefix=".corpus-"))
+    tmp_index = out / ".rag.sqlite.tmp"
+    try:
+        rc, staged = build(src, stage, tmp_index, index)
+        if rc != 0:
+            return 1
+        publish(stage, corpus, tmp_index, index)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+        if tmp_index.exists():
+            tmp_index.unlink()
+    print(f"build_index: {staged} document(s) redacted and indexed into {index}")
+    return 0
+
+
+def build(src: Path, stage: Path, tmp_index: Path, index: Path):
+    """Redact src into stage and index stage into tmp_index. Returns (exit code, files staged)."""
     files = sorted(p for p in src.rglob("*") if p.is_file())
     for f in files:
-        dest = corpus / f.relative_to(src)
+        dest = stage / f.relative_to(src)
         dest.parent.mkdir(parents=True, exist_ok=True)
         rc = subprocess.call([sys.executable, str(ROOT / "tools/redact/redact.py"), "redact", "--in", str(f),
                               "--out", str(dest), "--mode", "mask", "--config", str(ROOT / "tools/redact/redact.json")])
         if rc != 0:
             print(f"build_index: redact failed for {f.name} (exit {rc})", file=sys.stderr)
-            return 1
-    rc = subprocess.call([sys.executable, str(ROOT / "tools/rag-lite/rag_lite.py"), "index", "--index", str(out / "rag.sqlite"),
-                          "--path", str(corpus), "--config", str(ROOT / "tools/rag-lite/rag-lite.json"), "--prune"])
-    print(f"build_index: {len(files)} document(s) redacted and indexed into {out / 'rag.sqlite'}")
-    return 0 if rc == 0 else 1
+            return 1, 0
+    if tmp_index.exists():
+        tmp_index.unlink()
+    if index.exists():
+        shutil.copy2(index, tmp_index)
+    # --prune drops every document the fresh staging folder no longer holds
+    rc = subprocess.call([sys.executable, str(ROOT / "tools/rag-lite/rag_lite.py"), "index", "--index", str(tmp_index),
+                          "--path", str(stage), "--config", str(ROOT / "tools/rag-lite/rag-lite.json"), "--prune"])
+    if rc != 0:
+        print(f"build_index: indexing failed (exit {rc}); the published index is unchanged", file=sys.stderr)
+        return 1, 0
+    return 0, sum(1 for p in stage.rglob("*") if p.is_file())
+
+
+def publish(stage: Path, corpus: Path, tmp_index: Path, index: Path) -> None:
+    """Swap the finished build in. The index goes first; the corpus is renamed aside, then the new one in."""
+    os.replace(tmp_index, index)
+    old = None
+    if corpus.exists():
+        old = corpus.with_name(".corpus-old")
+        shutil.rmtree(old, ignore_errors=True)
+        os.rename(corpus, old)
+    os.rename(stage, corpus)
+    if old is not None:
+        shutil.rmtree(old, ignore_errors=True)
 
 
 if __name__ == "__main__":
