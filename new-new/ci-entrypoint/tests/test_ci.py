@@ -234,6 +234,118 @@ class CiTests(unittest.TestCase):
         self.assertEqual(code, 2, err)
         self.assertIn(f"dependency cycle (os {other})", err)
 
+    def test_explicit_empty_event_is_not_ignored(self):
+        # adversary 78427d3 F1: `--event ""` was dropped by `if args.event:`, so the stages mapped to
+        # the "" event were never selected and their empty-on-this-OS check never ran (exit 0).
+        host = ci.os_key()
+        cfg = {"stages": {"test": {"steps": [["x"]], "os": {host: {"steps": []}}}, "build": {"steps": [["x"]]}},
+               "events": {"": ["test"]}}
+        code, _, err = run(["--config", self.write(cfg), "--stage", "build", "--event=", "--dry-run"])
+        self.assertEqual(code, 2, err)
+        # and a config that names an event "" is invalid whatever is selected
+        code, _, err = run(["--config", self.write(cfg), "--stage", "build", "--dry-run"])
+        self.assertEqual(code, 2, err)
+        self.assertIn("event ''", err)
+        # with a valid config, an explicit empty --event is an unknown event, not "no event"
+        code, out, err = run(["--config", self.write(self.base()), "--stage", "lint", "--event=", "--dry-run"])
+        self.assertEqual(code, 2, out)
+        self.assertIn("--event", err)
+
+    def test_supplied_empty_arguments_are_not_treated_as_absent(self):
+        cfg = self.write(self.base())
+        for argv in (["--config=", "--preset", "python", "--list"],
+                     ["--config", cfg, "--preset=", "--list"],
+                     ["--config", cfg, "--stage", "lint", "--reports-dir=", "--dry-run"],
+                     ["--config", cfg, "--stage", "lint", "--event", "  ", "--dry-run"]):
+            code, out, err = run(argv)
+            self.assertEqual(code, 2, (argv, out, err))
+            self.assertIn("must not be empty", err, argv)
+
+    def test_malformed_event_value_is_a_config_error(self):
+        # adversary 78427d3 F2: an event mapped to null crashed validate with a TypeError (exit 1)
+        host = ci.os_key()
+        cfg = {"stages": {"test": {"steps": [["x"]], "os": {host: {"steps": []}}}}, "events": {"unused": None}}
+        code, _, err = run(["--config", self.write(cfg), "--stage", "test", "--dry-run"])
+        self.assertEqual(code, 2, err)
+        self.assertIn("event 'unused'", err)
+
+    def test_any_malformed_config_exits_2_without_a_traceback(self):
+        ok = {"steps": [["x"]]}
+        stage = lambda **kw: {"stages": {"test": dict(ok, **kw)}}  # noqa: E731
+        cases = [
+            ({"stages": None}, "stages must be an object"),
+            ({"stages": [ok]}, "stages must be an object"),
+            ({"stages": {}}, "no stages"),
+            ({"stages": {"": ok}}, "empty"),
+            (dict(stage(), events=["test"]), "events"),
+            (dict(stage(), events={"": ["test"]}), "event ''"),
+            (dict(stage(), events={"  ": ["test"]}), "event '  '"),
+            (dict(stage(), events={"e": None}), "event 'e'"),
+            (dict(stage(), events={"e": "test"}), "event 'e'"),
+            (dict(stage(), events={"e": [1]}), "event 'e'"),
+            (dict(stage(), events={"e": [""]}), "event 'e'"),
+            (dict(stage(), events={"e": ["nope"]}), "event 'e'"),
+            (dict(stage(), env=["A=1"]), "env"),
+            (dict(stage(), env={"A": None}), "env"),
+            (dict(stage(), env={"A": [1]}), "env"),
+            (dict(stage(), env={"": "1"}), "env"),
+            (dict(stage(), env_allowlist="PATH"), "env_allowlist"),
+            (dict(stage(), env_allowlist=[1]), "env_allowlist"),
+            (dict(stage(), preset=5), "preset"),
+            (dict(stage(), preset=""), "preset"),
+            (dict(stage(), preset=["python"]), "preset"),
+            (dict(stage(), reports_dir=5), "reports_dir"),
+            (dict(stage(), reports_dir=""), "reports_dir"),
+            (dict(stage(), default_timeout="x"), "default_timeout"),
+            (dict(stage(), default_timeout=-1), "default_timeout"),
+            (dict(stage(), default_timeout=True), "default_timeout"),
+            (dict(stage(), default_timeout=float("nan")), "default_timeout"),
+            (dict(stage(), default_timeout=float("inf")), "default_timeout"),
+            (dict(stage(), default_timeout=10 ** 400), "default_timeout"),
+            (stage(cwd=5), "'test': cwd"),
+            (stage(cwd=""), "'test': cwd"),
+            (stage(timeout="10"), "'test': timeout"),
+            (stage(timeout=0), "'test': timeout"),
+            (stage(timeout=float("inf")), "'test': timeout"),
+            (stage(env={"A": {}}), "'test': env"),
+            (stage(env="A=1"), "'test': env"),
+            (stage(env_allowlist="X"), "'test': env_allowlist"),
+            (stage(allow_failure="yes"), "'test': allow_failure"),
+            (stage(description=5), "'test': description"),
+            (stage(os={"linux": {"cwd": 5}, "darwin": {"cwd": 5}, "windows": {"cwd": 5}}), "os."),
+            (stage(os={"linux": {"timeout": None}}), "os.linux: timeout"),
+            (stage(os=None), "'test': os"),
+            (stage(os=[]), "'test': os"),
+            ({"stages": {"test": {"steps": [["x\0"]]}}}, "'test': steps"),
+            (stage(env={"A=B": "1"}), "'test': env"),
+            (stage(env={"A": "x\0"}), "'test': env"),
+            # a preset is merged before validation: the layer must be checked first
+            ({"preset": "python", "stages": [ok]}, "stages"),
+            ({"preset": "python", "stages": {"test": "x"}}, "'test'"),
+            ({"preset": "python", "events": ["x"]}, "events"),
+            ({"preset": "python", "events": {"push": None}}, "event 'push'"),
+            ({"preset": "python", "env": ["A"]}, "env"),
+            ({"preset": "python", "env_allowlist": 5}, "env_allowlist"),
+        ]
+        for cfg, want in cases:
+            try:
+                code, out, err = run(["--config", self.write(cfg), "--stage", "test", "--dry-run"])
+            except Exception as e:  # noqa: BLE001 - the point is that nothing escapes main
+                self.fail(f"{cfg!r} raised {e!r}")
+            self.assertEqual(code, 2, (cfg, out, err))
+            self.assertIn("config error", err, cfg)
+            self.assertIn(want, err, cfg)
+        # an existing file where the reports folder should go is bad input, not a crash
+        (self.tmp / "taken").write_text("", encoding="utf-8")
+        code, _, err = run(["--config", self.write(dict(stage(), reports_dir="taken")), "--stage", "test"])
+        self.assertEqual(code, 2, err)
+        self.assertIn("reports_dir", err)
+        p = self.tmp / "deep.json"
+        p.write_text("[" * 200000 + "]" * 200000, encoding="utf-8")  # deeper than the JSON parser recurses
+        code, _, err = run(["--config", str(p), "--stage", "test"])
+        self.assertEqual(code, 2, err)
+        self.assertIn("config error", err)
+
     def test_github_step_summary_appended(self):
         summary = self.tmp / "summary.md"
         summary.write_text("# before\n", encoding="utf-8")
