@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -32,6 +33,19 @@ def report(id_, **extra):
             "missing_columns": [], "parameters": []}
     base.update(extra)
     return base
+
+
+SELECTED = re.compile(r"^SELECT (.+?) FROM ")
+TYPES = {"id": "INT", "ship_date": "DATE"}
+
+
+class EchoStatements(FakeStatements):
+    """Answers with the columns the statement selects, typed as the test registry declares them."""
+
+    def _resp(self):
+        names = re.findall(r"`(\w+)`", SELECTED.match(self.calls[-1]["statement"]).group(1))
+        self.columns = [(n, TYPES.get(n, "STRING")) for n in names]
+        return super()._resp()
 
 
 class Admission(unittest.TestCase):
@@ -68,7 +82,7 @@ class Admission(unittest.TestCase):
         patcher = mock.patch.dict(sys.modules, fake_sdk_modules())
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.sx = FakeStatements([("id", "INT")], [["1"]])
+        self.sx = EchoStatements([], [])
         s = rc.Settings(registry=str(self.registry), warehouse_id="wh", export_dir=str(self.dir / "out"))
         self.svc = rc.ReportRegistry(s, client=NS(statement_execution=self.sx))
 
@@ -186,7 +200,7 @@ class SqlTest(Admission):
         self.assertIn("g.status = :p_status", sql)
         self.assertEqual(self.bound(), {"p_status": "Open"})
         self.assertNotIn("'Open'", sql)
-        self.assertTrue(sql.startswith("SELECT * FROM (SELECT g.id"))
+        self.assertTrue(sql.startswith("SELECT `id`, `status` FROM (SELECT g.id"))
         self.assertIn(") q", sql)
 
     def test_template_group_drops_when_parameter_is_absent(self):

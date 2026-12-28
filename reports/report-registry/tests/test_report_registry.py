@@ -81,7 +81,13 @@ class FakeStatements:
         self.cancelled.append(statement_id)
 
 
+DECLARED = [("id", "INT"), ("active", "BOOLEAN"), ("country", "STRING"), ("qty", "INT")]
+ROW = ["1", "true", "JP", "2"]
+
+
 class Case(unittest.TestCase):
+    declared = DECLARED
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
@@ -91,8 +97,7 @@ class Case(unittest.TestCase):
             "reports": [{
                 "id": "RPT-001", "name": "Orders", "output": "orders", "source_views": [], "notes": "",
                 "status": "certified", "runnable": True, "missing_columns": [], "parameters": [],
-                "columns": [{"name": n, "type": t, "label": n} for n, t in
-                            (("id", "INT"), ("active", "BOOLEAN"), ("country", "STRING"), ("qty", "INT"))],
+                "columns": [{"name": n, "type": t, "label": n} for n, t in self.declared],
                 "approved_filters": [{"filter_id": f"RPT-001.{n}", "column": n, "operators": ["=", "IN"],
                                       "data_type": t, "allowed": [], "source": "test"}
                                      for n, t in (("active", "BOOLEAN"), ("country", "STRING"), ("qty", "INT"))],
@@ -113,7 +118,7 @@ class Case(unittest.TestCase):
 
 class PollingDeadlineTest(Case):
     def test_running_statement_is_cancelled_at_the_deadline(self):
-        sx = FakeStatements([("id", "INT")], [], states=("RUNNING",))
+        sx = FakeStatements(DECLARED, [], states=("RUNNING",))
         svc = self.service(sx, query_timeout=30)
         clock = [1000.0]
         with mock.patch.object(rc.time, "monotonic", side_effect=lambda: clock[0]), \
@@ -125,16 +130,16 @@ class PollingDeadlineTest(Case):
         self.assertLessEqual(sx.polls, 30 // rc.POLL_SECONDS + 1)
 
     def test_statement_that_finishes_in_time_returns_rows(self):
-        sx = FakeStatements([("id", "INT")], [["1"]], states=("RUNNING", "RUNNING", "SUCCEEDED"))
+        sx = FakeStatements(DECLARED, [ROW], states=("RUNNING", "RUNNING", "SUCCEEDED"))
         with mock.patch.object(rc.time, "sleep"):
             r = self.service(sx).run_report("RPT-001")
-        self.assertEqual(r.rows, [["1"]])
+        self.assertEqual(r.rows, [ROW])
         self.assertEqual(sx.cancelled, [])
 
 
 class BooleanFilterTest(Case):
     def params(self, filters: dict) -> dict:
-        sx = FakeStatements([("id", "INT")], [])
+        sx = FakeStatements(DECLARED, [])
         self.service(sx).run_report("RPT-001", filters)
         return {p.name: p.value for p in sx.calls[0]["parameters"]}
 
@@ -148,6 +153,8 @@ class BooleanFilterTest(Case):
 
 @unittest.skipUnless(HAVE_OPENPYXL, "needs openpyxl")
 class ExcelTypesTest(Case):
+    declared = [("id", "LONG"), ("amount", "DECIMAL"), ("ratio", "DOUBLE"), ("code", "STRING")]
+
     def test_numbers_are_written_as_numbers(self):
         import openpyxl
         sx = FakeStatements([("id", "LONG"), ("amount", "DECIMAL"), ("ratio", "DOUBLE"), ("code", "STRING")],
@@ -164,13 +171,62 @@ class ExcelTypesTest(Case):
 class ExportNameTest(Case):
     def test_two_exports_in_the_same_second_do_not_overwrite(self):
         fixed = dt.datetime(2026, 12, 15, 9, 30, 0)
-        sx = FakeStatements([("id", "INT")], [["1"]])
+        sx = FakeStatements(DECLARED, [ROW])
         svc = self.service(sx)
         with mock.patch.object(rc, "dt", NS(datetime=NS(now=lambda: fixed))):
             first = svc.export_report("RPT-001", fmt="csv")["path"]
             second = svc.export_report("RPT-001", fmt="csv")["path"]
         self.assertNotEqual(first, second)
         self.assertTrue(Path(first).is_file() and Path(second).is_file())
+
+
+class DeclaredColumnsTest(Case):
+    """A certified report returns its declared columns, in order, or it is refused."""
+
+    def run_all(self, sx, **kw):
+        return self.service(sx).run_report("RPT-001", **kw)
+
+    def test_omitted_columns_select_declared_set(self):
+        sx = FakeStatements(DECLARED, [])
+        self.run_all(sx, columns=None)
+        sql = sx.calls[0]["statement"]
+        self.assertNotIn("SELECT *", sql)
+        for name, _t in DECLARED:
+            self.assertIn(f"`{name}`", sql)
+
+    def test_extra_returned_column_refused(self):
+        sx = FakeStatements(DECLARED + [("extra_col", "STRING")], [["1", "true", "JP", "2", "x"]])
+        with self.assertRaises(rc.ReportError) as ctx:
+            self.run_all(sx)
+        self.assertIn("extra_col", str(ctx.exception))
+        with self.assertRaises(rc.ReportError) as ctx:
+            self.service(sx).export_report("RPT-001", fmt="csv")
+        self.assertIn("extra_col", str(ctx.exception))
+        exports = self.dir / "exports"
+        self.assertEqual(list(exports.iterdir()) if exports.exists() else [], [])
+
+    def test_reordered_columns_refused(self):
+        sx = FakeStatements([DECLARED[1], DECLARED[0]] + DECLARED[2:], [])
+        with self.assertRaises(rc.ReportError):
+            self.run_all(sx)
+        sx = FakeStatements([("ID", "INT")] + DECLARED[1:], [])
+        self.assertEqual(self.run_all(sx).columns[0], "ID")
+
+    def test_declared_type_mismatch_refused(self):
+        sx = FakeStatements([("id", "STRING")] + DECLARED[1:], [])
+        with self.assertRaises(rc.ReportError) as ctx:
+            self.run_all(sx)
+        self.assertIn("STRING", str(ctx.exception))
+        sx = FakeStatements(DECLARED, [])
+        mock.patch.object(rc.ReportRegistry, "_execute",
+                          return_value=([n for n, _t in DECLARED], [], 0, [])).start()
+        self.addCleanup(mock.patch.stopall)
+        self.assertEqual(self.run_all(sx).rows, [])
+
+    def test_picked_subset_is_checked_against_the_subset(self):
+        sx = FakeStatements([("qty", "INT"), ("id", "INT")], [])
+        r = self.run_all(sx, columns=["qty", "id"])
+        self.assertEqual(r.columns, ["qty", "id"])
 
 
 def fake_server_deps() -> dict:

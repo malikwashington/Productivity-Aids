@@ -281,7 +281,7 @@ class ReportRegistry:
             raise ReportError(f"Report {r['id']}: template {r['template']} could not be read ({e.strerror or e}).")
 
     def _select(self, r: dict, filters, columns, binding) -> tuple[str, list]:
-        cols = ', '.join(self._col(c) for c in columns) if columns else '*'
+        cols = ', '.join(self._col(c) for c in columns)
         where, params = self._where(filters)
         conds = []
         if r.get('template'):
@@ -307,6 +307,22 @@ class ReportRegistry:
                 where = (where + ' AND ' if where else ' WHERE ') + ' AND '.join(conds)
         return f"SELECT {cols} FROM {source}{where}", bound + params
 
+    def _check_returned(self, r: dict, binding, cols: list[str], types: list | None) -> None:
+        """Refuse a result whose shape differs from the contract: names, order, and declared types."""
+        want = list(binding.columns)
+        if [c.lower() for c in cols] != [c.lower() for c in want]:
+            self._changed_view(r, binding, cols, want)
+        declared = {str(c.get('name')).lower(): c.get('type') for c in r.get('columns') or []}
+        for name, got in zip(want, types or []):
+            decl = declared.get(name.lower())
+            if decl and got and report_contract._base_type(got) != report_contract._base_type(decl):
+                self._changed_view(r, binding, [f"{name} {got}"], [f"{name} {decl}"])
+
+    @staticmethod
+    def _changed_view(r: dict, binding, got: list[str], want: list[str]):
+        raise ReportError(f"Report {r['id']}: the warehouse returned {', '.join(got)}, the contract declares "
+                          f"{', '.join(want)}; the view has changed — refusing to label this result {binding.basis}.")
+
     # ---------------------------------------------------------------- tools
     def describe_report(self, report: str) -> dict:
         r = self._find(report)
@@ -322,8 +338,9 @@ class ReportRegistry:
         limit = max(1, min(int(limit or 200), MAX_ROWS_INLINE))
         filters = self._by_column(r, filters)
         binding = self._admit(r, filters, columns, params)
-        sql, bound = self._select(r, filters, columns, binding)
-        cols, rows, _, _ = self._execute(sql, bound, limit)
+        sql, bound = self._select(r, filters, binding.columns, binding)
+        cols, rows, _, types = self._execute(sql, bound, limit)
+        self._check_returned(r, binding, cols, types)
         truncated = len(rows) > limit
         # with a row limit the warehouse cannot report the full count: total is known only when not truncated
         return Result(r['name'], cols, rows[:limit], None if truncated else len(rows), truncated, sql,
@@ -337,8 +354,9 @@ class ReportRegistry:
             raise ReportError("format must be 'xlsx' or 'csv'")
         filters = self._by_column(r, filters)
         binding = self._admit(r, filters, columns, params)
-        sql, bound = self._select(r, filters, columns, binding)
+        sql, bound = self._select(r, filters, binding.columns, binding)
         cols, rows, _, types = self._execute(sql, bound, MAX_ROWS_EXPORT)
+        self._check_returned(r, binding, cols, types)
         total = len(rows)
         if total > MAX_ROWS_EXPORT:
             raise ReportError(f'More than {MAX_ROWS_EXPORT:,} rows: add filters to export a smaller part of the report.')
