@@ -1,6 +1,7 @@
 import _libpath  # noqa: F401  (puts outbound-privacy and redact on sys.path)
 
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import outbound_privacy as op
@@ -52,6 +53,47 @@ class Load(unittest.TestCase):
 
     def test_mock_needs_nothing(self):
         self.assertIsNone(load(None, sends=False))
+
+
+class RedactModule(unittest.TestCase):
+    """redact is found through `resolver`; what it names must be a readable module file."""
+    SPEC = {"policy": str(POLICY), "approval_ref": "D-1"}
+
+    def test_resolver_keyword_is_used(self):
+        names = []
+        real = op.resolve
+
+        def spy(name, *a, **kw):
+            names.append(name)
+            return real(name, *a, **kw)
+        gate = op.load(self.SPEC, sends=True, base_dir=FIX, who="mode live", resolver=spy)
+        self.assertEqual(names, ["redact"])
+        self.assertTrue(gate.changes(EMAIL))
+
+    def test_a_folder_is_refused(self):
+        with self.assertRaises(op.PrivacyConfigError) as cm:
+            op.load(self.SPEC, sends=True, base_dir=FIX, who="mode live", resolver=lambda *a, **kw: FIX)
+        self.assertIn("module file not found", str(cm.exception))
+
+    def test_a_missing_file_is_refused(self):
+        missing = FIX / "no-such-redact.py"
+        with self.assertRaises(op.PrivacyConfigError) as cm:
+            op.load(self.SPEC, sends=True, base_dir=FIX, who="mode live", resolver=lambda *a, **kw: missing)
+        self.assertIn("module file not found", str(cm.exception))
+
+    def test_an_unreadable_file_is_refused(self):
+        real = op.resolve("redact", "redact", start=op.HERE)
+        with mock.patch.dict(op._REDACT, clear=True), \
+                mock.patch("importlib.machinery.SourceFileLoader.get_data", side_effect=PermissionError("denied")):
+            with self.assertRaises(op.PrivacyConfigError) as cm:
+                op.load(self.SPEC, sends=True, base_dir=FIX, who="mode live", resolver=lambda *a, **kw: real)
+        self.assertIn("cannot read module file", str(cm.exception))
+
+    def test_one_gate_class_and_redact_loaded_once(self):
+        a = load(self.SPEC)
+        b = load(self.SPEC)
+        self.assertIs(type(a), type(b))
+        self.assertIs(a._redact, b._redact)
 
 
 if __name__ == "__main__":

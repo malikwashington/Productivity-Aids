@@ -321,14 +321,15 @@ def load_hook(spec: Any, base: Path) -> Optional[Callable]:
 _LIBS: Dict[str, Any] = {}
 
 
-def _lib(name: str):
-    """A required lib (pricing, spend, promptcache), found by name and imported on first use.
-    A missing one raises LookupError, which `main` reports as exit 2."""
+def _lib(name: str, module: Optional[str] = None):
+    """A required lib (pricing, spend, promptcache, outbound-privacy), found by name and imported
+    once per process as `module` (default: the lib's name), so its classes are the same for every
+    Client. A missing one raises LookupError, which `main` reports as exit 2."""
     if name not in _LIBS:
         folder = str(resolve(name, start=HERE))
         if folder not in sys.path:
             sys.path.insert(0, folder)
-        _LIBS[name] = importlib.import_module(name)
+        _LIBS[name] = importlib.import_module(module or name)
     return _LIBS[name]
 
 
@@ -524,11 +525,9 @@ class Client:
         sends = self.mode in SENDING_MODES
         if spec is None and not sends:
             return None           # what load would return; a mock run does not need the lib found
-        op = load_file_module(resolve("outbound-privacy", "outbound_privacy", start=HERE),
-                              "llm_client_outbound_privacy")
-        op.resolve = resolve      # redact is found through llm-client's own registry lookup
-        try:
-            return op.load(spec, sends=sends, base_dir=self.base, who=f"mode {self.mode}")
+        op = _lib("outbound-privacy", "outbound_privacy")
+        try:      # redact is found through llm-client's own registry lookup
+            return op.load(spec, sends=sends, base_dir=self.base, who=f"mode {self.mode}", resolver=resolve)
         except op.PrivacyConfigError as e:
             raise ConfigError(str(e))
 

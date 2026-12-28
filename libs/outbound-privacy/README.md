@@ -6,15 +6,15 @@ A config's `"privacy"` value is `{"policy": "<client policy file>", "approval_re
 
 | Name | What it does |
 |---|---|
-| `load(spec, *, sends, base_dir, who)` | Returns a `Gate`, or None when `spec` is None and `sends` is false. A sending caller with no spec is refused, naming `who` (for example `"mode live"`). A relative policy path is read from `base_dir`. |
-| `Gate.redact_text(text)` | The text rewritten with the policy's rule for `llm`; unchanged under the opt-out. |
-| `Gate.redact_counts(text)` | The same, with the count of replaced spans per label, for audit metadata. |
+| `load(spec, *, sends, base_dir, who, resolver=None)` | Returns a `Gate`, or None when `spec` is None and `sends` is false. A sending caller with no spec is refused, naming `who` (for example `"mode live"`). A relative policy path is read from `base_dir`. `resolver` finds redact, called as `resolver("redact", "redact", start=...)`; None means this lib's `_kitpath.resolve`. |
+| `Gate.redact_counts(text)` | The text rewritten with the policy's rule for `llm` (unchanged under the opt-out), and the count of replaced spans per label, for audit metadata. The one redaction path. |
+| `Gate.redact_text(text)` | `redact_counts(text)[0]`. |
 | `Gate.changes(text)` | Whether the policy would rewrite `text`. An identifier, which is sent as it is, is refused when this is true. |
 | `Gate.profile()` | `"policy <version> <sha256>"`, or `"opt-out (<approval_ref>)"`. |
 | `Gate.approval_ref`, `Gate.policy` | The decision id, and redact's policy object (None under the opt-out). `gate["policy"]` reads the same, as callers did when the decision was a dict. |
-| `PrivacyConfigError` | A `ValueError`: the value is missing where required, malformed, or the policy file cannot be read or lacks a rule for a class redact detects. |
+| `PrivacyConfigError` | A `ValueError`: the value is missing where required, malformed, or the policy file cannot be read or lacks a rule for a class redact detects; or redact's export is not a readable file. |
 
-A missing `redact` raises `LookupError` (exit 2 in the callers). `load` finds it through the module's `resolve`; llm-client sets that to its own registry lookup, so both find modules the same way.
+A missing `redact` raises `LookupError` (exit 2 in the callers). Each redact file is loaded once per process. llm-client passes its own registry lookup as `resolver` and imports this lib once per process as `outbound_privacy`, so every Client holds the same `Gate` class.
 
 Users: llm-client (`Client.privacy` is a `Gate`).
 

@@ -8,8 +8,9 @@ destination "llm"; with `"policy": null`, it passes text through unchanged, unde
 `approval_ref`. A malformed value raises `PrivacyConfigError`.
 
 redact is found by name, and only once a policy is set: a missing redact raises LookupError
-(exit 2 in the callers). It is looked up through this module's `resolve`, which a caller with its
-own registry bootstrap may replace with its own (llm-client does).
+(exit 2 in the callers), and an export that is not a readable file raises PrivacyConfigError. It is
+looked up through `load`'s `resolver`, by default this lib's `_kitpath.resolve`; a caller with its
+own registry bootstrap passes its own (llm-client does). Each redact file is loaded once per process.
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ import importlib.util
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Callable, Dict, Optional, Tuple
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -25,6 +26,7 @@ if str(HERE) not in sys.path:
 from _kitpath import resolve  # noqa: E402
 
 DESTINATION = "llm"
+_REDACT: Dict[Path, object] = {}        # redact module per resolved file, loaded once per process
 
 
 class PrivacyConfigError(ValueError):
@@ -39,7 +41,8 @@ class Gate:
     _redact: object | None
 
     def redact_counts(self, text: str) -> Tuple[str, Dict[str, int]]:
-        """The text as it may be sent, and the number of spans replaced per label."""
+        """The text as it may be sent, and the number of spans replaced per label. The one
+        redaction path: `redact_text` and `changes` go through it."""
         if self.policy is None:
             return text, {}
         return self._redact.redact_for(text, policy=self.policy, destination=DESTINATION)
@@ -63,11 +66,13 @@ class Gate:
         return getattr(self, key)
 
 
-def load(spec: dict | None, *, sends: bool, base_dir: Path, who: str) -> Gate | None:
+def load(spec: dict | None, *, sends: bool, base_dir: Path, who: str,
+         resolver: Optional[Callable[..., Path]] = None) -> Gate | None:
     """The gate for `spec`; None only when there is no spec and nothing is sent.
 
     A relative policy path is read from `base_dir`. `who` names the sender in the refusal when a
-    sending caller has no spec, for example "mode live".
+    sending caller has no spec, for example "mode live". `resolver` finds redact, called as
+    `resolver("redact", "redact", start=...)`; None means this lib's own `resolve`.
     """
     if spec is None:
         if sends:
@@ -88,7 +93,7 @@ def load(spec: dict | None, *, sends: bool, base_dir: Path, who: str) -> Gate | 
         return Gate(approval_ref=ref, policy=None, _redact=None)
     if not isinstance(spec["policy"], str) or not spec["policy"]:
         raise PrivacyConfigError(f"privacy.policy must be a policy file path or null, got {spec['policy']!r}")
-    redact = _load_redact()
+    redact = _load_redact(resolver or resolve)
     path = Path(spec["policy"])
     if not path.is_absolute():
         path = Path(base_dir) / path
@@ -100,11 +105,20 @@ def load(spec: dict | None, *, sends: bool, base_dir: Path, who: str) -> Gate | 
     return Gate(approval_ref=ref, policy=policy, _redact=redact)
 
 
-def _load_redact():
-    path = resolve("redact", "redact", start=HERE)
+def _load_redact(resolver):
+    path = Path(resolver("redact", "redact", start=HERE)).resolve()
+    if path in _REDACT:
+        return _REDACT[path]
+    if not path.is_file():
+        raise PrivacyConfigError(f"module file not found: {path}")
     name = "outbound_privacy_redact"
     spec = importlib.util.spec_from_file_location(name, str(path))
     mod = importlib.util.module_from_spec(spec)
     sys.modules[name] = mod             # dataclasses in redact look their module up by name
-    spec.loader.exec_module(mod)
+    try:
+        spec.loader.exec_module(mod)
+    except OSError as e:
+        sys.modules.pop(name, None)
+        raise PrivacyConfigError(f"cannot read module file {path}: {e}")
+    _REDACT[path] = mod
     return mod
