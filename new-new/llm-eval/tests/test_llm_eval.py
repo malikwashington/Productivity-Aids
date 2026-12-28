@@ -78,29 +78,64 @@ class Scorers(unittest.TestCase):
         self.assertNotIn('"x"', r["detail"])
 
     @unittest.skipUnless(HAS_SO, "structured-output sibling missing")
-    def test_json_schema_detail_withholds_model_keys_and_values(self):
+    def test_json_schema_detail_comes_from_the_schema_for_every_keyword(self):
         addr, card = "alice.synthetic@example.test", "4111111111111111"
-        cases = [
-            ({"type": "object", "properties": {"a": {"type": "integer"}}, "additionalProperties": {"type": "integer"}},
-             {"a": 1, addr: card}, "/<withheld>: expected integer, got string"),
-            ({"type": "object", "properties": {"a": {"type": "integer"}}, "additionalProperties": False},
-             {"a": 1, addr: 1}, "/<withheld>: additional property <withheld> is not allowed"),
-            ({"type": "object", "properties": {"a": {"enum": ["ok"]}}},
-             {"a": card}, "/a: value <withheld> is not one of [\"ok\"]"),
-            ({"type": "object", "properties": {"n": {"type": "integer", "maximum": 5}}},
-             {"n": 4111111111111111}, "/n: <withheld> is greater than maximum 5"),
-            ({"type": "object", "properties": {"l": {"type": "array", "items": {"type": "string"}}}},
-             {"l": ["ok", None]}, "/l/1: expected string, got null"),
-            ({"type": "object", "properties": {"a": {"anyOf": [{"type": "integer"}, {"enum": [1]}]}}},
-             {"a": card}, "/a: does not match any schema in anyOf"),
+        big = 4111111111111111
+        obj = lambda **props: {"type": "object", "properties": props}
+        cases = [   # keyword, schema, output, the exact detail
+            ("type", obj(a={"type": "integer"}), {"a": addr}, "/a: expected integer, got string"),
+            ("type in a list", obj(a={"type": ["integer", "null"]}), {"a": [addr]},
+             "/a: expected integer or null, got array"),
+            ("enum", obj(a={"enum": ["ok"]}), {"a": card}, '/a: not one of ["ok"]'),
+            ("const", obj(a={"const": "ok"}), {"a": addr}, '/a: must equal "ok"'),
+            ("minimum", obj(n={"minimum": 9999999999999999}), {"n": big}, "/n: less than minimum 9999999999999999"),
+            ("maximum", obj(n={"maximum": 5}), {"n": big}, "/n: greater than maximum 5"),
+            ("exclusiveMinimum", obj(n={"exclusiveMinimum": 9999999999999999}), {"n": big},
+             "/n: not greater than exclusiveMinimum 9999999999999999"),
+            ("exclusiveMaximum", obj(n={"exclusiveMaximum": 5}), {"n": big},
+             "/n: not less than exclusiveMaximum 5"),
+            ("minLength", obj(s={"minLength": 100}), {"s": addr}, "/s: shorter than minLength 100"),
+            ("maxLength", obj(s={"maxLength": 3}), {"s": addr}, "/s: longer than maxLength 3"),
+            ("pattern", obj(s={"pattern": "^ok$"}), {"s": card}, '/s: does not match pattern "^ok$"'),
+            ("minItems", obj(l={"minItems": 3}), {"l": [addr]}, "/l: fewer than minItems 3"),
+            ("maxItems", obj(l={"maxItems": 1}), {"l": [addr, card]}, "/l: more than maxItems 1"),
+            ("uniqueItems", obj(l={"uniqueItems": True}), {"l": [addr, addr]}, "/l: array items are not unique"),
+            ("items", obj(l={"items": {"type": "integer"}}), {"l": [1, addr]}, "/l/1: expected integer, got string"),
+            ("minProperties", obj(o={"minProperties": 3}), {"o": {addr: card}}, "/o: fewer than minProperties 3"),
+            ("required", {"type": "object", "required": ["a", "b"]}, {addr: card, "b": 1},
+             '/: missing required property "a"'),
+            ("additionalProperties false", {"properties": {"a": {}}, "additionalProperties": False}, {addr: 1},
+             "/<withheld>: additional property is not allowed"),
+            ("additionalProperties schema", {"additionalProperties": {"type": "integer"}}, {addr: card},
+             "/<withheld>: expected integer, got string"),
+            ("false schema", obj(a=False), {"a": addr}, "/a: no value is allowed here"),
+            ("$ref", {"$defs": {"n": {"maximum": 5}}, "properties": {"n": {"$ref": "#/$defs/n"}}}, {"n": big},
+             "/n: greater than maximum 5"),
+            ("anyOf", obj(a={"anyOf": [{"type": "integer", "maximum": 5}, {"enum": [1]}]}), {"a": big},
+             "/a: failed: <withheld>"),
+            ("oneOf", obj(a={"oneOf": [{"type": "string"}, {"minLength": 1}]}), {"a": addr},
+             "/a: failed: <withheld>"),
+            ("key that reads like a message", {"properties": {"a": {}}, "additionalProperties": False},
+             {"x is greater than maximum " + addr: 1}, "/<withheld>: additional property is not allowed"),
         ]
-        for schema, value, want in cases:
-            with self.subTest(want=want):
+        for name, schema, value, want in cases:
+            with self.subTest(keyword=name):
                 r = score("json_schema", json.dumps(value), schema=schema)
                 self.assertFalse(r["pass"])
                 self.assertEqual(r["detail"], want)
-                for secret in (addr, card, "alice"):
+                for secret in (addr, card, "alice", "4111"):
                     self.assertNotIn(secret, r["detail"])
+
+    @unittest.skipUnless(HAS_SO, "structured-output sibling missing")
+    def test_json_schema_unrecognised_message_is_withheld(self):
+        so = ev.sibling("structured_output")
+        real = so.validate
+        so.validate = lambda v, s: [{"path": "/a", "message": "something new about alice.synthetic@example.test"}]
+        try:
+            r = score("json_schema", '{"a": 1}', schema={"properties": {"a": {}}})
+        finally:
+            so.validate = real
+        self.assertEqual(r["detail"], "/a: failed: <withheld>")
 
 
 class Judge(unittest.TestCase):
@@ -549,6 +584,25 @@ class ScorerDetailLeakTests(unittest.TestCase):
             {"type": "contains_none", "values": [self.ADDRESS]}]}, "mail " + self.ADDRESS)
         for name, body in files.items():
             self.assertNotIn(self.ADDRESS, body, name)
+
+    @unittest.skipUnless(HAS_LC and SO_DIR, "llm-client and structured-output siblings missing")
+    def test_json_schema_composite_and_message_like_key_leave_nothing_in_any_file(self):
+        card = "4111111111111111"
+        runs = [({"type": "object", "properties": {"a": {"anyOf": [{"type": "integer", "maximum": 5},
+                                                                  {"enum": [1]}]}}},
+                 '{"a": %s}' % card, card),
+                ({"type": "object", "properties": {"a": {}}, "additionalProperties": False},
+                 json.dumps({"x is greater than maximum " + self.ADDRESS: 1}), self.ADDRESS)]
+        for schema, text, secret in runs:
+            for retain in (False, True):
+                extra = {"retain_output_preview": True,
+                         "privacy": {"policy": str(self.POLICY), "approval_ref": "D-1"}} if retain else {}
+                files = self.run_case({"id": "a", "input": "x", "scorers": [{"type": "json_schema", "schema": schema}]},
+                                      text, **extra)
+                for fname, body in files.items():
+                    self.assertNotIn(secret, body, f"retain={retain} {fname}")
+                row = json.loads(files["results.jsonl"].splitlines()[0])
+                self.assertFalse(row["pass"])
 
     @unittest.skipUnless(HAS_LC and SO_DIR, "llm-client and structured-output siblings missing")
     def test_every_scorer_type_keeps_output_out_of_every_file(self):

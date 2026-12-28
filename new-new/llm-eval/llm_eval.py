@@ -234,7 +234,9 @@ def echo(ctx: dict, text) -> str:
 
 
 def retained(gate, text: str, n: int) -> str:
-    """At most the first n characters of `text` as they may be kept, built from text[:n] only.
+    """The first n characters of `text` as they may be kept, built from text[:n] only. No character
+    at original position n or later appears; the result can still be longer than n, when a
+    replacement is longer than the value it stands for.
 
     Each span the gate replaces in the whole text that starts before n becomes its replacement in
     place, even when it runs past n (a cut never leaves part of a value); the rest of text[:n] is
@@ -300,29 +302,44 @@ def sc_json_schema(out, case, spec, ctx):
     if not errs:
         return _r(True, "")
     names = _declared_names(schema)
-    return _r(False, "; ".join(f"{_schema_path(e['path'], value, names)}: {_schema_message(e['message'])}"
-                               for e in errs[:5]))
+    return _r(False, "; ".join(_schema_failure(so, e, value, schema, names) for e in errs[:5]))
 
 
-# A schema failure's detail shows what the schema and the type system say, never what the output holds:
-# a path segment only when it is an array index or a property name the schema declares, and a message
-# only in a form known to quote nothing from the output (or with the quoted part withheld).
-TYPE_NAMES = {"null", "boolean", "integer", "number", "string", "array", "object"}
-SCHEMA_MESSAGES = [
-    (re.compile(r"expected [a-z]+(?: or [a-z]+)*, got ([a-z]+)"),
-     lambda m: m.group(0) if m.group(1) in TYPE_NAMES else None),
-    (re.compile(r"value .* is not one of (.*)", re.S), lambda m: f"value {WITHHELD} is not one of {m.group(1)}"),
-    (re.compile(r".* (is less than minimum|is greater than maximum|must be greater than|must be less than) (.*)",
-                re.S), lambda m: f"{WITHHELD} {m.group(1)} {m.group(2)}"),
-    (re.compile(r"additional property .* is not allowed", re.S),
-     lambda m: f"additional property {WITHHELD} is not allowed"),
-    (re.compile(r"does not match any schema in anyOf.*", re.S), lambda m: "does not match any schema in anyOf"),
-    (re.compile(r"(must equal |missing required property |string shorter than minLength |string longer than "
-                r"maxLength |string does not match pattern |array has fewer than minItems |array has more than "
-                r"maxItems |object has fewer than minProperties ).*", re.S), lambda m: m.group(0)),
-    (re.compile(r"array items are not unique|no value is allowed here|must match exactly one schema in oneOf "
-                r"\(matched \d+\)"), lambda m: m.group(0)),
-]
+# A schema failure's detail never copies text from the validator's message, which quotes the output's keys
+# and values. The message only identifies which keyword failed, by a whole-message match against this
+# table; what is printed is the path (declared property names and array indexes only), the keyword's
+# value read from the schema at that path, and for a type failure the found value's JSON type name.
+SCHEMA_NUM = r"-?(?:\d+(?:\.\d*)?(?:[eE][-+]?\d+)?|inf|nan)"
+SCHEMA_KEYWORDS = [(keyword, re.compile(rx, re.S)) for keyword, rx in [
+    ("anyOf", r"does not match any schema in anyOf.*"),
+    ("oneOf", r"must match exactly one schema in oneOf \(matched \d+\)"),
+    ("false", r"no value is allowed here"),
+    ("additionalProperties", r"additional property .* is not allowed"),
+    ("required", r"missing required property .*"),
+    ("type", r"expected [a-z]+(?: or [a-z]+)*, got [a-z]+"),
+    ("enum", r"value .* is not one of .*"),
+    ("const", r"must equal .*"),
+    ("minimum", SCHEMA_NUM + r" is less than minimum .+"),
+    ("maximum", SCHEMA_NUM + r" is greater than maximum .+"),
+    ("exclusiveMinimum", SCHEMA_NUM + r" must be greater than .+"),
+    ("exclusiveMaximum", SCHEMA_NUM + r" must be less than .+"),
+    ("minLength", r"string shorter than minLength .+"),
+    ("maxLength", r"string longer than maxLength .+"),
+    ("pattern", r"string does not match pattern .+"),
+    ("minItems", r"array has fewer than minItems .+"),
+    ("maxItems", r"array has more than maxItems .+"),
+    ("uniqueItems", r"array items are not unique"),
+    ("minProperties", r"object has fewer than minProperties .+"),
+]]
+COMPOSITE = {"anyOf", "oneOf"}
+SAYS = {"enum": "not one of", "const": "must equal", "minimum": "less than minimum",
+        "maximum": "greater than maximum", "exclusiveMinimum": "not greater than exclusiveMinimum",
+        "exclusiveMaximum": "not less than exclusiveMaximum", "minLength": "shorter than minLength",
+        "maxLength": "longer than maxLength", "pattern": "does not match pattern",
+        "minItems": "fewer than minItems", "maxItems": "more than maxItems",
+        "minProperties": "fewer than minProperties"}
+TYPE_NAMES = ((type(None), "null"), (bool, "boolean"), (int, "integer"), (float, "number"), (str, "string"),
+              (list, "array"), (dict, "object"))
 
 
 def _declared_names(schema) -> set:
@@ -341,18 +358,21 @@ def _declared_names(schema) -> set:
     return names
 
 
+def _pointer(path: str) -> List[str]:
+    if path in ("", "/"):
+        return []
+    return [raw.replace("~1", "/").replace("~0", "~") for raw in path.split("/")[1:]]
+
+
 def _schema_path(path: str, value, names: set) -> str:
     """The JSON pointer with each key the model chose (one the schema does not declare) withheld."""
-    if path in ("", "/"):
-        return "/"
     shown, node = [], value
-    for raw in path.split("/")[1:]:
-        key = raw.replace("~1", "/").replace("~0", "~")
+    for key in _pointer(path):
         if isinstance(node, list) and re.fullmatch(r"\d+", key) and int(key) < len(node):
             shown.append(key)
             node = node[int(key)]
         elif isinstance(node, dict) and key in node:
-            shown.append(raw if key in names else WITHHELD)
+            shown.append(key.replace("~", "~0").replace("/", "~1") if key in names else WITHHELD)
             node = node[key]
         else:
             shown.append(WITHHELD)
@@ -360,12 +380,81 @@ def _schema_path(path: str, value, names: set) -> str:
     return "/" + "/".join(shown)
 
 
-def _schema_message(message: str) -> str:
-    for rx, render in SCHEMA_MESSAGES:
-        m = rx.fullmatch(message)
-        if m:
-            return render(m) or WITHHELD
-    return WITHHELD
+def _schemas_at(so, path: str, value, schema):
+    """(the schemas that apply at `path` directly, the value there). Directly means through $ref and
+    allOf, not anyOf/oneOf, whose failures are reported as the composite's. (None, None) when the
+    path leaves the value."""
+    def expand(nodes, depth=0):
+        out = []
+        for node in nodes:
+            if not isinstance(node, dict) or depth > 64:
+                continue
+            out.append(node)
+            more = list(node.get("allOf") or []) if isinstance(node.get("allOf"), list) else []
+            if isinstance(node.get("$ref"), str):
+                try:
+                    more.append(so.resolve_ref(node["$ref"], schema))
+                except (ValueError, LookupError, TypeError):
+                    pass
+            out += expand(more, depth + 1)
+        return out
+    nodes, here = expand([schema]), value
+    for key in _pointer(path):
+        nxt = []
+        if isinstance(here, list) and re.fullmatch(r"\d+", key) and int(key) < len(here):
+            nxt = [n["items"] for n in nodes if isinstance(n.get("items"), dict)]
+            here = here[int(key)]
+        elif isinstance(here, dict) and key in here:
+            for n in nodes:
+                props = n.get("properties") if isinstance(n.get("properties"), dict) else {}
+                if key in props:
+                    nxt.append(props[key])
+                elif isinstance(n.get("additionalProperties"), dict):
+                    nxt.append(n["additionalProperties"])
+            here = here[key]
+        else:
+            return None, None
+        nodes = expand(nxt)
+    return nodes, here
+
+
+def _schema_value(nodes, keyword):
+    """The keyword's one value in the schemas at the path, as (True, value); (False, None) when the
+    keyword is absent there or has more than one value."""
+    found = {json.dumps(n[keyword], sort_keys=True): n[keyword] for n in nodes or [] if keyword in n}
+    return (True, next(iter(found.values()))) if len(found) == 1 else (False, None)
+
+
+def _type_name(v) -> str:
+    return dict(TYPE_NAMES).get(type(v), "value")
+
+
+def _schema_failure(so, err: dict, value, schema, names: set) -> str:
+    where = _schema_path(err["path"], value, names)
+    keyword = next((k for k, rx in SCHEMA_KEYWORDS if rx.fullmatch(err["message"])), None)
+    if keyword is None or keyword in COMPOSITE:
+        return f"{where}: failed: {WITHHELD}"
+    if keyword == "false":
+        return f"{where}: no value is allowed here"
+    if keyword == "additionalProperties":
+        return f"{where}: additional property is not allowed"
+    if keyword == "uniqueItems":
+        return f"{where}: array items are not unique"
+    nodes, here = _schemas_at(so, err["path"], value, schema)
+    if keyword == "required":
+        declared = [k for n in nodes or [] for k in n.get("required") or [] if isinstance(k, str)]
+        name = next((k for k in declared if err["message"] == f"missing required property {k!r}"), None)
+        return f"{where}: missing required property" + (f" {json.dumps(name)}" if name is not None else "")
+    if keyword == "type":
+        known, declared = _schema_value(nodes, "type")
+        if not known:
+            return f"{where}: type"
+        listed = declared if isinstance(declared, list) else [declared]
+        return f"{where}: expected {' or '.join(str(t) for t in listed)}, got {_type_name(here)}"
+    known, shown = _schema_value(nodes, keyword)
+    if not known:
+        return f"{where}: {keyword}"
+    return f"{where}: {SAYS[keyword]} {json.dumps(shown)[:120]}"
 
 
 NUM = re.compile(r"-?\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][-+]?\d+)?")
