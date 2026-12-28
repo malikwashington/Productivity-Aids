@@ -458,7 +458,8 @@
     },
     "llm-eval": {
       "depends_on": [
-        "ground-rules"
+        "ground-rules",
+        "outbound-privacy"
       ],
       "exports": {
         "engine_attestation": "engine_attestation.py"

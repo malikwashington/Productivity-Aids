@@ -73,7 +73,69 @@ class Scorers(unittest.TestCase):
         self.assertTrue(score("json_schema", '```json\n{"a": 1}\n```', schema=schema)["pass"])
         r = score("json_schema", '{"a": "x"}', schema=schema)
         self.assertFalse(r["pass"])
-        self.assertIn("/a", r["detail"])
+        self.assertIn("/a", r["detail"])               # a declared property: the path comes from the schema
+        self.assertIn("expected integer, got string", r["detail"])
+        self.assertNotIn('"x"', r["detail"])
+
+    @unittest.skipUnless(HAS_SO, "structured-output sibling missing")
+    def test_json_schema_detail_comes_from_the_schema_for_every_keyword(self):
+        addr, card = "alice.synthetic@example.test", "4111111111111111"
+        big = 4111111111111111
+        obj = lambda **props: {"type": "object", "properties": props}
+        cases = [   # keyword, schema, output, the exact detail
+            ("type", obj(a={"type": "integer"}), {"a": addr}, "/a: expected integer, got string"),
+            ("type in a list", obj(a={"type": ["integer", "null"]}), {"a": [addr]},
+             "/a: expected integer or null, got array"),
+            ("enum", obj(a={"enum": ["ok"]}), {"a": card}, '/a: not one of ["ok"]'),
+            ("const", obj(a={"const": "ok"}), {"a": addr}, '/a: must equal "ok"'),
+            ("minimum", obj(n={"minimum": 9999999999999999}), {"n": big}, "/n: less than minimum 9999999999999999"),
+            ("maximum", obj(n={"maximum": 5}), {"n": big}, "/n: greater than maximum 5"),
+            ("exclusiveMinimum", obj(n={"exclusiveMinimum": 9999999999999999}), {"n": big},
+             "/n: not greater than exclusiveMinimum 9999999999999999"),
+            ("exclusiveMaximum", obj(n={"exclusiveMaximum": 5}), {"n": big},
+             "/n: not less than exclusiveMaximum 5"),
+            ("minLength", obj(s={"minLength": 100}), {"s": addr}, "/s: shorter than minLength 100"),
+            ("maxLength", obj(s={"maxLength": 3}), {"s": addr}, "/s: longer than maxLength 3"),
+            ("pattern", obj(s={"pattern": "^ok$"}), {"s": card}, '/s: does not match pattern "^ok$"'),
+            ("minItems", obj(l={"minItems": 3}), {"l": [addr]}, "/l: fewer than minItems 3"),
+            ("maxItems", obj(l={"maxItems": 1}), {"l": [addr, card]}, "/l: more than maxItems 1"),
+            ("uniqueItems", obj(l={"uniqueItems": True}), {"l": [addr, addr]}, "/l: array items are not unique"),
+            ("items", obj(l={"items": {"type": "integer"}}), {"l": [1, addr]}, "/l/1: expected integer, got string"),
+            ("minProperties", obj(o={"minProperties": 3}), {"o": {addr: card}}, "/o: fewer than minProperties 3"),
+            ("required", {"type": "object", "required": ["a", "b"]}, {addr: card, "b": 1},
+             '/: missing required property "a"'),
+            ("additionalProperties false", {"properties": {"a": {}}, "additionalProperties": False}, {addr: 1},
+             "/<withheld>: additional property is not allowed"),
+            ("additionalProperties schema", {"additionalProperties": {"type": "integer"}}, {addr: card},
+             "/<withheld>: expected integer, got string"),
+            ("false schema", obj(a=False), {"a": addr}, "/a: no value is allowed here"),
+            ("$ref", {"$defs": {"n": {"maximum": 5}}, "properties": {"n": {"$ref": "#/$defs/n"}}}, {"n": big},
+             "/n: greater than maximum 5"),
+            ("anyOf", obj(a={"anyOf": [{"type": "integer", "maximum": 5}, {"enum": [1]}]}), {"a": big},
+             "/a: failed: <withheld>"),
+            ("oneOf", obj(a={"oneOf": [{"type": "string"}, {"minLength": 1}]}), {"a": addr},
+             "/a: failed: <withheld>"),
+            ("key that reads like a message", {"properties": {"a": {}}, "additionalProperties": False},
+             {"x is greater than maximum " + addr: 1}, "/<withheld>: additional property is not allowed"),
+        ]
+        for name, schema, value, want in cases:
+            with self.subTest(keyword=name):
+                r = score("json_schema", json.dumps(value), schema=schema)
+                self.assertFalse(r["pass"])
+                self.assertEqual(r["detail"], want)
+                for secret in (addr, card, "alice", "4111"):
+                    self.assertNotIn(secret, r["detail"])
+
+    @unittest.skipUnless(HAS_SO, "structured-output sibling missing")
+    def test_json_schema_unrecognised_message_is_withheld(self):
+        so = ev.sibling("structured_output")
+        real = so.validate
+        so.validate = lambda v, s: [{"path": "/a", "message": "something new about alice.synthetic@example.test"}]
+        try:
+            r = score("json_schema", '{"a": 1}', schema={"properties": {"a": {}}})
+        finally:
+            so.validate = real
+        self.assertEqual(r["detail"], "/a: failed: <withheld>")
 
 
 class Judge(unittest.TestCase):
@@ -303,6 +365,542 @@ class JudgeEvidenceTests(unittest.TestCase):
         # The judge prompt says "" is the answer when nothing supports a criterion (ruling R9).
         reply = json.dumps({"criteria": [{"id": "c1", "score": 0, "evidence": ""}]})
         self.assertEqual(ev.parse_judge(reply)[0]["id"], "c1")
+
+
+class RetainedPreviewTests(unittest.TestCase):
+    ADDRESS = "alice.synthetic@example.test"
+    POLICY = LC_DIR / "tests" / "fixtures" / "llm-policy.json" if LC_DIR else None
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+        # contains_all names what is missing, not what was said: its detail does not echo the output
+        (self.d / "c.jsonl").write_text('{"id": "a", "input": "x", "scorers": ["contains_all"], '
+                                        '"expected": ["absent-word"]}\n', encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_cfg(self, **extra):
+        class Client:
+            privacy = extra.pop("client_privacy", None)
+
+            def call(self, r):
+                return {"text": "mail " + RetainedPreviewTests.ADDRESS}
+        cfg = {"cases": str(self.d / "c.jsonl"), "model_under_test": "m", "out_dir": str(self.d / "o")}
+        cfg.update(extra)
+        out = ev.run_eval(cfg, Client())
+        text = (self.d / "o" / "results.jsonl").read_text(encoding="utf-8")
+        return out["results"][0], text
+
+    def test_preview_not_retained_by_default(self):
+        r, text = self.run_cfg()
+        self.assertIsNone(r["output_preview"])
+        self.assertEqual(len(r["output_sha256"]), 64)
+        self.assertNotIn(self.ADDRESS, text)
+
+    def test_preview_opt_in_needs_privacy(self):
+        with self.assertRaises(ev.ConfigError) as cm:
+            self.run_cfg(retain_output_preview=True)
+        self.assertIn("privacy", str(cm.exception))
+        self.assertFalse((self.d / "o" / "results.jsonl").exists())
+
+    def test_preview_opt_in_with_explicit_opt_out_keeps_text(self):
+        r, text = self.run_cfg(retain_output_preview=True,
+                               privacy={"policy": None, "approval_ref": "test-opt-out"})
+        self.assertIn(self.ADDRESS, r["output_preview"])
+
+    @unittest.skipUnless(HAS_LC, "llm-client sibling missing")
+    def test_preview_opt_in_is_redacted_by_a_policy(self):
+        class Client:
+            privacy = None
+
+            def call(self, r):
+                return {"text": "card 4111111111111111"}
+        cfg = {"cases": str(self.d / "c.jsonl"), "model_under_test": "m", "out_dir": str(self.d / "o"),
+               "retain_output_preview": True, "privacy": {"policy": str(self.POLICY), "approval_ref": "D-1"}}
+        r = ev.run_eval(cfg, Client())["results"][0]
+        self.assertEqual(r["output_preview"], "card [CARD]")
+
+    @unittest.skipUnless(HAS_LC, "llm-client sibling missing")
+    def test_preview_uses_the_client_gate(self):
+        gate = ev.sibling("outbound_privacy").load({"policy": str(self.POLICY), "approval_ref": "D-1"},
+                                                   sends=True, base_dir=self.d, who="test")
+        r, text = self.run_cfg(retain_output_preview=True, client_privacy=gate)
+        self.assertEqual(r["output_preview"], "mail [EMAIL]")
+        self.assertNotIn(self.ADDRESS, text)
+
+    def test_only_a_real_gate_on_the_client_counts_as_a_privacy_decision(self):
+        class LooksLikeAGate:
+            def redact_text(self, t):
+                return t
+        for fake in ({}, {"policy": None}, LooksLikeAGate(), "off", 0):
+            with self.subTest(fake=fake):
+                with self.assertRaises(ev.ConfigError):
+                    self.run_cfg(retain_output_preview=True, client_privacy=fake)
+                self.assertFalse((self.d / "o" / "results.jsonl").exists())
+
+    def test_a_gate_loaded_under_another_module_name_counts(self):
+        import importlib.util
+        op = ev.sibling("outbound_privacy")
+        spec = importlib.util.spec_from_file_location("other_name_outbound_privacy", op.__file__)
+        other = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = other               # as llm-client loads it
+        try:
+            spec.loader.exec_module(other)
+            gate = other.load({"policy": None, "approval_ref": "t"}, sends=True, base_dir=self.d, who="test")
+            self.assertIsNot(type(gate), op.Gate)
+            r, text = self.run_cfg(retain_output_preview=True, client_privacy=gate)
+            self.assertEqual(r["output_preview"], "mail " + self.ADDRESS)
+        finally:
+            sys.modules.pop(spec.name, None)
+
+    def test_a_fake_client_gate_falls_back_to_the_eval_privacy_key(self):
+        r, text = self.run_cfg(retain_output_preview=True, client_privacy={},
+                               privacy={"policy": None, "approval_ref": "test-opt-out"})
+        self.assertEqual(r["output_preview"], "mail " + self.ADDRESS)
+
+    def test_retain_flag_must_be_a_bool(self):
+        with self.assertRaises(ev.ConfigError):
+            self.run_cfg(retain_output_preview="yes")
+
+
+class ScorerDetailLeakTests(unittest.TestCase):
+    """A scorer's detail is retained output too: same rule as output_preview."""
+    ADDRESS = "alice.synthetic@example.test"
+    POLICY = LC_DIR / "tests" / "fixtures" / "llm-policy.json" if LC_DIR else None
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_case(self, case, text, **extra):
+        class Client:
+            privacy = None
+
+            def call(self, r):
+                return {"text": text}
+        (self.d / "c.jsonl").write_text(json.dumps(case) + "\n", encoding="utf-8")
+        cfg = {"cases": str(self.d / "c.jsonl"), "model_under_test": "m", "out_dir": str(self.d / "o")}
+        cfg.update(extra)
+        ev.run_eval(cfg, Client())
+        return {n: (self.d / "o" / n).read_text(encoding="utf-8") for n in ("results.jsonl", "EVAL.md", "run.json")}
+
+    def test_exact_detail_does_not_quote_output_by_default(self):
+        files = self.run_case({"id": "a", "input": "x", "scorers": ["exact"], "expected": "y"},
+                              "mail " + self.ADDRESS)
+        for name, text in files.items():
+            self.assertNotIn(self.ADDRESS, text, name)
+            self.assertNotIn("alice", text, name)
+        self.assertIn("<withheld>", files["results.jsonl"])      # still says what failed
+
+    @unittest.skipUnless(SO_DIR, "structured-output sibling missing")
+    def test_other_scorers_do_not_quote_output_by_default(self):
+        schema = {"type": "object", "required": ["k"], "additionalProperties": False,
+                  "properties": {"k": {"enum": ["ok"]}}}
+        for scorer, case_extra in [
+                ({"type": "json_schema", "schema": schema}, {}),
+                ({"type": "set_f1"}, {"expected": ["other"]}),
+                ({"type": "numeric_tolerance", "json_key": "n"}, {"expected": 1})]:
+            for text in ('{"k": "%s"}' % self.ADDRESS, '{"n": "%s"}' % self.ADDRESS, "[\"%s\"]" % self.ADDRESS):
+                files = self.run_case(dict({"id": "a", "input": "x", "scorers": [scorer]}, **case_extra), text)
+                for name, body in files.items():
+                    self.assertNotIn(self.ADDRESS, body, f"{scorer['type']} {name}")
+
+    @unittest.skipUnless(HAS_LC, "llm-client sibling missing")
+    def test_detail_is_redacted_by_the_policy_when_retained(self):
+        files = self.run_case({"id": "a", "input": "x", "scorers": ["exact"], "expected": "y"},
+                              "card 4111111111111111", retain_output_preview=True,
+                              privacy={"policy": str(self.POLICY), "approval_ref": "D-1"})
+        for name, text in files.items():
+            self.assertNotIn("4111111111111111", text, name)
+        self.assertIn("[CARD]", files["results.jsonl"])
+
+    def test_detail_quotes_output_under_an_explicit_opt_out(self):
+        files = self.run_case({"id": "a", "input": "x", "scorers": ["exact"], "expected": "y"}, "plain words",
+                              retain_output_preview=True, privacy={"policy": None, "approval_ref": "t"})
+        self.assertIn("plain words", files["results.jsonl"])
+
+    def test_citation_scorer_does_not_quote_cited_ids(self):
+        for text in ("see [4111111111111111]", "see [%s]" % "alice.synthetic"):
+            files = self.run_case({"id": "a", "input": "x", "scorers": [
+                {"type": "citation_present", "allowed": ["doc1"]}]}, text)
+            for name, body in files.items():
+                self.assertNotIn("4111111111111111", body, name)
+                self.assertNotIn("alice.synthetic", body, name)
+            self.assertIn("unknown", files["results.jsonl"])
+
+    def test_failing_judge_detail_carries_no_output(self):
+        class Judge:
+            def call(self, r):
+                return {"text": "not json, but it says " + ScorerDetailLeakTests.ADDRESS}
+
+        class Client:
+            privacy = None
+
+            def call(self, r):
+                return {"text": "mail " + ScorerDetailLeakTests.ADDRESS}
+        (self.d / "c.jsonl").write_text(json.dumps({"id": "a", "input": "x", "scorers": [
+            {"type": "judge", "rubric": [{"id": "c1", "criterion": "polite"}]}]}) + "\n", encoding="utf-8")
+        cfg = {"cases": str(self.d / "c.jsonl"), "model_under_test": "m", "out_dir": str(self.d / "o"),
+               "judge": {"model": "judge-m", "k": 1}}
+        r = ev.run_eval(cfg, Client(), Judge())
+        self.assertFalse(r["results"][0]["pass"])
+        for n in ("results.jsonl", "EVAL.md", "run.json"):
+            self.assertNotIn(self.ADDRESS, (self.d / "o" / n).read_text(encoding="utf-8"), n)
+
+    @unittest.skipUnless(SO_DIR, "structured-output sibling missing")
+    def test_withheld_detail_is_a_function_of_nothing_in_the_output(self):
+        specs = {"exact": {"type": "exact"}, "contains_all": {"type": "contains_all", "values": ["zzz"]},
+                 "contains_none": {"type": "contains_none", "values": ["4111111111111111", "5500005555"]},
+                 "regex": {"type": "regex", "pattern": "zzz"},
+                 "json_schema": {"type": "json_schema", "schema": {"type": "object"}},
+                 "numeric_tolerance": {"type": "numeric_tolerance", "value": 5},
+                 "set_f1": {"type": "set_f1"}, "citation_present": {"type": "citation_present", "allowed": ["d"]},
+                 "max_latency_ms": {"type": "max_latency_ms", "value": 1},
+                 "max_cost_usd": {"type": "max_cost_usd", "value": 1}}
+        self.assertEqual(set(specs), set(ev.SCORERS), "a new scorer needs a spec here")
+        for name, spec in specs.items():
+            details = []
+            for card in ("4111111111111111", "5500005555"):          # different value, different length
+                files = self.run_case({"id": "a", "input": "x", "scorers": [spec], "expected": "y"},
+                                      "card %s [%s]" % (card, card))
+                row = json.loads(files["results.jsonl"].splitlines()[0])
+                details.append([sc["detail"] for sc in row["scores"]])
+            self.assertEqual(details[0], details[1], name)
+            self.assertNotIn("sha256:", json.dumps(details), name)
+
+    def test_numeric_got_is_withheld_it_is_text_from_the_output(self):
+        files = self.run_case({"id": "a", "input": "x", "scorers": [{"type": "numeric_tolerance"}],
+                               "expected": 5}, "card 4111111111111111")
+        for name, body in files.items():
+            self.assertNotIn("4111111111111111", body, name)
+
+    def test_contains_none_does_not_record_the_matched_value(self):
+        files = self.run_case({"id": "a", "input": "x", "scorers": [
+            {"type": "contains_none", "values": [self.ADDRESS]}]}, "mail " + self.ADDRESS)
+        for name, body in files.items():
+            self.assertNotIn(self.ADDRESS, body, name)
+
+    @unittest.skipUnless(HAS_LC and SO_DIR, "llm-client and structured-output siblings missing")
+    def test_json_schema_composite_and_message_like_key_leave_nothing_in_any_file(self):
+        card = "4111111111111111"
+        runs = [({"type": "object", "properties": {"a": {"anyOf": [{"type": "integer", "maximum": 5},
+                                                                  {"enum": [1]}]}}},
+                 '{"a": %s}' % card, card),
+                ({"type": "object", "properties": {"a": {}}, "additionalProperties": False},
+                 json.dumps({"x is greater than maximum " + self.ADDRESS: 1}), self.ADDRESS)]
+        for schema, text, secret in runs:
+            for retain in (False, True):
+                extra = {"retain_output_preview": True,
+                         "privacy": {"policy": str(self.POLICY), "approval_ref": "D-1"}} if retain else {}
+                files = self.run_case({"id": "a", "input": "x", "scorers": [{"type": "json_schema", "schema": schema}]},
+                                      text, **extra)
+                for fname, body in files.items():
+                    self.assertNotIn(secret, body, f"retain={retain} {fname}")
+                row = json.loads(files["results.jsonl"].splitlines()[0])
+                self.assertFalse(row["pass"])
+
+    @unittest.skipUnless(HAS_LC and SO_DIR, "llm-client and structured-output siblings missing")
+    def test_every_scorer_type_keeps_output_out_of_every_file(self):
+        card = "4111111111111111"
+        text = "mail %s card %s [%s]" % (self.ADDRESS, card, card)
+        specs = {"exact": {"type": "exact"}, "contains_all": {"type": "contains_all", "values": ["zzz"]},
+                 "contains_none": {"type": "contains_none", "values": [self.ADDRESS, card]},
+                 "regex": {"type": "regex", "pattern": "zzz"},
+                 "json_schema": {"type": "json_schema", "schema": {"type": "object"}},
+                 "numeric_tolerance": {"type": "numeric_tolerance", "value": 5},
+                 "set_f1": {"type": "set_f1"}, "citation_present": {"type": "citation_present", "allowed": ["d"]},
+                 "max_latency_ms": {"type": "max_latency_ms", "value": 1},
+                 "max_cost_usd": {"type": "max_cost_usd", "value": 1}}
+        self.assertEqual(set(specs), set(ev.SCORERS), "a new scorer needs a spec here")
+        for retain in (False, True):
+            for name, spec in specs.items():
+                extra = {"retain_output_preview": True,
+                         "privacy": {"policy": str(self.POLICY), "approval_ref": "D-1"}} if retain else {}
+                files = self.run_case({"id": "a", "input": "x", "scorers": [spec], "expected": "y"}, text, **extra)
+                for fname, body in files.items():
+                    for secret in (self.ADDRESS, card):
+                        self.assertNotIn(secret, body, f"{name} retain={retain} {fname}")
+
+
+class TwoPassRedactionTests(unittest.TestCase):
+    @unittest.skipUnless(HAS_LC, "llm-client sibling missing")
+    def test_preview_cut_inside_a_hyphenated_card_is_redacted_after_the_cut(self):
+        policy = LC_DIR / "tests" / "fixtures" / "llm-policy.json"
+        text = "x" * 283 + " " + "4111111111111111" + "-"      # the cut lands between the digits and the hyphen
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "c.jsonl").write_text('{"id": "a", "input": "x", "scorers": ["contains_all"], '
+                                             '"expected": ["x"]}\n', encoding="utf-8")
+
+            class Client:
+                privacy = None
+
+                def call(self, r):
+                    return {"text": text}
+            cfg = {"cases": str(Path(d) / "c.jsonl"), "model_under_test": "m", "out_dir": str(Path(d) / "o"),
+                   "retain_output_preview": True, "privacy": {"policy": str(policy), "approval_ref": "D-1"}}
+            preview = ev.run_eval(cfg, Client())["results"][0]["output_preview"]
+        self.assertNotIn("4111111111111111", preview)
+        self.assertTrue(preview.endswith("[CARD]"), preview[-20:])
+
+
+@unittest.skipUnless(HAS_LC, "llm-client sibling missing")
+class RetainedCutTests(unittest.TestCase):
+    """retained(gate, text, n) is built from text[:n] only: detections on the full text that start before n
+    become their tags in place, the rest of text[:n] is kept, nothing at position n or later appears."""
+    ADDRESS = "alice.synthetic@example.test"
+    CARD = "4111111111111111"
+
+    @classmethod
+    def setUpClass(cls):
+        policy = LC_DIR / "tests" / "fixtures" / "llm-policy.json"
+        cls.gate = ev.sibling("outbound_privacy").load({"policy": str(policy), "approval_ref": "D-1"},
+                                                       sends=True, base_dir=Path("."), who="test")
+
+    def table(self, n):
+        a, c = self.ADDRESS, self.CARD
+        pad = lambda k: "x" * (k - 1) + " "                       # k characters, no detection in them
+        return [
+            # card ends at n-1 (last index); the "-" at n is what stopped the detector on the full text
+            ("ends at n-1, next char needed", pad(n - 16) + c + "-tail", pad(n - 16) + "[CARD]"),
+            ("straddles n", pad(n - 10) + a + " AFTER_LIMIT", pad(n - 10) + "[EMAIL]"),
+            ("starts at n", pad(n) + a, pad(n)),
+            ("early redaction shortens", a + " " + "y" * (n - len(a) - 1) + " AFTER_LIMIT",
+             "[EMAIL] " + "y" * (n - len(a) - 1)),
+            ("no detection", "z" * n + "AFTER_LIMIT", "z" * n),
+        ]
+
+    def test_boundary_table_for_the_preview_and_for_echo(self):
+        for n in (300, 60):
+            for name, text, want in self.table(n):
+                with self.subTest(n=n, case=name):
+                    got = ev.retained(self.gate, text, n)
+                    self.assertEqual(got, want)
+                    self.assertNotIn("AFTER", got)
+                    self.assertNotIn("tail", got)
+                    self.assertEqual(self.gate.redact_text(got), got)
+
+    def test_echo_follows_the_same_rule(self):
+        ctx = {"echo": lambda t: repr(ev.retained(self.gate, t, 60))}
+        text = self.ADDRESS + " " + "y" * 31 + " AFTER_LIMIT"
+        self.assertEqual(ev.echo(ctx, text), repr("[EMAIL] " + "y" * 31))
+
+    def test_opt_out_keeps_exactly_the_first_n(self):
+        gate = ev.sibling("outbound_privacy").load({"policy": None, "approval_ref": "t"}, sends=True,
+                                                   base_dir=Path("."), who="test")
+        text = self.ADDRESS + "x" * 400
+        self.assertEqual(ev.retained(gate, text, 300), text[:300])
+
+    def test_unstable_result_is_withheld_whole(self):
+        class Unstable:                       # a gate whose redaction never settles
+            def redaction_spans(self, t):
+                return [(0, 1, "ab")] if t else []
+
+            def redact_text(self, t):
+                return "a" + t
+        self.assertEqual(ev.retained(Unstable(), "hello", 3), "<withheld>")
+
+    def test_run_eval_preview_holds_nothing_after_the_limit(self):
+        text = (self.ADDRESS + " ").ljust(300, "x") + " AFTER_LIMIT"
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "c.jsonl").write_text('{"id": "a", "input": "x", "scorers": ["contains_all"], '
+                                             '"expected": ["x"]}\n', encoding="utf-8")
+
+            class Client:
+                privacy = self.gate
+
+                def call(self, r):
+                    return {"text": text}
+            cfg = {"cases": str(Path(d) / "c.jsonl"), "model_under_test": "m", "out_dir": str(Path(d) / "o"),
+                   "retain_output_preview": True}
+            preview = ev.run_eval(cfg, Client())["results"][0]["output_preview"]
+        self.assertEqual(preview, "[EMAIL] " + text[len(self.ADDRESS) + 1:300])
+        self.assertNotIn("AFTER", preview)
+
+
+class GapsPinnedByRulings(unittest.TestCase):
+    """Behaviour found in verification and kept on purpose; each test says why."""
+
+    def test_skip_guarded_siblings_resolve_in_this_repo(self):
+        """Several tests here skip when structured-output, llm-client or prompt-registry is missing. In this
+        repo all three are present, so a skip would hide a failure: it fails here instead."""
+        self.assertTrue(HAS_SO, "structured-output not found: the json_schema and judge tests would skip")
+        self.assertTrue(HAS_LC, "llm-client not found: the policy and retention tests would skip")
+        self.assertTrue(HAS_PR, "prompt-registry not found: the prompt tests would skip")
+
+    def test_output_sha256_is_the_plain_hash_of_the_whole_output(self):
+        """Kept by the brief ("output_sha256 stays"): an unsalted sha256 of the whole output, so a short
+        or guessable output (a yes/no, a number) can be confirmed by hashing candidates. It is what ties a
+        result to its output across runs; a salt would break that."""
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "c.jsonl").write_text('{"id": "a", "input": "x", "scorers": ["contains_all"], '
+                                             '"expected": ["x"]}\n', encoding="utf-8")
+
+            class Client:
+                privacy = None
+
+                def call(self, r):
+                    return {"text": "yes"}
+            row = ev.run_eval({"cases": str(Path(d) / "c.jsonl"), "model_under_test": "m",
+                               "out_dir": str(Path(d) / "o")}, Client())["results"][0]
+        self.assertEqual(row["output_sha256"], ev.sha256_text("yes"))
+        self.assertIsNone(row["output_preview"])
+
+    def test_set_f1_and_citation_details_show_counts_not_items(self):
+        """Ruled an accepted property of a score: set_f1's p/r/f1 and the citation scorer's count follow
+        from how many items the output holds. The items themselves are withheld."""
+        f1 = score("set_f1", '["alice.synthetic@example.test", "4111111111111111", "x"]', {"expected": ["x"]})
+        self.assertIn("p=0.333", f1["detail"])
+        self.assertIn("extra=<withheld>", f1["detail"])
+        cite = score("citation_present", "see [alice.synthetic] and [4111111111111111]", allowed=["d"])
+        self.assertIn("cites 2 unknown id(s) <withheld>", cite["detail"])
+        for d in (f1["detail"], cite["detail"]):
+            self.assertNotIn("alice", d)
+            self.assertNotIn("4111", d)
+
+    @unittest.skipUnless(HAS_LC, "llm-client sibling missing")
+    def test_hmac_token_for_a_value_straddling_n_is_from_the_whole_value(self):
+        """`retained` puts a span's replacement in place even when the span runs past n. Under an hmac rule
+        that replacement is the token of the whole value, computed on the full text, never of the part
+        before n (which would be a token of a fragment, and a different one per cut)."""
+        import importlib.util
+        import os
+        spec = importlib.util.spec_from_file_location("llm_eval_test_redact", str(resolve("redact", "redact", start=MOD)))
+        R = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = R
+        os.environ["LLM_EVAL_TEST_KEY"] = "unit-test-key-0123456789abcdef"
+        try:
+            spec.loader.exec_module(R)
+            decision = {"by": "privacy-officer", "justification": "synthetic policy for the hmac pin test",
+                        "covers": ["tests"]}
+            policy = R.parse_policy({"version": "t", "classes": {
+                c: {"severity": "high", "decision": decision, "rules": {"llm": "hmac"}}
+                for c in ("person_identifier", "financial", "credential")}})
+            profile = R.Profile({"key_env": "LLM_EVAL_TEST_KEY"})
+
+            class KeyedGate:
+                def redaction_spans(self, t):
+                    return R.spans_for(t, policy=policy, destination="llm", profile=profile)
+
+                def redact_text(self, t):
+                    return R.redact_for(t, policy=policy, destination="llm", profile=profile)[0]
+            email = "alice.synthetic@example.test"
+            for n in (60, 300):
+                text = "x" * (n - 11) + " " + email + " AFTER_LIMIT"
+                whole = R.tokenizer.token(profile.key(), email, "EMAIL")
+                got = ev.retained(KeyedGate(), text, n)
+                self.assertEqual(got, text[:n - 10] + whole)
+                self.assertNotEqual(whole, R.tokenizer.token(profile.key(), email[:10], "EMAIL"))
+        finally:
+            os.environ.pop("LLM_EVAL_TEST_KEY", None)
+            sys.modules.pop(spec.name, None)
+
+    @unittest.skipUnless(HAS_LC, "llm-client sibling missing")
+    def test_retained_preview_under_an_hmac_policy_with_no_key_writes_nothing(self):
+        """Today a policy whose llm rule is hmac loads, and the gate fails on the first value it redacts (the
+        Gate's redact profile names no key; outbound-privacy holds the expected-failure test for refusing
+        it at load). For a retained preview the run raises before any file is written, so no value is
+        kept unredacted."""
+        policy = json.loads((LC_DIR / "tests" / "fixtures" / "llm-policy.json").read_text(encoding="utf-8"))
+        policy["classes"]["person_identifier"]["rules"] = {"llm": "hmac"}
+        address = "alice.synthetic@example.test"
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "policy.json").write_text(json.dumps(policy), encoding="utf-8")
+            (d / "c.jsonl").write_text('{"id": "a", "input": "x", "scorers": ["contains_all"], '
+                                       '"expected": ["x"]}\n', encoding="utf-8")
+
+            class Client:
+                privacy = None
+
+                def call(self, r):
+                    return {"text": "mail " + address}
+            cfg = {"cases": str(d / "c.jsonl"), "model_under_test": "m", "out_dir": str(d / "o"),
+                   "retain_output_preview": True,
+                   "privacy": {"policy": str(d / "policy.json"), "approval_ref": "D-1"}}
+            self.assertIsNotNone(ev.preview_gate(cfg, Client()))       # loads without complaint
+            with self.assertRaises(Exception) as cm:                   # each load imports redact afresh
+                ev.run_eval(cfg, Client())
+            self.assertEqual(type(cm.exception).__name__, "RedactError")
+            self.assertIn("key", str(cm.exception))
+            for name in ("results.jsonl", "EVAL.md", "run.json"):
+                path = d / "o" / name
+                self.assertFalse(path.exists(), name)                  # so the address is in none of them
+
+    @unittest.skipUnless(HAS_LC, "llm-client sibling missing")
+    def test_a_kept_span_straddling_n_is_cut_at_n(self):
+        """A span the policy keeps is not a replacement, so `retained` treats its characters as plain text
+        and cuts them at n like any other: no character at n or later appears, even from a kept value."""
+        policy = json.loads((LC_DIR / "tests" / "fixtures" / "llm-policy.json").read_text(encoding="utf-8"))
+        policy["classes"]["person_identifier"]["rules"] = {"llm": "keep"}
+        address = "alice.synthetic@example.test"
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "policy.json").write_text(json.dumps(policy), encoding="utf-8")
+            gate = ev.sibling("outbound_privacy").load({"policy": str(Path(d) / "policy.json"), "approval_ref": "D-1"},
+                                                       sends=True, base_dir=Path(d), who="test")
+        for n in (60, 300):
+            text = "x" * (n - 11) + " " + address + " AFTER_LIMIT"
+            self.assertEqual(gate.redaction_spans(text), [])
+            self.assertEqual(ev.retained(gate, text, n), text[:n])
+
+
+OP_DIR = resolve("outbound-privacy", start=MOD, optional=True, fallback="tests that need it are skipped")
+
+
+@unittest.skipUnless(OP_DIR is not None, "outbound-privacy sibling missing")
+class ParkedAtTheRoundCap(unittest.TestCase):
+    """Findings of the last adversary pass on Task 7 (e835b3c). The fix-round cap was reached, so a
+    controller ruling parked them; each is routed to the final review's fix wave, because each fails
+    open on what the task exists to guarantee. The tests assert what a user would want."""
+    ADDRESS = "alice.synthetic@example.test"
+    POLICY = OP_DIR / "tests" / "fixtures" / "policy.json" if OP_DIR else None
+
+    def run_one(self, cfg, client):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "c.jsonl").write_text('{"id": "a", "input": "x", "scorers": ["exact"], "expected": "x"}\n',
+                                             encoding="utf-8")
+            cfg = dict(cfg, cases=str(Path(d) / "c.jsonl"), model_under_test="m", out_dir=str(Path(d) / "o"))
+            return ev.run_eval(cfg, client)["results"][0]
+
+    @unittest.expectedFailure
+    def test_a_client_gate_loaded_outside_sys_modules_still_wins_over_an_eval_opt_out(self):
+        """Gap (e835b3c F1): `_is_gate` finds a Gate's source through sys.modules, so the client's real
+        policy gate, loaded with runpy, is not recognised and the eval's opt-out lets the address through.
+        Parked at the round cap by a controller ruling; routed to the final review's fix wave."""
+        import runpy
+        op = runpy.run_path(str(OP_DIR / "outbound_privacy.py"))
+        client = ev.ScriptedClient({"a": self.ADDRESS})
+        client.privacy = op["load"]({"policy": str(self.POLICY), "approval_ref": "C"}, sends=True,
+                                    base_dir=Path("."), who="client")
+        self.assertEqual(client.privacy.redact_text(self.ADDRESS), "[EMAIL]")
+        row = self.run_one({"retain_output_preview": True, "privacy": {"policy": None, "approval_ref": "E"}}, client)
+        self.assertEqual(row["output_preview"], "[EMAIL]")
+
+    @unittest.expectedFailure
+    def test_a_card_cut_short_by_an_overlapping_detection_is_not_exposed(self):
+        """Gap (e835b3c F2): on the full text an email that starts in a card's last group takes those
+        digits, so the card is not detected; the rest of the card before n is kept and twelve digits show.
+        Parked at the round cap by a controller ruling; routed to the final review's fix wave."""
+        gate = ev.sibling("outbound_privacy").load({"policy": str(self.POLICY), "approval_ref": "T"}, sends=True,
+                                                   base_dir=Path("."), who="test")
+        text = " " * 281 + "4111 1111 1111 1111-abc@example.test"
+        got = ev.retained(gate, text, 300)
+        self.assertNotIn("4111", got)
+        self.assertNotIn("1111", got)
+
+    @unittest.expectedFailure
+    def test_a_gate_with_a_blank_approval_ref_is_not_a_privacy_decision(self):
+        """Gap (e835b3c F3): Gate's constructor accepts a blank approval_ref that `load` refuses, and
+        `_is_gate` checks only the class, so such a hand-built opt-out turns retention on with no decision.
+        Parked at the round cap by a controller ruling; routed to the final review's fix wave."""
+        client = ev.ScriptedClient({})
+        client.privacy = ev.sibling("outbound_privacy").Gate(approval_ref=" ", policy=None, _redact=None)
+        with self.assertRaises(ev.ConfigError):
+            ev.preview_gate({"retain_output_preview": True}, client)
 
 
 if __name__ == "__main__":

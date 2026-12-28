@@ -9,6 +9,7 @@ A config's `"privacy"` value is `{"policy": "<client policy file>", "approval_re
 | `load(spec, *, sends, base_dir, who)` | Returns a `Gate`, or None when `spec` is None and `sends` is false. A sending caller with no spec is refused, naming `who` (for example `"mode live"`). A relative policy path is read from `base_dir`. |
 | `Gate.redact_text(text)` | The text rewritten with the policy's rule for `llm`; unchanged under the opt-out. |
 | `Gate.redact_counts(text)` | The same, with the count of replaced spans per label, for audit metadata. |
+| `Gate.redaction_spans(text)` | Each span `redact_text` replaces, as `(start, end, replacement)` on `text`, in order (redact's `spans_for`); a span the policy keeps is not listed; none under the opt-out. For a caller that must cut text without cutting through a replaced value. |
 | `Gate.changes(text)` | Whether the policy would rewrite `text`. An identifier, which is sent as it is, is refused when this is true. |
 | `Gate.profile()` | `"policy <version> <sha256>"`, or `"opt-out (<approval_ref>)"`. |
 | `Gate.approval_ref`, `Gate.policy` | The decision id, and redact's policy object (None under the opt-out). `gate["policy"]` reads the same, as callers did when the decision was a dict. |

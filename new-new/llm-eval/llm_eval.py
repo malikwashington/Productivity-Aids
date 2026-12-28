@@ -38,6 +38,14 @@ Outputs:
 Exit codes: 0 ok / gate passed, 1 gate failed (regression) or calibration below the bar,
 2 bad input or config (including judge model == model under test).
 
+Retained output (preview and anything a scorer detail quotes from the model: parsed numbers, matched
+values, cited ids) is withheld by default and, when retained, cut by `retained`: built from the first N
+characters only, every value the gate redacts in the whole text replaced in place. A json_schema failure
+names the schema path and the type found, never a key the model chose or a value.
+Retained output: results.jsonl keeps a 300-character preview only with "retain_output_preview": true,
+and only through the privacy gate (the client's, or the config's "privacy" key). Default: no preview,
+the sha256 only.
+
 Optional siblings (found by registry name; a missing one gives a clear error, never a crash):
     llm-client  structured-output (json_schema scorer, judge parsing)  prompt-registry
 """
@@ -63,7 +71,8 @@ from _kitpath import resolve  # noqa: E402
 
 SIBLINGS = {"llm_client": ("llm-client", "llm_client.py"),
             "structured_output": ("structured-output", "structured_output.py"),
-            "prompt_registry": ("prompt-registry", "prompt_registry.py")}
+            "prompt_registry": ("prompt-registry", "prompt_registry.py"),
+            "outbound_privacy": ("outbound-privacy", "outbound_privacy.py")}
 _SIB: Dict[str, Any] = {}
 
 
@@ -209,12 +218,50 @@ def _r(ok: bool, detail: str = "", score: Optional[float] = None) -> dict:
     return {"pass": bool(ok), "score": float(score if score is not None else (1.0 if ok else 0.0)), "detail": detail}
 
 
+WITHHELD = "<withheld>"
+
+
+def withheld(text) -> str:
+    """Stands in for model output in a detail when output is not retained. Nothing is derived from the
+    value (no hash, no length): a short or guessable value would be recoverable from either."""
+    return WITHHELD
+
+
+def echo(ctx: dict, text) -> str:
+    """Model output as a scorer's detail may show it. run_eval puts the rule in ctx: withheld by
+    default, cut to 60 characters by `retained` when retain_output_preview is on."""
+    return ctx.get("echo", withheld)(str(text))
+
+
+def retained(gate, text: str, n: int) -> str:
+    """The first n characters of `text` as they may be kept, built from text[:n] only. No character
+    at original position n or later appears; the result can still be longer than n, when a
+    replacement is longer than the value it stands for.
+
+    Each span the gate replaces in the whole text that starts before n becomes its replacement in
+    place, even when it runs past n (a cut never leaves part of a value); the rest of text[:n] is
+    kept. Nothing at position n or later appears. That text is then redacted once more, which
+    catches a value the cut itself completed (a card number whose next character, a hyphen at n,
+    stopped the detector on the whole text). If a further redaction would still change the result,
+    the whole text is withheld."""
+    parts, pos = [], 0
+    for start, end, replacement in gate.redaction_spans(text):
+        if start >= n:
+            break
+        parts += [text[pos:start], replacement]
+        pos = end
+    if pos < n:
+        parts.append(text[pos:n])
+    kept = gate.redact_text("".join(parts))
+    return kept if gate.redact_text(kept) == kept else withheld(text)
+
+
 def sc_exact(out: Output, case, spec, ctx):
     exp = spec.get("value", case.get("expected"))
     got = out.text.strip()
     if spec.get("ignore_case"):
         return _r(got.lower() == str(exp).strip().lower(), f"expected {str(exp)[:60]!r}")
-    return _r(got == str(exp).strip(), f"expected {str(exp)[:60]!r}, got {got[:60]!r}")
+    return _r(got == str(exp).strip(), f"expected {str(exp)[:60]!r}, got {echo(ctx, got)}")
 
 
 def sc_contains_all(out, case, spec, ctx):
@@ -227,7 +274,7 @@ def sc_contains_all(out, case, spec, ctx):
 def sc_contains_none(out, case, spec, ctx):
     t = out.text.lower() if spec.get("ignore_case", True) else out.text
     bad = [str(v) for v in spec.get("values", []) if (str(v).lower() if spec.get("ignore_case", True) else str(v)) in t]
-    return _r(not bad, f"found forbidden: {bad}" if bad else "")
+    return _r(not bad, f"found forbidden: {echo(ctx, bad)}" if bad else "")
 
 
 def sc_regex(out, case, spec, ctx):
@@ -252,7 +299,162 @@ def sc_json_schema(out, case, spec, ctx):
     except ValueError as e:
         return _r(False, f"no JSON: {e}")
     errs = so.validate(value, schema)
-    return _r(not errs, "; ".join(f"{e['path']}: {e['message']}" for e in errs[:5]))
+    if not errs:
+        return _r(True, "")
+    names = _declared_names(schema)
+    return _r(False, "; ".join(_schema_failure(so, e, value, schema, names) for e in errs[:5]))
+
+
+# A schema failure's detail never copies text from the validator's message, which quotes the output's keys
+# and values. The message only identifies which keyword failed, by a whole-message match against this
+# table; what is printed is the path (declared property names and array indexes only), the keyword's
+# value read from the schema at that path, and for a type failure the found value's JSON type name.
+SCHEMA_NUM = r"-?(?:\d+(?:\.\d*)?(?:[eE][-+]?\d+)?|inf|nan)"
+SCHEMA_KEYWORDS = [(keyword, re.compile(rx, re.S)) for keyword, rx in [
+    ("anyOf", r"does not match any schema in anyOf.*"),
+    ("oneOf", r"must match exactly one schema in oneOf \(matched \d+\)"),
+    ("false", r"no value is allowed here"),
+    ("additionalProperties", r"additional property .* is not allowed"),
+    ("required", r"missing required property .*"),
+    ("type", r"expected [a-z]+(?: or [a-z]+)*, got [a-z]+"),
+    ("enum", r"value .* is not one of .*"),
+    ("const", r"must equal .*"),
+    ("minimum", SCHEMA_NUM + r" is less than minimum .+"),
+    ("maximum", SCHEMA_NUM + r" is greater than maximum .+"),
+    ("exclusiveMinimum", SCHEMA_NUM + r" must be greater than .+"),
+    ("exclusiveMaximum", SCHEMA_NUM + r" must be less than .+"),
+    ("minLength", r"string shorter than minLength .+"),
+    ("maxLength", r"string longer than maxLength .+"),
+    ("pattern", r"string does not match pattern .+"),
+    ("minItems", r"array has fewer than minItems .+"),
+    ("maxItems", r"array has more than maxItems .+"),
+    ("uniqueItems", r"array items are not unique"),
+    ("minProperties", r"object has fewer than minProperties .+"),
+]]
+COMPOSITE = {"anyOf", "oneOf"}
+SAYS = {"enum": "not one of", "const": "must equal", "minimum": "less than minimum",
+        "maximum": "greater than maximum", "exclusiveMinimum": "not greater than exclusiveMinimum",
+        "exclusiveMaximum": "not less than exclusiveMaximum", "minLength": "shorter than minLength",
+        "maxLength": "longer than maxLength", "pattern": "does not match pattern",
+        "minItems": "fewer than minItems", "maxItems": "more than maxItems",
+        "minProperties": "fewer than minProperties"}
+TYPE_NAMES = ((type(None), "null"), (bool, "boolean"), (int, "integer"), (float, "number"), (str, "string"),
+              (list, "array"), (dict, "object"))
+
+
+def _declared_names(schema) -> set:
+    """Every property name the schema declares, under "properties" or "required", at any depth."""
+    names, todo = set(), [schema]
+    while todo:
+        node = todo.pop()
+        if isinstance(node, dict):
+            if isinstance(node.get("properties"), dict):
+                names.update(node["properties"])
+            if isinstance(node.get("required"), list):
+                names.update(k for k in node["required"] if isinstance(k, str))
+            todo.extend(node.values())
+        elif isinstance(node, list):
+            todo.extend(node)
+    return names
+
+
+def _pointer(path: str) -> List[str]:
+    if path in ("", "/"):
+        return []
+    return [raw.replace("~1", "/").replace("~0", "~") for raw in path.split("/")[1:]]
+
+
+def _schema_path(path: str, value, names: set) -> str:
+    """The JSON pointer with each key the model chose (one the schema does not declare) withheld."""
+    shown, node = [], value
+    for key in _pointer(path):
+        if isinstance(node, list) and re.fullmatch(r"\d+", key) and int(key) < len(node):
+            shown.append(key)
+            node = node[int(key)]
+        elif isinstance(node, dict) and key in node:
+            shown.append(key.replace("~", "~0").replace("/", "~1") if key in names else WITHHELD)
+            node = node[key]
+        else:
+            shown.append(WITHHELD)
+            node = None
+    return "/" + "/".join(shown)
+
+
+def _schemas_at(so, path: str, value, schema):
+    """(the schemas that apply at `path` directly, the value there). Directly means through $ref and
+    allOf, not anyOf/oneOf, whose failures are reported as the composite's. (None, None) when the
+    path leaves the value."""
+    def expand(nodes, depth=0):
+        out = []
+        for node in nodes:
+            if not isinstance(node, dict) or depth > 64:
+                continue
+            out.append(node)
+            more = list(node.get("allOf") or []) if isinstance(node.get("allOf"), list) else []
+            if isinstance(node.get("$ref"), str):
+                try:
+                    more.append(so.resolve_ref(node["$ref"], schema))
+                except (ValueError, LookupError, TypeError):
+                    pass
+            out += expand(more, depth + 1)
+        return out
+    nodes, here = expand([schema]), value
+    for key in _pointer(path):
+        nxt = []
+        if isinstance(here, list) and re.fullmatch(r"\d+", key) and int(key) < len(here):
+            nxt = [n["items"] for n in nodes if isinstance(n.get("items"), dict)]
+            here = here[int(key)]
+        elif isinstance(here, dict) and key in here:
+            for n in nodes:
+                props = n.get("properties") if isinstance(n.get("properties"), dict) else {}
+                if key in props:
+                    nxt.append(props[key])
+                elif isinstance(n.get("additionalProperties"), dict):
+                    nxt.append(n["additionalProperties"])
+            here = here[key]
+        else:
+            return None, None
+        nodes = expand(nxt)
+    return nodes, here
+
+
+def _schema_value(nodes, keyword):
+    """The keyword's one value in the schemas at the path, as (True, value); (False, None) when the
+    keyword is absent there or has more than one value."""
+    found = {json.dumps(n[keyword], sort_keys=True): n[keyword] for n in nodes or [] if keyword in n}
+    return (True, next(iter(found.values()))) if len(found) == 1 else (False, None)
+
+
+def _type_name(v) -> str:
+    return dict(TYPE_NAMES).get(type(v), "value")
+
+
+def _schema_failure(so, err: dict, value, schema, names: set) -> str:
+    where = _schema_path(err["path"], value, names)
+    keyword = next((k for k, rx in SCHEMA_KEYWORDS if rx.fullmatch(err["message"])), None)
+    if keyword is None or keyword in COMPOSITE:
+        return f"{where}: failed: {WITHHELD}"
+    if keyword == "false":
+        return f"{where}: no value is allowed here"
+    if keyword == "additionalProperties":
+        return f"{where}: additional property is not allowed"
+    if keyword == "uniqueItems":
+        return f"{where}: array items are not unique"
+    nodes, here = _schemas_at(so, err["path"], value, schema)
+    if keyword == "required":
+        declared = [k for n in nodes or [] for k in n.get("required") or [] if isinstance(k, str)]
+        name = next((k for k in declared if err["message"] == f"missing required property {k!r}"), None)
+        return f"{where}: missing required property" + (f" {json.dumps(name)}" if name is not None else "")
+    if keyword == "type":
+        known, declared = _schema_value(nodes, "type")
+        if not known:
+            return f"{where}: type"
+        listed = declared if isinstance(declared, list) else [declared]
+        return f"{where}: expected {' or '.join(str(t) for t in listed)}, got {_type_name(here)}"
+    known, shown = _schema_value(nodes, keyword)
+    if not known:
+        return f"{where}: {keyword}"
+    return f"{where}: {SAYS[keyword]} {json.dumps(shown)[:120]}"
 
 
 NUM = re.compile(r"-?\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][-+]?\d+)?")
@@ -264,7 +466,7 @@ def sc_numeric_tolerance(out, case, spec, ctx):
         try:
             got = float(_json_of(out.text)[spec["json_key"]])
         except (ValueError, KeyError, TypeError) as e:
-            return _r(False, f"no number at {spec['json_key']}: {e}")
+            return _r(False, f"no number at {spec['json_key']}: {echo(ctx, e)}")
     else:
         m = NUM.search(out.text)
         if not m:
@@ -273,7 +475,7 @@ def sc_numeric_tolerance(out, case, spec, ctx):
     tol = max(float(spec.get("abs", 0)), abs(exp) * float(spec.get("rel", 0)))
     if not spec.get("abs") and not spec.get("rel"):
         tol = 1e-9
-    return _r(abs(got - exp) <= tol, f"got {got}, expected {exp} +/- {tol}")
+    return _r(abs(got - exp) <= tol, f"got {echo(ctx, got)}, expected {exp} +/- {tol}")
 
 
 def _items(text: str) -> List[str]:
@@ -295,7 +497,7 @@ def sc_set_f1(out, case, spec, ctx):
     r = tp / len(exp) if exp else 0.0
     f1 = 2 * p * r / (p + r) if p + r else 0.0
     thr = float(spec.get("min_f1", 1.0))
-    return _r(f1 >= thr, f"f1={f1:.3f} p={p:.3f} r={r:.3f} missing={sorted(exp - got)[:5]} extra={sorted(got - exp)[:5]}", f1)
+    return _r(f1 >= thr, f"f1={f1:.3f} p={p:.3f} r={r:.3f} missing={sorted(exp - got)[:5]} extra={echo(ctx, sorted(got - exp)[:5])}", f1)
 
 
 CITE = re.compile(r"\[([A-Za-z0-9_.:-]+)\]")
@@ -311,7 +513,7 @@ def sc_citation_present(out, case, spec, ctx):
     if allowed:
         unknown = sorted(set(cited) - allowed)
         if unknown:
-            problems.append(f"cites unknown ids {unknown}")
+            problems.append(f"cites {len(unknown)} unknown id(s) {echo(ctx, unknown)}")
     if required - set(cited):
         problems.append(f"missing required {sorted(required - set(cited))}")
     return _r(not problems, "; ".join(problems))
@@ -503,6 +705,38 @@ def make_client(cfg: dict, mode: Optional[str], for_judge: bool = False):
     return lc.Client(data, base_dir=path.resolve().parent)
 
 
+def preview_gate(cfg: dict, client):
+    """The privacy gate a retained preview goes through, or None when previews are not retained.
+    The client's own gate when it has one; otherwise the eval's "privacy" key, which a retained
+    preview needs as much as a send does (a redaction policy, or an explicit opt-out)."""
+    flag = cfg.get("retain_output_preview", False)
+    if not isinstance(flag, bool):
+        raise ConfigError(f"retain_output_preview must be true or false, got {flag!r}")
+    if not flag:
+        return None
+    op = sibling("outbound_privacy", required_for="retain_output_preview")
+    gate = getattr(client, "privacy", None)
+    if _is_gate(gate, op):
+        return gate
+    try:
+        return op.load(cfg.get("privacy"), sends=True, base_dir=Path(cfg.get("_base", ".")),
+                       who="retain_output_preview")
+    except op.PrivacyConfigError as e:
+        raise ConfigError(str(e))
+
+
+def _is_gate(obj, op) -> bool:
+    """Whether `obj` is an outbound-privacy Gate: that class, or the same class loaded from the same file
+    under another module name (llm-client loads outbound-privacy for itself). Anything else, an empty
+    mapping or an object with a redact_text method included, is not a privacy decision."""
+    cls = type(obj)
+    if cls is op.Gate:
+        return True
+    source = getattr(sys.modules.get(cls.__module__), "__file__", None)
+    return (cls.__qualname__ == "Gate" and source is not None
+            and Path(source).resolve() == Path(op.__file__).resolve())
+
+
 def run_eval(cfg: dict, client=None, judge_client=None, out_dir: Optional[Path] = None) -> dict:
     cases_path = rel(cfg, cfg.get("cases"))
     if not cases_path:
@@ -517,7 +751,10 @@ def run_eval(cfg: dict, client=None, judge_client=None, out_dir: Optional[Path] 
     if any(_spec(s).get("type") == "json_schema" for c in cases for s in c["scorers"]):
         sibling("structured_output", required_for="the json_schema scorer")
     judge_client = judge_client or client
+    gate = preview_gate(cfg, client)
     ctx = {"cfg": cfg}
+    if gate is not None:
+        ctx["echo"] = lambda t: repr(retained(gate, t, 60))
     out_dir = Path(out_dir or rel(cfg, cfg.get("out_dir", "out")))
     out_dir.mkdir(parents=True, exist_ok=True)
     results = []
@@ -541,7 +778,8 @@ def run_eval(cfg: dict, client=None, judge_client=None, out_dir: Optional[Path] 
             scores.append(r)
         results.append({"id": case["id"], "tags": case["tags"], "pass": all(x["pass"] for x in scores),
                         "scores": scores, "model": mut, "output_sha256": sha256_text(out.text),
-                        "output_preview": out.text[:300], "request_sha256": out.request_sha256,
+                        "output_preview": retained(gate, out.text, 300) if gate is not None else None,
+                        "request_sha256": out.request_sha256,
                         "latency_ms": out.latency_ms, "cost_usd": out.cost_usd, "usage": out.usage,
                         "error": out.error, **pmeta})
     res_path = out_dir / "results.jsonl"

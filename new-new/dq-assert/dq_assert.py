@@ -356,6 +356,31 @@ def tag(value) -> str:
     return "sha256:" + hashlib.sha256(str(value).encode("utf-8")).hexdigest()[:16]
 
 
+def _same_object(cc, row_object, obj) -> bool:
+    """Whether a classification row names the check's own object. rows_for matches on the last dotted
+    part only; clearing a column is stricter. When either name is qualified the full dotted names
+    (folded like column-classify folds them) must be equal, so `archive.orders_view` does not clear
+    `main.orders_view`. Two bare names compare as the one part they have."""
+    full = lambda o: tuple(cc.fold(p) for p in str(o).split("."))  # noqa: E731
+    return full(row_object) == full(obj)
+
+
+def _classified_here_or_unknown(classes, column, obj) -> bool:
+    """Whether a sample's column must be tagged. Yes when a row for (column, obj) has classes. Also yes
+    when no row names this very object (see _same_object) but the column is classified on some object:
+    a view, a copy, or another schema's table is not evidence the column is clean. A row naming this
+    object with no classes is the positive "unclassified here", and the value shows."""
+    here = classes.rows_for(column, obj)
+    if any(r.classes for r in here):
+        return True
+    if obj is None:
+        return False
+    cc = column_classify()
+    if any(_same_object(cc, r.object, obj) for r in here):
+        return False
+    return any(r.classes for r in classes.rows_for(column, None))
+
+
 def run_suite(compiled: list, conn, classes=None, raw_samples=False) -> list:
     """Run each check. A failing check's sample rows are written only as far as the caller allows:
     with `classes` (column-classify's Classifications) every column that a row classifies is
@@ -377,7 +402,7 @@ def run_suite(compiled: list, conn, classes=None, raw_samples=False) -> list:
                         for r in cur.fetchall()]
                 if classes is not None:
                     obj = chk.get("table") or None
-                    hidden = {c for c in cols if any(r.classes for r in classes.rows_for(c, obj))}
+                    hidden = {c for c in cols if _classified_here_or_unknown(classes, c, obj)}
                     res["sample"] = [{c: (tag(v) if c in hidden and v is not None else v) for c, v in row.items()}
                                      for row in rows]
                     res["sample_values"] = "classified columns tagged"
