@@ -86,14 +86,25 @@ def sha256_text(s: str) -> str:
     return hashlib.sha256(s.encode("utf-8", "surrogatepass")).hexdigest()
 
 
-_COST_CTX = decimal.Context(prec=50, traps=[decimal.InvalidOperation, decimal.Inexact, decimal.Overflow])
+# Precision is unbounded so any finite cost sums exactly; the traps stay as a backstop (a trap marks
+# the cost unknown, which fails closed when a cost limit is set).
+_COST_CTX = decimal.Context(prec=decimal.MAX_PREC, Emax=decimal.MAX_EMAX, Emin=decimal.MIN_EMIN,
+                            traps=[decimal.InvalidOperation, decimal.Inexact, decimal.Overflow])
+
+
+def _usd(d: decimal.Decimal) -> str:
+    """Spend for a reason string: in full when short, else to 7 significant digits."""
+    s = str(d)
+    return s if len(s) <= 30 else format(d, ".6E")
 
 
 def _exact_cost(c: Any) -> Optional[decimal.Decimal]:
     """The cost as an exact Decimal, or None when it is not a finite non-negative number."""
     if isinstance(c, bool) or not isinstance(c, (int, float)) or c != c or abs(c) == float("inf") or c < 0:
         return None
-    return decimal.Decimal(str(c))
+    # An int converts directly: str() of one past 4300 digits raises on 3.11+. A float goes through
+    # its shortest repr, so 0.1 is 0.1 and not the binary value Decimal(0.1) would give.
+    return decimal.Decimal(int(c)) if isinstance(c, int) else decimal.Decimal(str(c))
 
 
 def _usage_count(v: Any) -> Optional[int]:
@@ -105,6 +116,83 @@ def _usage_count(v: Any) -> Optional[int]:
     if isinstance(v, float) and (v != v or abs(v) == float("inf") or not v.is_integer()):
         return None
     return int(v) if v >= 0 else None
+
+
+USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read", "cache_write")
+
+
+def _shown(v: Any, cap: int = 60) -> str:
+    """A bounded repr of a value taken from a response, for a reason string. Never raises."""
+    try:
+        if isinstance(v, int) and not isinstance(v, bool) and v.bit_length() > 128:
+            return f"<int of {v.bit_length()} bits>"     # printing it may be refused, or take seconds
+        s = repr(v)
+    except Exception:       # noqa: BLE001 - an unprintable value is still named by its type
+        return f"<unprintable {type(v).__name__}>"
+    return s if len(s) <= cap else s[:cap] + "..."
+
+
+def _failure(e: BaseException) -> str:
+    """'Type: message', the message cut short. Never raises."""
+    try:
+        msg = str(e)
+    except Exception:       # noqa: BLE001
+        msg = ""
+    return f"{type(e).__name__}: {msg[:200]}" if msg else type(e).__name__
+
+
+def _read_usage(resp) -> Tuple[Dict[str, int], Optional[str]]:
+    """The response's token counts by class, and the first unreadable one as 'field=value' (None
+    when all read). A missing count is 0. Never raises: what cannot be read is reported, not thrown."""
+    counts = dict.fromkeys(USAGE_KEYS, 0)
+    try:
+        u = _get(resp, "usage") or {}
+    except Exception as e:      # noqa: BLE001
+        return counts, f"usage unreadable ({_failure(e)})"
+    if not isinstance(u, dict):
+        return counts, f"usage={_shown(u)}"
+    bad = None
+    for k in USAGE_KEYS:
+        v: Any = None
+        try:
+            v = dict.get(u, k)
+            n = _usage_count(v)
+        except Exception:       # noqa: BLE001
+            n = None
+        if n is None:
+            bad = bad or f"{k}={_shown(v)}"
+        else:
+            counts[k] = n
+    return counts, bad
+
+
+def _read_cost(resp) -> Tuple[Any, Optional[decimal.Decimal]]:
+    """The response's cost as given, and as an exact Decimal (None when absent or malformed)."""
+    try:
+        c = _get(resp, "cost_usd")
+    except Exception:       # noqa: BLE001
+        return None, None
+    try:
+        return c, _exact_cost(c)
+    except Exception:       # noqa: BLE001
+        return c, None
+
+
+def _tool_call_names(resp) -> List[Any]:
+    """The names of a response's tool calls, for logging a stop. Never raises: an entry that is not
+    a dict is logged with no name, and calls that cannot be listed at all are not logged."""
+    try:
+        calls = _get(resp, "tool_calls")
+        items = list(calls) if isinstance(calls, (list, tuple)) else []
+    except Exception:       # noqa: BLE001
+        return []
+    names: List[Any] = []
+    for x in items:
+        try:
+            names.append(dict.get(x, "name") if isinstance(x, dict) else None)
+        except Exception:       # noqa: BLE001
+            names.append(None)
+    return names
 
 
 def now() -> str:
@@ -452,11 +540,12 @@ class Agent:
         t0 = self.clock()
         b = self.budgets
         messages: List[dict] = [{"role": "user", "content": task}]
-        usage = {"input_tokens": 0, "output_tokens": 0, "cache_read": 0, "cache_write": 0}
+        usage = dict.fromkeys(USAGE_KEYS, 0)
         cost, cost_known = decimal.Decimal(0), True    # exact: summed floats drift (0.1 + 0.2 > 0.3)
         seen: Dict[str, int] = {}
         tool_log: List[dict] = []
         final_text, status, reason, step = "", "budget_exhausted", "max_steps reached", 0
+        response_error: Optional[str] = None    # a response failure that a budget verdict outranked
 
         def used_tokens() -> int:
             # Every class the provider bills counts: cached reads and writes are not free of the budget.
@@ -475,9 +564,9 @@ class Agent:
             # What a response has already spent counts against the limits, so this is strict `>`
             # (reaching a limit exactly is still within it) and runs before the response is acted on.
             if used_tokens() > int(b["max_tokens"]):
-                return f"max_tokens {b['max_tokens']} exceeded by step {step} ({used_tokens()} used)"
+                return f"max_tokens {b['max_tokens']} exceeded by step {step} ({_shown(used_tokens())} used)"
             if b.get("max_cost_usd") is not None and cost > decimal.Decimal(str(b["max_cost_usd"])):
-                return f"max_cost_usd {b['max_cost_usd']} exceeded by step {step} (${cost} spent)"
+                return f"max_cost_usd {b['max_cost_usd']} exceeded by step {step} (${_usd(cost)} spent)"
             return None
 
         for step in range(1, int(b["max_steps"]) + 1):
@@ -498,75 +587,100 @@ class Agent:
             except Exception as e:      # noqa: BLE001
                 status, reason = "error", f"model call failed: {e.__class__.__name__}: {str(e)[:300]}"
                 break
-            u = _get(resp, "usage") or {}
-            text, calls = _get(resp, "text") or "", _get(resp, "tool_calls") or []
-            bad = None
-            for k in usage:
-                n = _usage_count(u.get(k)) if isinstance(u, dict) else None
-                if n is None:
-                    bad = bad or (f"{k}={u.get(k)!r}" if isinstance(u, dict) else f"usage={u!r}")
-                else:
-                    usage[k] += n
-            if bad:     # unreadable spend fails closed: nothing in this response is acted on
-                for x in calls:
-                    tool_log.append({"step": step, "tool": x.get("name"), "decision": "budget_stopped", "is_error": True})
-                status, reason = "error", f"malformed usage: {bad}"
-                break
-            c = _get(resp, "cost_usd")
-            exact = _exact_cost(c)
-            try:
-                if exact is None:
-                    cost_known = False
-                else:
-                    cost = _COST_CTX.add(cost, exact)   # the loop's own context, not the caller's
-            except decimal.DecimalException:
+            # 1. Spend first. Reading usage and cost never raises, and the verdict is reached before
+            #    anything else in the response is read, so no other content can pre-empt it.
+            counts, bad = _read_usage(resp)
+            for k, n in counts.items():
+                usage[k] += n
+            c, exact = _read_cost(resp)
+            if exact is None:
                 cost_known = False
-            token_over = used_tokens() > int(b["max_tokens"])    # a known token overrun outranks "unpriced"
-            if b.get("max_cost_usd") is not None and not cost_known and not token_over:
-                for x in calls:
-                    tool_log.append({"step": step, "tool": x.get("name"), "decision": "budget_stopped", "is_error": True})
-                status, reason = "error", "max_cost_usd is set but the model call has no cost (unpriced); stopping"
-                break
-            self._audit({"model": self.model, "provider": _get(resp, "provider"), "tokens": dict(u),
-                         "cost": c, "tool_calls": [x.get("name") for x in calls], "step": step,
-                         "kind": "model", "prompt_sha256": _get(resp, "request_sha256"),
-                         "response_sha256": sha256_text(canonical({"text": text, "tool_calls": calls}))})
-            if text:
-                final_text = text
-            content = ([{"type": "text", "text": text}] if text else []) + [
-                {"type": "tool_use", "id": x.get("id"), "name": x.get("name"), "input": x.get("input") or {}}
-                for x in calls]
-            messages.append({"role": "assistant", "content": content or text})
-            spent = exceeded()
+            else:
+                try:
+                    cost = _COST_CTX.add(cost, exact)   # the loop's own context, not the caller's
+                except decimal.DecimalException:
+                    cost_known = False
+            verdict: Optional[Tuple[str, str]] = None
+            spent = exceeded()                  # a known overrun outranks malformed or missing spend
             if spent:
+                verdict = ("budget_exhausted", spent)
+            elif bad:                           # unreadable spend fails closed
+                verdict = ("error", f"malformed usage: {bad}")
+            elif b.get("max_cost_usd") is not None and not cost_known:
+                verdict = ("error", "max_cost_usd is set but the model call has no cost (unpriced); stopping")
+            names = _tool_call_names(resp)
+            # 2. The rest of the response. Any failure here ends the run with "error"; when step 1
+            #    already stopped it, the budget verdict stands and the failure is kept alongside it.
+            stage, calls, prepared, refused = "reading tool calls", [], [], False
+            try:
+                calls = _get(resp, "tool_calls") or []
+                if not isinstance(calls, (list, tuple)):
+                    raise TypeError(f"tool_calls is a {type(calls).__name__}, not a list")
+                call_names = [x.get("name") for x in calls]
+                stage = "reading the response"
+                text = _get(resp, "text") or ""
+                refused = bool(_get(resp, "stop_reason") == "refusal")
+                stage = "hashing the response"
+                event = {"model": self.model, "provider": _get(resp, "provider"), "tokens": dict(_get(resp, "usage") or {}),
+                         "cost": c, "tool_calls": call_names, "step": step, "kind": "model",
+                         "prompt_sha256": _get(resp, "request_sha256"),
+                         "response_sha256": sha256_text(canonical({"text": text, "tool_calls": calls}))}
+                stage = "auditing"      # an audit failure stops the run: no action goes unrecorded
+                self._audit(event)
+                stage = "assembling the assistant message"
                 for x in calls:
-                    tool_log.append({"step": step, "tool": x.get("name"), "decision": "budget_stopped", "is_error": True})
-                reason = spent
+                    inp = x.get("input") or {}
+                    prepared.append((x, f"{x.get('name')}:{canonical(inp)}"))
+                content = ([{"type": "text", "text": text}] if text else []) + [
+                    {"type": "tool_use", "id": x.get("id"), "name": x.get("name"), "input": x.get("input") or {}}
+                    for x, _ in prepared]
+                messages.append({"role": "assistant", "content": content or text})
+                if text:
+                    final_text = text
+            except Exception as e:      # noqa: BLE001 - what a response contains must not raise out of run()
+                failure = f"response at step {step} failed while {stage}: {_failure(e)}"
+                if verdict is None:
+                    verdict = ("error", failure)
+                else:
+                    response_error = failure
+            if verdict:
+                status, reason = verdict
+                for n in names:
+                    tool_log.append({"step": step, "tool": n, "decision": "budget_stopped", "is_error": True})
                 break
-            if _get(resp, "stop_reason") == "refusal":
+            if refused:
                 status, reason = "refused", "model refused"
                 break
             if not calls:
                 status, reason = "completed", "model finished"
                 break
-            results, loop_hit = [], None
-            for x in calls:
-                key = f"{x.get('name')}:{canonical(x.get('input') or {})}"
-                seen[key] = seen.get(key, 0) + 1
-                if seen[key] > self.max_repeats:
-                    loop_hit = x.get("name")
-                    results.append({"type": "tool_result", "tool_use_id": x.get("id"), "is_error": True,
-                                    "content": "Stopped: this exact call has repeated too many times."})
-                    tool_log.append({"step": step, "tool": x.get("name"), "decision": "loop_stopped", "is_error": True})
-                    continue
-                out, is_err, entry = self.run_tool(x, step)
-                tool_log.append(entry)
-                self._audit({"kind": "tool", "step": step, "tool_calls": [x.get("name")],
-                             "approval_ref": entry.get("approval_ref"), "model": self.model,
-                             "decision": entry.get("decision"), "effect": entry.get("effect"),
-                             "args_sha256": entry["args_sha256"], "response_sha256": sha256_text(out)})
-                results.append({"type": "tool_result", "tool_use_id": x.get("id"), "content": out,
-                                **({"is_error": True} if is_err else {})})
+            # 3. Dispatch. A failure here (a tool-step audit that cannot be written) stops the run;
+            #    calls not yet run are logged as stopped.
+            results, loop_hit, done = [], None, 0
+            try:
+                for x, key in prepared:
+                    seen[key] = seen.get(key, 0) + 1
+                    if seen[key] > self.max_repeats:
+                        loop_hit = x.get("name")
+                        results.append({"type": "tool_result", "tool_use_id": x.get("id"), "is_error": True,
+                                        "content": "Stopped: this exact call has repeated too many times."})
+                        tool_log.append({"step": step, "tool": x.get("name"), "decision": "loop_stopped", "is_error": True})
+                        done += 1
+                        continue
+                    out, is_err, entry = self.run_tool(x, step)
+                    tool_log.append(entry)
+                    done += 1
+                    self._audit({"kind": "tool", "step": step, "tool_calls": [x.get("name")],
+                                 "approval_ref": entry.get("approval_ref"), "model": self.model,
+                                 "decision": entry.get("decision"), "effect": entry.get("effect"),
+                                 "args_sha256": entry["args_sha256"], "response_sha256": sha256_text(out)})
+                    results.append({"type": "tool_result", "tool_use_id": x.get("id"), "content": out,
+                                    **({"is_error": True} if is_err else {})})
+            except Exception as e:      # noqa: BLE001
+                for n in names[done:]:
+                    tool_log.append({"step": step, "tool": n, "decision": "budget_stopped", "is_error": True})
+                status, reason = "error", f"tool dispatch at step {step} failed: {_failure(e)}"
+                break
             messages.append({"role": "user", "content": results})
             if loop_hit:
                 status, reason = "loop_detected", f"{loop_hit} repeated with the same arguments more than {self.max_repeats} times"
@@ -577,6 +691,7 @@ class Agent:
         return {"status": status, "reason": reason, "steps": step, "final_text": final_text,
                 "usage": usage, "cost_usd": round(float(cost), 8) if cost_known else None,
                 "wall_s": round(self.clock() - t0, 3), "tool_log": tool_log, "messages": len(messages),
+                "response_error": response_error,
                 "model": self.model, "finished_at": now()}
 
 

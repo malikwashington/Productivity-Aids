@@ -284,6 +284,81 @@ class LoopTests(unittest.TestCase):
         self.assertEqual((rep["status"], rep["reason"], rep["tool_log"][0]["decision"]),
                          ("budget_exhausted", "max_tokens 5 exceeded by step 1 (10 used)", "budget_stopped"))
 
+    # A response's content must not pre-empt the budget verdict, and must never raise out of run().
+    def overrun(self, turn_, **kw):
+        """Runs one response with limits of 5 tokens and $1; returns (report, tool calls run)."""
+        calls = []
+        tool = echo_tool(fn=lambda a, c: calls.append(a) or "ok")
+        kw.setdefault("budgets", {"max_tokens": 5, "max_cost_usd": 1})
+        rep = self.agent([turn_, turn(text="done", cost=0)], tools={"echo": tool}, **kw).run("t")
+        return rep, calls
+
+    def assertStopped(self, rep, calls, status, n_logged=1):
+        self.assertEqual((rep["status"], calls, len(self.client.requests)), (status, [], 1))
+        self.assertEqual([e["decision"] for e in rep["tool_log"]], ["budget_stopped"] * n_logged)
+
+    def test_huge_integer_cost_is_an_overrun_not_a_traceback(self):
+        rep, calls = self.overrun(turn(("echo", {"x": "a"}), usage={"input_tokens": 1}, cost=10 ** 5000 + 1))
+        self.assertStopped(rep, calls, "budget_exhausted")
+        self.assertEqual(rep["reason"], "max_cost_usd 1 exceeded by step 1 ($1.000000E+5000 spent)")
+
+    def test_huge_token_count_gives_a_bounded_reason(self):
+        rep, calls = self.overrun(turn(("echo", {"x": "a"}), usage={"input_tokens": 10 ** 5000}, cost=0))
+        self.assertStopped(rep, calls, "budget_exhausted")
+        self.assertTrue(rep["reason"].startswith("max_tokens 5 exceeded by step 1 ("), rep["reason"])
+        self.assertLess(len(rep["reason"]), 200)
+
+    def test_unhashable_tool_input_cannot_pre_empt_the_budget_stop(self):
+        circular = {}
+        circular["self"] = circular
+        for bad, err in (({("a", "b"): 1}, "TypeError"), (circular, "ValueError")):
+            t = turn(("echo", bad), usage={"input_tokens": 10}, cost=0)
+            rep, calls = self.overrun(t)
+            self.assertStopped(rep, calls, "budget_exhausted")
+            self.assertEqual(rep["reason"], "max_tokens 5 exceeded by step 1 (10 used)")
+            rep, calls = self.overrun(dict(t, usage={"input_tokens": 1}))     # within budget: an error, not a raise
+            self.assertStopped(rep, calls, "error")
+            self.assertIn("hashing the response", rep["reason"])
+            self.assertIn(err, rep["reason"])
+
+    def test_non_dict_tool_call_cannot_pre_empt_the_budget_stop(self):
+        t = {"text": "", "tool_calls": [{"id": "c0", "name": "echo", "input": {"x": "a"}}, "junk"],
+             "usage": {"input_tokens": 10}, "cost_usd": 0}
+        rep, calls = self.overrun(t)
+        self.assertStopped(rep, calls, "budget_exhausted", n_logged=2)
+        self.assertEqual(rep["reason"], "max_tokens 5 exceeded by step 1 (10 used)")
+        self.assertEqual([e["tool"] for e in rep["tool_log"]], ["echo", None])
+        rep, calls = self.overrun(dict(t, usage={"input_tokens": 1}))
+        self.assertStopped(rep, calls, "error", n_logged=2)
+        self.assertIn("reading tool calls", rep["reason"])
+        self.assertIn("AttributeError", rep["reason"])
+
+    def test_failing_audit_write_returns_a_verdict_not_a_traceback(self):
+        class Broken:
+            def __init__(self, kinds):
+                self.kinds = kinds
+
+            def append(self, e):
+                if e["kind"] in self.kinds:
+                    raise OSError("disk full")
+                return e
+        over = turn(("echo", {"x": "a"}), usage={"input_tokens": 10}, cost=0)
+        rep, calls = self.overrun(over, audit=Broken({"model"}))
+        self.assertStopped(rep, calls, "budget_exhausted")
+        self.assertEqual(rep["reason"], "max_tokens 5 exceeded by step 1 (10 used)")
+        self.assertIn("auditing", rep["response_error"])
+        self.assertIn("OSError", rep["response_error"])
+        rep, calls = self.overrun(dict(over, usage={"input_tokens": 1}), audit=Broken({"model"}))
+        self.assertStopped(rep, calls, "error")
+        self.assertIn("auditing", rep["reason"])
+        self.assertIn("OSError", rep["reason"])
+        # a failing tool-step audit stops the run too: the second call of the response is not run
+        two = turn(("echo", {"x": "a"}), ("echo", {"x": "b"}), usage={"input_tokens": 1}, cost=0)
+        rep, calls = self.overrun(two, audit=Broken({"tool"}))
+        self.assertEqual((rep["status"], len(calls), len(self.client.requests)), ("error", 1, 1))
+        self.assertEqual([e["decision"] for e in rep["tool_log"]], ["allow", "budget_stopped"])
+        self.assertIn("OSError", rep["reason"])
+
     def test_loop_detection(self):
         rep = self.agent([turn(("echo", {"x": "same"})) for _ in range(10)], max_repeats=2).run("t")
         self.assertEqual(rep["status"], "loop_detected")
