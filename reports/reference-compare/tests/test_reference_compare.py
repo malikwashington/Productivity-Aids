@@ -164,5 +164,52 @@ class LeadingZeroKeyTest(Case):
         self.assertEqual([r["kind"] for r in read_diffs(self.out)], ["value"])
 
 
+class MaxDiffsVerdictTest(Case):
+    """--max-diffs limits what is written, never the verdict."""
+
+    def setUp(self):
+        super().setUp()
+        self.act, self.ref = self.files([["id", "name"], ["1", "Alpha"], ["2", "Beta"]],
+                                        [["id", "name"], ["1", "Gamma"], ["2", "Delta"]])
+
+    def classified(self, *ids_and_refs: tuple[str, str, str]) -> str:
+        rows = [{"kind": "value", "key": k, "column": "name", "actual": a, "reference": r,
+                 "classification": "timing", "note": "checked"} for k, a, r in ids_and_refs]
+        path = self.dir / "classified.csv"
+        with path.open("w", encoding="utf-8-sig", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=rc.FIELDS)
+            w.writeheader()
+            w.writerows(rows)
+        return str(path)
+
+    def run_full(self, *extra: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = rc.main(["--actual", self.act, "--reference", self.ref, "--keys", "id",
+                            "--out", str(self.out), *extra])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_limit_does_not_change_verdict(self):
+        classified = self.classified(("1", "Alpha", "Gamma"))
+        for limit in ("1", "2", "100000"):
+            with self.subTest(limit=limit):
+                code, out, _ = self.run_full("--max-diffs", limit, "--classified", classified)
+                self.assertEqual(code, 1)
+                self.assertIn("RESULT: 1 unclassified differences", out)
+
+    def test_zero_limit_keeps_verdict(self):
+        code, out, _ = self.run_full("--max-diffs", "0")
+        self.assertEqual(code, 1)
+        self.assertEqual([r for r in read_diffs(self.out) if r["kind"] == "value"], [])
+        self.assertNotIn("RESULT: match", out)
+
+    def test_all_classified_beyond_limit_passes(self):
+        classified = self.classified(("1", "Alpha", "Gamma"), ("2", "Beta", "Delta"))
+        code, _, err = self.run_full("--max-diffs", "1", "--classified", classified)
+        self.assertEqual(code, 0)
+        self.assertIn("wrote the first 1 (--max-diffs); the verdict counts all 2", err)
+        self.assertNotIn("not carried over", err)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -242,7 +242,6 @@ def compare(a) -> int:
             diffs.append({"kind": "key_only_in_actual", "key": "|".join(k)})
         for k in r_map.keys() - a_map.keys():
             diffs.append({"kind": "key_only_in_reference", "key": "|".join(k)})
-        n_val = 0
         for k in sorted(a_map.keys() & r_map.keys()):
             ar, rr = a_map[k], r_map[k]
             for i, j, name in vp:
@@ -252,11 +251,7 @@ def compare(a) -> int:
                 an, rn = as_num(av), as_num(rv)
                 if an is not None and rn is not None and abs(an - rn) <= a.tolerance:
                     continue
-                n_val += 1
-                if n_val <= a.max_diffs:
-                    diffs.append({"kind": "value", "key": "|".join(k), "column": name, "actual": av, "reference": rv})
-        if n_val > a.max_diffs:
-            print(f"[WARN] {n_val:,} value differences; wrote the first {a.max_diffs:,} (--max-diffs)", file=sys.stderr)
+                diffs.append({"kind": "value", "key": "|".join(k), "column": name, "actual": av, "reference": rv})
     else:
         sig = lambda r, side: tuple(r[i if side == "a" else j] for i, j, _ in pairs)  # noqa: E731
         ac, rc = Counter(sig(r, "a") for r in a_rows), Counter(sig(r, "r") for r in r_rows)
@@ -289,14 +284,27 @@ def compare(a) -> int:
         print(f"[INFO] {len(tags) - len(used):,} earlier classification(s) not carried over: the difference is gone "
               "or one of its values changed", file=sys.stderr)
 
+    # The verdict is computed over every difference; only the CSV is limited.
+    kinds = Counter(d["kind"] for d in diffs)
+    by_class = Counter(d["classification"] or "unclassified" for d in diffs)
+    n_val = kinds.get("value", 0)
+    written, n_written_val = [], 0
+    for d in diffs:
+        if d["kind"] == "value":
+            if n_written_val >= a.max_diffs:
+                continue
+            n_written_val += 1
+        written.append(d)
+    if n_val > a.max_diffs:
+        print(f"[WARN] {n_val:,} value differences; wrote the first {a.max_diffs:,} (--max-diffs); "
+              f"the verdict counts all {n_val:,}", file=sys.stderr)
+
     a.out.parent.mkdir(parents=True, exist_ok=True)
     with a.out.open("w", encoding="utf-8-sig", newline="") as f:
         w = csv.DictWriter(f, fieldnames=FIELDS, extrasaction="ignore")
         w.writeheader()
-        w.writerows(diffs)
+        w.writerows(written)
 
-    kinds = Counter(d["kind"] for d in diffs)
-    by_class = Counter(d["classification"] or "unclassified" for d in diffs)
     print(f"Rows: actual {len(a_rows):,}, reference {len(r_rows):,}"
           + ("" if len(a_rows) == len(r_rows) else "  <-- differ"))
     print(f"Columns compared: {len(pairs)}" + (f" on key {', '.join(keys)}" if keys else " (whole rows, no key)")
