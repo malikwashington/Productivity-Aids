@@ -151,6 +151,39 @@ class CiTests(unittest.TestCase):
         self.assertIn("test", err)
         self.assertIn(ci.os_key(), err)
 
+    def test_os_needs_override_selects_and_checks_the_right_stages(self):
+        host = ci.os_key()
+        step = [[PY, "-c", "pass"]]
+        for before, after, expected in (([], ["test"], 2), (["test"], [], 0)):
+            c = {"stages": {
+                "build": {"steps": step, "needs": before, "os": {host: {"needs": after}}},
+                "test": {"steps": step, "os": {host: {"steps": []}}},
+            }}
+            code, _, err = run(["--config", self.write(c), "--stage", "build", "--reports-dir", str(self.tmp / "r")])
+            self.assertEqual(code, expected, (before, after, err))
+            if expected == 2:
+                self.assertIn("test", err)
+                self.assertIn(host, err)
+
+    def test_malformed_values_are_config_errors_not_crashes(self):
+        host = ci.os_key()
+        good = [["x"]]
+        cases = [
+            ({"test": {"steps": [], "os": {host: None}}}, "stage 'test' has no steps"),
+            ({"test": {"steps": good, "os": {host: None}}}, "'test'"),
+            ({"test": {"steps": good, "os": "linux"}}, "'test'"),
+            ({"test": "nope"}, "'test'"),
+            ({"test": {"steps": "echo hi"}}, "'test'"),
+            ({"test": {"steps": good, "needs": "setup"}}, "'test'"),
+            ({"test": {"steps": good, "needs": [3]}}, "'test'"),
+            ({"test": {"steps": good, "os": {host: {"needs": "x"}}}}, "'test'"),
+            ({"test": {"steps": good, "os": {host: {"needs": ["nope"]}}}}, "'test'"),
+        ]
+        for stages, want in cases:
+            with self.assertRaises(ci.ConfigError, msg=stages) as cm:
+                ci.validate({"stages": stages})
+            self.assertIn(want, str(cm.exception))
+
     def test_github_step_summary_appended(self):
         summary = self.tmp / "summary.md"
         summary.write_text("# before\n", encoding="utf-8")

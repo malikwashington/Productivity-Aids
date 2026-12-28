@@ -128,6 +128,11 @@ def apply_os(stage: dict, osname: str) -> dict:
     return s
 
 
+def _argv_lists(steps) -> bool:
+    return isinstance(steps, list) and all(
+        isinstance(st, list) and st and all(isinstance(a, str) for a in st) for st in steps)
+
+
 def validate(cfg: dict) -> None:
     stages = cfg.get("stages")
     if not isinstance(stages, dict) or not stages:
@@ -138,23 +143,32 @@ def validate(cfg: dict) -> None:
             raise ConfigError(f"stage {name!r}: verb must be one of {', '.join(VERBS)} (optionally verb:suffix)")
         if not isinstance(s, dict):
             raise ConfigError(f"stage {name!r} must be an object")
-        unknown = set(s) - STAGE_KEYS
-        if unknown:
-            raise ConfigError(f"stage {name!r}: unknown key(s) {sorted(unknown)}")
-        for osname, over in (s.get("os") or {}).items():
-            if osname not in ("windows", "linux", "darwin"):
-                raise ConfigError(f"stage {name!r}: os override {osname!r} must be windows|linux|darwin")
-            if set(over) - (STAGE_KEYS - {"os"}):
-                raise ConfigError(f"stage {name!r}: os.{osname} has unknown keys")
         steps = s.get("steps")
         if steps is None or steps == []:
             raise ConfigError(f"stage {name!r} has no steps")
-        if not isinstance(steps, list) or not all(isinstance(st, list) and st and all(isinstance(a, str) for a in st)
-                                                  for st in steps):
-            raise ConfigError(f"stage {name!r}: steps must be a list of argv lists (no shell strings)")
-        for dep in s.get("needs", []):
-            if dep not in stages:
-                raise ConfigError(f"stage {name!r} needs unknown stage {dep!r}")
+        unknown = set(s) - STAGE_KEYS
+        if unknown:
+            raise ConfigError(f"stage {name!r}: unknown key(s) {sorted(unknown)}")
+        oses = s.get("os") or {}
+        if not isinstance(oses, dict):
+            raise ConfigError(f"stage {name!r}: os must be an object")
+        for osname, over in oses.items():
+            if osname not in ("windows", "linux", "darwin"):
+                raise ConfigError(f"stage {name!r}: os override {osname!r} must be windows|linux|darwin")
+            if not isinstance(over, dict):
+                raise ConfigError(f"stage {name!r}: os.{osname} must be an object")
+            if set(over) - (STAGE_KEYS - {"os"}):
+                raise ConfigError(f"stage {name!r}: os.{osname} has unknown keys")
+        for where, d in [("", s)] + [(f"os.{o}: ", v) for o, v in oses.items()]:
+            if "steps" in d and not _argv_lists(d["steps"]):
+                raise ConfigError(f"stage {name!r}: {where}steps must be a list of argv lists (no shell strings)")
+            if "needs" in d:
+                needs = d["needs"]
+                if not isinstance(needs, list) or not all(isinstance(n, str) for n in needs):
+                    raise ConfigError(f"stage {name!r}: {where}needs must be a list of stage names")
+                for dep in needs:
+                    if dep not in stages:
+                        raise ConfigError(f"stage {name!r} needs unknown stage {dep!r}")
     for ev, names in (cfg.get("events") or {}).items():
         for n in names:
             if n not in stages and n != "doctor":
@@ -200,7 +214,7 @@ def resolve_order(cfg: dict, wanted: list, with_deps: bool) -> list:
             raise ConfigError("dependency cycle: " + " -> ".join(chain + [n]))
         state[n] = "active"
         if with_deps:
-            for d in stages.get(n, {}).get("needs", []):
+            for d in apply_os(stages[n], os_key()).get("needs", []) if n in stages else []:
                 visit(d, chain + [n])
         state[n] = "done"
         order.append(n)
