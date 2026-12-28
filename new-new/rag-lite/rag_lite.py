@@ -52,6 +52,7 @@ import math
 import os
 import re
 import sqlite3
+import stat
 import sys
 import time
 import unicodedata
@@ -439,6 +440,22 @@ def _glob(rel: str, pat: str) -> bool:
     return fnmatch.fnmatchcase(rel, pat) or (pat.startswith("**/") and fnmatch.fnmatchcase(rel, pat[3:]))
 
 
+def walk_files(root: Path) -> list:
+    """Every regular file under root, sorted. A folder that cannot be listed or an entry that cannot be
+    examined (a dangling link, a file gone since the listing) raises OSError naming the path: it must not
+    look like a folder with nothing in it. Path.rglob and os.walk's default both skip such folders."""
+    def fail(err):
+        raise err
+
+    found = []
+    for folder, _dirs, names in os.walk(str(root), onerror=fail, followlinks=True):
+        for name in names:
+            p = Path(folder) / name
+            if stat.S_ISREG(os.stat(str(p)).st_mode):  # fifos, sockets and devices are not documents
+                found.append(p)
+    return sorted(found)
+
+
 def iter_files(root: Path, cfg: dict):
     if root.is_file():
         yield root, root.name
@@ -446,9 +463,7 @@ def iter_files(root: Path, cfg: dict):
     if not root.is_dir():
         raise ConfigError(f"path not found: {root}")
     known = MD_EXT | CSV_EXT | CODE_EXT | TEXT_EXT
-    for p in sorted(root.rglob("*")):
-        if not p.is_file():
-            continue
+    for p in walk_files(root):
         rel = p.relative_to(root).as_posix()
         if any(_glob(rel, x) for x in cfg["exclude"]):
             continue
@@ -479,15 +494,17 @@ def _drop_chunks(con, ids):
 
 
 def build_index(index_path, roots: list, cfg: dict, mode: str = "auto", prune: bool = False, log=print) -> dict:
-    # two roots may not supply the same relative name: the second would silently overwrite the first
-    roots = list(roots)  # the pre-pass and the indexing loop both walk it; an iterator would be spent
-    first_root = {}
-    for root in roots:
+    # two roots may not supply the same relative name: the second would silently overwrite the first.
+    # The roots are listed once, here, and the indexing loop reads exactly this list, so a listing that
+    # differs between two walks cannot slip a collision past the check.
+    first_root, listed = {}, []
+    for root in list(roots):
         where = str(Path(root).resolve())
-        for _path, rel in iter_files(Path(root), cfg):
+        for path, rel in iter_files(Path(root), cfg):
             if rel in first_root and first_root[rel] != where:
                 raise ConfigError(f"two roots both contain {rel}: {first_root[rel]} and {where}")
             first_root.setdefault(rel, where)
+            listed.append((path, rel))
     con = open_index(index_path, create=True)
     ch = cfg["chunking"]
     chunk_sig = hashlib.sha256(json.dumps([VERSION, ch, mode, cfg["tags"]], sort_keys=True).encode()).hexdigest()
@@ -498,40 +515,43 @@ def build_index(index_path, roots: list, cfg: dict, mode: str = "auto", prune: b
     stats = {"files_indexed": 0, "files_unchanged": 0, "files_removed": 0, "chunks_added": 0,
              "chunks_removed": 0, "vectors_written": 0}
     seen, new_ids = set(), []
-    for root in roots:
-        for path, rel in iter_files(Path(root), cfg):
+    for path, rel in listed:
+        try:
             data = path.read_bytes()
-            if b"\x00" in data[:4096]:
-                log(f"skip binary {rel}")
-                continue
-            seen.add(rel)
-            sha = hashlib.sha256(data).hexdigest()
-            row = con.execute("SELECT sha256 FROM files WHERE source=?", (rel,)).fetchone()
-            if row and row[0] == sha and not force:
-                stats["files_unchanged"] += 1
-                continue
-            fmode = detect_mode(path) if mode == "auto" else mode
-            pieces = chunk_document(data.decode("utf-8", errors="replace"), fmode, ch, path.stem)
-            con.execute("DELETE FROM refs WHERE source=?", (rel,))
-            base_meta = {"source": rel, "mode": fmode, "ext": path.suffix.lower()}
-            base_meta.update(tags_for(rel, cfg))
-            for ordinal, pc in enumerate(pieces):
-                cid = chunk_id_for(pc["text"])
-                if con.execute("SELECT 1 FROM chunks WHERE chunk_id=?", (cid,)).fetchone() is None:
-                    toks = tokenize(pc["text"])
-                    con.execute("INSERT INTO chunks VALUES(?,?,?,?)", (cid, content_sha(pc["text"]), pc["text"], len(toks)))
-                    con.executemany("INSERT INTO postings VALUES(?,?,?)", [(t, cid, n) for t, n in Counter(toks).items()])
-                    if has_fts(con):
-                        con.execute("INSERT INTO fts(chunk_id, text) VALUES(?,?)", (cid, pc["text"]))
-                    new_ids.append(cid)
-                    stats["chunks_added"] += 1
-                meta = dict(base_meta, heading=pc["heading"], **pc["extra"])
-                con.execute("INSERT INTO refs VALUES(?,?,?,?,?,?,?,?)",
-                            (rel, ordinal, cid, fmode, pc["heading"], pc["start_line"], pc["end_line"],
-                             json.dumps(meta, sort_keys=True)))
-            con.execute("INSERT OR REPLACE INTO files VALUES(?,?,?,?,?)", (rel, sha, fmode, len(pieces), now()))
-            stats["files_indexed"] += 1
-            log(f"indexed {rel}: {len(pieces)} chunks ({fmode})")
+        except OSError:
+            con.close()  # nothing of this run is committed
+            raise
+        if b"\x00" in data[:4096]:
+            log(f"skip binary {rel}")
+            continue
+        seen.add(rel)
+        sha = hashlib.sha256(data).hexdigest()
+        row = con.execute("SELECT sha256 FROM files WHERE source=?", (rel,)).fetchone()
+        if row and row[0] == sha and not force:
+            stats["files_unchanged"] += 1
+            continue
+        fmode = detect_mode(path) if mode == "auto" else mode
+        pieces = chunk_document(data.decode("utf-8", errors="replace"), fmode, ch, path.stem)
+        con.execute("DELETE FROM refs WHERE source=?", (rel,))
+        base_meta = {"source": rel, "mode": fmode, "ext": path.suffix.lower()}
+        base_meta.update(tags_for(rel, cfg))
+        for ordinal, pc in enumerate(pieces):
+            cid = chunk_id_for(pc["text"])
+            if con.execute("SELECT 1 FROM chunks WHERE chunk_id=?", (cid,)).fetchone() is None:
+                toks = tokenize(pc["text"])
+                con.execute("INSERT INTO chunks VALUES(?,?,?,?)", (cid, content_sha(pc["text"]), pc["text"], len(toks)))
+                con.executemany("INSERT INTO postings VALUES(?,?,?)", [(t, cid, n) for t, n in Counter(toks).items()])
+                if has_fts(con):
+                    con.execute("INSERT INTO fts(chunk_id, text) VALUES(?,?)", (cid, pc["text"]))
+                new_ids.append(cid)
+                stats["chunks_added"] += 1
+            meta = dict(base_meta, heading=pc["heading"], **pc["extra"])
+            con.execute("INSERT INTO refs VALUES(?,?,?,?,?,?,?,?)",
+                        (rel, ordinal, cid, fmode, pc["heading"], pc["start_line"], pc["end_line"],
+                         json.dumps(meta, sort_keys=True)))
+        con.execute("INSERT OR REPLACE INTO files VALUES(?,?,?,?,?)", (rel, sha, fmode, len(pieces), now()))
+        stats["files_indexed"] += 1
+        log(f"indexed {rel}: {len(pieces)} chunks ({fmode})")
     if prune:
         for (src,) in con.execute("SELECT source FROM files").fetchall():
             if src not in seen:

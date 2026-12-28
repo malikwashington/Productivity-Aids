@@ -24,6 +24,7 @@ import contextlib
 import hashlib
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -39,7 +40,12 @@ def main(argv=None) -> int:
     ap.add_argument("--out", default="out")
     a = ap.parse_args(argv)
     src, out = (ROOT / a.source).resolve(), (ROOT / a.out).resolve()
-    if not src.is_dir():
+    try:
+        src_is_dir = src.is_dir()
+    except OSError as e:
+        print(f"build_index: cannot examine source folder {src} ({e})", file=sys.stderr)
+        return 2
+    if not src_is_dir:
         print(f"build_index: no source folder {src}", file=sys.stderr)
         return 2
     if src == out or out in src.parents or src in out.parents:
@@ -81,14 +87,14 @@ def main(argv=None) -> int:
 
 def build(src: Path, stage: Path, tmp_index: Path, index: Path):
     """Redact src into stage and index stage into tmp_index. Returns (exit code, files staged)."""
-    files = sorted(p for p in src.rglob("*") if p.is_file())
+    files = _files_under(src)
     for f in files:
         dest = stage / f.relative_to(src)
         dest.parent.mkdir(parents=True, exist_ok=True)
         rc = subprocess.call([sys.executable, str(ROOT / "tools/redact/redact.py"), "redact", "--in", str(f),
                               "--out", str(dest), "--mode", "mask", "--config", str(ROOT / "tools/redact/redact.json")])
         if rc != 0:
-            print(f"build_index: redact failed for {f.name} (exit {rc})", file=sys.stderr)
+            print(f"build_index: redact failed for {f} (exit {rc})", file=sys.stderr)
             return 1, 0
     if tmp_index.exists():
         tmp_index.unlink()
@@ -100,7 +106,23 @@ def build(src: Path, stage: Path, tmp_index: Path, index: Path):
     if rc != 0:
         print(f"build_index: indexing failed (exit {rc})", file=sys.stderr)
         return 1, 0
-    return 0, sum(1 for p in stage.rglob("*") if p.is_file())
+    return 0, len(_files_under(stage))
+
+
+def _files_under(folder: Path) -> list:
+    """Every regular file under folder, sorted. A folder that cannot be listed or an entry that cannot be
+    examined raises OSError naming the path, so it fails the build instead of looking empty (Path.rglob
+    and os.walk's default both skip such folders, and --prune would then drop their documents)."""
+    def fail(err):
+        raise err
+
+    found = []
+    for parent, _dirs, names in os.walk(str(folder), onerror=fail, followlinks=True):
+        for name in names:
+            p = Path(parent) / name
+            if stat.S_ISREG(os.stat(str(p)).st_mode):  # fifos, sockets and devices are not documents
+                found.append(p)
+    return sorted(found)
 
 
 PUBLISHED, UNCHANGED, INCONSISTENT = "published", "unchanged", "inconsistent"
