@@ -1388,9 +1388,10 @@ class ApproverGaps(unittest.TestCase):
 
     @unittest.expectedFailure
     def test_stale_approval_file_does_not_approve_a_new_request(self):
-        """Open gap: the request id is s<step>-<tool>-<args hash>, the same in every run, so an
-        <id>.approved left from an earlier run approves the same call in a later run without anyone
-        seeing the new request. An approval older than the request it answers should not count."""
+        """Open gap, narrowed in round 4: the Agent now gives every call a request id of its own (a
+        per-run nonce and a per-call counter, ApproverRound4), so no stale file can answer an agent's
+        request. A caller that drives FileApprover itself with a reused id (here "r1") still gets the old
+        file's answer: the approver does not compare a decision file's age with the request's."""
         with tempfile.TemporaryDirectory() as d:
             put(d, "r1.approved", APPROVAL)
             old = time.time() - 3600
@@ -1744,6 +1745,23 @@ class ApproverRound4(unittest.TestCase):
         with mock.patch.object(Path, "read_bytes", read_bytes):
             self.assertEqual(FakeTime.approver(self.d)(REQ), (False, None))
         self.assertNotIn("r1.approved", reads)
+
+
+class ApproverRound4Gaps(unittest.TestCase):
+    """What round 4 leaves open."""
+
+    @unittest.expectedFailure
+    def test_a_nested_tool_call_has_its_outcome_record(self):
+        """Open gap: only run() writes kind: tool records. A call that a tool handler makes through
+        run_tool goes through the whole gate and has its pre-dispatch record, but no outcome record."""
+        sink, holder = Sink(), {}
+        irr = echo_tool("irr", "irreversible", lambda a, c: "i")
+        outer = echo_tool("outer", "read", lambda a, c: holder["agent"].run_tool({"name": "irr", "input": {"x": "9"}}, 1)[0])
+        agent = al.Agent(al.MockClient([turn(("outer", {"x": "1"})), turn(text="ok")]), {"irr": irr, "outer": outer},
+                         model="m", request_cls=al._Req, approver=lambda r: (True, "CHG-9"), audit=sink)
+        holder["agent"] = agent
+        agent.run("t")
+        self.assertEqual(len([e for e in sink.of("tool") if e["tool_calls"] == ["irr"]]), 1)
 
 
 class SqlTool(unittest.TestCase):
