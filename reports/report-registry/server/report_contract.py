@@ -103,6 +103,18 @@ def _base_type(declared: str) -> str:
     return re.split(r"[(<]", str(declared).strip().upper(), maxsplit=1)[0]
 
 
+def same_type(a: str, b: str) -> bool:
+    """True when two type names are the same type or synonyms (BIGINT/LONG, VARCHAR/STRING); an unknown name
+    matches only itself."""
+    x, y = _base_type(a), _base_type(b)
+    if x == y:
+        return True
+    for group in (STRING_TYPES, INT_TYPES, NUM_TYPES, DATE_TYPES, TS_TYPES, BOOL_TYPES):
+        if x in group and y in group:
+            return True
+    return False
+
+
 def _type_ok(value, declared: str) -> bool:
     base = _base_type(declared)
     if isinstance(value, bool):

@@ -315,7 +315,7 @@ class ReportRegistry:
         declared = {str(c.get('name')).lower(): c.get('type') for c in r.get('columns') or []}
         for name, got in zip(want, types or []):
             decl = declared.get(name.lower())
-            if decl and got and report_contract._base_type(got) != report_contract._base_type(decl):
+            if decl and got and not report_contract.same_type(got, decl):
                 self._changed_view(r, binding, [f"{name} {got}"], [f"{name} {decl}"])
 
     @staticmethod

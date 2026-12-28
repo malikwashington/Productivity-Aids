@@ -223,6 +223,18 @@ class DeclaredColumnsTest(Case):
         self.addCleanup(mock.patch.stopall)
         self.assertEqual(self.run_all(sx).rows, [])
 
+    def test_type_synonyms_accepted(self):
+        for decl, got in (("BIGINT", "LONG"), ("VARCHAR(20)", "STRING"), ("INTEGER", "INT"), ("BOOL", "BOOLEAN")):
+            with self.subTest(decl=decl, got=got):
+                self.registry.write_text(json.dumps({
+                    "output_catalog": "cat", "output_schema": "sch", "output_prefix": "", "reports": [{
+                        "id": "RPT-001", "name": "Orders", "output": "orders", "source_views": [], "notes": "",
+                        "status": "certified", "runnable": True, "missing_columns": [], "parameters": [],
+                        "columns": [{"name": "c", "type": decl, "label": "c"}], "approved_filters": []}]}),
+                    encoding="utf-8")
+                sx = FakeStatements([("c", got)], [])
+                self.assertEqual(self.run_all(sx).columns, ["c"])
+
     def test_picked_subset_is_checked_against_the_subset(self):
         sx = FakeStatements([("qty", "INT"), ("id", "INT")], [])
         r = self.run_all(sx, columns=["qty", "id"])
