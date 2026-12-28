@@ -306,6 +306,45 @@ class KeyFormatTest(Case):
         tag_all(self.out, "timing")
         self.assertEqual(self.run_out(*args, "--classified", str(self.out))[0], 0)
 
+    def test_literal_key_equal_to_a_hashed_key_stays_distinct(self):
+        long_key = "x" * 600
+        shortened = rc.join_key([long_key])
+        self.assertNotEqual(rc.join_key([shortened]), shortened)
+        act, ref = self.files([["id", "name"], [long_key, "A"], [shortened, "A"]],
+                              [["id", "name"], [long_key, "B"], [shortened, "B"]])
+        args = ("--actual", act, "--reference", ref, "--keys", "id")
+        self.assertEqual(self.run_out(*args)[0], 1)
+        rows = read_diffs(self.out)
+        self.assertEqual(len({r["key"] for r in rows}), 2)
+        keep = [r for r in rows if r["key"] == rc.join_key([long_key])]
+        for r in keep:
+            r["classification"], r["note"] = "timing", "checked"
+        with self.out.open("w", encoding="utf-8-sig", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=rc.FIELDS)
+            w.writeheader()
+            w.writerows(keep)
+        code, out, _ = self.run_out(*args, "--classified", str(self.out))
+        self.assertEqual(code, 1)
+        self.assertIn("RESULT: 1 unclassified differences", out)
+
+    def test_cut_never_lands_inside_an_escape(self):
+        a, b = rc.join_key(["|" * 300]), rc.join_key(["|" * 299 + "\\" + "~sha256:" + "0" * 64])
+        self.assertNotEqual(a, b)
+        self.assertEqual(rc.join_key(["~" * 3]), "\\~\\~\\~")
+
+    def test_tilde_key_round_trip(self):
+        act, ref = self.files([["id", "name"], ["a~b", "x"]], [["id", "name"], ["a~b", "y"]])
+        args = ("--actual", act, "--reference", ref, "--keys", "id")
+        self.assertEqual(self.run_out(*args)[0], 1)
+        tag_all(self.out, "data")
+        self.assertEqual(self.run_out(*args, "--classified", str(self.out))[0], 0)
+
+    def test_module_imports_without_warnings(self):
+        import subprocess
+        r = subprocess.run([sys.executable, "-W", "error", "-B", "-c", "import reference_compare"],
+                           cwd=str(Path(rc.__file__).parent), capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+
 
 if __name__ == "__main__":
     unittest.main()

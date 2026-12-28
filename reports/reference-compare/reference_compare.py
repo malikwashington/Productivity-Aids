@@ -1,4 +1,4 @@
-"""Compare a report output with a reference extract and log every difference for classification.
+r"""Compare a report output with a reference extract and log every difference for classification.
 
 Answers "does the new report return what the old one did?": row counts, keys only on one side, duplicate keys,
 cell-by-cell value differences on matched keys, and per-column numeric sums. Every difference is a row in the
@@ -51,7 +51,7 @@ THOUSANDS_RE = re.compile(r"^[+-]?\d{1,3}(,\d{3})+(\.\d*)?$")
 LEADING_ZERO_RE = re.compile(r"^[+-]?0\d")   # 007, 0123: an ID or code, not a number
 DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(\.\d+)?$")
 FIELDS = ["kind", "key", "key_format", "column", "actual", "reference", "classification", "note"]
-KEY_FORMAT = "2"        # key column: parts joined with "|", "\\" and "|" escaped, long keys shortened to a hash
+KEY_FORMAT = "2"        # key column: parts joined with "|", "\\", "|" and "~" escaped, long keys shortened to a hash
 KEY_MAX = 500
 
 
@@ -169,13 +169,18 @@ def main(argv=None) -> int:
 
 
 def join_key(parts) -> str:
-    """Key column text: parts joined with "|", escaping "\\" and "|" inside a part so distinct keys never collide.
-    A key over KEY_MAX characters becomes its first 400 characters, a marker and the sha256 of the full text, so
-    distinct keys stay distinct and every key is bounded."""
-    full = "|".join(str(p).replace("\\", "\\\\").replace("|", "\\|") for p in parts)
+    """Key column text: parts joined with "|", escaping "\\", "|" and "~" inside a part so distinct keys never collide.
+    A key over KEY_MAX characters becomes its first 400 characters (never cut inside an escape), the marker
+    "~sha256:" and the sha256 of the full text. Every "~" in a literal key is escaped, so the marker is the only bare
+    "~" and a shortened key can never equal a literal one. The escape set, the marker and the 400/500 lengths are
+    part of key format 2; changing any of them needs a new format number."""
+    full = "|".join(str(p).replace("\\", "\\\\").replace("|", "\\|").replace("~", "\\~") for p in parts)
     if len(full) <= KEY_MAX:
         return full
-    return f"{full[:400]}~sha256:{hashlib.sha256(full.encode('utf-8')).hexdigest()}"
+    head = full[:400]
+    if (len(head) - len(head.rstrip("\\"))) % 2:
+        head = head[:-1]   # the cut fell between a backslash and the character it escapes
+    return f"{head}~sha256:{hashlib.sha256(full.encode('utf-8')).hexdigest()}"
 
 
 def legacy_key(d: dict) -> str:
