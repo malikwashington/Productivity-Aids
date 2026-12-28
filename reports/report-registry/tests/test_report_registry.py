@@ -593,6 +593,50 @@ class LateFindingsTest(Case):
                 with self.assertRaises(rc.ReportError):
                     self.service(FakeStatements(DECLARED, [])).run_report("RPT-001", params=bad)
 
+    def patched_column(self, sx, **change):
+        """Make the fake's first manifest column carry the given attributes; a value of ... deletes it."""
+        response = sx._resp()
+        column = response.manifest.schema.columns[0]
+        for name, value in change.items():
+            if value is ...:
+                delattr(column, name)
+            else:
+                setattr(column, name, value)
+        sx._resp = lambda: response
+
+    @unittest.expectedFailure
+    def test_type_text_alone_is_checked_against_the_declared_type(self):
+        """Parked gap (F1): a driver that sends the type only as type_text (type_name null) leaves the column's
+        type unchecked, so a STRING can be labelled certified against an INT declaration. Wanted: a ReportError
+        naming STRING and INT. Parked at the round cap by a controller ruling; routed to the final review's fix
+        wave."""
+        self.declare_with(columns=[{"name": "id", "type": "INT", "label": "ID"}], approved_filters=[])
+        sx = FakeStatements([("id", None)], [["x"]])
+        self.patched_column(sx, type_name=None, type_text="STRING")
+        with self.assertRaisesRegex(rc.ReportError, "STRING.*INT"):
+            self.service(sx).run_report("RPT-001")
+
+    @unittest.expectedFailure
+    def test_duplicate_declaration_cannot_erase_a_subsets_type_check(self):
+        """Parked gap (F2): with two declarations of the same column name, the contract reads the first (typed)
+        and the subset type lookup keeps the last (untyped), so a picked column returned as STRING passes against
+        a declared INT, labelled a variant. Wanted: refuse the duplicate declaration, or the STRING/INT mismatch.
+        Parked at the round cap by a controller ruling; routed to the final review's fix wave."""
+        self.declare_with(columns=[{"name": "id", "type": "INT", "label": "ID"}, {"name": "id", "label": "Copy"}],
+                          approved_filters=[])
+        with self.assertRaises(rc.ReportError):
+            self.service(FakeStatements([("id", "STRING")], [["x"]])).run_report("RPT-001", columns=["id"])
+
+    @unittest.expectedFailure
+    def test_driver_column_without_type_attributes_still_runs(self):
+        """Parked gap (F3): a driver column with no type_name attribute raises AttributeError in _execute, so a
+        conforming run crashes; the types should be treated as not returned and the run accepted. Parked at the
+        round cap by a controller ruling."""
+        self.declare_with(columns=[{"name": "id", "type": "INT", "label": "ID"}], approved_filters=[])
+        sx = FakeStatements([("id", None)], [["1"]])
+        self.patched_column(sx, type_name=...)
+        self.assertEqual(self.service(sx).run_report("RPT-001").rows, [["1"]])
+
 
 def fake_server_deps() -> dict:
     fastmcp = types.ModuleType("mcp.server.fastmcp")
