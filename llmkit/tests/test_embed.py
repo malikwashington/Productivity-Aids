@@ -133,6 +133,14 @@ class HTTPEmbedderTest(unittest.TestCase):
                 embed.OpenAIEmbedder(privacy=None)
         self.assertIn("OPENAI_API_KEY", str(cm.exception))
 
+    def test_load_embedder_without_privacy_is_refused(self):
+        for name in ("voyage", "openai"):
+            with self.subTest(name=name):
+                with self.assertRaises(TypeError):
+                    embed.load_embedder(name)
+                with self.assertRaises(ValueError):
+                    embed.load_embedder(name, privacy=None)
+
     def test_missing_key_names_variable(self):
         with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "  "}):
             with self.assertRaises(embed.EmbedError) as cm:

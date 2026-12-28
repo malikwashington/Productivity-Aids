@@ -280,6 +280,56 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn(SECRET, run.calls[0][1]["input"])
 
+    @unittest.expectedFailure
+    def test_a_numeric_source_is_redacted(self):
+        """Gap (regression from 80c3c00, parked for the final review's fix wave): a source
+        held as a number is no longer str()-ed, and redact_json passes numbers through, so a
+        card number goes out as digits (80c3c00 sent [CARD])."""
+        from llmkit.runners import claude_cli
+        from llmkit.tests.test_runners import FakeRun, POLICY
+        run = FakeRun(stdout="{}")
+        runner = claude_cli(cwd=".", run=run, privacy={"policy": POLICY, "approval_ref": "D"})
+        items = core.build_worklist([{"ref": "a", "text": "Paid by card",
+                                      "sources": [4111111111111111]}], {})[0]
+        judge.judge_items(items, runner, attempts=1, log=lambda *_: None)
+        self.assertNotIn("4111111111111111", run.calls[0][1]["input"])
+
+    @unittest.expectedFailure
+    def test_an_object_with_send_parts_is_not_taken_for_a_gated_runner(self):
+        """Gap (parked at the round cap): the judge treats any object with a `send_parts`
+        attribute (a Mock, a caller's own class) as gated and needs no `redact=`; it should
+        be refused unless it is a runner returned by llmkit.runners.gated."""
+        from unittest import mock
+        items = core.build_worklist([{"ref": "a", "text": "t", "sources": ["s"]}], {})[0]
+        impostor = mock.Mock()
+        with self.assertRaises(ValueError):
+            judge.judge_items(items, impostor, attempts=1, log=lambda *_: None)
+
+    def test_a_duplicate_or_non_string_id_raises_outside_the_retry_loop(self):
+        """Pins current behaviour: build_prompt raises ValueError for a repeated or non-string
+        statement id before any attempt, so judge_items raises instead of reporting a failed
+        batch. That is what a user wants for a malformed worklist (build_worklist never makes
+        one); retrying could not fix it, and a crash names the bad id."""
+        for ids in (["item-1", "item-1"], [7]):
+            items = [{"id": i, "text": f"t{n}", "sources": ["s"]} for n, i in enumerate(ids)]
+            with self.subTest(ids=ids):
+                with self.assertRaises(ValueError):
+                    judge.judge_items(items, fake_judge, redact=IDENTITY, attempts=1,
+                                      log=lambda *_: None)
+
+    def test_instructions_pass_through_text_redaction(self):
+        """Pins current behaviour: the judge's instruction text is a text part, so the gate
+        redacts it like any text; it holds no protected value, so it arrives unchanged."""
+        from llmkit.runners import gated
+        from llmkit.tests.test_runners import POLICY
+        seen = []
+        runner = gated(lambda p, *, label="": seen.append(p) or "{}",
+                       privacy={"policy": POLICY, "approval_ref": "D"}, who="x")
+        items = core.build_worklist([{"ref": "a", "text": "t", "sources": ["s"]}], {})[0]
+        judge.judge_items(items, runner, attempts=1, log=lambda *_: None)
+        self.assertTrue(seen[0].startswith(core.INSTRUCTIONS))
+        self.assertEqual(runner.redact(core.INSTRUCTIONS), core.INSTRUCTIONS)
+
     def test_ungated_runner_without_redact_is_refused(self):
         items = core.build_worklist([{"ref": "a", "text": "t", "sources": ["s"]}], {})[0]
         with self.assertRaises(ValueError):

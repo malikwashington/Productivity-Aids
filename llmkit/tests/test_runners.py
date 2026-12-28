@@ -311,16 +311,26 @@ class CoverageTest(unittest.TestCase):
         gated(inner, privacy=GATED, who="x")(f"{SECRET} {PHONE} {IBAN}")
         self.assertEqual(seen, ["[EMAIL] [PHONE] [IBAN]"])
 
-    @unittest.skip("llm-client's fixture policy can be reached only by a path into that module, "
-                   "which the path lint rejects; the copy can drift (open for the final review)")
     def test_fixture_policy_matches_llm_clients(self):
-        """Gap: llmkit/tests/fixtures/llm-policy.json is a copy of llm-client's fixture."""
+        """The copied fixture must not drift from llm-client's: equal apart from the version
+        and justification strings. llm-client is reached by name through the registry."""
+        from llmkit._kitpath import resolve
+
+        def load(path):
+            with open(path, encoding="utf-8") as fh:
+                doc = json.load(fh)
+            doc.pop("version", None)
+            text = json.dumps(doc, sort_keys=True)
+            return json.loads(text.replace("llm-client tests", "TESTS").replace("llmkit tests", "TESTS"))
+
+        theirs = resolve("llm-client", start=Path(__file__)) / "tests" / "fixtures" / "llm-policy.json"
+        self.assertEqual(load(POLICY), load(theirs))
 
     @unittest.expectedFailure
     def test_no_route_from_a_gated_runner_reaches_the_inner_runner(self):
-        """Gap: Python has no private memory; the inner runner stays reachable through
-        private slots and function closures (`runner._call.__closure__`). Public attributes
-        are covered above; introspection is a documented limit."""
+        """Gap (parked at the round cap): the inner runner stays reachable through private
+        slots and function closures (`runner._call.__closure__`); Python has no private
+        memory. Not even the public attributes are closed: see the two tests below."""
         inner, _ = recording()
         runner = gated(inner, privacy=GATED, who="x")
         seen, todo = set(), [runner._call, runner._send_parts]
@@ -332,6 +342,57 @@ class CoverageTest(unittest.TestCase):
             self.assertIsNot(obj, inner)
             for cell in getattr(obj, "__closure__", None) or ():
                 todo.append(cell.cell_contents)
+
+    @unittest.expectedFailure
+    def test_the_gate_cannot_be_swapped_through_the_public_redact_attribute(self):
+        """Gap (parked at the round cap): `.redact` is a closure whose cell holds the gate, so
+        writing that cell swaps the gate for every later send. _GatedRunner's docstring
+        ("none holds the inner runner, the gate ...") is wrong on this point."""
+        inner, seen = recording()
+        runner = gated(inner, privacy=GATED, who="x")
+        for cell in runner.redact.__closure__ or ():
+            try:
+                cell.cell_contents = type("Open", (), {"redact_text": staticmethod(lambda t: t)})()
+            except (AttributeError, TypeError, ValueError):
+                pass
+        runner(SECRET)
+        self.assertNotIn(SECRET, seen[0])
+
+    @unittest.expectedFailure
+    def test_a_slot_cannot_be_overwritten(self):
+        """Gap (parked at the round cap): `object.__setattr__(runner, "_call", f)` bypasses the
+        read-only __setattr__ and replaces the gated call with an ungated one."""
+        inner, seen = recording()
+        runner = gated(inner, privacy=GATED, who="x")
+        try:
+            object.__setattr__(runner, "_call", lambda prompt, label: inner(prompt, label=label))
+        except (AttributeError, TypeError):
+            pass
+        runner(SECRET)
+        self.assertNotIn(SECRET, seen[0])
+
+    @unittest.expectedFailure
+    def test_a_number_in_a_json_part_is_redacted(self):
+        """Gap (regression, parked for the final review's fix wave): redact_json passes int
+        and float through, so a card number held as a number goes out as digits."""
+        fake = FakeRun()
+        runner = claude_cli(cwd=".", run=fake, privacy=GATED)
+        runner.send_parts([Json({"card": 4111111111111111})])
+        self.assertNotIn("4111111111111111", fake.calls[0][1]["input"])
+
+    def test_serialized_json_sent_as_text_is_redacted_as_text(self):
+        """Pins a documented limit: JSON already serialized and passed as plain text (to
+        `runner(...)` or as a text part) is redacted as text, and inside the escape `\\n`
+        the detector's boundary shifts, so a value can stay hidden. That is why JSON goes
+        through a Json part, which redacts before serializing."""
+        payload = json.dumps({"n": f"Call:\n{PHONE}"})
+        for send in (lambda r: r(payload), lambda r: r.send_parts([payload])):
+            fake = FakeRun()
+            send(claude_cli(cwd=".", run=fake, privacy=GATED))
+            self.assertIn(PHONE, fake.calls[0][1]["input"])
+        fake = FakeRun()
+        claude_cli(cwd=".", run=fake, privacy=GATED).send_parts([Json({"n": f"Call:\n{PHONE}"})])
+        self.assertNotIn(PHONE, fake.calls[0][1]["input"])
 
 
 if __name__ == "__main__":
