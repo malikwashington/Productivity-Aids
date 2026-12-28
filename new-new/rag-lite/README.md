@@ -1,9 +1,9 @@
 # RAG Lite
 
-A one-file SQLite retrieval index with stable chunk-hash citations, a citation-checked `answer`, and
+A single-database-file SQLite retrieval index with stable chunk-hash citations, a citation-checked `answer`, and
 retrieval evals.
 
-**Technology:** Python 3.9+ (standard library only; SQLite FTS5 used when the build has it)
+**Technology:** Python 3.9+ (standard library plus the kit's `llmkit` lib, found by name, for the offline embedder and RRF; SQLite FTS5 used when the build has it)
 
 ## Why
 
@@ -150,6 +150,10 @@ Exit codes:
   lowercases `\w+`, drops a short stopword list, and also emits the parts of `snake_case` words.
   FTS5 uses its own tokenizer and BM25, so the two engines can order close results differently.
   Pin `--engine bm25` when you need identical results across SQLite builds.
+- **Hybrid fusion and the hashing embedder come from `llmkit`**, a required module found through
+  the registry (`llmkit.retrieval.rrf_scores`, `llmkit.embed.HashingEmbedder`). Fusion changed
+  with the move: a chunk repeated within one list counts once, at its best rank, and ties break by
+  rank in the first list, then the second, not by chunk id. The embedder's vectors are unchanged.
 - **Vectors** are brute-force cosine in pure Python. That is fine up to about 100k chunks at
   interactive speed. Past that, export to `pgvector/` or `opensearch/`.
 - **Changing an embedder** (any change to the `embedder` block) re-embeds every chunk. Changing

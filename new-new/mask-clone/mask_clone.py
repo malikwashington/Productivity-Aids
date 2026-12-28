@@ -7,31 +7,35 @@ longer retention. So the copy must be masked column by column, subset to approve
 verified afterwards - not just "we ran the masking script".
 
 Three steps, each with its own exit code:
-    plan    every classified column must have a masking strategy. column-classify's `unmasked`
-            finding becomes a checklist: any gap exits 1 with the list.
-    run     copy source -> target (DB-API, or CSV folder -> CSV folder) applying the strategies,
+    plan    every classified column gets its classes' dev_copy rule from the client policy
+            (--policy, data-classes), or the override column-classify recorded for it. A class
+            with no dev_copy rule is a gap: any gap exits 1 with the list.
+    run     copy source -> target (DB-API, or CSV folder -> CSV folder) applying the actions,
             optionally keeping only approved tenants (--tenant-filter). Previews unless --apply.
-            Writes a manifest (strategies, counts, key fingerprint, sha256 of outputs).
-    verify  sample N rows: FAIL if any classified target value equals its source value, if rows
+            Writes a manifest (policy, actions, counts, key fingerprint, sha256 of outputs).
+    verify  sample N rows: FAIL if any masked target value equals its source value, if rows
             are missing, if a non-approved tenant got through, or if a join that matched in the
             source no longer matches in the target (same key must give the same token everywhere).
 
-Strategies: hmac | format_preserving | redact | null | date_shift | generalize | synth
+Actions (column-actions): keep | null | redact | hmac | fake | preserve | date_shift | generalize.
+drop and mask are refused (exit 2): a copy keeps every column and its shape.
 
 Usage:
-    python mask_clone.py plan   --classes column_classes.csv --config mask-clone.json [--out plan.json]
-    python mask_clone.py run    --classes ... --config ... (--source-dir D --target-dir D |
+    python mask_clone.py plan   --classes column_classes.csv --policy policy.json --config mask-clone.json
+                                [--out plan.json]
+    python mask_clone.py run    --classes ... --policy ... --config ... (--source-dir D --target-dir D |
                                 --source-db S --target-db T [--driver sqlite3])
                                 [--tenant-filter T1,T2] [--replace] [--apply --source-env E --target-env E] [--manifest M]
-    python mask_clone.py verify --classes ... --config ... (same source/target flags)
+    python mask_clone.py verify --classes ... --policy ... --config ... (same source/target flags)
                                 [--tenant-filter T1,T2] [--sample 200] [--seed 7]
 
 Inputs:
-    --classes        column-classify's column_classes.csv (object, column, data_classes) or a
-                     plain list with headers table, column, data_class. Rows with no class are
+    --classes        column-classify's column_classes.csv, written under --policy (a file written
+                     under another policy exits 2 naming both hashes). Columns nothing classified are
                      copied unchanged.
-    --config         strategies by data class and by column, date-shift and join settings
-                     (copy mask-clone.example.json). Holds the NAME of the key env var only.
+    --policy         the client policy (data-classes); each class's dev_copy rule is its action.
+    --config         tables, tenant, key and join settings (copy mask-clone.example.json). Holds the
+                     NAME of the key env var only.
     --source-dir / --target-dir   CSV mode: one <table>.csv per table.
     --source-db / --target-db     DB-API mode: connect strings for --driver (default sqlite3, a
                      file path). Other drivers are imported lazily and get the string as-is.
@@ -39,12 +43,15 @@ Inputs:
                      be listed in config "reference_tables" (copied whole) or the run refuses.
 
 Outputs:
-    plan.json        resolved strategy per classified column (also the input to the vendor SQL
+    plan.json        resolved action per classified column (also the input to the vendor SQL
                      generators in snowflake/, databricks/, postgres/, redshift/)
     target tables / CSV files, and mask-clone-manifest.json (run --apply)
     stdout           plan / preview / verify report
 
-Exit codes: 0 clean, 1 plan gaps / verify failure / refused run, 2 bad input or missing key.
+Exit codes: 0 clean, 1 plan gaps / verify failure / refused run, 2 bad input or config, missing key,
+            a classification made under another policy, an unknown class, or an action mask-clone
+            cannot apply.
+Needs column-actions, data-classes and column-classify, found by name through `_kitpath`.
 """
 from __future__ import annotations
 
@@ -53,22 +60,48 @@ import csv
 import datetime as dt
 import hashlib
 import importlib
+import importlib.util
 import json
 import random
 import re
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import _tokenizer as tk  # noqa: E402
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from _kitpath import resolve  # noqa: E402
+
+try:
+    sys.path.insert(0, str(resolve("column-actions", start=HERE)))
+    sys.path.insert(0, str(resolve("data-classes", start=HERE)))
+    from column_actions import actions, manifest, tokenizer as tk  # noqa: E402
+    from column_actions.actions import ActionError  # noqa: E402
+    from data_classes.policy import PolicyError, load_policy  # noqa: E402
+
+    _spec = importlib.util.spec_from_file_location("column_classify",
+                                                   str(resolve("column-classify", "column_classify", start=HERE)))
+    column_classify = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(column_classify)
+except LookupError as exc:  # a required module is not in the registry: bad input, exit 2
+    if __name__ != "__main__":
+        raise
+    print(f"mask-clone: required module missing: {exc}", file=sys.stderr)
+    sys.exit(2)
 
 VERSION = "0.1.0"
-STRATEGIES = ("null", "redact", "hmac", "synth", "format_preserving", "date_shift", "generalize")
-# lower = reveals less; when several classes map to different strategies, the lowest wins
-RESTRICTIVENESS = {name: i for i, name in enumerate(STRATEGIES)}
-GENERALIZE_RULES = re.compile(r"^(year|month|zip3|prefix:\d+|bucket:\d+)$")
+DESTINATION = "dev_copy"
+# A copy keeps every column and the value's place in it, so drop and mask (a display form) are refused.
+MASK_CLONE_SUPPORTS = frozenset({"keep", "null", "redact", "hmac", "fake", "preserve", "date_shift", "generalize"})
+# Config keys that moved out of mask-clone; an old config fails with the new place named (no reader for it).
+MOVED_KEYS = {
+    "strategies_by_class": "a class's action is now its dev_copy rule in the client policy "
+                           "(classes.<class>.rules.dev_copy), given with --policy",
+    "strategies_by_column": "a per-column action is now an override in column-classify's config "
+                            "(columns.<object>.<column>.overrides, destination dev_copy)",
+    "date_shift": "date_shift's key column and span are now params of the action: "
+                  '{"action": "date_shift", "key_column": ..., "span_days": ...}',
+}
 IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
-DATE_FORMATS = ("%Y-%m-%d", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S")
 
 
 class ConfigError(Exception):
@@ -98,110 +131,116 @@ def load_json(path) -> dict:
     return data
 
 
+def load_config(path) -> dict:
+    cfg = load_json(path)
+    for old, now_at in MOVED_KEYS.items():
+        if old in cfg:
+            raise ConfigError(f"{path}: {old} is no longer read; {now_at}")
+    return cfg
+
+
 def table_of(obj: str) -> str:
     """column-classify objects are often catalog.schema.view; tables here are the last part."""
     return obj.strip().split(".")[-1]
 
 
-def read_classes(path) -> list:
-    """[{table, object, column, classes:[...]}] for classified rows only."""
-    try:
-        with open(path, encoding="utf-8-sig", newline="") as fh:
-            rows = list(csv.DictReader(fh))
-    except OSError as e:
-        raise ConfigError(f"{path}: {e}")
-    if not rows:
-        return []
-    heads = set(rows[0].keys())
-    obj_col = "object" if "object" in heads else "table" if "table" in heads else None
-    cls_col = "data_classes" if "data_classes" in heads else "data_class" if "data_class" in heads else None
-    if obj_col is None or "column" not in heads or cls_col is None:
-        raise ConfigError(f"{path}: needs headers object|table, column, data_classes|data_class")
-    out = []
-    for r in rows:
-        classes = [c.strip() for c in (r.get(cls_col) or "").split(";") if c.strip()]
-        if classes and (r.get("column") or "").strip():
-            out.append({"object": r[obj_col].strip(), "table": table_of(r[obj_col]),
-                        "column": r["column"].strip(), "classes": classes})
-    return out
-
-
 # ------------------------------------------------------------------------------------------ plan
-def _norm_spec(spec):
-    if isinstance(spec, str):
-        return {"strategy": spec}
-    if isinstance(spec, dict) and isinstance(spec.get("strategy"), str):
-        return dict(spec)
-    raise ConfigError(f"strategy spec must be a name or an object with 'strategy': {spec!r}")
+def build_plan(classes, policy):
+    """Resolve one dev_copy action per classified column. Returns (entries, gaps).
 
-
-def build_plan(classes: list, cfg: dict):
-    """Resolve one strategy per classified column. Returns (entries, gaps)."""
-    by_class = cfg.get("strategies_by_class") or {}
-    by_column = cfg.get("strategies_by_column") or {}
-    shift_keys = (cfg.get("date_shift") or {}).get("key_columns") or {}
+    `classes` is column-classify's Classifications. Objects are matched to tables by their last
+    dotted part, so two objects can name the same table.column: they must resolve to the same action
+    and token label, or ConfigError names both (row order never picks the winner). A column whose
+    class has no dev_copy rule is a gap. An action mask-clone cannot apply raises ActionError.
+    """
+    found, checked = {}, set()
+    for row in classes.rows:
+        key = (column_classify.object_key(row.object), column_classify.fold(row.column))
+        if key not in checked:             # the shared lookup refuses a case-only clash in one object
+            checked.add(key)
+            classes.rows_for(row.column, row.object)
+        res = column_classify.resolve_for(row, policy, DESTINATION)
+        if res.source == "unclassified" and res.action["action"] == "keep":
+            continue                       # the policy's unclassified dev_copy rule is keep (or unset)
+        label = res.action.get("label") or (row.classes[0] if row.classes else row.column).upper()
+        found.setdefault(key, []).append((row, res, label))
     entries, gaps = [], []
-    for row in classes:
-        names = (f"{row['table']}.{row['column']}", f"{row['object']}.{row['column']}")
-        spec = next((by_column[n] for n in names if n in by_column), None)
-        if spec is not None:
-            spec = _norm_spec(spec)
-            source = "column"
-        else:
-            unmapped = [c for c in row["classes"] if c not in by_class]
-            if unmapped:
-                gaps.append({**row, "reason": f"no strategy for class {', '.join(unmapped)}"})
-                continue
-            specs = [_norm_spec(by_class[c]) for c in row["classes"]]
-            for s in specs:
-                if s["strategy"] not in STRATEGIES:
-                    raise ConfigError(f"unknown strategy {s['strategy']!r} (use one of {', '.join(STRATEGIES)})")
-            spec = min(specs, key=lambda s: RESTRICTIVENESS[s["strategy"]])
-            source = "class"
-        strategy = spec["strategy"]
-        if strategy == "keep":
-            gaps.append({**row, "reason": "'keep' is not a masking strategy for a classified column"})
+    for hits in found.values():
+        row, res, label = hits[0]
+        table, column = table_of(row.object), row.column
+        classes_ = list(dict.fromkeys(c for r, _, _ in hits for c in r.classes))
+        missing = sorted({g for _, r, _ in hits for g in r.gaps})
+        if missing:
+            gaps.append({"table": table, "column": column, "classes": classes_,
+                         "reason": f"no {DESTINATION} rule for class {', '.join(missing)}"})
             continue
-        if strategy not in STRATEGIES:
-            raise ConfigError(f"unknown strategy {strategy!r} (use one of {', '.join(STRATEGIES)})")
-        params = {k: v for k, v in spec.items() if k not in ("strategy", "label")}
-        if strategy == "date_shift":
-            params.setdefault("key_column", shift_keys.get(row["table"]))
-            params.setdefault("span_days", int((cfg.get("date_shift") or {}).get("span_days", 30)))
-            if not params.get("key_column"):
-                gaps.append({**row, "reason": "date_shift needs a key_column (config date_shift.key_columns)"})
-                continue
-        if strategy == "generalize":
-            rule = str(params.get("rule", ""))
-            if not GENERALIZE_RULES.match(rule):
-                gaps.append({**row, "reason": "generalize needs rule year|month|zip3|prefix:N|bucket:N"})
-                continue
-        label = spec.get("label") or row["classes"][0]
-        entries.append({"table": row["table"], "column": row["column"], "classes": row["classes"],
-                        "strategy": strategy, "label": str(label).upper(), "params": params,
-                        "source": source})
+        if any((r.action, lab) != (res.action, label) for _, r, lab in hits[1:]):
+            objects = ", ".join(f"{r.object} ({json.dumps(x.action, sort_keys=True)} label {lab} from {x.source})"
+                                for r, x, lab in hits)
+            raise ConfigError(f"column {table}.{column} resolves differently under {objects}; "
+                              f"make the classes or overrides agree, or classify one object only")
+        actions.require_supported(res.action, MASK_CLONE_SUPPORTS, tool="mask-clone",
+                                  where=f"column {table}.{column} ({res.source}, destination {DESTINATION})")
+        params = {k: v for k, v in res.action.items() if k not in ("action", "label")}
+        entries.append({"table": table, "column": column, "classes": classes_,
+                        "strategy": res.action["action"], "label": label, "params": params,
+                        "source": res.source})
     return entries, gaps
 
 
+def unclassified_entry(policy):
+    """The plan entry for a column with no row in the classes file, or None when such a column is
+    kept (the policy's `unclassified` dev_copy rule is keep, or unset). An action mask-clone cannot
+    apply raises ActionError."""
+    res = column_classify.resolve_unclassified(policy, DESTINATION)
+    if res.action["action"] == "keep":
+        return None
+    actions.require_supported(res.action, MASK_CLONE_SUPPORTS, tool="mask-clone",
+                              where=f"columns with no row in the classes file ({res.source}, destination {DESTINATION})")
+    return {"classes": [], "strategy": res.action["action"], "label": res.action.get("label"),
+            "params": {k: v for k, v in res.action.items() if k not in ("action", "label")},
+            "source": res.source}
+
+
+def table_entries(idx, table, columns, default) -> dict:
+    """{column: entry} for one table, keyed by the source's column names: the plan's entries (matched
+    case-insensitively, as column-classify matches), and `default` for every other column."""
+    by_key = {column_classify.fold(c): c for c in columns}
+    cols = {by_key[k]: e for k, e in idx.get(column_classify.fold(table), {}).items() if k in by_key}
+    if default:
+        for c in columns:
+            if c not in cols:
+                cols[c] = dict(default, table=table, column=c, label=default["label"] or c.upper())
+    return cols
+
+
 def plan_index(entries) -> dict:
-    """{table: {column: entry}}"""
+    """{table: {column: entry}}, both keys folded (column_classify.fold)."""
     idx = {}
     for e in entries:
-        idx.setdefault(e["table"], {})[e["column"]] = e
+        idx.setdefault(column_classify.fold(e["table"]), {})[column_classify.fold(e["column"])] = e
     return idx
 
 
-# ------------------------------------------------------------------------------------- transform
-def _parse_date(value: str):
-    for fmt in DATE_FORMATS:
-        try:
-            return dt.datetime.strptime(value, fmt), fmt
-        except ValueError:
+def plan_not_in_source(idx, src, tables) -> list:
+    """Messages for each planned table the source lacks, and each planned column a copied table
+    lacks. Either means a classified column would not be masked where the copy lands."""
+    have = {column_classify.fold(t) for t in src.tables()}
+    out = [f"plan names table {e['table']}, which is not in the source"
+           for k, cols in idx.items() if k not in have for e in list(cols.values())[:1]]
+    for t in tables:
+        if column_classify.fold(t) not in have:
             continue
-    return None, None
+        present = {column_classify.fold(c) for c in src.columns(t)}
+        out += [f"plan names column {t}.{e['column']}, which is not in the source"
+                for k, e in idx.get(column_classify.fold(t), {}).items() if k not in present]
+    return out
 
 
+# ------------------------------------------------------------------------------------- transform
 class Masker:
+    """Applies plan entries through column_actions.actions.apply and counts what it did."""
+
     def __init__(self, key: bytes):
         self.key = key
         self.counts = {}
@@ -210,69 +249,20 @@ class Masker:
         self.counts[name] = self.counts.get(name, 0) + 1
 
     def apply(self, entry: dict, value, row: dict):
-        if value is None or value == "":
+        # keep is not passed to apply: apply returns str(value), and a kept int, date or NULL must
+        # reach a DB target exactly as an unclassified column would.
+        s = entry["strategy"]
+        if s == "keep" or value is None or value == "":
             return value
-        value = str(value)
-        s, p, label = entry["strategy"], entry["params"], entry["label"]
         self._count(s)
-        if s == "hmac":
-            return tk.token(self.key, value, label)
-        if s == "format_preserving":
-            return tk.preserve(self.key, value, label, letters=bool(p.get("letters")),
-                               keep_last=int(p.get("keep_last", 0)))
-        if s == "redact":
-            return str(p.get("text", "[REDACTED]"))
-        if s == "null":
-            return None
-        if s == "date_shift":
-            parsed, fmt = _parse_date(value)
-            entity = row.get(p["key_column"])
-            if parsed is None or entity in (None, ""):
-                self._count("date_shift_unparseable_nulled")
-                return None                          # fail safe: an unshiftable date is dropped
-            days = tk.shift_days(self.key, str(entity), int(p.get("span_days", 30)))
-            return (parsed + dt.timedelta(days=days)).strftime(fmt)
-        if s == "generalize":
-            return self._generalize(str(p["rule"]), value)
-        if s == "synth":
-            return self._synth(entry, value)
-        raise ConfigError(f"unknown strategy {s!r}")
-
-    def _generalize(self, rule: str, value: str):
-        if rule in ("year", "month"):
-            parsed, _ = _parse_date(value)
-            if parsed is None:
-                self._count("generalize_unparseable_nulled")
-                return None
-            return parsed.strftime("%Y") if rule == "year" else parsed.strftime("%Y-%m")
-        if rule == "zip3":
-            return value.strip()[:3]
-        kind, n = rule.split(":")
-        n = int(n)
-        if kind == "prefix":
-            return value[:n]
-        try:                                          # bucket:N -> "40-49" for N=10
-            low = int(float(value) // n * n)
-        except ValueError:
-            self._count("generalize_unparseable_nulled")
-            return None
-        return f"{low}-{low + n - 1}"
-
-    def _synth(self, entry: dict, value: str):
-        d = tk.digest(self.key, value, "SYNTH" + entry["label"])
-        kind = str(entry["params"].get("kind") or "").lower()
-        col = entry["column"].lower()
-        if kind == "email" or (not kind and "email" in col):
-            return f"user_{d[:8]}@example.com"
-        if kind == "phone" or (not kind and ("phone" in col or "mobile" in col)):
-            return f"555-01{int(d[:4], 16) % 100:02d}"
-        if kind == "name" or (not kind and "name" in col):
-            return f"Person {d[:6].upper()}"
-        return f"SYN_{d[:10]}"
+        out = actions.apply(value, {"action": s, **entry["params"]}, key=self.key, label=entry["label"], row=row)
+        if out is None and s in ("date_shift", "generalize"):
+            self._count(f"{s}_unparseable_nulled")   # fail safe: an unreadable value is dropped
+        return out
 
 
 def mask_row(row: dict, cols: dict, masker: Masker) -> dict:
-    """Mask one row. Every strategy reads the RAW source row (date_shift needs the raw key)."""
+    """Mask one row. Every action reads the RAW source row (date_shift needs the raw key)."""
     return {c: (masker.apply(cols[c], v, row) if c in cols else v) for c, v in row.items()}
 
 
@@ -422,10 +412,13 @@ def _tenants(args):
 
 
 def _load(args):
-    cfg = load_json(args.config)
-    classes = read_classes(args.classes)
-    entries, gaps = build_plan(classes, cfg)
-    return cfg, entries, gaps
+    cfg = load_config(args.config)
+    policy = load_policy(args.policy)
+    classes = column_classify.load_classes(args.classes)
+    column_classify.require_policy(classes, policy)
+    entries, gaps = build_plan(classes, policy)
+    unclassified_entry(policy)                         # refuse an unclassified rule mask-clone cannot apply
+    return cfg, policy, entries, gaps
 
 
 def print_plan(entries, gaps):
@@ -439,14 +432,20 @@ def print_plan(entries, gaps):
 
 
 def cmd_plan(args) -> int:
-    cfg, entries, gaps = _load(args)
+    cfg, policy, entries, gaps = _load(args)
     print_plan(entries, gaps)
+    rest = unclassified_entry(policy)
+    if rest:
+        print(f"REST  columns with no row in the classes file: {rest['strategy']} (the policy's unclassified rule)")
     if args.out:
         doc = {"tool": "mask-clone", "version": VERSION, "created_at": now(),
+               "destination": DESTINATION, "policy": {"version": policy.version, "sha256": policy.sha256},
                "config_sha256": sha256_file(args.config), "classes_sha256": sha256_file(args.classes),
                "tenant_column": cfg.get("tenant_column", "tenant_id"),
                "reference_tables": cfg.get("reference_tables", []),
                "entries": entries, "gaps": gaps}
+        if rest:                                       # absent when unset: the plan is as before
+            doc["unclassified"] = rest
         Path(args.out).write_text(json.dumps(doc, indent=2), encoding="utf-8")
         print(f"wrote {args.out}")
     return 1 if gaps else 0
@@ -470,10 +469,10 @@ def _tenant_refusals(cfg, src, tables, tenants):
 
 
 def cmd_run(args) -> int:
-    cfg, entries, gaps = _load(args)
+    cfg, policy, entries, gaps = _load(args)
     if gaps:
         print_plan(entries, gaps)
-        print("REFUSED  the plan has gaps; every classified column needs a strategy first")
+        print("REFUSED  the plan has gaps; every class of a classified column needs a dev_copy rule first")
         return 1
     if args.apply and not (args.source_env and args.target_env):
         raise ConfigError("--apply needs --source-env and --target-env (the manifest records the flow "
@@ -492,44 +491,53 @@ def cmd_run(args) -> int:
                       f"reference_tables; it would be copied with every tenant")
             return 1
         idx = plan_index(entries)
+        # an empty source is refused below as a manifest with no outputs (exit 2)
+        absent = plan_not_in_source(idx, src, tables) if tables else []
+        if absent:
+            for msg in absent:
+                print(f"REFUSED  {msg}; fix the classes file or the source, nothing written")
+            return 1
+        default = unclassified_entry(policy)
         masker = Masker(key)
         tcol = cfg.get("tenant_column", "tenant_id")
         report = {}
         for t in tables:
             cols, rows = src.read(t, tcol, tenants)
-            masked = [mask_row(r, idx.get(t, {}), masker) for r in rows]
+            planned = table_entries(idx, t, cols, default)
+            masked = [mask_row(r, planned, masker) for r in rows]
             item = {"rows_read": len(rows), "rows_written": 0,
-                    "columns": {c: idx[t][c]["strategy"] for c in cols if c in idx.get(t, {})}}
-            missing = [c for c in idx.get(t, {}) if c not in cols]
+                    "columns": {c: planned[c]["strategy"] for c in cols if c in planned}}
+            have = {column_classify.fold(c) for c in cols}
+            missing = [e["column"] for k, e in idx.get(column_classify.fold(t), {}).items() if k not in have]
             if missing:
                 item["planned_columns_not_found"] = missing
             if args.apply:
                 item["sha256"] = tgt.write(t, cols, masked, replace=args.replace)
                 item["rows_written"] = len(masked)
             report[t] = item
+            n_masked = sum(1 for a in item["columns"].values() if a != "keep")
             print(f"{'COPY ' if args.apply else 'WOULD'} {t:<24} {len(rows):>7} row(s)  "
-                  f"{len(item['columns'])} masked column(s)")
-        orphans = sorted(set(idx) - set(tables))
+                  f"{n_masked} masked column(s)")
+        chosen = {column_classify.fold(t) for t in tables}
+        orphans = sorted(next(iter(cols.values()))["table"] for k, cols in idx.items() if k not in chosen)
         for t in orphans:
-            print(f"WARN  plan names table {t} which is not in the source")
+            print(f"WARN  plan names table {t}, which this run does not copy (config tables)")
         if not args.apply:
             print("preview only; pass --apply to write the target")
             return 0
-        manifest = {"kind": "redaction-manifest", "tool": "mask-clone", "version": VERSION,
-                    "created_at": now(),
-                    "flow": {"source_env": args.source_env, "target_env": args.target_env},
-                    "outputs": [{"table": t, "sha256": report[t]["sha256"]} for t in tables],
-                    "source": src.describe(), "target": tgt.describe(),
-                    "config_sha256": sha256_file(args.config),
-                    "classes_sha256": sha256_file(args.classes),
-                    "key_env": cfg.get("key_env"), "key_fingerprint": tk.key_fingerprint(key),
-                    "tenant_column": tcol, "tenant_filter": tenants,
-                    "strategy_counts": dict(sorted(masker.counts.items())),
-                    "tables": report, "unplanned_tables_in_plan": orphans}
         mpath = Path(args.manifest) if args.manifest else (
             Path(args.target_dir) / "mask-clone-manifest.json" if args.target_dir
             else Path(str(args.target_db) + ".manifest.json"))
-        mpath.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        manifest.write_manifest(
+            mpath, tool="mask-clone", version=VERSION, destination=DESTINATION,
+            policy=(policy.version, policy.sha256), inputs=[src.describe()],
+            outputs=[{"table": t, "sha256": report[t]["sha256"]} for t in tables],
+            counts=masker.counts, key_fingerprint=tk.key_fingerprint(key),
+            flow={"source_env": args.source_env, "target_env": args.target_env}, now=now(),
+            extra={"target": tgt.describe(), "config_sha256": sha256_file(args.config),
+                   "classes_sha256": sha256_file(args.classes), "key_env": cfg.get("key_env"),
+                   "tenant_column": tcol, "tenant_filter": tenants,
+                   "tables": report, "unplanned_tables_in_plan": orphans})
         print(f"wrote {mpath}")
         return 0
     finally:
@@ -542,8 +550,11 @@ def _s(v):
     return None if v is None or v == "" else str(v)
 
 
-def verify(cfg, entries, src, tgt, key, tenants=None, sample=200, seed=7):
-    """Returns a list of (status, message). Any FAIL means the copy is not fit to use."""
+def verify(cfg, entries, src, tgt, key, tenants=None, sample=200, seed=7, unclassified=None):
+    """Returns a list of (status, message). Any FAIL means the copy is not fit to use.
+
+    A column the policy keeps is not checked for leaks: its value is meant to survive. `unclassified`
+    is the entry for a column the plan does not name (see unclassified_entry)."""
     out = []
     idx = plan_index(entries)
     masker = Masker(key)
@@ -551,15 +562,17 @@ def verify(cfg, entries, src, tgt, key, tenants=None, sample=200, seed=7):
     pks = cfg.get("primary_keys") or {}
     rng = random.Random(seed)
     tables = _tables(cfg, src)
+    out += [("FAIL", msg) for msg in plan_not_in_source(idx, src, tables)]
     for t in tables:
         if not tgt.exists(t):
             out.append(("FAIL", f"{t}: missing from target"))
             continue
-        _, srows = src.read(t, tcol, tenants)
+        scols, srows = src.read(t, tcol, tenants)
         tcols, trows = tgt.read(t)
         if len(srows) != len(trows):
             out.append(("FAIL", f"{t}: row count {len(trows)} in target, {len(srows)} expected"))
-        cols = idx.get(t, {})
+        planned = table_entries(idx, t, scols, unclassified)
+        cols = {c: e for c, e in planned.items() if e["strategy"] != "keep"}
         if tenants is not None and tcol in tcols and tcol not in cols:
             stray = {str(r[tcol]) for r in trows if _s(r.get(tcol)) and str(r[tcol]) not in tenants}
             if stray:
@@ -577,7 +590,7 @@ def verify(cfg, entries, src, tgt, key, tenants=None, sample=200, seed=7):
         for i in picked:
             srow = srows[i]
             if pk:
-                expected = masker.apply(cols[pk], srow.get(pk), srow) if pk in cols else srow.get(pk)
+                expected = masker.apply(planned[pk], srow.get(pk), srow) if pk in planned else srow.get(pk)
                 trow = tindex.get(_s(expected))
                 if trow is None:
                     missing += 1
@@ -592,7 +605,7 @@ def verify(cfg, entries, src, tgt, key, tenants=None, sample=200, seed=7):
         if missing:
             out.append(("FAIL", f"{t}: {missing} sampled row(s) not found in target by {pk}"))
         if not leaks and not missing:
-            out.append(("PASS", f"{t}: {len(picked)} sampled row(s), {len(cols)} classified column(s), no source value survived"))
+            out.append(("PASS", f"{t}: {len(picked)} sampled row(s), {len(cols)} masked column(s), no source value survived"))
     for pair in cfg.get("joins") or []:
         try:
             (ct, cc), (pt, pc) = (p.split(".", 1) for p in pair)
@@ -613,15 +626,16 @@ def verify(cfg, entries, src, tgt, key, tenants=None, sample=200, seed=7):
 
 
 def cmd_verify(args) -> int:
-    cfg, entries, gaps = _load(args)
+    cfg, policy, entries, gaps = _load(args)
     if gaps:
         print_plan(entries, gaps)
-        print("FAIL  the plan has gaps; a classified column without a strategy cannot be verified")
+        print("FAIL  the plan has gaps; a classified column without a dev_copy rule cannot be verified")
         return 1
     key = tk.load_key(cfg.get("key_env", ""))
     src, tgt = open_stores(args)
     try:
-        results = verify(cfg, entries, src, tgt, key, _tenants(args), args.sample, args.seed)
+        results = verify(cfg, entries, src, tgt, key, _tenants(args), args.sample, args.seed,
+                         unclassified=unclassified_entry(policy))
     finally:
         src.close()
         tgt.close()
@@ -632,12 +646,13 @@ def cmd_verify(args) -> int:
     return 1 if failed else 0
 
 
-def main(argv=None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Plan, run and verify a masked lower-environment copy.")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("plan", "run", "verify"):
         p = sub.add_parser(name)
-        p.add_argument("--classes", required=True)
+        p.add_argument("--classes", required=True, help="column_classes.csv written by column-classify under --policy")
+        p.add_argument("--policy", required=True, help="the client policy (data-classes)")
         p.add_argument("--config", required=True)
         if name == "plan":
             p.add_argument("--out")
@@ -657,13 +672,14 @@ def main(argv=None) -> int:
         else:
             p.add_argument("--sample", type=int, default=200)
             p.add_argument("--seed", type=int, default=7)
-    args = ap.parse_args(argv)
+    return ap
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
     try:
         return {"plan": cmd_plan, "run": cmd_run, "verify": cmd_verify}[args.cmd](args)
-    except tk.KeyMissing as e:
-        sys.stderr.write(f"mask-clone: {e}\n")
-        return 2
-    except ConfigError as e:
+    except (tk.KeyMissing, ConfigError, ActionError, PolicyError, column_classify.ClassifyError) as e:
         sys.stderr.write(f"mask-clone: {e}\n")
         return 2
 

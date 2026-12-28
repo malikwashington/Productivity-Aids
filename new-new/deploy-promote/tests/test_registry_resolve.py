@@ -48,7 +48,7 @@ class RegistryResolveTests(unittest.TestCase):
         self.tmp = Path(tmp.name)
 
     def test_hooks_find_siblings_through_the_registry(self):
-        near = relocated(self.tmp, ["change-window", "deploy-evidence"])
+        near = relocated(self.tmp, ["change-window", "deploy-evidence", "holder-lock"])
         dp = load(near, "deploy_promote.py", "dp_reloc")
         for name, script in (("change-window", "change_window.py"), ("deploy-evidence", "deploy_evidence.py")):
             found = dp.sibling(name, script)

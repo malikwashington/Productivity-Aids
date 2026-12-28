@@ -29,6 +29,7 @@ def _anthropic():
                                                   str(_HERE.parent / "anthropic" / "adapter.py"))
     mod = importlib.util.module_from_spec(spec)
     mod.Response, mod.norm_usage, mod.LLMError = Response, norm_usage, LLMError  # noqa: F821
+    mod.read_key, mod.ConfigError = read_key, ConfigError  # noqa: F821
     spec.loader.exec_module(mod)
     return mod
 

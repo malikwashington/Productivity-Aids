@@ -478,7 +478,8 @@ def gen_loader(contract: dict, lang: str) -> str:
 
 def write_out(text: str, out) -> None:
     if out:
-        Path(out).write_text(text, encoding="utf-8", newline="\n")
+        with open(Path(out), "w", encoding="utf-8", newline="\n") as fh:  # write_text(newline=) is 3.10+
+            fh.write(text)
         print(f"wrote {out}", file=sys.stderr)
     else:
         sys.stdout.write(text)

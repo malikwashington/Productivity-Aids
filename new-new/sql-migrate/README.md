@@ -121,3 +121,4 @@ Exit 3 is outside the kit's 0/1/2 convention on purpose, so it cannot be read as
   has been applied.
 - The statement splitter understands quotes, comments, `$$` bodies and (on sqlserver) `GO`. It does
   not understand `BEGIN ... END` blocks, so use `-- split: none` for those files.
+- Comment stripping comes from the `sql-text` lib (`depends_on`), found by name through `_kitpath.py`. That file is a copy of `guardrails/registry/_kitpath.py` (drift group `kitpath`): it is the registry bootstrap, so it cannot be loaded by name itself.

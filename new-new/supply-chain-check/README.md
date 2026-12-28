@@ -52,12 +52,16 @@ sh wheelhouse.sh requirements.txt wheelhouse
 | `--licenses-csv` | `name,version,license[,ecosystem]` - licenses for ecosystems whose lockfile does not record them (pypi, nuget, maven); overrides lockfile data for the same name+version |
 | `--today` | evaluation date for waivers (set it in CI for reproducible results) |
 | `SOURCE_DATE_EPOCH` | if set, `sbom.py` writes it as `metadata.timestamp`; otherwise no timestamp (byte-identical output) |
+| `sbom.build(..., only=, epoch=)` | for callers: `only` limits the document to those lockfile paths, `epoch` stamps the timestamp. artifact-attest uses both, through the `sbom` export |
 
 ### pin_check rules
 
+GitHub Actions `uses:` pins are not checked here; pipeline-lint (`GHA001`) owns them. The Dockerfile and
+Terraform rows below are judged by container-kit (`container_lint`) and tf-bootstrap, so this module
+depends on both; the rule ids stay.
+
 | Rule | Fires on |
 |---|---|
-| `gha-unpinned` | `uses:` not `@<40-hex>`; `docker://` action without `@sha256` (local `./` actions are fine) |
 | `docker-from-unpinned` | `FROM` without `@sha256:<64 hex>` (stage names and `scratch` are fine) |
 | `req-unpinned` / `req-no-hash` | requirement without `==` / (strict) without `--hash=sha256:` |
 | `npm-no-lockfile` | `package.json` with dependencies but no lockfile beside it |

@@ -19,7 +19,11 @@
       "path": "new-new/adr-log"
     },
     "agent-loop": {
-      "depends_on": [],
+      "depends_on": [
+        "llmkit",
+        "sql-text",
+        "structured-output"
+      ],
       "exports": {},
       "optional_depends_on": [
         "llm-audit",
@@ -42,11 +46,43 @@
       "optional_depends_on": [],
       "path": "new-new/artifact-attest"
     },
+    "artifacts": {
+      "depends_on": [
+        "ground-rules"
+      ],
+      "exports": {
+        "artifact_evidence": "artifacts/artifact_evidence.py",
+        "deterministic_archive": "artifacts/deterministic_archive.py",
+        "generated_artifact": "artifacts/generated_artifact.py",
+        "immutable_archive": "artifacts/immutable_archive.py",
+        "set_manifest": "artifacts/set_manifest.py",
+        "step_binding": "artifacts/step_binding.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/artifacts"
+    },
     "backfill-plan": {
       "depends_on": [],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/backfill-plan"
+    },
+    "budgets": {
+      "depends_on": [
+        "ground-rules"
+      ],
+      "exports": {
+        "capacity_preflight": "budgets/capacity_preflight.py",
+        "deadline_read": "budgets/deadline_read.py",
+        "headroom": "budgets/headroom.py",
+        "nested_budget": "budgets/nested_budget.py",
+        "run_budget": "budgets/run_budget.py",
+        "sub_deadline": "budgets/sub_deadline.py",
+        "threshold_margin": "budgets/threshold_margin.py",
+        "usage_meter": "budgets/usage_meter.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/budgets"
     },
     "catalog-comments": {
       "depends_on": [],
@@ -55,7 +91,9 @@
       "path": "new-new/catalog-comments"
     },
     "catalog-diff": {
-      "depends_on": [],
+      "depends_on": [
+        "sql-text"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/catalog-diff"
@@ -109,9 +147,25 @@
       ],
       "path": "new-new/claude-project-bootstrap"
     },
-    "column-classify": {
+    "column-actions": {
       "depends_on": [],
-      "exports": {},
+      "exports": {
+        "actions": "column_actions/actions.py",
+        "manifest": "column_actions/manifest.py",
+        "resolve": "column_actions/resolve.py",
+        "tokenizer": "column_actions/tokenizer.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/column-actions"
+    },
+    "column-classify": {
+      "depends_on": [
+        "column-actions",
+        "data-classes"
+      ],
+      "exports": {
+        "column_classify": "column_classify.py"
+      },
       "optional_depends_on": [],
       "path": "new stuff/column-classify"
     },
@@ -123,9 +177,26 @@
     },
     "container-kit": {
       "depends_on": [],
-      "exports": {},
+      "exports": {
+        "container_lint": "container_lint.py"
+      },
       "optional_depends_on": [],
       "path": "new-new/container-kit"
+    },
+    "content-pins": {
+      "depends_on": [
+        "ground-rules"
+      ],
+      "exports": {
+        "approval": "content_pins/approval.py",
+        "chain_verify": "content_pins/chain_verify.py",
+        "config_cache_key": "content_pins/config_cache_key.py",
+        "descriptor_identity": "content_pins/descriptor_identity.py",
+        "intent_pin": "content_pins/intent_pin.py",
+        "version_lock": "content_pins/version_lock.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/content-pins"
     },
     "contract-check": {
       "depends_on": [],
@@ -147,14 +218,32 @@
       ],
       "path": "new-new/dag-spec"
     },
+    "data-classes": {
+      "depends_on": [
+        "column-actions"
+      ],
+      "exports": {
+        "policy": "data_classes/policy.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/data-classes"
+    },
     "data-profile": {
-      "depends_on": [],
+      "depends_on": [
+        "column-actions",
+        "column-classify",
+        "data-classes"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/data-profile"
     },
     "deploy-evidence": {
-      "depends_on": [],
+      "depends_on": [
+        "content-pins",
+        "holder-lock",
+        "testgate"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/deploy-evidence"
@@ -169,13 +258,20 @@
       "path": "new-new/deploy-promote"
     },
     "devtools": {
-      "depends_on": [],
+      "depends_on": [
+        "pipeline-lint"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "devtools"
     },
     "dq-assert": {
-      "depends_on": [],
+      "depends_on": [
+        "column-actions",
+        "column-classify",
+        "data-classes",
+        "sql-text"
+      ],
       "exports": {},
       "optional_depends_on": [
         "sql-and-write-gates"
@@ -183,11 +279,11 @@
       "path": "new-new/dq-assert"
     },
     "drift-watch": {
-      "depends_on": [],
-      "exports": {},
-      "optional_depends_on": [
+      "depends_on": [
         "policy-check"
       ],
+      "exports": {},
+      "optional_depends_on": [],
       "path": "new-new/drift-watch"
     },
     "egress-allowlist": {
@@ -202,6 +298,21 @@
       "optional_depends_on": [],
       "path": "new-new/env-doctor"
     },
+    "evidence": {
+      "depends_on": [
+        "ground-rules"
+      ],
+      "exports": {
+        "evidence_rollup": "evidence/evidence_rollup.py",
+        "prefilter_parity": "evidence/prefilter_parity.py",
+        "provenance_origin": "evidence/provenance_origin.py",
+        "refutation": "evidence/refutation.py",
+        "verdict_tripwire": "evidence/verdict_tripwire.py",
+        "witness_quorum": "evidence/witness_quorum.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/evidence"
+    },
     "evidence-fetchers": {
       "depends_on": [],
       "exports": {},
@@ -209,7 +320,9 @@
       "path": "evidence-fetchers"
     },
     "feature-flags": {
-      "depends_on": [],
+      "depends_on": [
+        "temporaries"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/feature-flags"
@@ -227,11 +340,12 @@
       "path": "finkit"
     },
     "git-hooks": {
-      "depends_on": [],
-      "exports": {},
-      "optional_depends_on": [
+      "depends_on": [
+        "release-version",
         "secrets-scan"
       ],
+      "exports": {},
+      "optional_depends_on": [],
       "path": "new-new/git-hooks"
     },
     "github-issues": {
@@ -252,11 +366,33 @@
       "optional_depends_on": [],
       "path": "new-new/golden-run"
     },
-    "handover-pack": {
+    "ground-rules": {
       "depends_on": [],
+      "exports": {
+        "canonical": "ground_rules/canonical.py",
+        "contract": "ground_rules/contract.py",
+        "errors": "ground_rules/errors.py",
+        "require": "ground_rules/require.py",
+        "verdict": "ground_rules/verdict.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/ground-rules"
+    },
+    "handover-pack": {
+      "depends_on": [
+        "artifacts"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/handover-pack"
+    },
+    "holder-lock": {
+      "depends_on": [],
+      "exports": {
+        "lock": "holder_lock/lock.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/holder-lock"
     },
     "injection-pack": {
       "depends_on": [],
@@ -279,7 +415,9 @@
       "path": "new stuff/kb-id"
     },
     "knowledge-pack": {
-      "depends_on": [],
+      "depends_on": [
+        "artifacts"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new stuff/knowledge-pack"
@@ -293,7 +431,10 @@
       "path": "lineage graph"
     },
     "llm-audit": {
-      "depends_on": [],
+      "depends_on": [
+        "content-pins",
+        "holder-lock"
+      ],
       "exports": {},
       "optional_depends_on": [
         "llm-client"
@@ -301,16 +442,27 @@
       "path": "new-new/llm-audit"
     },
     "llm-client": {
-      "depends_on": [],
-      "exports": {},
+      "depends_on": [
+        "pricing",
+        "promptcache",
+        "spend"
+      ],
+      "exports": {
+        "llm_client": "llm_client.py"
+      },
       "optional_depends_on": [
-        "llm-audit"
+        "llm-audit",
+        "redact"
       ],
       "path": "new-new/llm-client"
     },
     "llm-eval": {
-      "depends_on": [],
-      "exports": {},
+      "depends_on": [
+        "ground-rules"
+      ],
+      "exports": {
+        "engine_attestation": "engine_attestation.py"
+      },
       "optional_depends_on": [
         "llm-client",
         "prompt-registry",
@@ -319,7 +471,13 @@
       "path": "new-new/llm-eval"
     },
     "llmkit": {
-      "depends_on": [],
+      "depends_on": [
+        "llm-client",
+        "pricing",
+        "promptcache",
+        "spend",
+        "structured-output"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "llmkit"
@@ -345,13 +503,19 @@
       "path": "utilities/markdown-checks"
     },
     "mask-clone": {
-      "depends_on": [],
+      "depends_on": [
+        "column-actions",
+        "column-classify",
+        "data-classes"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/mask-clone"
     },
     "mcp-stdio": {
-      "depends_on": [],
+      "depends_on": [
+        "structured-output"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/mcp-stdio"
@@ -380,15 +544,11 @@
       "optional_depends_on": [],
       "path": "new-new/notify"
     },
-    "param-template": {
-      "depends_on": [],
-      "exports": {},
-      "optional_depends_on": [],
-      "path": "new stuff/param-template"
-    },
     "pipeline-lint": {
       "depends_on": [],
-      "exports": {},
+      "exports": {
+        "pipeline_lint": "pipeline_lint.py"
+      },
       "optional_depends_on": [
         "ci-entrypoint"
       ],
@@ -396,21 +556,44 @@
     },
     "policy-check": {
       "depends_on": [],
-      "exports": {},
+      "exports": {
+        "tfjson": "_tfjson.py"
+      },
       "optional_depends_on": [],
       "path": "new-new/policy-check"
     },
-    "project-forge": {
+    "pricing": {
       "depends_on": [],
+      "exports": {
+        "cost": "pricing/cost.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/pricing"
+    },
+    "project-forge": {
+      "depends_on": [
+        "secrets-scan"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/project-forge"
     },
     "prompt-registry": {
-      "depends_on": [],
+      "depends_on": [
+        "content-pins"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/prompt-registry"
+    },
+    "promptcache": {
+      "depends_on": [],
+      "exports": {
+        "outcome": "promptcache/outcome.py",
+        "prefix": "promptcache/prefix.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/promptcache"
     },
     "query-profile": {
       "depends_on": [],
@@ -419,7 +602,9 @@
       "path": "new-new/query-profile"
     },
     "rag-lite": {
-      "depends_on": [],
+      "depends_on": [
+        "llmkit"
+      ],
       "exports": {},
       "optional_depends_on": [
         "llm-client"
@@ -433,7 +618,11 @@
       "path": "utilities/read-tabular"
     },
     "recon": {
-      "depends_on": [],
+      "depends_on": [
+        "reference-compare",
+        "rows",
+        "sql-text"
+      ],
       "exports": {},
       "optional_depends_on": [
         "sql-and-write-gates"
@@ -441,14 +630,22 @@
       "path": "new-new/recon"
     },
     "redact": {
-      "depends_on": [],
-      "exports": {},
+      "depends_on": [
+        "column-actions",
+        "column-classify",
+        "data-classes"
+      ],
+      "exports": {
+        "redact": "redact.py"
+      },
       "optional_depends_on": [],
       "path": "new-new/redact"
     },
     "reference-compare": {
       "depends_on": [],
-      "exports": {},
+      "exports": {
+        "reference_compare": "reference_compare.py"
+      },
       "optional_depends_on": [],
       "path": "reports/reference-compare"
     },
@@ -460,7 +657,9 @@
     },
     "release-version": {
       "depends_on": [],
-      "exports": {},
+      "exports": {
+        "release": "release.py"
+      },
       "optional_depends_on": [],
       "path": "new-new/release-version"
     },
@@ -470,14 +669,10 @@
       "optional_depends_on": [],
       "path": "new-new/repo-bootstrap"
     },
-    "report-contract": {
-      "depends_on": [],
-      "exports": {},
-      "optional_depends_on": [],
-      "path": "new stuff/report-contract"
-    },
     "report-pin": {
-      "depends_on": [],
+      "depends_on": [
+        "sql-text"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new stuff/report-pin"
@@ -490,7 +685,11 @@
     },
     "report-registry": {
       "depends_on": [],
-      "exports": {},
+      "exports": {
+        "param_template": "server/param_template.py",
+        "report_contract": "server/report_contract.py",
+        "report_core": "server/report_core.py"
+      },
       "optional_depends_on": [],
       "path": "reports/report-registry"
     },
@@ -508,14 +707,36 @@
       "optional_depends_on": [],
       "path": "reports/root-cause"
     },
+    "rows": {
+      "depends_on": [
+        "ground-rules"
+      ],
+      "exports": {
+        "batch_envelope": "rows/batch_envelope.py",
+        "key_fitness": "rows/key_fitness.py",
+        "keyed_random": "rows/keyed_random.py",
+        "quantity": "rows/quantity.py",
+        "rowset_fingerprint": "rows/rowset_fingerprint.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/rows"
+    },
     "safe-extract": {
-      "depends_on": [],
+      "depends_on": [
+        "column-actions",
+        "column-classify",
+        "data-classes"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/safe-extract"
     },
     "sanitize": {
-      "depends_on": [],
+      "depends_on": [
+        "column-actions",
+        "column-classify",
+        "data-classes"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/sanitize"
@@ -560,10 +781,24 @@
       "optional_depends_on": [],
       "path": "new-new/smoke-probe"
     },
+    "spend": {
+      "depends_on": [
+        "budgets",
+        "holder-lock",
+        "pricing"
+      ],
+      "exports": {
+        "ledger": "spend/ledger.py",
+        "memory": "spend/memory.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/spend"
+    },
     "sql-and-write-gates": {
       "depends_on": [],
       "exports": {
-        "sql_guardrail": "sql_guardrail.py"
+        "sql_guardrail": "sql_guardrail.py",
+        "sql_scope_guard": "sql_scope_guard.py"
       },
       "optional_depends_on": [],
       "path": "claude-hooks/kit/sql-and-write-gates"
@@ -575,28 +810,54 @@
       "path": "new-new/sql-lint"
     },
     "sql-migrate": {
-      "depends_on": [],
+      "depends_on": [
+        "sql-text"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/sql-migrate"
     },
-    "sql-scope-guard-tenant": {
+    "sql-text": {
       "depends_on": [],
-      "exports": {},
+      "exports": {
+        "strip": "sql_text/strip.py"
+      },
       "optional_depends_on": [],
-      "path": "new-new/sql-scope-guard-tenant"
+      "path": "libs/sql-text"
+    },
+    "static-scan": {
+      "depends_on": [
+        "ground-rules"
+      ],
+      "exports": {
+        "effect_adjudication": "static_scan/effect_adjudication.py",
+        "experiment_quarantine": "static_scan/experiment_quarantine.py",
+        "gate_command": "static_scan/gate_command.py",
+        "monolith_pin": "static_scan/monolith_pin.py",
+        "oracle_independence": "static_scan/oracle_independence.py",
+        "unfalsifiable_test": "static_scan/unfalsifiable_test.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/static-scan"
     },
     "structured-output": {
       "depends_on": [],
-      "exports": {},
+      "exports": {
+        "structured_output": "structured_output.py"
+      },
       "optional_depends_on": [
         "llm-client"
       ],
       "path": "new-new/structured-output"
     },
     "supply-chain-check": {
-      "depends_on": [],
-      "exports": {},
+      "depends_on": [
+        "container-kit",
+        "tf-bootstrap"
+      ],
+      "exports": {
+        "sbom": "sbom.py"
+      },
       "optional_depends_on": [],
       "path": "new-new/supply-chain-check"
     },
@@ -606,15 +867,52 @@
       "optional_depends_on": [],
       "path": "new-new/synth-data"
     },
+    "temporaries": {
+      "depends_on": [
+        "ground-rules"
+      ],
+      "exports": {
+        "deferral_markers": "temporaries/deferral_markers.py",
+        "exception_register": "temporaries/exception_register.py",
+        "owner_sweep": "temporaries/owner_sweep.py",
+        "plan_status": "temporaries/plan_status.py",
+        "suppression_hygiene": "temporaries/suppression_hygiene.py",
+        "temporary_lifecycle": "temporaries/temporary_lifecycle.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/temporaries"
+    },
     "tenant-isolation": {
-      "depends_on": [],
+      "depends_on": [
+        "column-actions",
+        "column-classify",
+        "data-classes"
+      ],
       "exports": {},
       "optional_depends_on": [],
       "path": "new-new/tenant-isolation"
     },
+    "testgate": {
+      "depends_on": [
+        "ground-rules"
+      ],
+      "exports": {
+        "blind_scanner": "testgate/blind_scanner.py",
+        "check_executed": "testgate/check_executed.py",
+        "gate_harness": "testgate/gate_harness.py",
+        "junit": "testgate/junit.py",
+        "refusal_registry": "testgate/refusal_registry.py",
+        "report_gate": "testgate/report_gate.py",
+        "suite_floor": "testgate/suite_floor.py"
+      },
+      "optional_depends_on": [],
+      "path": "libs/testgate"
+    },
     "tf-bootstrap": {
       "depends_on": [],
-      "exports": {},
+      "exports": {
+        "tf_bootstrap": "tf_bootstrap.py"
+      },
       "optional_depends_on": [],
       "path": "new-new/tf-bootstrap"
     },

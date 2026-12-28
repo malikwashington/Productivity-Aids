@@ -49,6 +49,15 @@
     },
     "security_ack_days": {
       "default": "3"
+    },
+    "tests_dir": {
+      "default": "tests"
+    },
+    "max_files_per_commit": {
+      "default": "1"
+    },
+    "one_file_branches": {
+      "default": "build/*"
     }
   },
   "modules": [
@@ -105,6 +114,24 @@
       "module": "git-hooks",
       "exclude": [
         "git-hooks.example.json"
+      ]
+    },
+    {
+      "module": "release-version",
+      "files": [
+        {
+          "from": "release.py",
+          "to": "tools/release-version/release.py"
+        }
+      ]
+    },
+    {
+      "module": "secrets-scan",
+      "files": [
+        {
+          "from": "secrets_scan.py",
+          "to": ".githooks/secrets_scan.py"
+        }
       ]
     },
     {

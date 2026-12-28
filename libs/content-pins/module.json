@@ -1,0 +1,13 @@
+{
+  "name": "content-pins",
+  "exports": {
+    "approval": "content_pins/approval.py",
+    "config_cache_key": "content_pins/config_cache_key.py",
+    "descriptor_identity": "content_pins/descriptor_identity.py",
+    "intent_pin": "content_pins/intent_pin.py",
+    "version_lock": "content_pins/version_lock.py",
+    "chain_verify": "content_pins/chain_verify.py"
+  },
+  "depends_on": ["ground-rules"],
+  "optional_depends_on": []
+}

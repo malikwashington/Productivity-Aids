@@ -14,6 +14,7 @@ Usage:
     python dq_assert.py compile   --suite suite.json --out <dir> [--dialect D]
     python dq_assert.py run       --suite suite.json --out <dir> (--sqlite <db> | --connect <module>
                                   --connect-env <ENV_VAR>) [--dialect D]
+                                  [--classified column_classes.csv | --raw-samples]
     python dq_assert.py bootstrap --columns <catalog>/columns.csv [--constraints constraints.csv]
                                   [--classified column_classes.csv] --out suite.json
 
@@ -27,7 +28,14 @@ Inputs:
                     The value is never printed.
     --columns       catalog-harvest columns.csv; --constraints the optional key list
                     (table_schema, table_name, constraint_type, column_name, ref_table_schema,
-                    ref_table_name, ref_column_name); --classified a column-classify output CSV
+                    ref_table_name, ref_column_name); --classified column-classify's
+                    column_classes.csv, read with its `load_classes`: a classified column's checks
+                    become error severity and gain a format check. Classes only steer severity here
+                    (no action, no destination), so no policy is needed.
+    run --classified  the same file: in failing sample rows, each value of a classified column is
+                    replaced by a short sha256 tag (columns matched case-insensitively).
+    run --raw-samples write the sample rows as read. With neither flag, results.json keeps only
+                    the failing count and the sample's column names.
 
 Outputs (compile): <out>/<nn>_<check>.sql and <out>/manifest.json
 Outputs (run):     <out>/results.json, <out>/junit.xml, <out>/results.md
@@ -42,6 +50,7 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime as dt
+import hashlib
 import importlib
 import importlib.util
 import json
@@ -56,6 +65,32 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 from _kitpath import resolve  # noqa: E402
+try:
+    sys.path.insert(0, str(resolve("sql-text", start=HERE)))
+    from sql_text import strip  # noqa: E402
+except LookupError as exc:  # a required module is not in the registry: bad input, exit 2
+    if __name__ != "__main__":
+        raise
+    print(f"dq-assert: required module missing: {exc}", file=sys.stderr)
+    sys.exit(2)
+
+
+_CLASSIFY = {}
+
+
+def column_classify():
+    """column-classify's exported module, loaded on first use: only --classified (bootstrap and run) reads it.
+    A missing module (LookupError) is bad input, so exit 2."""
+    if "mod" not in _CLASSIFY:
+        try:     # column_classify resolves its own dependencies as it loads: a LookupError there too
+            path = resolve("column-classify", "column_classify", start=HERE)
+            spec = importlib.util.spec_from_file_location("column_classify", str(path))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        except LookupError as e:
+            raise SystemExit(f"required module missing: {e}")
+        _CLASSIFY["mod"] = mod
+    return _CLASSIFY["mod"]
 
 
 def guardrail_path():
@@ -82,40 +117,8 @@ DML_DDL = re.compile(r"\b(INSERT|UPDATE|DELETE|MERGE|CREATE|DROP|ALTER|TRUNCATE|
                      r"PUT|REMOVE|OPTIMIZE|REFRESH|ANALYZE)\b", re.IGNORECASE)
 
 
-def _blank_literals(sql: str) -> str:
-    """Comments removed, string literals and quoted identifiers blanked: only keywords remain."""
-    out, i, n = [], 0, len(sql)
-    while i < n:
-        ch = sql[i]
-        if ch in ("'", '"', "`") or (ch == "[" and "]" in sql[i:]):
-            close = "]" if ch == "[" else ch
-            j = i + 1
-            while j < n:
-                if sql[j] == close:
-                    if close != "]" and j + 1 < n and sql[j + 1] == close:
-                        j += 2
-                        continue
-                    break
-                j += 1
-            out.append(" x ")
-            i = j + 1
-            continue
-        if sql.startswith("--", i):
-            j = sql.find("\n", i)
-            i = n if j == -1 else j
-            continue
-        if sql.startswith("/*", i):
-            j = sql.find("*/", i + 2)
-            i = n if j == -1 else j + 2
-            out.append(" ")
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
 def builtin_readonly(sql: str) -> None:
-    body = _blank_literals(sql).strip().rstrip(";").strip()
+    body = strip.blank_literals(sql).strip().rstrip(";").strip()
     if not body:
         raise ValueError("empty statement")
     if ";" in body:
@@ -348,7 +351,16 @@ def write_compiled(compiled: list, out: Path, dialect_name: str) -> None:
     (out / "manifest.json").write_text(json.dumps({"dialect": dialect_name, "checks": manifest}, indent=2), encoding="utf-8")
 
 
-def run_suite(compiled: list, conn) -> list:
+def tag(value) -> str:
+    """A classified value in a sample: a short sha256, so equal values still look equal."""
+    return "sha256:" + hashlib.sha256(str(value).encode("utf-8")).hexdigest()[:16]
+
+
+def run_suite(compiled: list, conn, classes=None, raw_samples=False) -> list:
+    """Run each check. A failing check's sample rows are written only as far as the caller allows:
+    with `classes` (column-classify's Classifications) every column that a row classifies is
+    replaced by its tag; with `raw_samples` the rows go out as read; with neither, only the
+    sample's column names are kept."""
     results = []
     for item in compiled:
         chk, sql = item["check"], item["sql"]
@@ -361,8 +373,19 @@ def run_suite(compiled: list, conn) -> list:
             if res["failing_count"]:
                 cur.execute(sql["sample"])
                 cols = [d[0] for d in cur.description]
-                res["sample"] = [dict(zip(cols, [v if isinstance(v, (int, float, str, type(None))) else str(v) for v in r]))
-                                 for r in cur.fetchall()]
+                rows = [dict(zip(cols, [v if isinstance(v, (int, float, str, type(None))) else str(v) for v in r]))
+                        for r in cur.fetchall()]
+                if classes is not None:
+                    obj = chk.get("table") or None
+                    hidden = {c for c in cols if any(r.classes for r in classes.rows_for(c, obj))}
+                    res["sample"] = [{c: (tag(v) if c in hidden and v is not None else v) for c, v in row.items()}
+                                     for row in rows]
+                    res["sample_values"] = "classified columns tagged"
+                elif raw_samples:
+                    res["sample"] = rows
+                else:
+                    res["sample_columns"] = cols
+                    res["sample_values"] = "withheld"
             res["status"] = "pass" if res["failing_count"] == 0 else "fail"
         except Exception as e:  # a check that cannot run is reported, not hidden
             res["status"] = "error"
@@ -444,10 +467,16 @@ def bootstrap(columns: Path, constraints=None, classified=None) -> dict:
             checks.append({"name": f"not_null_{t.split('.')[-1]}_{c}", "type": "not_null", "table": t,
                            "columns": [c], "severity": "warn"})
     if classified:
-        tagged = {}
-        for r in read_rows(classified):
-            if r.get("data_classes"):
-                tagged[(r.get("object", "").lower().split(".")[-1], r.get("column", "").lower())] = r["data_classes"]
+        cc = column_classify()
+        try:
+            rows = cc.load_classes(classified).rows
+        except cc.ClassifyError as e:
+            raise SystemExit(str(e))
+        found = {}      # objects are matched by their last part, so the classes of all of them are unioned
+        for r in rows:
+            if r.classes:
+                found.setdefault((r.object.lower().split(".")[-1], r.column.lower()), set()).update(r.classes)
+        tagged = {k: ";".join(sorted(v)) for k, v in found.items()}
         for chk in checks:
             for c in chk.get("columns") or [chk.get("column")]:
                 if (chk["table"].split(".")[-1], c) in tagged:
@@ -466,7 +495,7 @@ def bootstrap(columns: Path, constraints=None, classified=None) -> dict:
             "defaults": {"sample": 20}, "checks": checks}
 
 
-def main(argv=None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("compile", "run"):
@@ -478,12 +507,21 @@ def main(argv=None) -> int:
             p.add_argument("--sqlite", type=Path)
             p.add_argument("--connect")
             p.add_argument("--connect-env")
+            g = p.add_mutually_exclusive_group()
+            g.add_argument("--classified", type=Path,
+                           help="column-classify's column_classes.csv: classified values in samples are tagged")
+            g.add_argument("--raw-samples", action="store_true",
+                           help="write failing sample rows as read (default without --classified: column names only)")
     p = sub.add_parser("bootstrap")
     p.add_argument("--columns", type=Path, required=True)
     p.add_argument("--constraints", type=Path)
     p.add_argument("--classified", type=Path)
     p.add_argument("--out", type=Path, required=True)
-    a = ap.parse_args(argv)
+    return ap
+
+
+def main(argv=None) -> int:
+    a = build_parser().parse_args(argv)
     try:
         if a.cmd == "bootstrap":
             suite = bootstrap(a.columns, a.constraints, a.classified)
@@ -500,12 +538,21 @@ def main(argv=None) -> int:
             return 0
         if a.sqlite and not a.sqlite.is_file():
             raise SystemExit(f"sqlite database {a.sqlite} not found")
+        classes = None
+        if a.classified:
+            cc = column_classify()
+            try:
+                classes = cc.load_classes(a.classified)
+                for r in classes.rows:              # a case-only clash is refused now, not mid-run
+                    classes.rows_for(r.column, r.object)
+            except cc.ClassifyError as e:
+                raise SystemExit(str(e))
         conn = connect(a.sqlite, a.connect, a.connect_env)
     except SystemExit as e:
         print(f"[ERROR] {e}", file=sys.stderr)
         return 2
     try:
-        results = run_suite(compiled, conn)
+        results = run_suite(compiled, conn, classes, a.raw_samples)
     finally:
         conn.close()
     write_results(results, a.out, suite.get("name", a.suite.stem))

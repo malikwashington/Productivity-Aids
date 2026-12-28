@@ -3,6 +3,7 @@
   "name": "mcp-stdio",
   "version": "0.1.0",
   "category": "ai",
+  "depends_on": ["structured-output"],
   "purpose": "SDK-free MCP server (stdio JSON-RPC) with JSON-declared, schema-validated, audited, read-only-by-default tools, plus a contract probe",
   "stacks": [
     "any"

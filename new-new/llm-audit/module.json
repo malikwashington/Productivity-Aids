@@ -3,6 +3,7 @@
   "name": "llm-audit",
   "version": "0.1.0",
   "category": "ai",
+  "depends_on": ["holder-lock", "content-pins"],
   "optional_depends_on": ["llm-client"],
   "purpose": "Append-only hash-chained JSONL log of every model call: verify detects gaps, edits and reordering; report, CSV export, CEF/syslog.",
   "stacks": ["any", "python"],
@@ -14,7 +15,7 @@
   },
   "contributes": [
     {"from": "llm_audit.py", "to": "tools/llm-audit/llm_audit.py", "stacks": ["any"]},
-    {"from": "_holderlock.py", "to": "tools/llm-audit/_holderlock.py", "stacks": ["any"]},
+    {"from": "_kitpath.py", "to": "tools/llm-audit/_kitpath.py", "stacks": ["any"]},
     {"from": "siem/cef.py", "to": "tools/llm-audit/siem/cef.py", "stacks": ["any"]},
     {"from": "llm-audit.example.json", "to": "tools/llm-audit/llm-audit.json", "stacks": ["any"]}
   ],

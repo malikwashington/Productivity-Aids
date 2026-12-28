@@ -3,6 +3,7 @@
   "name": "policy-check",
   "version": "0.1.0",
   "category": "security",
+  "exports": {"tfjson": "_tfjson.py"},
   "purpose": "Policy-as-code over terraform show -json: data rules, custom escape hatch, expiring waivers, SARIF.",
   "stacks": ["terraform"],
   "entrypoints": {

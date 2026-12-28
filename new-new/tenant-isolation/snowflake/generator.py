@@ -9,11 +9,15 @@ from __future__ import annotations
 
 import tenant_isolation as ti
 
+# Keyed by tenant_isolation.mask_key: (action, keep_last, keep_domain). The masks fail closed: a
+# value of 4 characters or fewer, an empty value, NULL, or an address with no @ is all stars, and
+# keep_domain keeps only what follows the LAST @.
 MASK = {
-    "redact": "'****'",
-    "null": "NULL",
-    "last4": "'****' || RIGHT(val, 4)",
-    "email": "REGEXP_REPLACE(val, '^[^@]+', '****')",
+    ("redact", None, None): "'****'",
+    ("null", None, None): "NULL",
+    ("mask", 4, None): "CASE WHEN LENGTH(val) > 4 THEN '****' || RIGHT(val, 4) ELSE '****' END",
+    ("mask", None, True): "CASE WHEN POSITION('@', val) > 0 THEN '****@' || REVERSE(SPLIT_PART(REVERSE(val), '@', 1)) "
+                          "ELSE '****' END",
 }
 
 
@@ -54,7 +58,7 @@ CREATE OR REPLACE ROW ACCESS POLICY {sec}.TENANT_ROW_ACCESS AS (TENANT_VAL VARCH
                    f"ALTER TABLE {name} ADD ROW ACCESS POLICY {sec}.TENANT_ROW_ACCESS ON ({_u(t['tenant_key'])});\n")
         for m in t["masks"]:
             pol = f"{sec}.MASK_{_u(t['table'])}_{_u(m['column'])}"
-            masked = MASK[m["mask"]]
+            masked = MASK[ti.mask_key(m["action"])]
             if m["unmask_roles"]:
                 test = " OR ".join(f"IS_ROLE_IN_SESSION('{_u(r)}')" for r in m["unmask_roles"])
                 body = f"CASE WHEN {test} THEN val ELSE {masked} END"

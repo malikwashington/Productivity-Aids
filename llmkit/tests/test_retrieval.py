@@ -1,5 +1,6 @@
 import json
 import unittest
+from fractions import Fraction
 
 from llmkit import retrieval as rt
 from llmkit.dedupe import shingles
@@ -51,6 +52,24 @@ class RRFTest(unittest.TestCase):
         self.assertEqual(rt.rrf_fuse(["a", "b", "a", "c"]), ["a", "b", "c"])
         self.assertEqual(rt.rrf_fuse([], ["q"]), ["q"])
         self.assertEqual(rt.rrf_fuse(), [])
+
+    def test_rrf_scores_order_and_values(self):
+        out = rt.rrf_scores(["a", "b", "c"], ["c", "a", "d"])
+        self.assertEqual([i for i, _ in out], ["a", "c", "b", "d"])
+        self.assertEqual(out[0][1], Fraction(1, 61) + Fraction(1, 62))
+        self.assertEqual(out[2][1], Fraction(1, 62))
+
+    def test_rrf_fuse_is_the_projection_of_rrf_scores(self):
+        lists = (["a", "b", "c"], ["c", "a", "d"], ["d", "a"])
+        self.assertEqual(rt.rrf_fuse(*lists, k=10),
+                         [i for i, _ in rt.rrf_scores(*lists, k=10)])
+
+    def test_rrf_scores_with_key_keeps_the_earliest_object(self):
+        out = rt.rrf_scores([("a", 9), ("b", 8)], [("b", 1.0), ("c", 0.5)],
+                            key=lambda p: p[0])
+        self.assertEqual(out, [(("b", 8), Fraction(1, 62) + Fraction(1, 61)),
+                               (("a", 9), Fraction(1, 61)),
+                               (("c", 0.5), Fraction(1, 62))])
 
 
 SENT = "the board approved a new share buyback program worth two billion dollars"

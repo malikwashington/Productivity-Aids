@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 MODULE = Path(__file__).resolve().parent.parent
 RUNNER = MODULE / "hook_runner.py"
@@ -27,14 +28,11 @@ def git(repo, *args, check=True, env=None):
 
 
 class RepoCase(unittest.TestCase):
-    builtin = True
-
     def setUp(self):
         self.repo = Path(tempfile.mkdtemp())
         git(self.repo, "init", "-q", "-b", "main")
         git(self.repo, "config", "core.autocrlf", "false")
-        cfg = {"secrets_scan_path": "does-not-exist.py"} if self.builtin else {}
-        (self.repo / ".githooks.json").write_text(json.dumps(cfg), encoding="utf-8")
+        (self.repo / ".githooks.json").write_text("{}", encoding="utf-8")
 
     def tearDown(self):
         shutil.rmtree(self.repo, ignore_errors=True)
@@ -109,18 +107,119 @@ class PreCommitTests(RepoCase):
 
 
 class SiblingScannerTests(RepoCase):
-    builtin = False
+    def scanner(self):
+        return resolve("secrets-scan", "secrets_scan", start=hook_runner.HERE)
 
-    def test_uses_toolkit_scanner_when_present(self):
-        if resolve("secrets-scan", "secrets_scan", start=hook_runner.HERE, optional=True,
-                   fallback="skipping this test") is None:
-            self.skipTest("secrets-scan module not found through the registry")
+    def test_uses_toolkit_scanner(self):
         self.put("a.py", f"k = '{FAKE_KEY}'\n")
         code, out, _ = self.run_hook("pre-commit")
         self.assertEqual(code, 1)
         self.assertIn("aws-access-key", out)
+        hook_runner._SCANNER.clear()
+        self.addCleanup(hook_runner._SCANNER.clear)
         label, _ = hook_runner.secrets_scanner({"secrets_scan_path": None})
         self.assertIn("secrets_scan.py", label)
+
+    def test_the_patterns_have_one_owner(self):
+        for gone in ("BUILTIN_SECRETS", "PLACEHOLDER"):
+            self.assertFalse(hasattr(hook_runner, gone), gone)
+
+    def test_the_scanner_copy_in_the_repo_is_not_flagged_but_another_file_is(self):
+        scanner = self.scanner()
+        self.put("tools/ss/secrets_scan.py", scanner.read_bytes())
+        (self.repo / ".githooks.json").write_text(
+            json.dumps({"secrets_scan_path": str(self.repo / "tools/ss/secrets_scan.py")}), encoding="utf-8")
+        self.assertEqual(self.run_hook("pre-commit")[0], 0)
+        self.put("tools/other.py", scanner.read_bytes())
+        code, out, _ = self.run_hook("pre-commit")
+        self.assertEqual(code, 1)
+        self.assertIn("tools/other.py", out)
+
+    def test_a_scanner_path_that_is_missing_is_exit_2(self):
+        (self.repo / ".githooks.json").write_text(json.dumps({"secrets_scan_path": "nope.py"}), encoding="utf-8")
+        self.put("a.py", "x = 1\n")
+        code, _, err = self.run_hook("pre-commit")
+        self.assertEqual(code, 2, err)
+        self.assertIn("secrets scanner unavailable", err)
+
+    def test_a_scanner_that_will_not_load_is_exit_2(self):
+        self.put("bad_scan.py", "def scan_text(:\n")
+        (self.repo / ".githooks.json").write_text(
+            json.dumps({"secrets_scan_path": str(self.repo / "bad_scan.py")}), encoding="utf-8")
+        self.put("a.py", "x = 1\n")
+        self.assertEqual(self.run_hook("pre-commit")[0], 2)
+
+
+class BaselineTests(RepoCase):
+    def baseline(self, entries):
+        (self.repo / ".githooks").mkdir(exist_ok=True)
+        (self.repo / ".githooks/secrets-baseline.json").write_text(json.dumps({"allow": entries}), encoding="utf-8")
+
+    def test_baseline_suppresses_a_known_finding(self):
+        self.put("docs/example.md", f"key = '{FAKE_KEY}'\n")
+        self.put("src/real.py", f"key = '{FAKE_KEY}'\n")
+        self.baseline([{"path": "docs/example.md", "kind": "aws-access-key", "reason": "documents the format"}])
+        code, out, _ = self.run_hook("pre-commit")
+        self.assertEqual(code, 1)
+        self.assertIn("src/real.py", out)
+        self.assertNotIn("docs/example.md", out)
+
+    def test_baseline_covers_only_the_listed_kind(self):
+        self.put("docs/example.md", f"key = '{FAKE_KEY}'\n{PEM}\n")
+        self.baseline([{"path": "docs/example.md", "kind": "aws-access-key", "reason": "documents the format"}])
+        code, out, _ = self.run_hook("pre-commit")
+        self.assertEqual(code, 1)
+        self.assertIn("private-key", out)
+        self.assertNotIn("aws-access-key", out)
+
+    def test_a_listed_file_alone_passes(self):
+        self.put("docs/example.md", f"key = '{FAKE_KEY}'\n")
+        self.baseline([{"path": "docs/example.md", "kind": "aws-access-key", "reason": "documents the format"}])
+        self.assertEqual(self.run_hook("pre-commit")[0], 0)
+
+    def test_a_malformed_baseline_is_exit_2(self):
+        (self.repo / ".githooks").mkdir()
+        (self.repo / ".githooks/secrets-baseline.json").write_text('{"allow": [{"path": "a"}]}', encoding="utf-8")
+        self.put("a.py", "x = 1\n")
+        self.assertEqual(self.run_hook("pre-commit")[0], 2)
+
+
+class CommitHeaderTests(unittest.TestCase):
+    def test_commit_header_uses_release_version(self):
+        mod = hook_runner.release_module()
+        seen = []
+        real = mod.HEADER
+
+        class Spy:
+            def match(self, subject):
+                seen.append(subject)
+                return real.match(subject)
+
+        with mock.patch.object(mod, "HEADER", Spy()):
+            self.assertEqual(hook_runner.check_commit_msg("feat!: x", hook_runner.DEFAULTS), [])
+            self.assertTrue(hook_runner.check_commit_msg("added stuff", hook_runner.DEFAULTS))
+        self.assertEqual(seen, ["feat!: x", "added stuff"])
+
+    def test_the_policy_stays_here(self):
+        cfg = {"commit_msg": {"types": ["feat"], "max_subject": 20, "require_scope": True, "allow_prefixes": ["Merge "]}}
+        check = hook_runner.check_commit_msg
+        self.assertEqual(check("feat(api): ok", cfg), [])
+        self.assertTrue(check("feat: no scope", cfg))
+        self.assertTrue(check("fix(api): type not allowed", cfg))
+        self.assertTrue(check("feat(api): " + "x" * 30, cfg))
+        self.assertEqual(check("Merge branch 'x'", cfg), [])
+
+    def test_scope_pattern_defaults_to_the_old_rule_and_is_configurable(self):
+        check, cfg = hook_runner.check_commit_msg, hook_runner.DEFAULTS
+        self.assertEqual(check("feat(api/v2): ok", cfg), [])
+        self.assertTrue(check("feat(Foo Bar): x", cfg))
+        loose = {"commit_msg": dict(cfg["commit_msg"], scope_pattern=r"[A-Za-z ]+")}
+        self.assertEqual(check("feat(Foo Bar): x", loose), [])
+        self.assertTrue(check("feat(a1): x", loose))
+
+    def test_a_type_with_a_hyphen_cannot_match_header(self):
+        cfg = {"commit_msg": {"types": ["feat-x"], "max_subject": 72, "allow_prefixes": []}}
+        self.assertTrue(hook_runner.check_commit_msg("feat-x: y", cfg))
 
 
 class MessageAndBranchTests(RepoCase):
@@ -181,6 +280,13 @@ class InstallEndToEndTests(RepoCase):
             self.skipTest("no sh")
         dest = self.repo / ".githooks"
         shutil.copytree(MODULE, dest, ignore=shutil.ignore_patterns("tests", "__pycache__"))
+        # what a generated project carries: the two modules git-hooks depends on, and a registry naming them
+        for name, export, rel in (("secrets-scan", "secrets_scan", "secrets_scan.py"), ("release-version", "release", "release.py")):
+            shutil.copy(resolve(name, export, start=MODULE), dest / rel)
+        (self.repo / "registry.json").write_text(json.dumps({"version": 1, "modules": {
+            "git-hooks": {"path": ".githooks", "exports": {}},
+            "secrets-scan": {"path": ".githooks", "exports": {"secrets_scan": "secrets_scan.py"}},
+            "release-version": {"path": ".githooks", "exports": {"release": "release.py"}}}}), encoding="utf-8")
         p = subprocess.run(["sh", str(dest / "install.sh"), "--repo", str(self.repo)], cwd=self.repo,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.assertEqual(p.returncode, 0, p.stderr)

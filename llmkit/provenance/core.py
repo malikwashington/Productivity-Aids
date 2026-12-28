@@ -41,7 +41,7 @@ VERDICT_SCHEMA = {
     "type": "object",
     "properties": {
         "verdict": {"type": "string", "enum": list(VERDICTS)},
-        "claims": {"type": "array", "items": {
+        "claims": {"type": "array", "minItems": 0, "items": {
             "type": "object",
             "properties": {
                 "claim": {"type": "string"},

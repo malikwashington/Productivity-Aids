@@ -48,9 +48,17 @@ class RegistryResolveTests(unittest.TestCase):
         self.tmp = Path(tmp.name)
 
     def test_llm_client_is_found_through_the_registry(self):
-        near = relocated(self.tmp, ["llm-client", "llm-audit"])
+        near = relocated(self.tmp, ["llm-client", "llm-audit", "llmkit", "holder-lock"])
         rl = load(near, "rag_lite.py", "rl_reloc")
         self.assertIsNotNone(rl._llm_module())
+
+    def test_llmkit_is_found_through_the_registry(self):
+        near = relocated(self.tmp, ["llmkit"])
+        far = (self.tmp / "far").resolve()
+        before = list(sys.path)
+        self.addCleanup(lambda: sys.path.__setitem__(slice(None), before))
+        load(near, "rag_lite.py", "rl_reloc_kit")
+        self.assertIn(far, [Path(p).resolve() for p in sys.path])
 
 
 if __name__ == "__main__":

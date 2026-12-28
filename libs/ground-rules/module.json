@@ -1,0 +1,12 @@
+{
+  "name": "ground-rules",
+  "exports": {
+    "errors": "ground_rules/errors.py",
+    "require": "ground_rules/require.py",
+    "verdict": "ground_rules/verdict.py",
+    "canonical": "ground_rules/canonical.py",
+    "contract": "ground_rules/contract.py"
+  },
+  "depends_on": [],
+  "optional_depends_on": []
+}

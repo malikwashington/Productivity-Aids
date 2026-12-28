@@ -15,8 +15,8 @@ Inputs:
     --strict     requirements lines must also carry --hash=sha256:...
     --json       machine-readable findings instead of text lines
 
-Checks (rule ids):
-    gha-unpinned            GitHub `uses:` not pinned to a 40-hex commit SHA
+Checks (rule ids). GitHub `uses:` pins are not checked here: pipeline-lint (GHA001) owns them.
+Docker and Terraform pins are checked by container-kit and tf-bootstrap; the ids below are kept.
     docker-from-unpinned    Dockerfile/Containerfile FROM without @sha256:<64 hex>
     req-unpinned            requirements line without ==
     req-no-hash             (strict) requirements line without --hash=sha256:
@@ -36,48 +36,43 @@ Exit codes: 0 clean, 1 findings, 2 bad input or config.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
 import sys
+from pathlib import Path
 from urllib.parse import urlparse
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
 import lockfiles  # noqa: E402
+from _kitpath import resolve  # noqa: E402
 
-SHA40 = re.compile(r"^[0-9a-f]{40}$")
-DIGEST = re.compile(r"@sha256:[0-9a-f]{64}\b")
-USES = re.compile(r"""^\s*-?\s*uses:\s*["']?([^"'\s#]+)""")
 DEFAULT_REGISTRIES = ["registry.npmjs.org"]
+
+
+_OWNERS = {}
+
+
+def _load(module, export):
+    spec = importlib.util.spec_from_file_location(export, str(resolve(module, export, start=HERE)))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[export] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def owner(export):
+    """The exported file of the module that owns a check, loaded once. Missing -> LookupError."""
+    if export not in _OWNERS:
+        module = {"container_lint": "container-kit", "tf_bootstrap": "tf-bootstrap"}[export]
+        _OWNERS[export] = _load(module, export)
+    return _OWNERS[export]
 
 
 def finding(path, line, rule, msg):
     return {"path": path, "line": line or 1, "rule": rule, "msg": msg}
-
-
-# --------------------------------------------------------------------------- GitHub Actions
-def check_github(text, rel):
-    out = []
-    for no, line in enumerate(text.splitlines(), 1):
-        m = USES.match(line)
-        if not m:
-            continue
-        ref = m.group(1)
-        if ref.startswith("./") or ref.startswith("docker://"):
-            if ref.startswith("docker://") and not DIGEST.search(ref):
-                out.append(finding(rel, no, "gha-unpinned", "%s: docker action without @sha256" % ref))
-            continue
-        _, _, version = ref.partition("@")
-        if not SHA40.match(version):
-            out.append(finding(rel, no, "gha-unpinned",
-                               "%s: pin to a full 40-hex commit SHA (add '# vX' comment)" % ref))
-    return out
-
-
-def is_workflow(rel):
-    low = rel.lower()
-    return ((low.startswith(".github/workflows/") or "/.github/workflows/" in low)
-            and low.endswith((".yml", ".yaml"))) or os.path.basename(low) in ("action.yml", "action.yaml")
 
 
 # --------------------------------------------------------------------------- Dockerfile
@@ -87,43 +82,12 @@ def is_dockerfile(name):
             or low.endswith(".dockerfile") or low.endswith(".containerfile"))
 
 
-def docker_instructions(text):
-    """Yield (line_no, instruction_upper, args) with \\ continuations joined."""
-    buf, start = "", 0
-    for no, raw in enumerate(text.splitlines(), 1):
-        s = raw.strip()
-        if not buf and (not s or s.startswith("#")):
-            continue
-        if not buf:
-            start = no
-        if s.endswith("\\"):
-            buf += s[:-1] + " "
-            continue
-        buf += s
-        parts = buf.split(None, 1)
-        yield start, parts[0].upper(), parts[1] if len(parts) > 1 else ""
-        buf = ""
-    if buf:
-        parts = buf.split(None, 1)
-        yield start, parts[0].upper(), parts[1] if len(parts) > 1 else ""
-
-
 def check_dockerfile(text, rel):
-    out, stages = [], set()
-    for no, ins, args in docker_instructions(text):
-        if ins != "FROM":
-            continue
-        toks = [t for t in args.split() if not t.startswith("--")]
-        if not toks:
-            continue
-        image = toks[0]
-        if len(toks) >= 3 and toks[1].lower() == "as":
-            stages.add(toks[2].lower())
-        if image.lower() == "scratch" or image.lower() in stages:
-            continue
-        if not DIGEST.search(image):
-            out.append(finding(rel, no, "docker-from-unpinned", "%s: pin with @sha256:<digest>" % image))
-    return out
+    """container-kit's `from-digest` finding, under this tool's rule id.
+
+    A template placeholder digest (`from-placeholder`) is no pin either, so it maps too."""
+    return [finding(rel, no, "docker-from-unpinned", msg)
+            for no, rule, msg in owner("container_lint").lint_text(text, path=rel) if rule in ("from-digest", "from-placeholder")]
 
 
 # --------------------------------------------------------------------------- requirements
@@ -199,40 +163,21 @@ def check_package_lock(text, rel, registries):
 
 
 # --------------------------------------------------------------------------- Terraform
-TF_EXACT = re.compile(r'^\s*(=\s*)?\d+\.\d+\.\d+([-+][\w.]+)?\s*$')
-TF_PESS = re.compile(r'^\s*~>\s*\d+\.\d+(\.\d+)?\s*$')
-
-
 def check_terraform_text(text, rel):
-    """-> (findings, has_required_providers). Brace-counting scan of required_providers blocks."""
+    """-> (findings, has_required_providers). Versions are judged by tf-bootstrap's pin_ok."""
+    tfb = owner("tf_bootstrap")
+    clean = tfb.strip_comments(text)
+    lines = clean.splitlines()
     out, has_rp = [], False
-    lines = text.splitlines()
-    i = 0
-    while i < len(lines):
-        if re.match(r"^\s*required_providers\s*\{", lines[i]):
-            has_rp = True
-            depth = lines[i].count("{") - lines[i].count("}")
-            i += 1
-            entry, entry_line, version = None, 0, None
-            while i < len(lines) and depth > 0:
-                l = re.sub(r"(#|//).*$", "", lines[i])
-                m = re.match(r"^\s*([A-Za-z0-9_-]+)\s*=\s*\{", l)
-                if m and depth == 1:
-                    entry, entry_line, version = m.group(1), i + 1, None
-                vm = re.search(r'\bversion\s*=\s*"([^"]*)"', l)
-                if vm and entry:
-                    version = vm.group(1)
-                depth += l.count("{") - l.count("}")
-                if entry and depth == 1:
-                    if version is None:
-                        out.append(finding(rel, entry_line, "tf-provider-version", "%s: no version" % entry))
-                    elif not (TF_EXACT.match(version) or TF_PESS.match(version)):
-                        out.append(finding(rel, entry_line, "tf-provider-version",
-                                           '%s: "%s" is a range; use an exact or ~> version' % (entry, version)))
-                    entry = None
-                i += 1
-            continue
-        i += 1
+    for _, body in tfb.blocks(clean, "required_providers"):
+        has_rp = True
+        for name, p in tfb.parse_required_providers(body).items():
+            line = next((i for i, l in enumerate(lines, 1) if re.match(r"^\s*%s\s*=" % re.escape(name), l)), 1)
+            if p["version"] is None:
+                out.append(finding(rel, line, "tf-provider-version", "%s: no version" % name))
+            elif not tfb.pin_ok(p["version"]):
+                out.append(finding(rel, line, "tf-provider-version",
+                                   '%s: "%s" is a range; use an exact or ~> version' % (name, p["version"])))
     return out, has_rp
 
 
@@ -276,9 +221,7 @@ def scan(root, strict=False, registries=None, ignore_paths=(), ignore_rules=()):
         name = os.path.basename(path)
         low = name.lower()
         try:
-            if is_workflow(rel):
-                findings += check_github(lockfiles.read_text(path), rel)
-            elif is_dockerfile(name):
+            if is_dockerfile(name):
                 findings += check_dockerfile(lockfiles.read_text(path), rel)
             elif lockfiles.classify(name) == "requirements":
                 findings += check_requirements(lockfiles.read_text(path), rel, strict)
@@ -301,9 +244,9 @@ def scan(root, strict=False, registries=None, ignore_paths=(), ignore_rules=()):
         except OSError as exc:
             findings.append(finding(rel, 1, "unreadable", str(exc)))
     for d, rel in sorted(tf_dirs.items()):
-        if not os.path.exists(os.path.join(d, ".terraform.lock.hcl")):
-            findings.append(finding(rel, 1, "tf-no-lockfile",
-                                    "required_providers but no .terraform.lock.hcl; run `terraform providers lock`"))
+        for f in owner("tf_bootstrap").check_dir(Path(d), []):
+            if f["code"] == "NO_LOCK_FILE":
+                findings.append(finding(rel, 1, "tf-no-lockfile", f["message"]))
     findings = [f for f in findings if f["rule"] not in ignore_rules]
     findings.sort(key=lambda f: (f["path"], f["line"], f["rule"]))
     return findings
@@ -338,9 +281,13 @@ def main(argv=None):
     except SystemExit as exc:
         print(exc, file=sys.stderr)
         return 2
-    findings = scan(a.root, strict=a.strict or bool(cfg.get("strict")),
-                    registries=cfg.get("allowed_registries"),
-                    ignore_paths=cfg.get("ignore_paths", []), ignore_rules=cfg.get("ignore_rules", []))
+    try:
+        findings = scan(a.root, strict=a.strict or bool(cfg.get("strict")),
+                        registries=cfg.get("allowed_registries"),
+                        ignore_paths=cfg.get("ignore_paths", []), ignore_rules=cfg.get("ignore_rules", []))
+    except LookupError as exc:
+        print("error: %s" % exc, file=sys.stderr)
+        return 2
     if a.json:
         print(json.dumps(findings, indent=2))
     else:

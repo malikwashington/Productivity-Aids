@@ -1,4 +1,4 @@
-"""Model transports, and pulling a JSON answer out of a model's reply.
+"""Model transports.
 
 A runner is any callable `runner(prompt: str, *, label: str = "") -> str` that sends
 the prompt unchanged and returns the reply text. Everything else (prompt assembly,
@@ -8,13 +8,12 @@ Claude CLI for an HTTP API, a local model or a test fake changes nothing else.
 """
 from __future__ import annotations
 
-import json
 import shutil
 import subprocess
 import tempfile
 from typing import Callable, Protocol
 
-__all__ = ["Runner", "RunnerError", "claude_cli", "extract_json"]
+__all__ = ["Runner", "RunnerError", "claude_cli"]
 
 
 class Runner(Protocol):
@@ -64,52 +63,3 @@ def claude_cli(model: str | None = None, *, timeout: float = 900,
 
     runner.argv = argv                     # for logging what will run
     return runner
-
-
-def _match_object(text: str, start: int) -> int:
-    """Index just past the `}` that closes the object opening at `start`, or -1 if the
-    reply was cut off. Braces inside string literals do not count."""
-    depth, in_str, esc = 0, False, False
-    for j in range(start, len(text)):
-        c = text[j]
-        if in_str:
-            if esc:
-                esc = False
-            elif c == "\\":
-                esc = True
-            elif c == '"':
-                in_str = False
-            continue
-        if c == '"':
-            in_str = True
-        elif c == "{":
-            depth += 1
-        elif c == "}":
-            depth -= 1
-            if depth == 0:
-                return j + 1
-    return -1
-
-
-def extract_json(text: str, envelope_key: str | None = None) -> dict | None:
-    """The JSON object in a model reply that also contains prose or code fences.
-
-    With `envelope_key`, anchors on `{"<key>"` first, because the first `{` in a reply
-    is often an echoed schema or an example; falls back to the first `{`. Returns None
-    when there is no complete object or it does not parse. The caller validates the
-    shape."""
-    if not isinstance(text, str):
-        return None
-    i = text.find('{"' + envelope_key + '"') if envelope_key else -1
-    if i == -1:
-        i = text.find("{")
-    if i == -1:
-        return None
-    end = _match_object(text, i)
-    if end == -1:
-        return None
-    try:
-        obj = json.loads(text[i:end])
-    except ValueError:
-        return None
-    return obj if isinstance(obj, dict) else None

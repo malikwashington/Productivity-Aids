@@ -1,0 +1,8 @@
+{
+  "name": "holder-lock",
+  "exports": {
+    "lock": "holder_lock/lock.py"
+  },
+  "depends_on": [],
+  "optional_depends_on": []
+}

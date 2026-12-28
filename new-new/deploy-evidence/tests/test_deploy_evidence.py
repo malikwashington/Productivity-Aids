@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -195,7 +196,8 @@ class PacketTests(unittest.TestCase):
 
     def test_packet_seal_and_tamper(self):
         junit = self.tmp / "junit.xml"
-        junit.write_text('<testsuite tests="5" failures="1" errors="0"></testsuite>')
+        junit.write_text('<testsuite tests="5" failures="1" errors="0">'
+                         + '<testcase name="a"/>' * 4 + '<testcase name="b"><failure/></testcase></testsuite>')
         att = self.tmp / "att"
         att.mkdir()
         (att / "app.intoto.jsonl").write_text("{}\n")
@@ -264,6 +266,59 @@ class PacketTests(unittest.TestCase):
         self.assertIn("not signed", msg)
 
 
+class JunitSummaryTests(unittest.TestCase):
+    """ci_summary reads JUnit through testgate `junit`, the one parser."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def summary(self, xml):
+        p = self.tmp / "r.xml"
+        p.write_text(xml, encoding="utf-8")
+        return de.ci_summary(p)
+
+    def test_plain_report_unchanged(self):
+        # golden, recorded from 15d100a before the switch
+        self.assertEqual(self.summary('<testsuite tests="2" failures="1" errors="0"><testcase name="a"/>'
+                                      '<testcase name="b"><failure/></testcase></testsuite>'), "2 tests, 1 failed")
+        self.assertEqual(self.summary('<testsuite tests="2" failures="0" errors="1"><testcase name="a"/>'
+                                      '<testcase name="b"><error/></testcase></testsuite>'), "2 tests, 1 failed")
+        self.assertEqual(self.summary('<testsuites><testsuite tests="1"><testcase/></testsuite><testsuite tests="2" '
+                                      'failures="1"><testcase/><testcase><failure/></testcase></testsuite></testsuites>'),
+                         "3 tests, 1 failed")
+        self.assertEqual(self.summary("<testsuites/>"), "0 tests, 0 failed")
+        self.assertEqual(self.summary("<testsuite"), "not parseable as XML")
+
+    def test_nested_suites_counted_once(self):
+        # Regression test: the old code did not double-count either; this fixture has no suite
+        # attributes, with which the old code reported "0 tests".
+        self.assertEqual(self.summary("<testsuites><testsuite><testsuite><testcase/><testcase/><testcase/>"
+                                      "</testsuite></testsuite></testsuites>"), "3 tests, 0 failed")
+
+    def test_doctype_refused(self):
+        xml = '<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "b">]><testsuite><testcase/></testsuite>'
+        self.assertEqual(self.summary(xml), "JUnit report not read: DOCTYPE/ENTITY declarations are refused")
+
+    def test_nested_testcase_refused(self):
+        self.assertEqual(self.summary("<testsuite><testcase><testcase/></testcase></testsuite>"),
+                         "JUnit report not read: a testcase nested in a testcase is refused")
+
+    def test_declared_failures_without_failure_elements_is_not_zero_failed(self):
+        # The old reader printed "3 tests, 3 failed" here; counting the cases alone would print "0 failed".
+        out = self.summary('<testsuite tests="3" failures="3"><testcase/><testcase/><testcase/></testsuite>')
+        self.assertNotIn("0 failed", out)
+        self.assertIn("contradict", out)
+        self.assertIn("failures=3", out)   # testgate's declared-vs-counted detail is carried
+
+    def test_summary_comes_from_testgate_junit(self):
+        junit = de._junit()
+        with mock.patch.object(junit, "counts_of",
+                               return_value=junit.Counts(passed=6, failed=1, errors=1, skipped=0, collected=8)) as m:
+            self.assertEqual(self.summary("<testsuite/>"), "8 tests, 2 failed")
+        m.assert_called_once()
+
+
 class ConcurrentAppendTests(unittest.TestCase):
     def test_concurrent_appends_keep_one_chain(self):
         tmp = Path(tempfile.mkdtemp())
@@ -296,7 +351,8 @@ class HeldLockTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         ledger, src = tmp / "ledger.jsonl", tmp / "rec.json"
         src.write_text(json.dumps(rec()))
-        from _holderlock import HolderLock
+        sys.path.insert(0, str(de.resolve("holder-lock", start=HERE)))
+        from holder_lock.lock import HolderLock
         real = de._ledger_lock
         de._ledger_lock = lambda path: HolderLock(path.with_name(path.name + ".lock"), timeout=0.2)
         self.addCleanup(setattr, de, "_ledger_lock", real)
@@ -306,6 +362,126 @@ class HeldLockTests(unittest.TestCase):
         self.assertIn("ledger.jsonl.lock", out)
         self.assertNotIn("Traceback", out)
         self.assertFalse(ledger.exists())
+
+def _chain_verify_lib():
+    from _kitpath import resolve
+    lib = str(resolve("content-pins", start=HERE))
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    from content_pins import chain_verify
+    return chain_verify
+
+
+GOLDEN = json.loads("[" + ",".join((HERE / "golden_ledger.jsonl").read_text(encoding="utf-8").splitlines()) + "]")
+
+
+def _mut(entries, index, **changes):
+    out = json.loads(json.dumps(entries))
+    for key, value in changes.items():
+        if value is DROP:
+            del out[index][key]
+        else:
+            out[index][key] = value
+    return out
+
+
+DROP = object()
+
+
+class ChainVerifyTests(unittest.TestCase):
+    """The golden ledger was written by the pre-chain_verify code (ce8613f); the expected problem lists
+    are what that code printed for the same tampered copies."""
+
+    def cases(self):
+        g = GOLDEN
+        return {
+            "clean": (g, []),
+            "empty": ([], []),
+            "edited": (_mut(g, 1, env="dev"),
+                       ["line 2: break - entry content does not match its sha256 (edited)"]),
+            "gap": ([g[0], g[2], g[3]],
+                    ["line 2: gap - seq 3, expected 2",
+                     "line 2: break - prev_sha256 does not match the previous entry"]),
+            "swap": ([g[0], g[2], g[1], g[3]],
+                     ["line 2: gap - seq 3, expected 2",
+                      "line 2: break - prev_sha256 does not match the previous entry",
+                      "line 3: reorder - seq 2, expected 4",
+                      "line 3: break - prev_sha256 does not match the previous entry",
+                      "line 4: gap - seq 4, expected 3",
+                      "line 4: break - prev_sha256 does not match the previous entry"]),
+            "bad link": (_mut(g, 2, prev_sha256="f" * 64),
+                         ["line 3: break - prev_sha256 does not match the previous entry",
+                          "line 3: break - entry content does not match its sha256 (edited)"]),
+            "bad genesis": (_mut(g, 0, prev_sha256="f" * 64),
+                            ["line 1: break - prev_sha256 does not match the previous entry",
+                             "line 1: break - entry content does not match its sha256 (edited)"]),
+            "head cut": (g[1:],
+                         ["line 1: gap - seq 2, expected 1",
+                          "line 1: break - prev_sha256 does not match the previous entry"]),
+            "duplicate": ([g[0], g[1], g[1], g[2]],
+                          ["line 3: reorder - seq 2, expected 3",
+                           "line 3: break - prev_sha256 does not match the previous entry"]),
+            "string seq": (_mut(g, 3, seq="x"),
+                           ["line 4: gap - seq x, expected 4",
+                            "line 4: break - entry content does not match its sha256 (edited)"]),
+            "sha dropped, next link dropped": (
+                _mut(_mut(g, 1, sha256=DROP), 2, prev_sha256=DROP),
+                ["line 2: break - entry content does not match its sha256 (edited)",
+                 "line 3: break - entry content does not match its sha256 (edited)"]),
+        }
+
+    def test_existing_chain_still_verifies(self):
+        self.assertEqual(de.chain_problems(GOLDEN), [])
+        self.assertEqual([e["sha256"] for e in GOLDEN], [de.entry_hash(e) for e in GOLDEN])
+        self.assertEqual(GOLDEN[0]["sha256"],
+                         "52a96b077fbb31800d255da27ca0bab5e33d9e6d1e2ae24d5b8382aa03723e0b")
+
+    def test_golden_ledger_verifies_through_the_cli(self):
+        ledger = Path(tempfile.mkdtemp()) / "ledger.jsonl"
+        self.addCleanup(shutil.rmtree, ledger.parent, ignore_errors=True)
+        shutil.copy(HERE / "golden_ledger.jsonl", ledger)
+        code, out = run("verify", "--ledger", str(ledger))
+        self.assertEqual(code, 0, out)
+        self.assertIn("ok - 4 entries, head 7cd54927", out)
+
+    def test_edited_entry_is_reported_as_before(self):
+        for name, (entries, expected) in self.cases().items():
+            with self.subTest(name):
+                self.assertEqual(de.chain_problems(entries), expected)
+
+    def test_empty_ledger_verifies_clean_as_before(self):
+        self.assertEqual(de.chain_problems([]), [])
+        ledger = Path(tempfile.mkdtemp()) / "none.jsonl"
+        self.addCleanup(shutil.rmtree, ledger.parent, ignore_errors=True)
+        code, out = run("verify", "--ledger", str(ledger))
+        self.assertEqual(code, 0, out)
+        self.assertIn("ok - 0 entries", out)
+
+    def test_uses_content_pins(self):
+        cv = _chain_verify_lib()
+        seen = []
+        real = cv.verify
+
+        def spy(records, **kw):
+            seen.append([r.index for r in records])
+            return real(records, **kw)
+
+        with mock.patch.object(cv, "verify", spy):
+            self.assertEqual(de.chain_problems(GOLDEN), [])
+        self.assertEqual(seen, [[0, 1, 2, 3]])
+
+    def test_a_break_the_library_reports_is_reported(self):
+        cv = _chain_verify_lib()
+        stub = cv.Report(cv.BROKEN, (cv.Break(2, "stubbed"),), 0, 3)
+        with mock.patch.object(cv, "verify", return_value=stub):
+            self.assertEqual(de.chain_problems(GOLDEN),
+                             ["line 3: break - prev_sha256 does not match the previous entry"])
+
+    def test_the_module_keeps_no_walk_of_its_own(self):
+        source = (HERE.parent / "deploy_evidence.py").read_text(encoding="utf-8")
+        self.assertNotIn("entry_hash(e) != ", source)
+        self.assertNotIn('e.get("prev_sha256") != prev', source)
+
 
 if __name__ == "__main__":
     unittest.main()

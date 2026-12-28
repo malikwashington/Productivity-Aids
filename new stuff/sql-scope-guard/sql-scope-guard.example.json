@@ -1,8 +1,0 @@
-{
-  "dialect": "databricks",
-  "sqlFields": ["sql", "query", "statement"],
-  "allowSelectStar": false,
-  "allowCountStar": true,
-  "requireNarrowingWhere": true,
-  "rejectAlwaysTrue": true
-}

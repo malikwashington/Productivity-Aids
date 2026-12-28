@@ -49,6 +49,15 @@
     },
     "security_ack_days": {
       "default": "3"
+    },
+    "tests_dir": {
+      "default": "tests"
+    },
+    "max_files_per_commit": {
+      "default": "1"
+    },
+    "one_file_branches": {
+      "default": "build/*"
     }
   },
   "modules": [
@@ -113,6 +122,24 @@
       ]
     },
     {
+      "module": "release-version",
+      "files": [
+        {
+          "from": "release.py",
+          "to": "tools/release-version/release.py"
+        }
+      ]
+    },
+    {
+      "module": "secrets-scan",
+      "files": [
+        {
+          "from": "secrets_scan.py",
+          "to": ".githooks/secrets_scan.py"
+        }
+      ]
+    },
+    {
       "module": "ci-entrypoint",
       "stacks": [
         "python",
@@ -157,10 +184,6 @@
         {
           "from": "redact.py",
           "to": "tools/redact/redact.py"
-        },
-        {
-          "from": "_tokenizer.py",
-          "to": "tools/redact/_tokenizer.py"
         }
       ]
     },
@@ -170,6 +193,10 @@
         {
           "from": "llm_eval.py",
           "to": "tools/llm-eval/llm_eval.py"
+        },
+        {
+          "from": "engine_attestation.py",
+          "to": "tools/llm-eval/engine_attestation.py"
         }
       ]
     },
@@ -181,6 +208,10 @@
         {
           "from": "prompt_registry.py",
           "to": "tools/prompt-registry/prompt_registry.py"
+        },
+        {
+          "from": "_kitpath.py",
+          "to": "tools/prompt-registry/_kitpath.py"
         },
         {
           "from": "prompts/cited-answer.md",
@@ -242,10 +273,6 @@
     {
       "from": "templates/rag-app/githooks.json",
       "to": ".githooks.json"
-    },
-    {
-      "from": "templates/common/githooks/secrets_scan.py",
-      "to": ".githooks/secrets_scan.py"
     },
     {
       "from": "templates/rag-app/secrets-baseline.json",

@@ -1,7 +1,9 @@
 """Offline tests for data_profile.py (stdlib + sqlite3 only)."""
 import contextlib
+import csv
 import io
 import json
+import shlex
 import sqlite3
 import sys
 import tempfile
@@ -17,6 +19,45 @@ def run(args):
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         return dp.main(args)
 
+
+def run_err(args):
+    err = io.StringIO()
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+        return dp.main(args), err.getvalue()
+
+
+DECISION = {"by": "privacy-officer", "justification": "fixture policy for the profile tests", "covers": ["tests"]}
+
+
+def policy_doc(version="test.1", **rules):
+    return {"version": version, "classes": {
+        name: {"severity": "high", "decision": DECISION, "rules": r} for name, r in rules.items()}}
+
+
+# contact may be released as is; financial has no release rule (a gap, so drop).
+POLICY = policy_doc(person_identifier={"release": "drop", "dev_copy": "hmac"}, contact={"release": "keep"},
+                    financial={"dev_copy": "null"})
+CSV_FIELDS = ["object", "column", "data_classes", "extends", "overrides", "severity", "matched_on",
+              "gated", "gate", "finding", "definition", "policy_version", "policy_sha256"]
+
+
+def override(destination, action):
+    return {"destination": destination, "action": action, "reason": "fixture override", "decision": DECISION}
+
+
+def write_classes(path, rows, policy):
+    """A column_classes.csv as column-classify writes it. rows: (object, column, classes, overrides)."""
+    parsed = dp.parse_policy(policy)
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=CSV_FIELDS, lineterminator="\n")
+        w.writeheader()
+        for obj, column, classes, overrides in rows:
+            w.writerow({"object": obj, "column": column, "data_classes": ";".join(classes),
+                        "extends": "", "overrides": json.dumps(overrides) if overrides else "",
+                        "severity": "high" if classes else "", "matched_on": f"name:{column}" if classes else "",
+                        "gated": "false", "gate": "", "finding": "unmasked" if classes else "", "definition": "",
+                        "policy_version": parsed.version, "policy_sha256": parsed.sha256})
+
 CUSTOMERS = "customer_id,code,email,score,joined\n1,ABC-123,a@example.com,10,2026-01-01\n" \
             "2,ABD-456,b@example.com,20,2026-01-02\n3,XYZ-789,,30,2026-01-03\n4,ABC-124,d@example.com,40,\n"
 ORDERS = "order_id,customer_id,amount\n100,1,9.50\n101,1,3.25\n102,2,7.00\n103,3,1.00\n104,4,2.00\n"
@@ -31,6 +72,12 @@ class Base(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def classes(self, rows, policy=POLICY):
+        s, p = self.dir / "column_classes.csv", self.dir / "policy.json"
+        write_classes(s, rows, policy)
+        p.write_text(json.dumps(POLICY), encoding="utf-8")
+        return s, p
 
     def run_profile(self, *extra):
         out = self.dir / "p.json"
@@ -81,12 +128,92 @@ class ProfileCsv(Base):
         self.assertNotIn("a@example.com", (self.dir / "p.md").read_text(encoding="utf-8"))
 
     def test_sensitive_classify_csv(self):
-        s = self.dir / "column_classes.csv"
-        s.write_text("object,column,data_classes,severity\nsales.customers,email,contact,high\n"
-                     "sales.customers,code,,\n", encoding="utf-8")
-        doc = self.run_profile("--sensitive", str(s))
+        s, p = self.classes([("sales.customers", "email", ["person_identifier"], []),
+                             ("sales.customers", "code", [], [])])
+        doc = self.run_profile("--sensitive", str(s), "--policy", str(p))
         self.assertTrue(self.col(doc, "customers", "email")["sensitive"])
-        self.assertIsInstance(self.col(doc, "customers", "code")["top_values"], list)
+        self.assertIsInstance(self.col(doc, "customers", "code")["top_values"], list)   # matched nothing: kept
+
+    def test_release_keep_is_not_sensitive(self):
+        # contact's release rule is keep, and an override releases email as is: neither is sensitive
+        s, p = self.classes([("sales.customers", "code", ["contact"], []),
+                             ("sales.customers", "email", ["person_identifier"], [override("release", "keep")])])
+        doc = self.run_profile("--sensitive", str(s), "--policy", str(p))
+        self.assertFalse(self.col(doc, "customers", "code")["sensitive"])
+        self.assertFalse(self.col(doc, "customers", "email")["sensitive"])
+        self.assertIsInstance(self.col(doc, "customers", "email")["top_values"], list)
+
+    def test_sensitive_csv_needs_policy(self):
+        s, _ = self.classes([("sales.customers", "email", ["person_identifier"], [])])
+        code, err = run_err(["profile", "--csv", str(self.dir / "customers.csv"), "--sensitive", str(s),
+                             "--out-json", str(self.dir / "p.json"), "--out-md", str(self.dir / "p.md")])
+        self.assertEqual(code, 2)
+        self.assertIn("--policy", err)
+        self.assertFalse((self.dir / "p.json").exists())
+
+    def test_uncatalogued_column_is_sensitive_under_an_unclassified_rule(self):
+        # only customers.email has a row; every other column of both files is uncatalogued
+        s, p = self.classes([("sales.customers", "email", ["person_identifier"], [])])
+        doc = self.run_profile("--sensitive", str(s), "--policy", str(p))
+        self.assertFalse(self.col(doc, "customers", "code")["sensitive"], "kept without the field")
+        unclassified = dict(POLICY, unclassified={"release": "drop"})
+        write_classes(s, [("sales.customers", "email", ["person_identifier"], []),
+                          ("sales.customers", "code", ["contact"], [])], unclassified)
+        p.write_text(json.dumps(unclassified), encoding="utf-8")
+        doc = self.run_profile("--sensitive", str(s), "--policy", str(p))
+        self.assertFalse(self.col(doc, "customers", "code")["sensitive"], "a class that keeps it")
+        for table in ("customers", "orders"):
+            for col in next(t for t in doc["tables"] if t["table"] == table)["columns"]:
+                if col["name"] != "code":
+                    self.assertTrue(col["sensitive"], f"{table}.{col['name']}")
+                    self.assertEqual(col["top_values"], "suppressed")
+
+    def test_class_without_a_release_rule_is_sensitive(self):
+        s, p = self.classes([("sales.customers", "score", ["financial"], [])])
+        doc = self.run_profile("--sensitive", str(s), "--policy", str(p))
+        self.assertEqual(self.col(doc, "customers", "score")["top_values"], "suppressed")
+
+    def test_unknown_class_is_exit_2(self):
+        s, p = self.classes([("sales.customers", "email", ["made_up"], [])])
+        code, err = run_err(["profile", "--csv", str(self.dir / "customers.csv"), "--sensitive", str(s),
+                             "--policy", str(p), "--out-json", str(self.dir / "p.json"),
+                             "--out-md", str(self.dir / "p.md")])
+        self.assertEqual(code, 2)
+        self.assertIn("made_up", err)
+
+    def test_classified_under_other_policy_is_exit_2(self):
+        newer = policy_doc("test.2", person_identifier={"release": "null"}, contact={"release": "keep"},
+                           financial={"dev_copy": "null"})
+        s, p = self.classes([("sales.customers", "email", ["person_identifier"], [])], policy=newer)
+        code, err = run_err(["profile", "--csv", str(self.dir / "customers.csv"), "--sensitive", str(s),
+                             "--policy", str(p), "--out-json", str(self.dir / "p.json"),
+                             "--out-md", str(self.dir / "p.md")])
+        self.assertEqual(code, 2)
+        self.assertIn(dp.parse_policy(newer).sha256, err)
+        self.assertIn(dp.parse_policy(POLICY).sha256, err)
+
+    def test_old_shape_classes_csv_is_exit_2(self):
+        s, p = self.classes([("s.t", "x", [], [])])
+        s.write_text("object,column,data_classes,severity\nsales.customers,email,contact,high\n", encoding="utf-8")
+        code, err = run_err(["profile", "--csv", str(self.dir / "customers.csv"), "--sensitive", str(s),
+                             "--policy", str(p), "--out-json", str(self.dir / "p.json"),
+                             "--out-md", str(self.dir / "p.md")])
+        self.assertEqual(code, 2)
+        self.assertIn("old shape", err)
+
+    def test_a_column_released_under_one_object_stays_sensitive_under_another(self):
+        # the release action is read per object, and a table matches every object that ends in its
+        # name: one object's override never loosens another's column, whatever the row order
+        rows = [("crm.customers", "email", ["person_identifier"], [override("release", "keep")]),
+                ("sales.customers", "email", ["person_identifier"], [])]
+        for order in (rows, rows[::-1]):
+            with self.subTest(first=order[0][0]):
+                s, p = self.classes(order)
+                rules = dp.load_sensitive(str(s), [], str(p))
+                self.assertEqual(rules, [("sales.customers", "email")])
+                self.assertTrue(dp.is_sensitive(rules, "customers", "email"))
+                doc = self.run_profile("--sensitive", str(s), "--policy", str(p))
+                self.assertEqual(self.col(doc, "customers", "email")["top_values"], "suppressed")
 
     def test_sensitive_csv_column_has_no_quantiles_patterns_or_lengths(self):
         (self.dir / "pay.csv").write_text("id,salary\n1,81234\n2,95678\n3,102345\n", encoding="utf-8")
@@ -216,6 +343,23 @@ class Database(Base):
         for value in ("81234", "95678", "102345"):
             self.assertNotIn(value, text)
 
+    def test_sqlite_profile_reads_classes_through_the_policy(self):
+        db = self.dir / "t.db"
+        con = sqlite3.connect(db)
+        con.execute("CREATE TABLE customer (id INTEGER, secret TEXT)")
+        con.executemany("INSERT INTO customer VALUES (?,?)", [(1, "s1"), (2, "s2")])
+        con.commit()
+        con.close()
+        s, p = self.classes([("main.customer", "secret", ["person_identifier"], [])])
+        out = self.dir / "db.json"
+        args = ["profile", "--dbapi", "sqlite", "--database", str(db), "--table", "customer",
+                "--sensitive", str(s), "--out-json", str(out), "--out-md", str(self.dir / "db.md")]
+        self.assertEqual(run_err(args)[0], 2)                      # no --policy
+        self.assertEqual(run(args + ["--policy", str(p)]), 0)
+        cols = {c["name"]: c for c in json.loads(out.read_text())["tables"][0]["columns"]}
+        self.assertEqual(cols["secret"]["top_values"], "suppressed")
+        self.assertNotIn("s1", out.read_text())
+
     def test_bad_table_identifier(self):
         db = self.dir / "t.db"
         sqlite3.connect(db).close()
@@ -256,6 +400,15 @@ class Compile(Base):
             self.assertIn("COUNT(DISTINCT", block.upper(), dialect)
             self.assertIn("PERCENTILE" if dialect != "sqlite" else "COUNT(", sql.split("-- column id", 1)[1].upper())
 
+    def test_compile_reads_classes_through_the_policy(self):
+        s, p = self.classes([("pay", "salary", ["person_identifier"], [])])
+        out = self.dir / "c.sql"
+        args = ["compile", "--dialect", "postgres", "--table", "pay", "--columns", "salary,id",
+                "--sensitive", str(s), "--out-sql", str(out)]
+        self.assertEqual(run_err(args)[0], 2)                      # no --policy
+        self.assertEqual(run(args + ["--policy", str(p)]), 0)
+        self.assertIn("-- column salary (sensitive)", out.read_text(encoding="utf-8"))
+
     def _sens(self):
         s = self.dir / "sens_c.txt"
         s.write_text("pay.salary\n", encoding="utf-8")
@@ -263,6 +416,23 @@ class Compile(Base):
 
     def test_unknown_dialect(self):
         self.assertEqual(run(["compile", "--dialect", "nosuch", "--table", "t", "--columns", "a"]), 2)
+
+
+class Wiring(unittest.TestCase):
+    def test_documented_entrypoints_parse(self):
+        manifest = json.loads((HERE.parent / "module.json").read_text(encoding="utf-8"))
+        self.assertTrue(manifest["entrypoints"])
+        for name, line in manifest["entrypoints"].items():
+            argv = shlex.split(line)
+            self.assertEqual(argv[1], "data_profile.py")
+            with self.subTest(entrypoint=name), contextlib.redirect_stderr(io.StringIO()):
+                a = dp.build_parser().parse_args(argv[2:])
+                if "column_classes.csv" in (getattr(a, "sensitive", None) or ""):
+                    self.assertTrue(a.policy, "a column_classes.csv needs --policy")
+
+    def test_depends_on_the_masking_layer(self):
+        manifest = json.loads((HERE.parent / "module.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["depends_on"], ["column-classify", "data-classes", "column-actions"])
 
 
 if __name__ == "__main__":

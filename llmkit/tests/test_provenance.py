@@ -6,6 +6,7 @@ import unittest
 from contextlib import redirect_stdout
 
 from llmkit import untrusted
+from llmkit._kit import structured_output
 from llmkit.provenance import cli, core, judge
 
 SOURCES_A = ["Built the nightly Spark ETL for the claims warehouse.",
@@ -35,6 +36,15 @@ def fake_judge(prompt, *, label=""):
                     "claims": [{"claim": text, "status": status, "source": None}],
                     "information_lost": None}
     return "Here you go:\n```json\n" + json.dumps({"responses": out}) + "\n```"
+
+
+
+class EmptyClaimsTest(unittest.TestCase):
+    def test_a_verdict_with_no_claims_is_valid_but_an_empty_verdict_is_not(self):
+        so = structured_output()
+        self.assertEqual(so.validate({"verdict": "supported", "claims": []}, core.VERDICT_SCHEMA), [])
+        self.assertEqual([e["message"] for e in so.validate({"verdict": "", "claims": []}, core.VERDICT_SCHEMA)],
+                         ["missing required property 'verdict'"])
 
 
 class CoreTest(unittest.TestCase):

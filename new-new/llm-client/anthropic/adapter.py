@@ -10,8 +10,6 @@ through untouched - including any `cache_control` markers (prompt caching). Requ
 into the body (tool_choice, output_config, thinking ...). Request.metadata is NOT sent.
 Bedrock and Vertex reuse body_for() and parse_response() from this file.
 """
-import os
-
 DEFAULT_BASE = "https://api.anthropic.com"
 
 
@@ -33,9 +31,7 @@ def body_for(req, include_model=True):
 
 def build_request(req, cfg):
     env = cfg.get("api_key_env", "ANTHROPIC_API_KEY")
-    key = os.environ.get(env)
-    if not key:
-        raise LLMError(f"anthropic: env var {env} is not set")  # noqa: F821 (injected)
+    key = read_key(env, "anthropic")  # noqa: F821 (injected)
     headers = {"x-api-key": key,
                "anthropic-version": cfg.get("anthropic_version", "2023-06-01"),
                "content-type": "application/json"}
@@ -58,9 +54,12 @@ def parse_response(js):
             calls.append({"id": block.get("id"), "name": block.get("name"),
                           "input": block.get("input") or {}})
     u = js.get("usage") or {}
+    # Cache counts only when reported: an absent cache_read is "not reported", not a miss.
+    # cache_write is every write; the 1-hour part (usage.cache_creation) bills at its own rate.
     usage = {"input_tokens": u.get("input_tokens", 0), "output_tokens": u.get("output_tokens", 0),
-             "cache_read": u.get("cache_read_input_tokens", 0),
-             "cache_write": u.get("cache_creation_input_tokens", 0)}
+             "cache_read": u.get("cache_read_input_tokens"),
+             "cache_write": u.get("cache_creation_input_tokens"),
+             "cache_write_1h": (u.get("cache_creation") or {}).get("ephemeral_1h_input_tokens")}
     return Response(text="".join(texts), tool_calls=calls, stop_reason=js.get("stop_reason"),  # noqa: F821
                     usage=norm_usage(usage), provider="anthropic", model=js.get("model", ""),  # noqa: F821
                     raw=js)

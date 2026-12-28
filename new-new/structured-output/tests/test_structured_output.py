@@ -67,8 +67,11 @@ class Validator(unittest.TestCase):
         self.assertEqual(so.validate(1.0, {"enum": [1]}), [])
         self.assertEqual(so.validate([1.0], {"const": [1]}), [])
 
-    def test_required_empty_string_stays_valid(self):
-        self.assertEqual(so.validate({"a": ""}, {"required": ["a"]}), [])
+    def test_required_empty_string_is_missing(self):
+        # Replaces test_required_empty_string_stays_valid: Malik ruled on 2026-12-26 that an
+        # empty required value is missing unless its schema explicitly accepts it.
+        errs = so.validate({"a": ""}, {"required": ["a"]})
+        self.assertEqual([e["message"] for e in errs], ["missing required property 'a'"])
 
     def test_good(self):
         self.assertEqual(so.validate(GOOD, SCHEMA), [])
@@ -78,7 +81,8 @@ class Validator(unittest.TestCase):
                "confidence": 2}
         errs = so.validate(bad, SCHEMA)
         ps = set(paths(errs))
-        for p in ("/summary", "/severity", "/items/0/id", "/items/0/note", "/items/0/zz", "/extra", "/confidence"):
+        self.assertIn("missing required property 'summary'", [e["message"] for e in errs])  # "" is empty
+        for p in ("/severity", "/items/0/id", "/items/0/note", "/items/0/zz", "/extra", "/confidence"):
             self.assertIn(p, ps)
 
     def test_required_and_types(self):
@@ -153,7 +157,7 @@ class CallStructured(unittest.TestCase):
         self.assertEqual(r.attempts, 2)
         repair = c.requests[1].messages[-1]["content"]
         self.assertIn("/severity", repair)
-        self.assertIn("/items", repair)
+        self.assertIn("missing required property 'items'", repair)       # [] is an empty required value
         self.assertEqual(c.requests[1].messages[-2]["role"], "assistant")
         self.assertIn("JSON Schema", c.requests[0].messages[0]["content"])
 
@@ -191,6 +195,31 @@ class CallStructured(unittest.TestCase):
         self.assertEqual(first.extra["tool_choice"], {"type": "auto"})
         self.assertTrue(first.tools[0]["strict"])
         self.assertIn("emit_result tool", first.messages[-1]["content"])
+
+    def test_anthropic_tool_refuses_oneOf_before_sending(self):
+        schema = {"type": "object", "properties": {"a": {"oneOf": [{"type": "string"}, {"type": "integer"}]}}}
+        c = Scripted([Resp(text="{}")])
+        with self.assertRaises(so.SchemaError) as e:
+            so.call_structured(c, self.req("claude-haiku-5-5"), schema, strategy="anthropic-tool")
+        self.assertIn("unsupported keyword oneOf", str(e.exception))
+        self.assertIn(".properties.a", str(e.exception))
+        self.assertEqual(c.requests, [])                     # nothing was sent
+        self.assertEqual(c.outs, [Resp(text="{}")])
+
+    def test_check_provider_schema_walks_subschemas_not_data(self):
+        self.assertEqual(so.PROVIDER_UNSUPPORTED["anthropic"],
+                         frozenset({"oneOf", "allOf", "not", "$ref", "$defs", "prefixItems", "if", "then", "else"}))
+        self.assertEqual(so.check_provider_schema(SCHEMA, "anthropic"), [])    # the shipped example is clean
+        refd = {"properties": {"a": {"$ref": "#/$defs/x"}}, "$defs": {"x": {"type": "string"}}}
+        self.assertEqual(len(so.check_provider_schema(refd, "anthropic")), 2)   # $defs and $ref
+        # "not" as a property name and inside enum/required is data, not a keyword.
+        ok = {"type": "object", "required": ["not"], "properties": {"not": {"enum": ["oneOf"]}}}
+        self.assertEqual(so.check_provider_schema(ok, "anthropic"), [])
+        deep = {"properties": {"a": {"items": {"anyOf": [{"type": "string"}, {"allOf": []}]}}}}
+        self.assertEqual(so.check_provider_schema(deep, "anthropic"),
+                         [".properties.a.items.anyOf[1]: unsupported keyword allOf"])
+        self.assertEqual(so.check_provider_schema({"oneOf": []}, "azure-openai"), [])   # no list for it
+        self.assertEqual(so.check_provider_schema({"type": 3}, "anthropic"), [])
 
     def test_azure_response_format(self):
         c = Scripted([Resp(text=json.dumps(GOOD))])

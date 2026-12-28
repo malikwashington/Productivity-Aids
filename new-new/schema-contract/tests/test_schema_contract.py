@@ -158,7 +158,8 @@ class Manifest(Base):
 
     def land_file(self, name, text, good_sum=True):
         p = self.land / name
-        p.write_text(text, encoding="utf-8", newline="")
+        with open(p, "w", encoding="utf-8", newline="") as fh:  # write_text(newline=) is 3.10+
+            fh.write(text)
         digest = hashlib.sha256(p.read_bytes()).hexdigest() if good_sum else "0" * 64
         (self.land / (name + ".sha256")).write_text(f"{digest}  {name}\n")
         return p

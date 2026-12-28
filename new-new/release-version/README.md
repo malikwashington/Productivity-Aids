@@ -76,6 +76,8 @@ Exit codes: 0 ok, 1 check failed / nothing to release with `--require-release`, 
   None of these was run in the authoring environment.
 - The GitHub and Azure files contain `${{ ... }}` pipeline expressions, so they are not listed in
   `module.json` `contributes`: a strict `{{var}}` renderer would reject them. Copy them by hand.
+- `release.py` is exported as `release`. git-hooks parses commit subjects with its `HEADER`, so the
+  conventional-commit grammar has one owner; the hook keeps its own policy (allowed types, length, scope).
 - Squash-merge workflows: only the squashed subject counts, so enforce conventional PR titles.
 - Tests: `python -m unittest discover -s tests` runs 13 tests, covering commits-file mode plus a real
   temporary git repo with annotated tags.

@@ -59,6 +59,9 @@ from pathlib import Path
 LEDGER_VERSION = "0.1.0"
 GENESIS = "0" * 64
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from _kitpath import resolve  # noqa: E402
 RECORD_FIELDS = ["who", "trigger", "trigger_event", "committer", "approvers", "commit", "artifacts",
                  "plan_sha256", "policy_sha256", "tests_sha256", "env", "tenant", "deployed_at",
                  "change_ref", "run_ref", "result"]
@@ -157,18 +160,46 @@ def entry_hash(entry: dict) -> str:
     return sha256_text(canonical({k: v for k, v in entry.items() if k != "sha256"}))
 
 
+_MISSING = "\x00missing"   # a stored digest or link that is absent compares equal to another absent one
+
+
+def _chain_verify():
+    lib = str(resolve("content-pins", start=HERE))
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    from content_pins import chain_verify
+    return chain_verify
+
+
 def chain_problems(entries: list) -> list:
-    problems, prev, expect = [], GENESIS, 1
+    """The ledger's problems, one string per finding. The seq and genesis checks are the ledger's own;
+    which entries were edited or do not link to the one before comes from content-pins `chain_verify`
+    (line position as the index, the recomputed entry hash as the payload digest)."""
+    if not entries:
+        return []
+    cv = _chain_verify()
+    records, edited = [], []
+    for n, e in enumerate(entries):
+        recomputed = entry_hash(e)
+        stored = e.get("sha256")
+        link = e.get("prev_sha256")
+        records.append(cv.Record(n, recomputed, None if n == 0 else (_MISSING if link is None else link),
+                                 _MISSING if stored is None else stored))
+        edited.append(stored != recomputed)
+    report = cv.verify(records, digest_of=lambda index, payload, previous: payload)
+    broken = {}
+    for b in report.breaks:
+        broken[b.index] = broken.get(b.index, 0) + 1
+    problems, expect = [], 1
     for i, e in enumerate(entries, 1):
         seq = e.get("seq")
         if seq != expect:
             kind = "reorder" if isinstance(seq, int) and seq < expect else "gap"
             problems.append(f"line {i}: {kind} - seq {seq}, expected {expect}")
-        if e.get("prev_sha256") != prev:
+        if (i == 1 and e.get("prev_sha256") != GENESIS) or broken.get(i - 1, 0) > edited[i - 1]:
             problems.append(f"line {i}: break - prev_sha256 does not match the previous entry")
-        if e.get("sha256") != entry_hash(e):
+        if edited[i - 1]:
             problems.append(f"line {i}: break - entry content does not match its sha256 (edited)")
-        prev = e.get("sha256")
         expect = (seq + 1) if isinstance(seq, int) else expect + 1
     return problems
 
@@ -204,10 +235,10 @@ def normalise_record(raw: dict) -> dict:
 def _ledger_lock(ledger: Path):
     """Hold the ledger lock across the read, the chain check and the append, so concurrent
     recorders cannot both take the same seq and fork the chain."""
-    here = str(Path(__file__).resolve().parent)
-    if here not in sys.path:
-        sys.path.insert(0, here)
-    from _holderlock import HolderLock
+    lib = str(resolve("holder-lock", start=HERE))
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    from holder_lock.lock import HolderLock
     return HolderLock(ledger.with_name(ledger.name + ".lock"))
 
 
@@ -411,16 +442,35 @@ def git_log(repo: Path, base: str, head: str):
     return r.stdout, None
 
 
+def _junit():
+    lib = str(resolve("testgate", start=HERE))
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    from testgate import junit
+    return junit
+
+
 def junit_summary(path: Path) -> str:
-    import xml.etree.ElementTree as ET
+    """Cases are counted by testgate `junit`, defaults for declared_totals and ignore_root_errors (no
+    config key names them). A report whose own totals contradict its cases is never summarised as
+    "0 failed"; the text says so."""
+    junit = _junit()
     try:
-        root = ET.parse(path).getroot()
-    except ET.ParseError:
+        c = junit.counts_of({path.name: path.read_text(encoding="utf-8")})
+    except junit.Contradictory as e:
+        return f"report totals contradict its test cases ({e})"
+    except junit.InputError as e:
+        text = str(e)
+        if "DOCTYPE" in text:
+            return "JUnit report not read: DOCTYPE/ENTITY declarations are refused"
+        if "nests a testcase" in text:
+            return "JUnit report not read: a testcase nested in a testcase is refused"
+        if "unparseable report" in text:
+            return "not parseable as XML"
+        return f"JUnit report not read: {text}"
+    except UnicodeDecodeError:
         return "not parseable as XML"
-    suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
-    t = sum(int(s.get("tests", 0)) for s in suites)
-    f = sum(int(s.get("failures", 0)) + int(s.get("errors", 0)) for s in suites)
-    return f"{t} tests, {f} failed"
+    return f"{c.collected} tests, {c.failed + c.errors} failed"
 
 
 def ci_summary(path: Path) -> str:

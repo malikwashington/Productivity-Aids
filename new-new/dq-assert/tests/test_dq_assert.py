@@ -2,6 +2,7 @@ import csv
 import datetime as dt
 import io
 import json
+import shlex
 import shutil
 import sqlite3
 import sys
@@ -117,10 +118,56 @@ class RunTests(unittest.TestCase):
         conn = make_db(db)
         conn.executemany("INSERT INTO customer VALUES (?, ?)", [(i, "bad") for i in range(3, 30)])
         conn.commit(); conn.close()
-        quiet(dq.main, "run", "--suite", str(self.suite), "--sqlite", str(db), "--out", str(self.tmp / "r"))
+        quiet(dq.main, "run", "--suite", str(self.suite), "--sqlite", str(db), "--out", str(self.tmp / "r"),
+              "--raw-samples")
         res = {r["name"]: r for r in json.loads((self.tmp / "r" / "results.json").read_text())["results"]}
         self.assertEqual(res["customer_email_format"]["failing_count"], 28)
         self.assertEqual(len(res["customer_email_format"]["sample"]), 5)
+
+    def run_with(self, *extra):
+        db = self.tmp / "t.db"
+        make_db(db).close()
+        code, out = quiet(dq.main, "run", "--suite", str(self.suite), "--sqlite", str(db),
+                          "--out", str(self.tmp / "r"), *extra)
+        text = (self.tmp / "r" / "results.json").read_text(encoding="utf-8")
+        return code, {r["name"]: r for r in json.loads(text)["results"]}, text, out
+
+    def test_samples_are_withheld_without_classes(self):
+        # I4: no classes file and no --raw-samples: the count and the column names only
+        code, res, text, out = self.run_with()
+        self.assertEqual(code, 0, out)
+        r = res["customer_email_format"]
+        self.assertEqual(r["failing_count"], 1)
+        self.assertEqual(r["sample"], [])
+        self.assertEqual(r["sample_columns"], ["customer_id", "email"])
+        self.assertEqual(r["sample_values"], "withheld")
+        self.assertNotIn("not-an-email", text)
+
+    def test_raw_samples_flag_writes_the_rows(self):
+        code, res, text, out = self.run_with("--raw-samples")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(res["customer_email_format"]["sample"], [{"customer_id": 2, "email": "not-an-email"}])
+        self.assertNotIn("sample_values", res["customer_email_format"])
+
+    def test_classified_values_are_tagged_whatever_the_case(self):
+        write_classes(self.tmp / "classes.csv", [("s.CUSTOMER", "EMAIL", ["person_identifier"]),
+                                                 ("s.customer", "customer_id", [])])
+        code, res, text, out = self.run_with("--classified", str(self.tmp / "classes.csv"))
+        self.assertEqual(code, 0, out)
+        r = res["customer_email_format"]
+        self.assertEqual(r["sample_values"], "classified columns tagged")
+        self.assertEqual(r["sample"][0]["customer_id"], 2, "an unclassified column stays raw")
+        self.assertRegex(r["sample"][0]["email"], r"^sha256:[0-9a-f]{16}$")
+        self.assertNotIn("not-an-email", text)
+
+    def test_classified_and_raw_samples_together_is_exit_2(self):
+        write_classes(self.tmp / "classes.csv", [("s.customer", "email", ["person_identifier"])])
+        db = self.tmp / "t.db"
+        make_db(db).close()
+        with self.assertRaises(SystemExit) as ctx:      # argparse refuses the pair
+            quiet(dq.main, "run", "--suite", str(self.suite), "--sqlite", str(db), "--out",
+                  str(self.tmp / "r"), "--raw-samples", "--classified", str(self.tmp / "classes.csv"))
+        self.assertEqual(ctx.exception.code, 2)
 
     def test_missing_table_is_error_not_pass(self):
         suite = self.tmp / "s.json"
@@ -180,10 +227,7 @@ class BootstrapTests(unittest.TestCase):
             w.writerow(["table_schema", "table_name", "constraint_type", "column_name", "ref_table_schema", "ref_table_name", "ref_column_name"])
             w.writerow(["s", "orders", "PRIMARY KEY", "order_id", "", "", ""])
             w.writerow(["s", "orders", "FOREIGN KEY", "customer_id", "s", "customer", "customer_id"])
-        with (self.tmp / "classes.csv").open("w", newline="", encoding="utf-8") as fh:
-            w = csv.writer(fh)
-            w.writerow(["object", "column", "data_classes", "severity"])
-            w.writerow(["s.customer", "email", "person_identifier", "high"])
+        write_classes(self.tmp / "classes.csv", [("s.customer", "email", ["person_identifier"])])
         suite = dq.bootstrap(self.tmp / "columns.csv", self.tmp / "keys.csv", self.tmp / "classes.csv")
         names = {c["name"]: c for c in suite["checks"]}
         self.assertEqual(names["pk_unique_orders"]["severity"], "error")
@@ -192,6 +236,58 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(names["format_customer_email"]["severity"], "error")
         compiled = dq.compile_suite(suite_defaults(suite), dq.SQLITE)
         self.assertTrue(compiled)
+
+
+    def test_bootstrap_reads_through_column_classify(self):
+        # classes come from column-classify's load_classes: the classes of every object that names the
+        # same table.column are unioned (row order never picks), and a row with no class tags nothing
+        rows = [("s.customer", "email", ["person_identifier"]), ("crm.customer", "email", ["contact"]),
+                ("s.orders", "customer_id", [])]
+        for order in (rows, rows[::-1]):
+            with self.subTest(first=order[0][0]):
+                write_classes(self.tmp / "classes.csv", order)
+                suite = dq.bootstrap(self.tmp / "columns.csv", classified=self.tmp / "classes.csv")
+                names = {c["name"]: c for c in suite["checks"]}
+                self.assertEqual(names["format_customer_email"]["note"], "classified: contact;person_identifier")
+                self.assertNotIn("note", names["not_null_orders_customer_id"])
+        # a file in column-classify's old shape is refused, as every reader of the file refuses it
+        (self.tmp / "old.csv").write_text("object,column,data_classes,severity\ns.customer,email,person_identifier,high\n",
+                                          encoding="utf-8")
+        code, out = quiet(dq.main, "bootstrap", "--columns", str(self.tmp / "columns.csv"),
+                          "--classified", str(self.tmp / "old.csv"), "--out", str(self.tmp / "suite.json"))
+        self.assertEqual(code, 2)
+        self.assertIn("old shape", out)
+        self.assertFalse((self.tmp / "suite.json").exists())
+
+    def test_documented_entrypoints_parse(self):
+        manifest = json.loads((ROOT / "module.json").read_text(encoding="utf-8"))
+        own = {n: line for n, line in manifest["entrypoints"].items() if shlex.split(line)[1] == "dq_assert.py"}
+        self.assertEqual(sorted(own), ["bootstrap", "compile", "run"])
+        for name, line in own.items():
+            with self.subTest(entrypoint=name), redirect_stderr(io.StringIO()):
+                dq.build_parser().parse_args(shlex.split(line)[2:])
+
+    def test_depends_on_the_masking_layer(self):
+        manifest = json.loads((ROOT / "module.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["depends_on"], ["sql-text", "column-classify", "data-classes", "column-actions"])
+
+
+CSV_FIELDS = ["object", "column", "data_classes", "extends", "overrides", "severity", "matched_on",
+              "gated", "gate", "finding", "definition", "policy_version", "policy_sha256"]
+
+
+def write_classes(path, rows):
+    """A column_classes.csv as column-classify writes it. rows: (object, column, classes). bootstrap
+    reads classes for severity only, so the policy hash is a placeholder."""
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=CSV_FIELDS, lineterminator="\n")
+        w.writeheader()
+        for obj, column, classes in rows:
+            w.writerow({"object": obj, "column": column, "data_classes": ";".join(classes), "extends": "",
+                        "overrides": "", "severity": "high" if classes else "",
+                        "matched_on": f"name:{column}" if classes else "", "gated": "false", "gate": "",
+                        "finding": "unmasked" if classes else "", "definition": "",
+                        "policy_version": "test.1", "policy_sha256": "0" * 64})
 
 
 def suite_defaults(suite):

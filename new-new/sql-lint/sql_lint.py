@@ -33,8 +33,9 @@ Usage:
 Inputs:
     paths      .sql files, or folders searched recursively for *.sql
     --config   JSON (see sql-lint.example.json): disable, packs, timestamp_suffixes, env_markers,
-               governed_tables, tenant_column
+               governed_tables, tenant_column, enable
     --pack     vendor rule pack, repeatable (adds to config "packs")
+    --enable   turn on a rule a pack ships off by default (opt-in); repeatable, also config "enable"
 
 Outputs:
     text: one line per finding  "path:line rule message";  json: {"findings": [...], ...}
@@ -54,7 +55,7 @@ HERE = Path(__file__).resolve().parent
 PACKS = ("redshift", "snowflake", "databricks", "postgres")
 DEFAULTS = {"disable": [], "packs": [], "timestamp_suffixes": ["_ts", "_at"],
             "env_markers": ["dev", "prod", "uat", "qa"], "governed_tables": [], "tenant_column": "tenant_id",
-            "backslash_escapes": False}
+            "backslash_escapes": False, "enable": []}
 SUPPRESS = re.compile(r"sql-lint:\s*disable=([A-Za-z0-9_,\-]+)(?:\s+reason=\"([^\"]*)\")?")
 FROM_END = {"WHERE", "GROUP", "ORDER", "HAVING", "LIMIT", "UNION", "INTERSECT", "EXCEPT", "MINUS", "QUALIFY",
             "WINDOW", "RETURNING", "FETCH", "OFFSET", "SET", "VALUES", "SELECT", "WHEN", "ON", "USING", "PIVOT",
@@ -149,10 +150,15 @@ def tokenize(text: str, backslash_escapes=False) -> list:
 
 
 class Stmt:
-    """One statement (comments removed) with paren depth, enclosing block and block kinds."""
+    """One statement with paren depth, enclosing block and block kinds.
 
-    def __init__(self, toks):
+    `t` holds the code tokens only; the statement's comment tokens are kept apart on `comments`, so a
+    rule about SQL text never sees a comment and a rule about comments never sees code.
+    """
+
+    def __init__(self, toks, comments=()):
         self.t = toks
+        self.comments = tuple(comments)
         self.depth, self.block = [], []
         self.kind = {-1: "top"}       # block id (index of its '(') -> top | sub | other
         self.opener_prev = {-1: None}  # token before the '('
@@ -207,18 +213,25 @@ class Stmt:
 
 
 def split_statements(toks):
-    stmts, cur = [], []
+    """Split on `;`. A comment goes to the statement it precedes or sits inside, except one on the same
+    line as the previous statement's `;`, which belongs to that statement."""
+    stmts, cur, notes, end_line = [], [], [], None
     for tk in toks:
         if tk.kind == "comment":
-            continue
-        if tk.value == ";":
+            if not cur and not notes and stmts and tk.line == end_line:
+                stmts[-1].comments += (tk,)
+            else:
+                notes.append(tk)
+        elif tk.value == ";":
             if cur:
-                stmts.append(Stmt(cur))
+                stmts.append(Stmt(cur, notes))
+                notes = []
+            end_line = tk.line
             cur = []
         else:
             cur.append(tk)
     if cur:
-        stmts.append(Stmt(cur))
+        stmts.append(Stmt(cur, notes))
     return stmts
 
 
@@ -439,8 +452,14 @@ class Ctx:
         self.rules = {k: v for k, v in CORE.items()}
         self.file_rules = {}
         self.pack_tokenizer = {}
+        self.opt_in = set()
         for p in cfg["packs"]:
             self.load_pack(p)
+        unknown = [r for r in cfg["enable"] if r not in self.opt_in]
+        if unknown:
+            raise ValueError(f"cannot enable {', '.join(map(repr, unknown))}: not an opt-in rule of the loaded packs "
+                             f"(opt-in: {', '.join(sorted(self.opt_in)) or 'none'})")
+        self.enabled = set(cfg["enable"])
 
     def load_pack(self, name):
         if name not in PACKS:
@@ -454,6 +473,7 @@ class Ctx:
         self.rules.update(getattr(mod, "RULES", {}))
         self.file_rules.update(getattr(mod, "FILE_RULES", {}))
         self.pack_tokenizer.update(getattr(mod, "TOKENIZER", {}))
+        self.opt_in |= set(getattr(mod, "OPT_IN", ()))
 
 
 def lint_text(text: str, path: str, ctx: Ctx):
@@ -483,7 +503,7 @@ def lint_text(text: str, path: str, ctx: Ctx):
             continue
         for s in stmts:
             for rid, tk, msg in fn(ctx, s):
-                if rid in disabled:
+                if rid in disabled or (rid in ctx.opt_in and rid not in ctx.enabled):
                     continue
                 if rid in sup.get(tk.line, ()):
                     suppressed += 1
@@ -491,7 +511,7 @@ def lint_text(text: str, path: str, ctx: Ctx):
                 findings.append({"path": path, "line": tk.line, "rule": rid, "message": msg})
     for rule_id, (_, fn) in ctx.file_rules.items():  # rules that need state across statements
         for rid, tk, msg in fn(ctx, stmts):
-            if rid in disabled:
+            if rid in disabled or (rid in ctx.opt_in and rid not in ctx.enabled):
                 continue
             if rid in sup.get(tk.line, ()):
                 suppressed += 1
@@ -532,14 +552,18 @@ def main(argv=None) -> int:
     ap.add_argument("paths", nargs="*")
     ap.add_argument("--config")
     ap.add_argument("--pack", action="append", default=[])
+    ap.add_argument("--enable", action="append", default=[], metavar="RULE",
+                    help="turn on an opt-in rule of a loaded pack (repeatable); an unknown id is exit 2")
     ap.add_argument("--format", choices=("text", "json"), default="text")
     ap.add_argument("--list-rules", action="store_true")
     a = ap.parse_args(argv)
     try:
-        ctx = Ctx(load_config(a.config, a.pack))
+        cfg = load_config(a.config, a.pack)
+        cfg["enable"] = list(dict.fromkeys(list(cfg["enable"]) + a.enable))
+        ctx = Ctx(cfg)
         if a.list_rules:
             for rid, (desc, _) in sorted({**ctx.rules, **ctx.file_rules}.items()):
-                print(f"{rid:28} {desc}")
+                print(f"{rid:28} {desc}" + (" (opt-in: --enable)" if rid in ctx.opt_in else ""))
             return 0
         if not a.paths:
             raise ValueError("give at least one .sql file or folder")

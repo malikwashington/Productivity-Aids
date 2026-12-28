@@ -5,6 +5,8 @@
   "category": "ai",
   "purpose": "Versioned prompt files with strict {{var}} rendering and a lock that pins each prompt to the sha that passed evaluation; verify fails CI on drift.",
   "stacks": ["any", "python"],
+  "depends_on": ["content-pins"],
+  "optional_depends_on": [],
   "entrypoints": {
     "list": "python prompt_registry.py --lock prompts.lock.json list",
     "render": "python prompt_registry.py --lock prompts.lock.json render --id <id> --var k=v",
@@ -12,6 +14,7 @@
   },
   "contributes": [
     {"from": "prompt_registry.py", "to": "tools/prompt-registry/prompt_registry.py", "stacks": ["any"], "render": false},
+    {"from": "_kitpath.py", "to": "tools/prompt-registry/_kitpath.py", "stacks": ["any"], "render": false},
     {"from": "prompts/triage-summary.md", "to": "prompts/triage-summary.md", "stacks": ["any"], "render": false},
     {"from": "schemas/triage-summary.schema.json", "to": "schemas/triage-summary.schema.json", "stacks": ["any"]}
   ],

@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import importlib
 import json
 import os
 import re
@@ -48,8 +49,34 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Set
 
+# fromisoformat reads far more on 3.11+ (20270101, week dates, ...) than on 3.9, the kit's
+# minimum; only these shapes are parsed, so a value means the same on every interpreter.
+ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def iso_date(raw) -> dt.date:
+    text = str(raw)
+    if not ISO_DATE.fullmatch(text):
+        raise ValueError(f"{text!r} is not YYYY-MM-DD")
+    return dt.date.fromisoformat(text)
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from flags import validate  # noqa: E402  (sibling file in this module)
+from _kitpath import resolve  # noqa: E402  (registry bootstrap, copied; see README)
+
+HERE = Path(__file__).resolve().parent
+_LIB: Dict[str, object] = {}
+
+
+def _lifecycle():
+    """temporaries' temporary_lifecycle, found by registry name and imported on first use.
+    A missing temporaries raises LookupError."""
+    if "lifecycle" not in _LIB:
+        folder = str(resolve("temporaries", start=HERE))
+        if folder not in sys.path:
+            sys.path.insert(0, folder)
+        _LIB["lifecycle"] = importlib.import_module("temporaries.temporary_lifecycle")
+    return _LIB["lifecycle"]
 
 DEFAULT_PATTERN = (r"""\b(?:flag|is_?enabled|isEnabled|enabled|evaluate|feature)\s*\(\s*['"]"""
                    r"""(?P<name>[a-z0-9][a-z0-9._-]{0,63})['"]""")
@@ -86,40 +113,74 @@ def scan_refs(paths: List[str], pattern: re.Pattern, exts: Set[str],
     return refs
 
 
-def lint(doc: dict, refs: Dict[str, List[str]], today: dt.date, warn_days: int = 14,
-         require_expiry: bool = True) -> Dict[str, List[dict]]:
-    findings: List[dict] = []
-    warnings: List[dict] = []
+def _judge(doc: dict, refs: Dict[str, List[str]], today: dt.date, warn_days: int = 14,
+           require_expiry: bool = True):
+    """(result, lifecycle findings shown). `temporary_lifecycle` decides owner, expiry, overdue, expiring
+    and undefined; this function only turns its findings into this tool's lines and adds `unreferenced`."""
     errs = validate(doc)
     if errs:
-        return {"findings": [{"kind": "invalid", "flag": "-", "detail": e} for e in errs], "warnings": []}
+        return {"findings": [{"kind": "invalid", "flag": "-", "detail": e} for e in errs], "warnings": []}, []
+    tl = _lifecycle()
     flags = doc["flags"]
+    defined = {}
+    for name, spec in flags.items():
+        raw = spec.get("expires")
+        defined[name] = tl.Temporary(owner=str(spec.get("owner", "")), expires=str(raw) if raw else None)
+    # warn_days below zero never warned here; the lib refuses it, so ask for 0 and drop the warnings.
+    audited = tl.audit(defined, today=today, configured={n: True for n in refs}, warn_days=max(warn_days, 0))
+    by_key: Dict[str, list] = {}
+    undefined = []
+    for f in audited:
+        (undefined if f.kind == tl.UNDEFINED else by_key.setdefault(f.key, [])).append(f)
+
+    findings: List[dict] = []
+    warnings: List[dict] = []
+    shown: list = []
     for name in sorted(flags):
-        spec = flags[name]
-        if not str(spec.get("owner", "")).strip():
-            findings.append({"kind": "no-owner", "flag": name, "detail": "set owner to a team or role"})
-        exp_raw = spec.get("expires")
-        exp = None
-        if exp_raw:
-            try:
-                exp = dt.date.fromisoformat(str(exp_raw))
-            except ValueError:
-                findings.append({"kind": "no-expiry", "flag": name, "detail": f"expires '{exp_raw}' is not YYYY-MM-DD"})
-        elif require_expiry:
-            findings.append({"kind": "no-expiry", "flag": name, "detail": "set expires: YYYY-MM-DD"})
-        if exp is not None:
-            if exp < today:
+        raw = flags[name].get("expires")
+        # The lib trims a date before parsing; this tool never did, so a padded one stays malformed here.
+        padded = bool(raw) and str(raw) != str(raw).strip()
+        if padded:
+            owner_only = [f for f in by_key.get(name, []) if f.kind == tl.NO_OWNER]
+            findings_for = owner_only + [None]
+        else:
+            findings_for = by_key.get(name, [])
+        for f in findings_for:
+            if f is None:
+                findings.append({"kind": "no-expiry", "flag": name, "detail": f"expires '{raw}' is not YYYY-MM-DD"})
+                continue
+            if f.kind == tl.NO_OWNER:
+                findings.append({"kind": "no-owner", "flag": name, "detail": "set owner to a team or role"})
+            elif f.kind in (tl.NO_EXPIRY, tl.BAD_EXPIRY):
+                if raw:
+                    findings.append({"kind": "no-expiry", "flag": name, "detail": f"expires '{raw}' is not YYYY-MM-DD"})
+                elif require_expiry:
+                    findings.append({"kind": "no-expiry", "flag": name, "detail": "set expires: YYYY-MM-DD"})
+                else:
+                    continue
+            elif f.kind == tl.EXPIRED:
+                exp = iso_date(raw)
                 findings.append({"kind": "expired", "flag": name,
                                  "detail": f"expired {exp.isoformat()} ({(today - exp).days}d ago); remove flag and dead branch"})
-            elif (exp - today).days <= warn_days:
+            elif f.kind == tl.EXPIRING:
+                if warn_days < 0:
+                    continue
+                exp = iso_date(raw)
                 warnings.append({"kind": "expiring", "flag": name,
                                  "detail": f"expires {exp.isoformat()} (in {(exp - today).days}d)"})
+            shown.append(f)
         if name not in refs:
             findings.append({"kind": "unreferenced", "flag": name, "detail": "defined but never referenced in scanned code"})
-    for name in sorted(set(refs) - set(flags)):
-        where = ", ".join(refs[name][:3]) + (" ..." if len(refs[name]) > 3 else "")
-        findings.append({"kind": "undefined", "flag": name, "detail": f"referenced at {where}; evaluates off"})
-    return {"findings": findings, "warnings": warnings}
+    for f in undefined:
+        where = ", ".join(refs[f.key][:3]) + (" ..." if len(refs[f.key]) > 3 else "")
+        findings.append({"kind": "undefined", "flag": f.key, "detail": f"referenced at {where}; evaluates off"})
+        shown.append(f)
+    return {"findings": findings, "warnings": warnings}, shown
+
+
+def lint(doc: dict, refs: Dict[str, List[str]], today: dt.date, warn_days: int = 14,
+         require_expiry: bool = True) -> Dict[str, List[dict]]:
+    return _judge(doc, refs, today, warn_days, require_expiry)[0]
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -153,7 +214,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
     exts = {e if e.startswith(".") else "." + e for e in (args.ext or DEFAULT_EXT)}
     refs = scan_refs(args.src, pattern, {e.lower() for e in exts}, exclude)
-    result = lint(doc, refs, today, args.warn_days, not args.no_require_expiry)
+    try:
+        result, shown = _judge(doc, refs, today, args.warn_days, not args.no_require_expiry)
+        defined_n = len(doc["flags"]) if isinstance(doc, dict) and isinstance(doc.get("flags"), dict) else 0
+        outcome = _lifecycle().verdict(shown, checked=defined_n + len(refs))
+    except (LookupError, ValueError) as exc:
+        print(f"flags_lint: {exc}", file=sys.stderr)
+        return 2
 
     if args.json:
         print(json.dumps(result, indent=2))
@@ -167,6 +234,9 @@ def main(argv: Optional[List[str]] = None) -> int:
               f"{len(result['findings'])} finding(s), {len(result['warnings'])} warning(s)")
     if result["findings"] or (args.strict and result["warnings"]):
         return 1
+    if outcome == "inconclusive":
+        # An empty flags file with nothing referenced has always exited 0; it is no longer silent about it.
+        print("flags_lint: nothing to lint (0 flags, 0 references); exit 0 is not a clean audit", file=sys.stderr)
     return 0
 
 

@@ -24,7 +24,7 @@ Inputs:
 
 Outputs (beside the archive):
     SHA256SUMS         "<sha256>  <file>" for the archive, sbom.cdx.json and provenance.json
-    sbom.cdx.json      minimal CycloneDX 1.5 from requirements*.txt / package-lock.json found in --src
+    sbom.cdx.json      CycloneDX 1.5 from the lockfiles in --src, built by supply-chain-check/sbom.py
     provenance.json    commit, tree hash, dirty flag, builder, source_date_epoch, input file hashes, argv
     SHA256SUMS.sig     only when signing
 
@@ -37,6 +37,7 @@ import datetime as dt
 import fnmatch
 import gzip
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -48,6 +49,11 @@ import sys
 import tarfile
 import tempfile
 import zipfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from _kitpath import resolve  # noqa: E402
 
 DEFAULT_EXCLUDES = [".git", ".git/*", "*/.git/*", "__pycache__", "*/__pycache__/*", "*.pyc",
                     ".DS_Store", "*/.DS_Store"]
@@ -198,55 +204,25 @@ def write_archive(src, files, out, mtime, prefix=""):
         write_tar_gz(src, files, out, mtime, prefix)
 
 
-# --------------------------------------------------------------------------- minimal SBOM
-# Inline copy (not an import) so this module stands alone; full version: ../supply-chain-check/
-REQ_LINE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?\s*===?\s*([^\s;,\\]+)")
+# --------------------------------------------------------------------------- SBOM
+# supply-chain-check owns the SBOM; it is loaded through the registry, and a missing one is exit 2.
+_SBOM = {}
 
 
-def sbom_components(src, files):
-    comps = []
-    for rel in files:
-        base = rel.rsplit("/", 1)[-1].lower()
-        full = os.path.join(src, rel)
-        if re.match(r"^requirements.*\.txt$", base):
-            with open(full, encoding="utf-8-sig", errors="replace") as fh:
-                for line in fh:
-                    m = REQ_LINE.match(line.strip())
-                    if m:
-                        name = re.sub(r"[-_.]+", "-", m.group(1)).lower()
-                        comps.append({"type": "library", "name": m.group(1), "version": m.group(2),
-                                      "purl": "pkg:pypi/%s@%s" % (name, m.group(2)), "_src": rel})
-        elif base in ("package-lock.json", "npm-shrinkwrap.json"):
-            with open(full, encoding="utf-8-sig") as fh:
-                data = json.load(fh)
-            for key, meta in sorted((data.get("packages") or {}).items()):
-                if not key or (meta or {}).get("dev") or (meta or {}).get("link"):
-                    continue
-                name = meta.get("name") or key.rsplit("node_modules/", 1)[-1]
-                ver = meta.get("version")
-                p = name.replace("@", "%40", 1) if name.startswith("@") else name
-                c = {"type": "library", "name": name, "version": ver,
-                     "purl": "pkg:npm/%s@%s" % (p, ver), "_src": rel}
-                if meta.get("license") and isinstance(meta["license"], str):
-                    c["licenses"] = [{"expression": meta["license"]}]
-                comps.append(c)
-    seen, out = set(), []
-    for c in sorted(comps, key=lambda c: (c["purl"], c["_src"])):
-        if c["purl"] in seen:
-            continue
-        seen.add(c["purl"])
-        c["bom-ref"] = c["purl"]
-        c["properties"] = [{"name": "stay-ready:source", "value": c.pop("_src")}]
-        out.append(c)
-    return out
+def sbom_module():
+    if "mod" not in _SBOM:
+        path = resolve("supply-chain-check", "sbom", start=HERE)
+        spec = importlib.util.spec_from_file_location("toolkit_sbom", str(path))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _SBOM["mod"] = mod
+    return _SBOM["mod"]
 
 
-def write_sbom(path, name, version, comps, epoch):
-    bom = {"bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
-           "metadata": {"timestamp": dt.datetime.fromtimestamp(epoch, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                        "tools": [{"vendor": "stay-ready", "name": "artifact-attest", "version": "0.1.0"}],
-                        "component": {"type": "application", "name": name, "version": version}},
-           "components": comps}
+def write_sbom(path, src, files, name, version, epoch):
+    bom, errors = sbom_module().build(src, name=name, version=version, only=set(files), epoch=epoch)
+    if errors:
+        raise ValueError("cannot build the SBOM: " + "; ".join(errors))
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
         json.dump(bom, fh, indent=2)
         fh.write("\n")
@@ -299,8 +275,7 @@ def build(src, out, excludes=(), argv=None, sign_key=None, quiet=False):
     name = os.path.basename(out)
     stem = re.sub(r"(\.tar\.gz|\.tgz|\.zip)$", "", name, flags=re.I)
     gi = git_info(src)
-    write_sbom(os.path.join(dist, SBOM), stem, (gi["commit"] or "unversioned")[:12],
-               sbom_components(src, files), epoch)
+    write_sbom(os.path.join(dist, SBOM), src, files, stem, (gi["commit"] or "unversioned")[:12], epoch)
     prov = {
         "schema": "stay-ready/provenance/v1",
         "artifact": {"name": name, "format": fmt, "sha256": sha256_file(out)},
@@ -443,7 +418,7 @@ def main(argv=None):
             ok = verify_sig(a.file, a.allowed_signers, a.identity)
             print({True: "OK signature", False: "BAD signature", None: "SKIPPED"}[ok])
             return 1 if ok is False else 0
-    except (ValueError, OSError, RuntimeError) as exc:
+    except (ValueError, OSError, RuntimeError, LookupError) as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 2
     return 2

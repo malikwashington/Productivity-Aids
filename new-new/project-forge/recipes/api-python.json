@@ -19,6 +19,9 @@
     "security_contact": {"default": "security@example.com"},
     "security_url": {"default": "https://example.com/security"},
     "security_ack_days": {"default": "3"},
+    "tests_dir": {"default": "tests"},
+    "max_files_per_commit": {"default": "1"},
+    "one_file_branches": {"default": "build/*"},
     "probes": {"default": [
       {"name": "healthz", "path": "/healthz", "field": "$.status", "expect": "ok"},
       {"name": "readyz", "path": "/readyz", "field": "$.status", "expect": "ready"},
@@ -41,6 +44,8 @@
       {"from": "templates/gitignore/python.gitignore", "to": ".gitignore", "merge": "append"}
     ]},
     {"module": "git-hooks", "exclude": ["git-hooks.example.json"]},
+    {"module": "release-version", "files": [{"from": "release.py", "to": "tools/release-version/release.py"}]},
+    {"module": "secrets-scan", "files": [{"from": "secrets_scan.py", "to": ".githooks/secrets_scan.py"}]},
     {"module": "config-contract", "stacks": ["python"], "exclude": ["config-contract.example.json", "example/*"]},
     {"module": "service-skeleton", "files": [
       {"from": "python/service.py", "to": "src/service.py"},
@@ -53,12 +58,15 @@
     {"module": "handover-pack", "files": [{"from": "handover_pack.py", "to": "tools/handover_pack.py"}]},
     {"module": "container-kit", "files": [
       {"from": "docker/python/Dockerfile", "to": "Dockerfile"},
-      {"from": "docker/python/.dockerignore", "to": ".dockerignore"}
+      {"from": "docker/python/.dockerignore", "to": ".dockerignore"},
+      {"from": "container_lint.py", "to": "tools/container-kit/container_lint.py"}
     ]},
+    {"module": "tf-bootstrap", "files": [{"from": "tf_bootstrap.py", "to": "tools/tf-bootstrap/tf_bootstrap.py"}]},
     {"module": "pipeline-lint", "exclude": ["pipeline-lint.example.json"]},
     {"module": "supply-chain-check", "files": [
       {"from": "pin_check.py", "to": "tools/supply-chain/pin_check.py"},
-      {"from": "lockfiles.py", "to": "tools/supply-chain/lockfiles.py"}
+      {"from": "lockfiles.py", "to": "tools/supply-chain/lockfiles.py"},
+      {"from": "sbom.py", "to": "tools/supply-chain/sbom.py"}
     ]}
   ],
   "files": [

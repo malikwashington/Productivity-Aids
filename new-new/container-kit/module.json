@@ -3,6 +3,7 @@
   "name": "container-kit",
   "version": "0.1.0",
   "category": "deploy",
+  "exports": {"container_lint": "container_lint.py"},
   "purpose": "Hardened multi-stage Dockerfiles, compose, devcontainer, restricted k8s manifests, and stdlib linters that prove them (Dockerfile + k8s) plus OCI labels from git.",
   "stacks": ["python", "node", "dotnet", "java", "docker", "podman", "kubernetes"],
   "entrypoints": {

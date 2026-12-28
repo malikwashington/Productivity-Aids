@@ -18,8 +18,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from .. import untrusted
-from ..jsonschema_lite import validate
-from ..runners import extract_json
+from .._kit import structured_output
 from .core import INSTRUCTIONS, VERDICT_SCHEMA
 
 __all__ = ["plan_batches", "build_prompt", "judge_batch", "judge_items"]
@@ -76,18 +75,19 @@ def judge_batch(sources: list, statements: list, runner, *, attempts: int = 3,
     ids = {s["id"] for s in statements}
     need = max(1, int(MIN_ANSWERED * len(ids)))
     problem = None
+    so = structured_output()
     for attempt in range(1, attempts + 1):
         try:
-            parsed = extract_json(runner(prompt, label=label), envelope_key="responses")
+            parsed = so.extract_json(runner(prompt, label=label), envelope_key="responses")
         except Exception as exc:          # a runner error is retried like a bad reply
             problem = f"attempt {attempt}: {type(exc).__name__}: {exc}"
             time.sleep(2 * attempt)
             continue
-        got = (parsed or {}).get("responses")
+        got = parsed.get("responses") if isinstance(parsed, dict) else None
         if not isinstance(got, dict):
             problem = f"attempt {attempt}: no responses object in the reply"
             continue
-        kept = {k: v for k, v in got.items() if k in ids and not validate(v, VERDICT_SCHEMA)}
+        kept = {k: v for k, v in got.items() if k in ids and not so.validate(v, VERDICT_SCHEMA)}
         if len(kept) >= need:
             return kept, (None if len(kept) == len(ids) else f"partial: {len(kept)}/{len(ids)}")
         problem = f"attempt {attempt}: only {len(kept)}/{len(ids)} valid answers"

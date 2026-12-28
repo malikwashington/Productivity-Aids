@@ -3,13 +3,14 @@
   "name": "drift-watch",
   "version": "0.1.0",
   "category": "iac",
-  "optional_depends_on": ["policy-check"],
+  "depends_on": ["policy-check"],
+  "optional_depends_on": [],
   "purpose": "Classify refresh-only drift into security / config / noise; exit 1 on security drift; never remediates.",
   "stacks": ["terraform"],
   "entrypoints": {"check": "python drift_watch.py --input drift-plan.json --issue-draft issues"},
   "contributes": [
     {"from": "drift_watch.py", "to": "tools/drift-watch/drift_watch.py", "stacks": ["any"]},
-    {"from": "_tfjson.py", "to": "tools/drift-watch/_tfjson.py", "stacks": ["any"]},
+    {"from": "_kitpath.py", "to": "tools/drift-watch/_kitpath.py", "stacks": ["any"]},
     {"from": "ci/github-actions/drift-watch.yml", "to": ".github/workflows/drift-watch.yml", "stacks": ["terraform"]},
     {"from": "drift-watch.example.json", "to": "drift-watch.json", "stacks": ["terraform"]}
   ],

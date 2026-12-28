@@ -53,7 +53,7 @@ class GitHubActionsTests(unittest.TestCase):
 
     def test_indentless_steps_and_block_run(self):
         text = ("on: push\npermissions:\n  contents: read\njobs:\n  a:\n    runs-on: x\n    timeout-minutes: 1\n"
-                "    steps:\n    - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683\n"
+                "    steps:\n    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n"
                 "      with:\n        persist-credentials: false\n    - run: >\n        echo ${{ github.event.issue.title }}\n")
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / ".github" / "workflows"

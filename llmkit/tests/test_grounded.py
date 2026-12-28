@@ -2,7 +2,8 @@ import copy
 import json
 import unittest
 
-from llmkit import grounded, jsonschema_lite
+from llmkit import grounded
+from llmkit._kit import structured_output
 
 EVIDENCE = {
     "rev-q3": {"text": "$4.1M", "source": "report.pdf"},
@@ -25,7 +26,18 @@ class ShapeTest(unittest.TestCase):
                      [{"ref": "note-7", "start": 0, "end": 18}],
                      not_found=[{"reason": "no_evidence", "subject": "margins"}])
         self.assertEqual(grounded.reply_problems(good), [])
-        self.assertEqual(jsonschema_lite.validate(good, grounded.REPLY_SCHEMA), [])
+        self.assertEqual(structured_output().validate(good, grounded.REPLY_SCHEMA), [])
+
+    def test_empty_not_found_is_a_valid_reply(self):
+        so = structured_output()
+        self.assertEqual(so.validate(reply([{"ref": "rev-q3"}]), grounded.REPLY_SCHEMA), [])
+
+    def test_all_not_found_reply_passes_schema_and_gate(self):
+        # Ruling R9: sections: [] is a legitimate "could not answer" reply.
+        r = {"sections": [], "not_found": [{"reason": "no_evidence", "subject": "margins"}]}
+        self.assertEqual(structured_output().validate(r, grounded.REPLY_SCHEMA), [])
+        self.assertEqual(grounded.reply_problems(r), [])
+        self.assertTrue(grounded.check(r, EVIDENCE)["schema_ok"])
 
     def test_bad_shapes(self):
         cases = {
@@ -55,7 +67,7 @@ class ShapeTest(unittest.TestCase):
         self.assertTrue(grounded.reply_problems(r, None, ("late",),
                                                 subject_pattern=r"[a-z]+"))
         schema = grounded.reply_schema(None, ("late",))
-        self.assertEqual(jsonschema_lite.validate(r, schema), [])
+        self.assertEqual(structured_output().validate(r, schema), [])
 
     def test_instructions_follow_the_options(self):
         self.assertIn("comparison", grounded.INSTRUCTIONS)

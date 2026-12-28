@@ -1,7 +1,10 @@
 """Offline, deterministic tests for sanitize.py and its sql/ dialects."""
+import contextlib
 import csv
+import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -14,6 +17,39 @@ import sanitize as S  # noqa: E402
 from sql import get_dialect  # noqa: E402
 
 KEY = "unit-test-key-0123456789abcdef"
+DECISION = {"by": "privacy-officer", "justification": "fixture policy for the sanitize tests", "covers": ["tests"]}
+
+
+def policy_doc(version="test.1", **rules):
+    """A policy with one class per keyword argument; each value is that class's rules."""
+    return {"version": version, "classes": {
+        name: {"severity": "high", "decision": DECISION, "rules": r} for name, r in rules.items()}}
+
+
+# financial has no dev_copy rule: a column of that class is a gap, which resolves to drop.
+POLICY = policy_doc(person_identifier={"dev_copy": "hmac", "release": "drop"},
+                    financial={"release": "drop"})
+CLASS_KEPT = {"severity": "low", "decision": DECISION, "rules": {"dev_copy": "keep"}}
+CSV_FIELDS = ["object", "column", "data_classes", "extends", "overrides", "severity", "matched_on",
+              "gated", "gate", "finding", "definition", "policy_version", "policy_sha256"]
+
+
+def override(destination, action):
+    return {"destination": destination, "action": action, "reason": "fixture override", "decision": DECISION}
+
+
+def write_classes(path, rows, policy):
+    """A column_classes.csv as column-classify writes it. rows: (column, classes, overrides[, object])."""
+    parsed = S.parse_policy(policy)
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=CSV_FIELDS, lineterminator="\n")
+        w.writeheader()
+        for column, classes, overrides, *obj in rows:
+            w.writerow({"object": obj[0] if obj else "s.t", "column": column, "data_classes": ";".join(classes),
+                        "extends": "", "overrides": json.dumps(overrides) if overrides else "",
+                        "severity": "high" if classes else "", "matched_on": f"name:{column}" if classes else "",
+                        "gated": "false", "gate": "", "finding": "unmasked" if classes else "", "definition": "",
+                        "policy_version": parsed.version, "policy_sha256": parsed.sha256})
 
 
 def read_csv(path):
@@ -197,17 +233,28 @@ class EndToEnd(unittest.TestCase):
         with open(self.inp, "w", encoding="cp1252", newline="") as fh:
             csv.writer(fh).writerows(rows)
         self.classes = self.d / "column_classes.csv"
-        self.classes.write_text("object,column,data_classes,severity,matched_on,gated,gate,finding,definition\n"
-                                "s.t,email,person_identifier,high,name:email,false,,unmasked,\n", encoding="utf-8")
+        write_classes(self.classes, [("email", ["person_identifier"], []), ("amount", [], [])], POLICY)
+        self.policy = self.d / "policy.json"
+        self.policy.write_text(json.dumps(POLICY), encoding="utf-8")
         os.environ["SANITIZE_TEST_KEY"] = KEY
 
     def tearDown(self):
         os.environ.pop("SANITIZE_TEST_KEY", None)
         self.tmp.cleanup()
 
-    def run_cli(self, *extra):
+    def run_cli(self, *extra, policy=True):
         return S.main(["run", "--input", str(self.inp), "--rules", str(self.rules),
-                       "--out", str(self.d / "out.csv"), "--classes", str(self.classes), *extra])
+                       "--out", str(self.d / "out.csv"), "--classes", str(self.classes),
+                       *(["--policy", str(self.policy)] if policy else []), *extra])
+
+    def run_quiet(self, *extra, policy=True):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            code = self.run_cli("--max-reject-rate", "0.9", *extra, policy=policy)
+        return code, err.getvalue()
+
+    def quarantined(self, column):
+        return [r for r in read_csv(self.d / "quarantine.csv") if r["column"] == column]
 
     def test_full_run(self):
         self.assertEqual(self.run_cli("--max-reject-rate", "0.6"), 0)
@@ -252,6 +299,141 @@ class EndToEnd(unittest.TestCase):
                             "--rules", str(self.rules), "--out", str(self.d / "o2.csv")],
                            capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, 0, r.stderr)
+
+
+    def test_superseded_column_is_not_classified(self):
+        # an override records that email may be kept in a dev copy: its raw value is not withheld
+        write_classes(self.classes, [("email", ["person_identifier"], [override("dev_copy", "keep")])], POLICY)
+        self.assertEqual(self.run_quiet()[0], 0)
+        self.assertEqual(self.quarantined("email")[0]["value"], "not-an-email")
+        audit = json.loads((self.d / "sanitize_audit.json").read_text(encoding="utf-8"))
+        self.assertEqual(audit["classified_columns"], [])
+
+    def test_classes_without_policy_is_exit_2(self):
+        code, err = self.run_quiet(policy=False)
+        self.assertEqual(code, 2)
+        self.assertIn("--policy", err)
+        self.assertFalse((self.d / "out.csv").exists())
+
+    def test_classified_under_other_policy_is_exit_2(self):
+        newer = policy_doc("test.2", person_identifier={"dev_copy": "null"}, financial={"release": "drop"})
+        write_classes(self.classes, [("email", ["person_identifier"], [])], newer)
+        code, err = self.run_quiet()
+        self.assertEqual(code, 2)
+        self.assertIn(S.parse_policy(newer).sha256, err)
+        self.assertIn(S.parse_policy(POLICY).sha256, err)
+        self.assertFalse((self.d / "out.csv").exists())
+
+    def test_unknown_class_is_exit_2(self):
+        write_classes(self.classes, [("email", ["person_identifier", "made_up"], [])], POLICY)
+        code, err = self.run_quiet()
+        self.assertEqual(code, 2)
+        self.assertIn("made_up", err)
+
+    def test_class_without_a_dev_copy_rule_is_classified(self):
+        # no dev_copy rule resolves to drop (fail closed), so the column counts as classified
+        write_classes(self.classes, [("email", ["financial"], [])], POLICY)
+        self.assertEqual(self.run_quiet()[0], 0)
+        self.assertEqual(self.quarantined("email")[0]["value"], "")
+
+    def test_matched_nothing_column_is_not_classified(self):
+        write_classes(self.classes, [("email", [], [])], POLICY)
+        self.assertEqual(self.run_quiet()[0], 0)
+        self.assertEqual(self.quarantined("email")[0]["value"], "not-an-email")
+
+    def test_matched_nothing_column_is_withheld_when_the_policy_masks_unclassified(self):
+        doc = dict(POLICY, unclassified={"dev_copy": "null"})
+        self.policy.write_text(json.dumps(doc), encoding="utf-8")
+        write_classes(self.classes, [("email", [], [])], doc)
+        self.assertEqual(self.run_quiet()[0], 0)
+        self.assertEqual(self.quarantined("email")[0]["value"], "")
+        audit = json.loads((self.d / "sanitize_audit.json").read_text(encoding="utf-8"))
+        # the other columns have no row in the file, so the rule withholds them too
+        self.assertEqual(audit["classified_columns"], ["account_id", "amount", "email", "order_date"])
+
+    def test_uncatalogued_column_is_withheld_when_the_policy_masks_unclassified(self):
+        # account_id and order_date have no row in the classes file
+        self.assertEqual(self.run_quiet()[0], 0)
+        audit = json.loads((self.d / "sanitize_audit.json").read_text(encoding="utf-8"))
+        self.assertEqual(audit["classified_columns"], ["email"], "kept without the field")
+        doc = dict(POLICY, unclassified={"dev_copy": "null"}, classes=dict(POLICY["classes"], kept=CLASS_KEPT))
+        self.policy.write_text(json.dumps(doc), encoding="utf-8")
+        write_classes(self.classes, [("email", ["person_identifier"], []), ("amount", ["kept"], [])], doc)
+        self.assertEqual(self.run_quiet()[0], 0)
+        audit = json.loads((self.d / "sanitize_audit.json").read_text(encoding="utf-8"))
+        self.assertEqual(audit["classified_columns"], ["account_id", "email", "order_date"])
+        self.assertTrue(self.quarantined("account_id"))
+        self.assertTrue(all(r["value"] == "" for r in self.quarantined("account_id")))
+
+    def test_classes_match_the_header_whatever_the_case(self):
+        # C1: the classes file says EMAIL / AMOUNT; the input says email / amount
+        write_classes(self.classes, [("EMAIL", ["person_identifier"], []), ("Amount", [], [])], POLICY)
+        self.assertEqual(self.run_quiet()[0], 0)
+        self.assertEqual(self.quarantined("email")[0]["value"], "")
+        self.assertNotIn("not-an-email", (self.d / "quarantine.csv").read_text(encoding="utf-8"))
+        audit = json.loads((self.d / "sanitize_audit.json").read_text(encoding="utf-8"))
+        self.assertEqual(audit["classified_columns"], ["email"])
+        doc = dict(POLICY, unclassified={"dev_copy": "null"}, classes=dict(POLICY["classes"], kept=CLASS_KEPT))
+        self.policy.write_text(json.dumps(doc), encoding="utf-8")
+        write_classes(self.classes, [("EMAIL", ["person_identifier"], []), ("Amount", ["kept"], [])], doc)
+        self.assertEqual(self.run_quiet()[0], 0)
+        audit = json.loads((self.d / "sanitize_audit.json").read_text(encoding="utf-8"))
+        self.assertEqual(audit["classified_columns"], ["account_id", "email", "order_date"],
+                         "amount has a row (in another case) that keeps it")
+
+    def test_a_column_classified_under_any_object_is_withheld_whatever_the_row_order(self):
+        rows = [("email", ["person_identifier"], [override("dev_copy", "keep")], "s.kept"),
+                ("email", ["person_identifier"], [], "s.hashed")]
+        for order in (rows, rows[::-1]):
+            with self.subTest(first=order[0][3]):
+                write_classes(self.classes, order, POLICY)
+                self.assertEqual(self.run_quiet()[0], 0)
+                self.assertEqual(self.quarantined("email")[0]["value"], "")
+
+    def test_old_shape_classes_is_exit_2(self):
+        self.classes.write_text("object,column,data_classes,severity,matched_on,gated,gate,finding,definition\n"
+                                "s.t,email,person_identifier,high,name:email,false,,unmasked,\n", encoding="utf-8")
+        code, err = self.run_quiet()
+        self.assertEqual(code, 2)
+        self.assertIn("old shape", err)
+
+    def test_audit_names_the_policy(self):
+        self.assertEqual(self.run_quiet()[0], 0)
+        audit = json.loads((self.d / "sanitize_audit.json").read_text(encoding="utf-8"))
+        parsed = S.parse_policy(POLICY)
+        self.assertEqual(audit["policy"], {"version": parsed.version, "sha256": parsed.sha256})
+
+    def test_value_hash_golden(self):
+        # Recorded from sanitize at 6f408d7 (its own _tokenizer.py copy), before the switch to
+        # column-actions' tokenizer: the same key and value must keep the same hash.
+        h = S.Hasher("SANITIZE_TEST_KEY")
+        self.assertEqual(h("not-an-email"), "cbe6e2c3eee821d5")
+        self.assertEqual(h(None), "789dc420c2be29cb")
+        self.assertEqual(h("N/A"), "8a57ff473c98375c")
+        self.assertEqual(h.method, "hmac-sha256 (key 0d6a619b5c46)")
+        self.assertEqual(S.Hasher(None)("not-an-email"), "eba038945cb806ba")
+        self.assertEqual(self.run_quiet()[0], 0)
+        self.assertEqual(self.quarantined("email")[0]["value_hash"], "cbe6e2c3eee821d5")
+
+
+class Wiring(unittest.TestCase):
+    def test_tokenizer_copy_is_gone(self):
+        self.assertFalse((HERE / "_tokenizer.py").exists())
+        self.assertFalse(hasattr(S, "load_classes"))
+        self.assertIs(S.tokenizer, sys.modules["column_actions.tokenizer"])
+
+    def test_documented_entrypoints_parse(self):
+        manifest = json.loads((HERE / "module.json").read_text(encoding="utf-8"))
+        self.assertTrue(manifest["entrypoints"])
+        for name, line in manifest["entrypoints"].items():
+            argv = shlex.split(line)
+            self.assertEqual(argv[1], "sanitize.py")
+            with self.subTest(entrypoint=name), contextlib.redirect_stderr(io.StringIO()):
+                S.build_parser().parse_args(argv[2:])
+
+    def test_depends_on_the_masking_layer(self):
+        manifest = json.loads((HERE / "module.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["depends_on"], ["column-classify", "data-classes", "column-actions"])
 
 
 class SqlDialects(unittest.TestCase):

@@ -17,8 +17,8 @@
       "tenant_key": "tenant_id",
       "columns": ["order_id", "tenant_id", "customer_email", "card_number", "amount", "created_at"],
       "masks": [
-        {"column": "customer_email", "mask": "email"},
-        {"column": "card_number", "mask": "last4", "unmask_roles": []}
+        {"column": "customer_email", "action": {"action": "mask", "keep_domain": true}},
+        {"column": "card_number", "action": {"action": "mask", "keep_last": 4}, "unmask_roles": []}
       ]
     },
     {

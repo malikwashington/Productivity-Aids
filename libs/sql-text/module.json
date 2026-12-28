@@ -1,0 +1,8 @@
+{
+  "name": "sql-text",
+  "exports": {
+    "strip": "sql_text/strip.py"
+  },
+  "depends_on": [],
+  "optional_depends_on": []
+}

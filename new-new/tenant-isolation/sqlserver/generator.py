@@ -11,11 +11,14 @@ from __future__ import annotations
 import tenant_isolation as ti
 
 TYPES = {"text": "nvarchar(64)", "uuid": "uniqueidentifier", "integer": "int", "bigint": "bigint"}
+# Keyed by tenant_isolation.mask_key: (action, keep_last, keep_domain).
 MASK = {
-    "redact": "default()",
-    "null": "default()",
-    "last4": 'partial(0,"****",4)',
-    "email": "email()",
+    ("redact", None, None): "default()",
+    ("null", None, None): "default()",
+    ("mask", 4, None): 'partial(0,"****",4)',
+    # DDM's email() shows the first character of the local part; SQL Server has no domain-only
+    # mask, so keep_domain is fully masked here (shows less, never more, than the other engines).
+    ("mask", None, True): 'partial(0,"****",0)',
 }
 
 
@@ -92,7 +95,7 @@ GO
     for t in spec["tables"]:
         name = _q(t["name"])
         for m in t["masks"]:
-            out.append(f"ALTER TABLE {name} ALTER COLUMN [{m['column']}] ADD MASKED WITH (FUNCTION = '{MASK[m['mask']]}');\n")
+            out.append(f"ALTER TABLE {name} ALTER COLUMN [{m['column']}] ADD MASKED WITH (FUNCTION = '{MASK[ti.mask_key(m['action'])]}');\n")
             for r in m["unmask_roles"]:
                 out.append(f"GRANT UNMASK ON {name}([{m['column']}]) TO [{r}];   -- SQL Server 2022+ granular UNMASK\n")
         for tenant in spec["tenants"]:

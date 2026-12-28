@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 MODULE = Path(__file__).resolve().parent.parent
+TEMPLATES = MODULE / "templates"
 sys.path.insert(0, str(MODULE))
 import repo_bootstrap as rb  # noqa: E402
 
@@ -33,7 +34,8 @@ FILLED = {
     "setup_command": "python ci.py --stage setup", "owners_default": "@example-org/dev",
     "owners_platform": "@example-org/platform", "owners_docs": "@example-org/dev", "owners_security": "@example-org/sec",
     "security_contact": "security@example.com", "security_url": "https://example.com/security",
-    "security_ack_days": "3",
+    "security_ack_days": "3", "tests_dir": "spec", "max_files_per_commit": "2",
+    "one_file_branches": "build/*",
 }
 
 
@@ -79,6 +81,33 @@ class BootstrapTests(unittest.TestCase):
         readme = (self.target / "README.md").read_text(encoding="utf-8")
         for section in ("## Why", "## Usage", "### Inputs", "## Output", "## Notes"):
             self.assertIn(section, readme)
+
+    def test_pr_template_has_verification_and_review_record(self):
+        text = (TEMPLATES / "common" / "pull_request_template.md").read_text(encoding="utf-8")
+        for heading in ("## Verification", "## Review record"):
+            self.assertIn(heading, text)
+
+    def test_contributing_has_test_rules(self):
+        text = (TEMPLATES / "common" / "CONTRIBUTING.md").read_text(encoding="utf-8")
+        for heading in ("## Tests", "## What each CI check guards"):
+            self.assertIn(heading, text)
+
+    def test_rendered_contributing_has_no_placeholder_and_check_passes(self):
+        import re
+        cfg = self.cfg(FILLED)
+        self.assertEqual(run(rb.main, ["render", "--config", cfg, "--target", str(self.target), "--apply"])[0], 0)
+        readme = self.target / "README.md"  # its prompts are meant to be filled by hand
+        body = readme.read_text(encoding="utf-8")
+        for _, token in rb.find_leftovers(body):
+            body = body.replace(token, "filled")
+        readme.write_text(body, encoding="utf-8")
+        code, out, _ = run(rb.main, ["check", "--config", cfg, "--target", str(self.target)])
+        self.assertEqual(code, 0, out)
+        text = (self.target / "CONTRIBUTING.md").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"<[^<>\s][^<>]*>", text), [])
+        self.assertIn("more than 2 file(s) outside `spec/`", text)
+        self.assertIn("`build/*` branches", text)
+        self.assertIn("python devtools/check_map.py spec/maps/*.md", text)
 
     def test_never_overwrites_without_force(self):
         (self.target / "README.md").write_text("mine\n", encoding="utf-8")

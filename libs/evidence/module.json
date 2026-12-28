@@ -1,0 +1,13 @@
+{
+  "name": "evidence",
+  "exports": {
+    "evidence_rollup": "evidence/evidence_rollup.py",
+    "witness_quorum": "evidence/witness_quorum.py",
+    "refutation": "evidence/refutation.py",
+    "provenance_origin": "evidence/provenance_origin.py",
+    "prefilter_parity": "evidence/prefilter_parity.py",
+    "verdict_tripwire": "evidence/verdict_tripwire.py"
+  },
+  "depends_on": ["ground-rules"],
+  "optional_depends_on": []
+}

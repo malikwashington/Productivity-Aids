@@ -1,10 +1,18 @@
+import importlib.util
+import io
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+
+from devtools._kitpath import resolve
+
+HERE = Path(__file__).resolve().parent
 
 TEMPLATES = Path(__file__).resolve().parents[1] / "templates"
 SCRIPT = TEMPLATES / "ci" / "one_file_per_commit.sh"
@@ -20,18 +28,57 @@ class WorkflowTemplateTests(unittest.TestCase):
                          ["lint.yml", "one-file-per-commit.yml", "pins.yml", "tests.yml"])
         return [(p.name, p.read_text(encoding="utf-8")) for p in found]
 
+    USES_LINE = r"^uses: [\w.-]+/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$"
+
+    def check_hardened(self, text):
+        """The template-specific hardening that pipeline-lint's looser rules do not pin."""
+        self.assertIn("permissions:\n  contents: read\n", text)
+        self.assertIn("cancel-in-progress: true", text)
+        # A tag can be moved to other code (the 2025 tj-actions compromise did exactly
+        # that); a full commit SHA cannot. The comment names the release, on every action.
+        for line in re.findall(r"uses: .*", text):
+            self.assertRegex(line, self.USES_LINE)
+        self.assertNotIn("\t", text)
+
     def test_each_workflow_is_hardened(self):
+        # Timeouts, SHA pins and persist-credentials are pipeline-lint's rules
+        # (test_templates_pass_pipeline_lint).
         for name, text in self.workflows():
             with self.subTest(name):
-                self.assertIn("permissions:\n  contents: read\n", text)
-                self.assertIn("cancel-in-progress: true", text)
-                self.assertIn("timeout-minutes:", text)
-                self.assertEqual(text.count("actions/checkout@"), text.count("persist-credentials: false"))
-                # A tag can be moved to other code (the 2025 tj-actions compromise did
-                # exactly that); a full commit SHA cannot. The comment names the release.
-                for line in re.findall(r"uses: .*", text):
-                    self.assertRegex(line, r"^uses: [\w.-]+/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$")
-                self.assertNotIn("\t", text)
+                self.check_hardened(text)
+
+    def test_hardening_asserts_fail_on_a_bad_copy(self):
+        text = dict(self.workflows())["tests.yml"]
+        sha = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+        bad = {
+            "write permission": text.replace("permissions:\n  contents: read\n", "permissions:\n  contents: write\n"),
+            "empty permissions": text.replace("permissions:\n  contents: read\n", "permissions: {}\n"),
+            "no comment": text.replace("@%s # v7.0.1" % sha, "@%s" % sha, 1),
+            "double space": text.replace("@%s # v7.0.1" % sha, "@%s  # v7.0.1" % sha, 1),
+            "vX comment": text.replace("@%s # v7.0.1" % sha, "@%s # v7" % sha, 1),
+        }
+        bad["setup-uv no comment"] = re.sub(r"(uses: astral-sh/\S+@[0-9a-f]{40}) # v\S+", r"\1", text)
+        for label, mutated in bad.items():
+            with self.subTest(label):
+                self.assertNotEqual(mutated, text)
+                with self.assertRaises(AssertionError):
+                    self.check_hardened(mutated)
+
+    def test_templates_pass_pipeline_lint(self):
+        lint_dir = resolve("pipeline-lint", start=HERE)
+        spec = importlib.util.spec_from_file_location(
+            "pipeline_lint", resolve("pipeline-lint", "pipeline_lint", start=HERE))
+        lint = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, str(lint_dir))
+        try:
+            spec.loader.exec_module(lint)
+        finally:
+            sys.path.remove(str(lint_dir))
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = lint.main([str(TEMPLATES / "ci" / "github"),
+                              "--config", str(lint_dir / "pipeline-lint.example.json")])
+        self.assertEqual(code, 0, out.getvalue() + err.getvalue())
 
     def test_jobs_that_run_project_code_check_the_tree_is_unchanged(self):
         for name, text in self.workflows():

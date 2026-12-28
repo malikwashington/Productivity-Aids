@@ -10,11 +10,15 @@ from __future__ import annotations
 import tenant_isolation as ti
 
 TYPES = {"text": "VARCHAR(256)", "uuid": "VARCHAR(36)", "integer": "INTEGER", "bigint": "BIGINT"}
+# Keyed by tenant_isolation.mask_key: (action, keep_last, keep_domain). The masks fail closed: a
+# value of 4 characters or fewer, an empty value, NULL, or an address with no @ is all stars, and
+# keep_domain keeps only what follows the LAST @.
 MASK = {
-    "redact": "'****'::VARCHAR(256)",
-    "null": "NULL::VARCHAR(256)",
-    "last4": "('****' || RIGHT(val, 4))::VARCHAR(256)",
-    "email": "REGEXP_REPLACE(val, '^[^@]+', '****')::VARCHAR(256)",
+    ("redact", None, None): "'****'::VARCHAR(256)",
+    ("null", None, None): "NULL::VARCHAR(256)",
+    ("mask", 4, None): "(CASE WHEN LENGTH(val) > 4 THEN '****' || RIGHT(val, 4) ELSE '****' END)::VARCHAR(256)",
+    ("mask", None, True): "(CASE WHEN STRPOS(val, '@') > 0 THEN '****@' || REVERSE(SPLIT_PART(REVERSE(val), '@', 1)) "
+                          "ELSE '****' END)::VARCHAR(256)",
 }
 
 
@@ -51,7 +55,7 @@ def generate(spec: dict) -> str:
         out.append(f"GRANT SELECT ON {name} TO ROLE {bgr};\n")
         for m in t["masks"]:
             pol = f"{app}_mask_{t['table']}_{m['column']}"
-            out.append(f"CREATE MASKING POLICY {pol}\nWITH (val VARCHAR(256))\nUSING ({MASK[m['mask']]});\n"
+            out.append(f"CREATE MASKING POLICY {pol}\nWITH (val VARCHAR(256))\nUSING ({MASK[ti.mask_key(m['action'])]});\n"
                        f"ATTACH MASKING POLICY {pol} ON {name}({m['column']}) TO PUBLIC;\n")
             for r in m["unmask_roles"]:
                 out.append(f"ATTACH MASKING POLICY {app}_unmasked ON {name}({m['column']}) "

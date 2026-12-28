@@ -48,11 +48,17 @@ import argparse
 import datetime as dt
 import difflib
 import hashlib
+import importlib
 import json
 import re
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from _kitpath import resolve  # noqa: E402
 
 PLACEHOLDER = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
 FRONT_KEYS = ("id", "version", "model_hint", "vars", "output_schema", "owner_role")
@@ -62,6 +68,20 @@ ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 
 class PromptError(ValueError):
     pass
+
+
+_LIB: Dict[str, object] = {}
+
+
+def _version_lock():
+    """content-pins' version_lock, found by registry name and imported on first use.
+    A missing content-pins raises LookupError."""
+    if "version_lock" not in _LIB:
+        folder = str(resolve("content-pins", start=HERE))
+        if folder not in sys.path:
+            sys.path.insert(0, folder)
+        _LIB["version_lock"] = importlib.import_module("content_pins.version_lock")
+    return _LIB["version_lock"]
 
 
 def now() -> str:
@@ -231,13 +251,52 @@ class Registry:
             return "changed-since-evaluation"
         return "evaluated"
 
+    def _digests(self) -> Dict[str, str]:
+        """pid -> sha256 for every prompt, through version_lock.lock_entries so one identity cannot carry
+        two contents. The identity is (id, version); the digest is the bare sha256 hex this module has always locked."""
+        vl = _version_lock()
+        items = [vl.Item(pid, str(p.version), p.text) for pid, p in self.prompts.items()]
+        try:
+            entries = vl.lock_entries(items, digest_of=lambda text: sha256_text(normalize(text)))
+        except ValueError as e:  # ground_rules InputError, DuplicateName included
+            raise PromptError(str(e))
+        return {pid: entries[item.entry_id] for pid, item in zip(self.prompts, items)}
+
+    def _entry_id(self, pid: str, version) -> str:
+        return _version_lock().Item(pid, str(version), None).entry_id
+
+    def _stale(self) -> set:
+        """The ids whose file differs from the lock: changed in place under one version, or, because the
+        version is part of the identity, a locked (id, version) removed and a new one added for the same id."""
+        vl = _version_lock()
+        current = {self._entry_id(pid, p.version): p.sha256 for pid, p in self.prompts.items()}
+        by_entry = {self._entry_id(pid, p.version): pid for pid, p in self.prompts.items()}
+        locked = {}
+        for pid, e in self.lock["prompts"].items():
+            if not e:
+                continue          # status() reads an empty entry as "unlocked"
+            eid = self._entry_id(pid, e.get("version"))
+            locked[eid] = e.get("sha256") if isinstance(e.get("sha256"), str) else ""
+            by_entry.setdefault(eid, pid)
+        if not current:
+            # version_lock reads an empty current as INCONCLUSIVE. For this registry nothing read is the
+            # existing behaviour: with no lock entries there is nothing to flag, and with entries verify
+            # reports each as "prompt file is gone". So the lock is not consulted.
+            return set()
+        report = vl.check(current, locked)
+        stale = {by_entry[c.entry_id] for c in report.of_kind(vl.CHANGED_IN_PLACE)}
+        gone = {by_entry[c.entry_id] for c in report.of_kind(vl.REMOVED)}
+        added = {by_entry[c.entry_id] for c in report.of_kind(vl.ADDED)}
+        return stale | (gone & added)
+
     def lock_all(self) -> List[str]:
         changes = []
+        digests = self._digests()
         for pid, p in self.prompts.items():
             entry = self.lock["prompts"].setdefault(pid, {})
-            if entry.get("sha256") != p.sha256:
-                changes.append(f"{pid}: {(entry.get('sha256') or 'new')[:12]} -> {p.sha256[:12]}")
-                entry.update({"sha256": p.sha256, "locked_at": now()})
+            if entry.get("sha256") != digests[pid]:
+                changes.append(f"{pid}: {(entry.get('sha256') or 'new')[:12]} -> {digests[pid][:12]}")
+                entry.update({"sha256": digests[pid], "locked_at": now()})
             entry["file"] = p.path.name
             entry["version"] = p.version
             for k in ("evaluated_sha256", "evaluated_at", "evaluated_by", "evaluation_ref"):
@@ -270,9 +329,10 @@ class Registry:
 
     def verify(self) -> List[str]:
         problems = []
+        stale = self._stale()
         for pid, p in sorted(self.prompts.items()):
             problems += p.lint()
-            st = self.status(pid)
+            st = "lock-stale" if pid in stale else self.status(pid)
             if st == "unlocked":
                 problems.append(f"{pid}: not in the lock file (run lock, then evaluate)")
             elif st == "lock-stale":

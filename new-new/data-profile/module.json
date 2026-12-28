@@ -2,11 +2,13 @@
   "forge": true,
   "name": "data-profile",
   "version": "0.1.0",
+  "depends_on": ["column-classify", "data-classes", "column-actions"],
+  "optional_depends_on": [],
   "category": "data-quality",
   "purpose": "Column profile of a CSV or database table (nulls, distinct, ranges, shapes, quantiles, candidate keys and FKs) plus profile-to-profile drift",
   "stacks": ["any"],
   "entrypoints": {
-    "profile": "python data_profile.py profile --csv <file.csv> --sensitive <column_classes.csv>",
+    "profile": "python data_profile.py profile --csv <file.csv> --sensitive column_classes.csv --policy client-policy.json",
     "compile": "python data_profile.py compile --dialect <dialect> --table <schema.table> --columns-csv <columns.csv>",
     "diff": "python data_profile.py diff --base <old_profile.json> --new <new_profile.json>"
   },

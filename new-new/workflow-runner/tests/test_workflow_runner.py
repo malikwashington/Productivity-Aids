@@ -519,7 +519,7 @@ class TestPlanGraphExport(Base):
         gha = wr.export(self.ex, "github-actions")
         self.assertIn("workflow_dispatch", gha)
         self.assertIn("environment: approval-sign_off", gha)
-        self.assertIn("actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683", gha)
+        self.assertIn("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1", gha)
         self.assertIn("timeout-minutes", gha)
         self.assertIn("needs.has_rows.outputs.take == 'then'", gha)
         self.assertNotIn("${{ github", gha)

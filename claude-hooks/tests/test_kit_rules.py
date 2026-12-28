@@ -132,5 +132,21 @@ class PowerShellDevModeAndGateTest(unittest.TestCase):
         self.assertEqual(self.stop("<reviewer-agent>", "x" * 1_100_000, active=True)[0], BLOCK)
 
 
+class ScopeGuardWiringTest(unittest.TestCase):
+    def test_scope_guard_is_wired_for_both_sql_matchers(self):
+        with open(os.path.join(KIT, "settings.example.json"), encoding="utf-8") as fh:
+            cfg = json.load(fh)
+        cmds = {m["matcher"]: " ".join(h["command"] for h in m["hooks"]) for m in cfg["hooks"]["PreToolUse"]}
+        sql = {k: v for k, v in cmds.items() if "query" in k}
+        self.assertEqual(len(sql), 2)
+        for matcher, text in sql.items():
+            self.assertIn("sql-and-write-gates/sql_scope_guard.py", text, matcher)
+
+    def test_old_scope_guard_is_gone(self):
+        repo = os.path.dirname(HERE)
+        self.assertFalse(os.path.exists(os.path.join(repo, "new stuff", "sql-scope-guard")))
+        self.assertFalse(os.path.exists(os.path.join(repo, "new-new", "sql-scope-guard-tenant")))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -23,7 +23,7 @@ asks for them. Here they come from reviewed templates, before the first feature 
 | File | GitHub | GitLab | Azure DevOps |
 |---|---|---|---|
 | CODEOWNERS (roles/teams) | `.github/CODEOWNERS` | `.gitlab/CODEOWNERS` | not rendered; use `required-reviewer` policies instead |
-| PR template (change type, risk, test evidence, rollback) | `.github/pull_request_template.md` | `.gitlab/merge_request_templates/Default.md` | `.azuredevops/pull_request_template.md` |
+| PR template (change type, risk, test evidence, rollback, verification, review record) | `.github/pull_request_template.md` | `.gitlab/merge_request_templates/Default.md` | `.azuredevops/pull_request_template.md` |
 | Issue templates (bug, feature) | `.github/ISSUE_TEMPLATE/*.md` + `config.yml` | `.gitlab/issue_templates/*.md` (front matter stripped) | not rendered; uses work items |
 | `.editorconfig`, `.gitattributes` (`* text=auto eol=lf`, binaries) | root | root | root |
 | `SECURITY.md`, `CONTRIBUTING.md`, `README.md` (house sections), `CHANGELOG.md` | root | root | root |
@@ -51,7 +51,7 @@ python gitlab/protect_branch.py --project <group>%2F<repo> --approvals 1
 |---|---|
 | `platform` / `--platform` | `github`, `gitlab`, or `azure-devops` |
 | `stacks` / `--stack` | `.gitignore` presets to append to the base set (repeatable) |
-| `vars` | `project_name`, `project_summary`, `default_branch`, `setup_command`, `owners_default`, `owners_platform`, `owners_docs`, `owners_security`, `security_contact`, `security_url`, `security_ack_days`. `year`, `platform`, and `stacks` are built in |
+| `vars` | `project_name`, `project_summary`, `default_branch`, `setup_command`, `owners_default`, `owners_platform`, `owners_docs`, `owners_security`, `security_contact`, `security_url`, `security_ack_days`, `tests_dir`, `max_files_per_commit`, `one_file_branches`. Every one is required, the last three included (CONTRIBUTING uses them); a missing var fails the run with exit 2. `year`, `platform`, and `stacks` are built in |
 | `--force` / `--apply` | overwrite existing files / actually write |
 
 Owner values are **team handles for roles**, for example `@<org>/<platform-team>`, and never

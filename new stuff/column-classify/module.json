@@ -1,3 +1,8 @@
 {
-  "name": "column-classify"
+  "name": "column-classify",
+  "exports": {
+    "column_classify": "column_classify.py"
+  },
+  "depends_on": ["data-classes", "column-actions"],
+  "optional_depends_on": []
 }

@@ -4,6 +4,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -87,9 +88,19 @@ class CheckAllTests(unittest.TestCase):
 
     def test_listed_module_that_no_longer_leaks_is_a_finding(self):
         self.listed(self.CLEAN)
-        code, out = run_cli("--root", str(self.root), "--only", "tests")
+        with mock.patch.object(check_all, "STRICT_LEAKS", True):
+            code, out = run_cli("--root", str(self.root), "--only", "tests")
         self.assertEqual(code, 1, out)
         self.assertIn("remove alpha from known-resource-leaks.txt", out)
+
+    def test_no_longer_leaking_is_not_enforced_before_3_10(self):
+        # I7: 3.9 raises fewer ResourceWarnings, so a listed module can run clean there and still leak
+        self.listed(self.CLEAN)
+        with mock.patch.object(check_all, "STRICT_LEAKS", False):
+            code, out = run_cli("--root", str(self.root), "--only", "tests")
+        self.assertEqual(code, 0, out)
+        self.assertIn("known leak: alpha", out)
+        self.assertEqual(check_all.STRICT_LEAKS, sys.version_info >= (3, 10))
 
     def test_unknown_name_in_leak_list_is_exit_2(self):
         self.listed(self.CLEAN, "nosuch  # reason")

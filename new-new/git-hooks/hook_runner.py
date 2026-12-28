@@ -7,8 +7,10 @@ markers, large / binary files, CRLF / BOM policy, trailing whitespace (added lin
 forbidden paths (.env, *.pem, id_rsa ...), conventional-commit messages and branch names.
 The same checks run in CI with --all-files, so a bypassed hook (--no-verify) is still caught.
 
-Secrets: when the sibling toolkit scanner exists (the secrets-scan module, found by registry name,
-or "secrets_scan_path" in config) its scan_text() is used; otherwise a small built-in pattern set.
+Secrets: the secrets-scan module (found by registry name, or "secrets_scan_path" in config, which
+wins) owns the patterns; its scan_text() is used. A scanner that cannot be loaded is exit 2, never a
+silent pass. Known false positives are listed by (path, kind) in .githooks/secrets-baseline.json.
+Commit subjects are parsed with release-version's HEADER; this file keeps the policy (types, length, scope).
 
 Usage:
     python hook_runner.py pre-commit  [--config FILE]           (called by hooks/pre-commit)
@@ -62,6 +64,7 @@ DEFAULTS = {
         "types": ["feat", "fix", "docs", "style", "refactor", "perf", "test", "build", "ci", "chore", "revert"],
         "max_subject": 72,
         "require_scope": False,
+        "scope_pattern": r"[a-z0-9._/-]+",
         "allow_prefixes": ["Merge ", "Revert ", "fixup! ", "squash! ", "amend! "],
     },
     "branch": {
@@ -70,19 +73,8 @@ DEFAULTS = {
     },
     "secrets_scan_path": None,
 }
+BASELINE = ".githooks/secrets-baseline.json"
 
-# Built-in fallback patterns. Assembled from pieces so this file does not match itself.
-_B = "-----BEGIN "
-BUILTIN_SECRETS = [
-    ("private-key", re.compile(re.escape(_B) + r"[A-Z ]*PRIVATE KEY(?: BLOCK)?-----")),
-    ("aws-access-key", re.compile(r"\b(?:AK" + r"IA|AS" + r"IA)[0-9A-Z]{16}\b")),
-    ("github-token", re.compile(r"\b(?:gh[pousr]|github" + r"_pat)_[A-Za-z0-9_]{20,}\b")),
-    ("slack-token", re.compile(r"\bxo" + r"x[baprs]-[A-Za-z0-9-]{10,}\b")),
-    ("jwt", re.compile(r"\bey" + r"J[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")),
-    ("url-credentials", re.compile(r"://[^/\s:@'\"]{1,64}:[^@\s/'\"]{3,64}@")),
-    ("credential-assignment", re.compile(r"(?i)\b(pass" + r"word|passwd|secret|api[_-]?key|token)\b\s*[:=]\s*['\"][^'\"\s<>${}]{12,}['\"]")),
-]
-PLACEHOLDER = re.compile(r"(?i)(redacted|example|sample|dummy|fake|placeholder|changeme|your[-_]|xxxx|<[^>]*>|\$\{)")
 CONFLICT = re.compile(r"^(<{7}|={7}|>{7}|\|{7})(?: |$)")
 
 
@@ -194,52 +186,66 @@ def enabled(cfg: dict, key: str):
 # ----------------------------------------------------------------------------- secrets
 
 _SCANNER = {}
+_BASELINE = {}
+_RELEASE = {}
+
+
+def load_baseline(root: Path) -> set:
+    """{(path, kind)} the repo has reviewed as false positives (BASELINE under the repo root)."""
+    p = root / BASELINE
+    if not p.is_file():
+        return set()
+    try:
+        allow = json.loads(p.read_text(encoding="utf-8"))["allow"]
+        return {(a["path"], a["kind"]) for a in allow if isinstance(a["path"], str) and isinstance(a["kind"], str)}
+    except (ValueError, KeyError, TypeError) as e:
+        raise ConfigError(f"{BASELINE} must be {{\"allow\": [{{\"path\", \"kind\", \"reason\"}}]}}: {e!r}")
+
+
+def release_module():
+    """release-version's release.py, loaded once through the registry (its HEADER parses subjects)."""
+    if "mod" not in _RELEASE:
+        try:
+            path = resolve("release-version", "release", start=HERE)
+            spec = importlib.util.spec_from_file_location("toolkit_release", str(path))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        except (LookupError, OSError, SyntaxError) as e:
+            raise ConfigError(f"cannot load release-version: {e}")
+        _RELEASE["mod"] = mod
+    return _RELEASE["mod"]
 
 
 def secrets_scanner(cfg: dict):
-    """Return (label, fn(text, path) -> [(line, kind)])."""
+    """Return (label, fn(text, path) -> [(line, kind)]). ConfigError when no scanner can be loaded."""
     if "fn" in _SCANNER:
         return _SCANNER["fn"]
-    if cfg.get("secrets_scan_path"):
-        path = Path(cfg["secrets_scan_path"])
-        if not path.is_absolute():
-            path = (HERE / path).resolve()
-    else:
-        path = resolve("secrets-scan", "secrets_scan", start=HERE, optional=True,
-                       fallback="using the built-in secret patterns")
-    fn = None
-    if path is not None and path.is_file():
-        try:
-            spec = importlib.util.spec_from_file_location("toolkit_secrets_scan", str(path))
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            scan_text = mod.scan_text
+    try:
+        if cfg.get("secrets_scan_path"):
+            path = Path(cfg["secrets_scan_path"])
+            if not path.is_absolute():
+                path = (HERE / path).resolve()
+            if not path.is_file():
+                raise LookupError(f"secrets_scan_path {path} not found")
+        else:
+            path = resolve("secrets-scan", "secrets_scan", start=HERE)
+        spec = importlib.util.spec_from_file_location("toolkit_secrets_scan", str(path))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        scan_text = mod.scan_text
+    except (LookupError, OSError, SyntaxError, AttributeError, ImportError) as e:
+        raise ConfigError(f"secrets scanner unavailable, so the secrets check cannot run: {e}")
 
-            def fn(text, label, _scan=scan_text):
-                found = []
-                for f in _scan(text, label):
-                    m = re.match(r".*:(\d+): secret \[(.*)\]$", f)
-                    found.append((int(m.group(1)), m.group(2)) if m else (0, "secret"))
-                return found
-            label = f"secrets-scan ({path.name})"
-        except Exception as e:  # a broken sibling must not disable the check: fall back
-            print(f"git-hooks: could not load {path} ({e}); using built-in secret patterns", file=sys.stderr)
-            fn = None
-    if fn is None:
-        label = "built-in patterns"
-        if cfg.get("secrets_scan_path") and (path is None or not path.is_file()):
-            print(f"git-hooks: secrets_scan_path {path} not found; using the built-in secret patterns",
-                  file=sys.stderr)
-
-        def fn(text, label_):
-            found = []
-            for i, line in enumerate(text.splitlines(), 1):
-                for kind, pat in BUILTIN_SECRETS:
-                    m = pat.search(line)
-                    if m and not PLACEHOLDER.search(m.group(0)):
-                        found.append((i, kind))
-            return found
-    _SCANNER["fn"] = (label, fn)
+    def fn(text, label, _scan=scan_text, _self=path.resolve()):
+        # the scanner's own source matches its own patterns, and a generated project carries a copy of it
+        if Path(label).resolve() == _self:
+            return []
+        found = []
+        for f in _scan(text, label):
+            m = re.match(r".*:(\d+): secret \[(.*)\]$", f)
+            found.append((int(m.group(1)), m.group(2)) if m else (0, "secret"))
+        return found
+    _SCANNER["fn"] = (f"secrets-scan ({path.name})", fn)
     return _SCANNER["fn"]
 
 
@@ -289,6 +295,8 @@ def check_content(path: str, data: bytes, cfg: dict, added=None) -> list:
     if enabled(cfg, "secrets"):
         _, scan = secrets_scanner(cfg)
         for line, kind in scan(text, path):
+            if (path, kind) in _BASELINE.get("allow", ()):
+                continue
             f.append((path, line, "secret", f"possible secret [{kind}] (value not shown)"))
     return f
 
@@ -305,13 +313,12 @@ def check_commit_msg(text: str, cfg: dict, label="commit-msg") -> list:
     subject = lines[0].rstrip()
     if any(subject.startswith(p) for p in mc.get("allow_prefixes", [])):
         return []
-    types = "|".join(re.escape(t) for t in mc["types"])
-    if mc.get("require_scope"):
-        scope = r"\([a-z0-9._/-]+\)"
-    else:
-        scope = r"(?:\([a-z0-9._/-]+\))?"
+    m = release_module().HEADER.match(subject)
     f = []
-    if not re.match(rf"^(?:{types}){scope}!?: \S", subject):
+    scope = m.group("scope") if m else None
+    ok = (bool(m) and m.group("type") in mc["types"] and (bool(scope) or not mc.get("require_scope"))
+          and (scope is None or re.fullmatch(mc.get("scope_pattern", DEFAULTS["commit_msg"]["scope_pattern"]), scope) is not None))
+    if not ok:
         f.append((label, 1, "commit-msg",
                   f"subject must be '<type>(<scope>)?: <summary>' with type in {', '.join(mc['types'])}"))
     if len(subject) > int(mc.get("max_subject", 72)):
@@ -419,6 +426,7 @@ def main(argv=None) -> int:
             raise ConfigError("not inside a git repository")
         cfg = load_config(args.config, root)
         _SCANNER.clear()
+        _BASELINE["allow"] = load_baseline(root)
         if args.all_files:
             return report(mode_all_files(cfg, args.branch, args.range), "check")
         if args.mode == "pre-commit":

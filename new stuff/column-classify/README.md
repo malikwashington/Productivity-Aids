@@ -21,7 +21,7 @@ Two findings matter, and they point in opposite directions:
 | `gated_not_classified` | gated in the DDL, **no class** in the catalog — over-masking, or a class nobody wrote down |
 | `gated` | classified and gated — as intended |
 | `no_ddl` | classified, but its object has no DDL to check against — unproven, so it counts toward `--fail-on` like `unmasked` |
-| `allowlisted` | looks sensitive, and someone decided it isn't |
+| `superseded` | the config overrides the class rules for this column for **every** destination (`columns.<name>.overrides`), each with a reason and a full decision (`by`, `justification` of at least 20 characters, `covers`, checked by data-classes' `validate_decision`); the DDL gate is not judged. An override for only some destinations leaves the DDL finding, so a hole for the others still fails `--fail-on` |
 
 This is about **columns in a catalog**. For keys and tokens in files being written, use
 the secrets-scan module's `secrets_scan.py` — different job, different tool.
@@ -29,17 +29,18 @@ the secrets-scan module's `secrets_scan.py` — different job, different tool.
 ## Usage
 
 ```bash
-python column_classify.py --columns columns.csv --ddl-dir ./ddl
+python column_classify.py --columns columns.csv --ddl-dir ./ddl --config column-classify.json
 python column_classify.py --columns columns.csv --ddl-dir ./ddl \
                           --config column-classify.json --fail-on medium
-python column_classify.py --columns columns.csv --ddl-dir ./ddl --out /tmp/classes.csv --fail-on never
+python column_classify.py --columns columns.csv --ddl-dir ./ddl --config column-classify.json \
+                          --out /tmp/classes.csv --fail-on never
 ```
 
 | Flag | Meaning |
 |---|---|
 | `--columns` | CSV with headers `table`, `column`, `definition` (renameable in the config) |
 | `--ddl-dir` | folder of `<object>.sql` files; the file stem is the object id. **With no DDL read the run exits 2 (`no DDL read; cannot check gates`); empty `.sql` files do not count as DDL; an object with no file is `no_ddl`** |
-| `--config` | classes, patterns, gates, allowlist — copy `column-classify.example.json`. Omit for the built-in defaults |
+| `--config` | **required**: `policy` (the client policy file, relative to the config), `columns`, and optionally classes, patterns and gates — copy `column-classify.example.json`. Its `columns` key is a `<catalog>.<schema>.<view>.<column ...>` placeholder: a `columns` key that matches no catalogue column exits 2, so the copied example fails until you edit or remove that entry |
 | `--out` | output CSV (default `column_classes.csv`) |
 | `--fail-on` | `high` (default) \| `medium` \| `any` \| `never` — the severity of an `unmasked` or `no_ddl` column that exits 1 |
 
@@ -51,17 +52,48 @@ Exit codes: 0 nothing at or above `--fail-on`, 1 findings at that level, 2 bad i
 
 ## Output
 
-`column_classes.csv`: `object, column, data_classes, severity, matched_on, gated, gate, finding, definition`
+`column_classes.csv`: `object, column, data_classes, extends, overrides, severity, matched_on, gated, gate, finding, definition, policy_version, policy_sha256`
 
 ```
-object,column,data_classes,severity,matched_on,gated,gate,finding,definition
-c.s.v_employee,email,person_identifier,high,name:email,true,may_see(,gated,Business email address...
-c.s.v_employee,mail_stop,person_identifier,high,name:mail_stop,false,,unmasked,Physical mail stop...
-c.s.v_employee,cost_center,,,,true,is_account_group_member(,gated_not_classified,Cost center code.
+object,column,data_classes,extends,overrides,severity,matched_on,gated,gate,finding,definition,policy_version,policy_sha256
+c.s.v_employee,email,person_identifier,,,high,name:email,true,may_see(,gated,Business email address...,2026-12-25.1,sha256:...
+c.s.v_employee,cost_center,,,,,,true,is_account_group_member(,gated_not_classified,Cost center code.,2026-12-25.1,sha256:...
 ```
+
+`data_classes` and `extends` are `;`-joined; `overrides` is a JSON list. Every row carries the version
+and hash of the policy it was written under.
+
+## Reading it
+
+This module owns the file and is its only reader. Load the module through `_kitpath` and call:
+
+- `load_classes(path, object=None)` returns every row, superseded ones included; `object` keeps rows
+  whose object equals it or ends with `.<object>`. A file without the policy columns raises
+  `ClassifyError` naming them: there is no reader for the older shape.
+- `classes.rows_for(column, object=None)` is the one lookup from a column name to its rows. Names
+  are matched on `fold`: stripped, one layer of `"..."`, `` `...` `` or `[...]` quoting removed, and
+  casefolded, so `Email`, `"EMAIL"` and `email` are one column. With `object`, only rows whose
+  object's last dotted part folds to the same name. Two rows for one object and column that differ
+  only in case, with different classes or overrides, raise `ClassifyError` (exit 2 in every tool).
+  redact, safe-extract, mask-clone, sanitize and dq-assert match columns through it.
+- `require_policy(classes, policy)` raises `ClassifyError` naming both hashes when the file was
+  written under a different policy.
+- `resolve_for(row, policy, destination)` returns the `column_actions` resolution. A class the policy
+  does not define raises `PolicyError`; it is never dropped from the call. A row no pattern matched has
+  no classes and resolves to the policy's optional `unclassified` rule for the destination, or `keep`
+  without one (source `unclassified` either way).
+- `resolve_unclassified(policy, destination)` is the same answer for a column with no row in the file;
+  every privacy tool that acts on columns uses it, so such a column is treated alike everywhere.
+
+## Copied files
+
+`_kitpath.py` is a copy of `guardrails/registry/_kitpath.py` (drift group `kitpath`), the registry
+bootstrap that finds `data-classes` and `column-actions` by name.
 
 `matched_on` records *why* a column was classified (`name:mail_stop`, `definition:email address`),
 so a false positive is traceable to the pattern that caused it and fixable in one place.
+
+A `columns.<object.column>` key that matches no column in `--columns` exits 2 naming the key.
 
 ## How classification works
 

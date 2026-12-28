@@ -113,7 +113,6 @@ python _integration/run_all.py
 | [access-policy-test](access-policy-test/README.md) | Run queries as each role and fail on any cross-tenant row, unmasked value, small group or ungranted read; JUnit plus a Markdown evidence pack | postgres, snowflake, sqlserver, databricks |
 | [mask-clone](mask-clone/README.md) | Plan, run and verify a masked, tenant-subset copy of a dataset for a lower environment | postgres, snowflake, databricks, redshift |
 | [segregation-check](segregation-check/README.md) | Prove tenant and environment isolation against a declared model; negative probes against canaries | aws, azure, gcp |
-| [sql-scope-guard-tenant](sql-scope-guard-tenant/README.md) | Parse-tree guard that a read query names its columns, narrows its rows, and pins every tenant-governed table to one tenant (bind parameter or session function) | vendor-neutral |
 | [tenant-isolation](tenant-isolation/README.md) | Generate row policies, column masks, per-tenant roles and break-glass for five engines, and audit tenant tables for missing columns or policies | postgres, snowflake, databricks, redshift, sqlserver |
 
 ### AI and LLM
@@ -160,7 +159,7 @@ These modules work as one chain. Each layer assumes the layer beneath it could f
 - `mask-clone` makes a masked, tenant-subset copy for a lower environment, then verifies that no raw value survived.
 
 **Query layer: what a single query may do.**
-- `sql-scope-guard-tenant` is a parse-tree gate, usable as an agent hook or in CI. A read query must name its columns, narrow its rows, and pin every tenant-governed table to one tenant.
+- `sql_scope_guard.py` (in `claude-hooks/kit/sql-and-write-gates/`) is a parse-tree gate, usable as an agent hook or in CI. A read query must name its columns, narrow its rows, and pin every tenant-governed table to one tenant.
 - `sql-lint` flags a missing tenant predicate.
 
 **Infrastructure layer: where data and people can reach.**
@@ -173,7 +172,7 @@ These modules work as one chain. Each layer assumes the layer beneath it could f
 3. `mask-clone plan` maps every classified column to a masking action. Unmapped classes fail the plan.
 4. `mask-clone run` copies one tenant's subset, and `mask-clone verify` proves nothing raw survived. For files, `redact columns` and `sanitize --classes` do the same and write a redaction manifest.
 5. `segregation-check` accepts the prod-to-lower flow only because that manifest evidences it. An unevidenced copy is a violation.
-6. In the lower environment, `tenant-isolation` policies and `access-policy-test` keep tenants apart, and `sql-scope-guard-tenant` stops a query that is not pinned to one tenant.
+6. In the lower environment, `tenant-isolation` policies and `access-policy-test` keep tenants apart, and `sql_scope_guard.py` (claude-hooks kit) stops a query that is not pinned to one tenant.
 7. The deploy that ships the change goes through `deploy-promote`, which records to `deploy-evidence`. `segregation-check` then confirms that the person who approved it is not the person who deployed it.
 
 `_integration/tests/` holds a test for each seam in this story.

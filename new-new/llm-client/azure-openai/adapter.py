@@ -26,6 +26,7 @@ def _oai():
                                                   str(_HERE.parent / "openai-compatible" / "adapter.py"))
     mod = importlib.util.module_from_spec(spec)
     mod.Response, mod.norm_usage, mod.LLMError = Response, norm_usage, LLMError  # noqa: F821
+    mod.read_key, mod.ConfigError = read_key, ConfigError  # noqa: F821
     spec.loader.exec_module(mod)
     return mod
 
@@ -46,9 +47,9 @@ def build_request(req, cfg):
     url = f"{endpoint.rstrip('/')}/openai/deployments/{dep}/chat/completions?api-version={ver}"
     headers = {"content-type": "application/json"}
     if cfg.get("api_key_env") and os.environ.get(cfg["api_key_env"]):
-        headers["api-key"] = os.environ[cfg["api_key_env"]]
+        headers["api-key"] = read_key(cfg["api_key_env"], "azure-openai")  # noqa: F821 (injected)
     elif cfg.get("token_env") and os.environ.get(cfg["token_env"]):
-        headers["Authorization"] = f"Bearer {os.environ[cfg['token_env']]}"
+        headers["Authorization"] = f"Bearer {read_key(cfg['token_env'], 'azure-openai')}"  # noqa: F821
     else:
         raise LLMError("azure-openai: set cfg.api_key_env or cfg.token_env to a populated env var")  # noqa: F821
     return url, headers, _O.build_body(req, cfg, include_model=False)

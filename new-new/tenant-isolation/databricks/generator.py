@@ -10,11 +10,15 @@ from __future__ import annotations
 
 import tenant_isolation as ti
 
+# Keyed by tenant_isolation.mask_key: (action, keep_last, keep_domain). The masks fail closed: a
+# value of 4 characters or fewer, an empty value, NULL, or an address with no @ is all stars, and
+# keep_domain keeps only what follows the LAST @.
 MASK = {
-    "redact": "'****'",
-    "null": "CAST(NULL AS STRING)",
-    "last4": "concat('****', right(val, 4))",
-    "email": "regexp_replace(val, '^[^@]+', '****')",
+    ("redact", None, None): "'****'",
+    ("null", None, None): "CAST(NULL AS STRING)",
+    ("mask", 4, None): "CASE WHEN length(val) > 4 THEN concat('****', right(val, 4)) ELSE '****' END",
+    ("mask", None, True): "CASE WHEN instr(val, '@') > 0 THEN concat('****@', substring_index(val, '@', -1)) "
+                          "ELSE '****' END",
 }
 
 
@@ -44,7 +48,7 @@ def generate(spec: dict) -> str:
         out.append(f"\n-- {name}\nALTER TABLE {name} SET ROW FILTER {sec}.tenant_row_filter ON ({t['tenant_key']});\n")
         for m in t["masks"]:
             fn = f"{sec}.mask_{t['table']}_{m['column']}"
-            masked = MASK[m["mask"]]
+            masked = MASK[ti.mask_key(m["action"])]
             if m["unmask_roles"]:
                 test = " OR ".join(f"is_account_group_member('{r}')" for r in m["unmask_roles"])
                 body = f"CASE WHEN {test} THEN val ELSE {masked} END"
@@ -78,7 +82,7 @@ def _dynamic_view(spec, t) -> str:
         if not m:
             cols.append(f"  {c}")
             continue
-        masked = MASK[m["mask"]].replace("val", c)
+        masked = MASK[ti.mask_key(m["action"])].replace("val", c)
         if m["unmask_roles"]:
             test = " OR ".join(f"is_account_group_member('{r}')" for r in m["unmask_roles"])
             cols.append(f"  CASE WHEN {test} THEN {c} ELSE {masked} END AS {c}")

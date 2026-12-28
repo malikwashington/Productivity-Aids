@@ -2,8 +2,8 @@
 
   python cli.py list [--search TEXT]
   python cli.py describe REPORT
-  python cli.py run REPORT [--filters JSON] [--columns a,b] [--limit N]
-  python cli.py export REPORT [--filters JSON] [--columns a,b] [--format xlsx|csv]
+  python cli.py run REPORT [--filters JSON] [--params JSON] [--columns a,b] [--limit N]
+  python cli.py export REPORT [--filters JSON] [--params JSON] [--columns a,b] [--format xlsx|csv]
 
 REPORT = id (RPT-001), name or object name. Auth: Databricks CLI profile (--profile or REPORTS_PROFILE).
 """
@@ -30,6 +30,7 @@ def main(argv=None):
     for name in ('run', 'export'):
         p = sub.add_parser(name); p.add_argument('report')
         p.add_argument('--filters', default=None, help='JSON, e.g. {"country": "Japan"}')
+        p.add_argument('--params', default=None, help='JSON of the report\'s own parameters, e.g. {"p_status": "Open"}')
         p.add_argument('--columns', default=None, help='comma-separated column names')
         if name == 'run':
             p.add_argument('--limit', type=int, default=50)
@@ -49,16 +50,20 @@ def main(argv=None):
         elif a.cmd == 'describe':
             print(json.dumps(svc.describe_report(a.report), indent=1, ensure_ascii=False))
         else:
-            filters = json.loads(a.filters) if a.filters else None
+            try:
+                filters = json.loads(a.filters) if a.filters else None
+                params = json.loads(a.params) if a.params else None
+            except ValueError as e:
+                raise ReportError(f'--filters and --params must be JSON ({e}).')
             cols = [c.strip() for c in a.columns.split(',')] if a.columns else None
             if a.cmd == 'run':
-                r = svc.run_report(a.report, filters, cols, a.limit)
-                print(f'{r.report}: {len(r.rows)} rows' + (' (more available: use export for all)' if r.truncated else ''))
+                r = svc.run_report(a.report, filters, cols, a.limit, params)
+                print(f'{r.report} [{r.basis}]: {len(r.rows)} rows' + (' (more available: use export for all)' if r.truncated else ''))
                 print('\t'.join(r.columns))
                 for row in r.rows:
                     print('\t'.join('' if v is None else str(v) for v in row))
             else:
-                print(json.dumps(svc.export_report(a.report, filters, cols, a.format), indent=1))
+                print(json.dumps(svc.export_report(a.report, filters, cols, a.format, params), indent=1))
     except ReportError as e:
         print(f'ERROR: {e}', file=sys.stderr)
         return 2

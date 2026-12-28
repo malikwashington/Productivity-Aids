@@ -297,5 +297,13 @@ class EndToEnd(unittest.TestCase):
             self.assertIn("--mode live", t)
 
 
+@unittest.skipUnless(HAS_SO, "structured-output not found")
+class JudgeEvidenceTests(unittest.TestCase):
+    def test_empty_evidence_is_a_valid_judge_reply(self):
+        # The judge prompt says "" is the answer when nothing supports a criterion (ruling R9).
+        reply = json.dumps({"criteria": [{"id": "c1", "score": 0, "evidence": ""}]})
+        self.assertEqual(ev.parse_judge(reply)[0]["id"], "c1")
+
+
 if __name__ == "__main__":
     unittest.main()

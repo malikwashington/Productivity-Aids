@@ -98,7 +98,11 @@ Exit codes: 0 clean, 1 finding, 2 bad input or the ledger lock (`<ledger>.lock`)
 - CI platforms do not put approvers in env vars. Each `fields.json` says where to read them.
   Add them to `deploy.json` before `record`.
 - The CI snippets in `ci/*/record-step.yml` were **not executed here**.
+- The ledger lock (`<ledger>.lock`) is the `holder-lock` lib, found through the registry by `_kitpath.py` (drift group `kitpath`).
+- The check that an entry was edited, or does not link to the one before, is the `content-pins` lib's `chain_verify` (`depends_on`): line position is its index and the recomputed entry hash its payload digest. The seq (gap, reorder) and genesis checks stay here, so the messages and the hashes on disk are unchanged. An empty ledger still verifies clean.
 - Signing uses `ssh-keygen -Y sign -n deploy-evidence`. If `ssh-keygen` or the key is missing, the
   packet is still sealed and a note says it is unsigned.
 - Used by `../deploy-promote` (an optional hook after apply) and `../segregation-check` (optional
   SoD input).
+
+JUnit summaries in a change packet come from the `testgate` lib (`depends_on`): cases are counted once, a report whose declared totals contradict its cases is flagged as contradictory (never "0 failed"), and a report with a DOCTYPE or ENTITY is refused.

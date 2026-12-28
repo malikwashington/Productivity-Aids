@@ -29,6 +29,17 @@ What could go wrong, and how would we notice?
 
 <exact steps to undo: revert commit, flag off, previous artifact version, data restore>
 
+## Verification
+
+<!-- The commands you ran and what they printed, with the tests passed out of the total
+     (for example: 292 of 292 passed; or 290 of 292, with the two failures named and why
+     they are expected). Say what was not verified and why. -->
+
+## Review record
+
+<!-- Who or what reviewed this (a person, a review tool, a second model), what they found,
+     what was fixed, and any findings left open. -->
+
 ## Checklist
 
 - [ ] No secrets, credentials, or real data in the diff

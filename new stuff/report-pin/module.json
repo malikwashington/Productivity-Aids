@@ -1,3 +1,4 @@
 {
-  "name": "report-pin"
+  "name": "report-pin",
+  "depends_on": ["sql-text"]
 }

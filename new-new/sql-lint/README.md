@@ -38,7 +38,7 @@ Vendor packs (`--pack`):
 |---|---|
 | `redshift/` | `truncate-in-transaction` (TRUNCATE commits implicitly), `is-distinct-from` (unsupported) |
 | `snowflake/` | `ddl-in-transaction` (DDL commits implicitly), `create-or-replace-table`, `copy-on-error-continue` |
-| `databricks/` | `insert-overwrite-all`, `vacuum-short-retention`, `transaction-statement`; backslash string escapes |
+| `databricks/` | `insert-overwrite-all`, `vacuum-short-retention`, `transaction-statement`, `missing-by-source-arm` (opt-in), `merge-authority-without-by-source`, `overwrite-without-column-list`; backslash string escapes |
 | `postgres/` | `create-index-blocking` (no CONCURRENTLY), `alter-column-type` (table rewrite) |
 
 ## Usage
@@ -65,8 +65,9 @@ A suppression without `reason="..."`, or naming an unknown rule, is itself a fin
 | Flag | Meaning |
 |---|---|
 | paths | `.sql` files, or folders searched recursively |
-| `--config` | JSON, copy `sql-lint.example.json`: `disable`, `packs`, `timestamp_suffixes`, `env_markers`, `governed_tables`, `tenant_column`, `backslash_escapes`. Unknown keys are an error. |
+| `--config` | JSON, copy `sql-lint.example.json`: `disable`, `packs`, `timestamp_suffixes`, `env_markers`, `governed_tables`, `tenant_column`, `backslash_escapes`, `enable`. Unknown keys are an error. |
 | `--pack` | `redshift` \| `snowflake` \| `databricks` \| `postgres`, repeatable |
+| `--enable` | turn on a rule its pack ships off by default (`missing-by-source-arm`), repeatable; also config key `enable`; an unknown or non-opt-in id exits 2 |
 | `--format` | `text` (default) or `json` |
 
 ## Output

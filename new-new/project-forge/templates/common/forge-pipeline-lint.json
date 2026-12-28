@@ -1,5 +1,5 @@
 {
-  "allowed_owners": ["actions"],
+  "allowed_owners": ["actions", "astral-sh"],
   "disable": [],
   "ignore": [],
   "deploy_job_pattern": "(?i)deploy|release|publish|promote"

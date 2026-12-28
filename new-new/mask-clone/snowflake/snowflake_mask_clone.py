@@ -53,6 +53,15 @@ class Snowflake(v.Dialect):
     def to_number(self, val):
         return f"TRY_TO_NUMBER(TO_VARCHAR({val}))"
 
+    def as_text(self, x):
+        return f"TO_VARCHAR({x})"
+
+    def regex_substr(self, val, pattern):
+        return f"REGEXP_SUBSTR(TO_VARCHAR({val}), {v.lit(pattern)})"
+
+    def is_ascii(self, x):
+        return f"(OCTET_LENGTH({x}) = LENGTH({x}))"
+
 
 def generate(plan, source_db, target_db, schema="PUBLIC", unmask_role=None, tables=None,
              tenants=None, physical=False) -> str:

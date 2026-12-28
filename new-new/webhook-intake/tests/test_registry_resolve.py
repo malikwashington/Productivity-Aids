@@ -48,7 +48,7 @@ class RegistryResolveTests(unittest.TestCase):
         self.tmp = Path(tmp.name)
 
     def test_default_runner_is_found_through_the_registry(self):
-        near = relocated(self.tmp, ["workflow-runner", "llm-client", "llm-audit"])
+        near = relocated(self.tmp, ["workflow-runner", "llm-client", "llm-audit", "holder-lock"])
         wi = load(near, "webhook_intake.py", "wi_reloc")
         runner = wi.default_runner()
         self.assertTrue(Path(runner).is_file(), runner)

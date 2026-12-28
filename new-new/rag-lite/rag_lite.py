@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""rag_lite.py - a one-file retrieval index with stable citations and a citation check.
+"""rag_lite.py - a single-database-file retrieval index with stable citations and a citation check.
 
 Answers "which passages of our own documents support this answer, and did the model cite only
 those?". Documents are chunked (markdown-heading-aware, text, CSV-row, code), each chunk gets an id
@@ -36,7 +36,7 @@ Outputs:
 
 Exit codes: 0 clean, 1 finding (uncited / bad citation, integrity failure, metric below threshold,
 stale labels), 2 bad input or config.
-Standard library only (Python 3.9+).
+Standard library (Python 3.9+) plus the kit's llmkit lib (embedder, RRF), found by name through `_kitpath`.
 """
 from __future__ import annotations
 
@@ -64,6 +64,16 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 from _kitpath import resolve  # noqa: E402
+
+try:
+    sys.path.insert(0, str(resolve("llmkit", start=HERE).parent))
+    from llmkit.embed import HashingEmbedder  # noqa: E402
+    from llmkit.retrieval import rrf_scores  # noqa: E402
+except LookupError as exc:  # a required module is not in the registry: bad input, exit 2
+    if __name__ != "__main__":
+        raise
+    print(f"rag-lite: required module missing: {exc}", file=sys.stderr)
+    sys.exit(2)
 
 MD_EXT = {".md", ".markdown", ".mdx"}
 CSV_EXT = {".csv"}
@@ -306,29 +316,6 @@ def chunk_document(text: str, mode: str, ch: dict, stem: str = "") -> list:
 
 
 # --------------------------------------------------------------------------------------- embedders
-class HashingEmbedder:
-    """Offline, deterministic feature-hashing embedder (signed hashing of tokens and bigrams).
-    No model and no network: useful where nothing may leave the machine, and for tests."""
-
-    def __init__(self, cfg: dict):
-        self.dim = int(cfg.get("dim", 256))
-        if self.dim < 8:
-            raise ConfigError("hashing embedder dim must be >= 8")
-
-    def embed(self, texts: list) -> list:
-        out = []
-        for t in texts:
-            v = [0.0] * self.dim
-            toks = tokenize(t)
-            feats = toks + [a + " " + b for a, b in zip(toks, toks[1:])]
-            for f in feats:
-                h = hashlib.blake2b(f.encode("utf-8"), digest_size=8).digest()
-                idx = int.from_bytes(h[:4], "little") % self.dim
-                v[idx] += 1.0 if h[4] & 1 else -1.0
-            out.append(v)
-        return out
-
-
 def load_file_module(path: Path, name: str):
     spec = importlib.util.spec_from_file_location(name, str(path))
     if spec is None or spec.loader is None:
@@ -343,7 +330,10 @@ def make_embedder(cfg):
     if not cfg:
         return None
     if cfg.get("type") == "hashing":
-        return HashingEmbedder(cfg)
+        dim = int(cfg.get("dim", 256))
+        if dim < 8:
+            raise ConfigError("hashing embedder dim must be >= 8")
+        return HashingEmbedder(dim=dim)
     vendor = cfg.get("vendor")
     if not vendor or not re.fullmatch(r"[a-z0-9-]+", vendor):
         raise ConfigError("embedder needs type 'hashing' or a vendor folder name")
@@ -631,14 +621,6 @@ def vector_scores(con, qvec: list) -> list:
     return out
 
 
-def rrf(lists: list, k: int = 60) -> list:
-    fused = {}
-    for lst in lists:
-        for rank, (cid, _) in enumerate(lst, start=1):
-            fused[cid] = fused.get(cid, 0.0) + 1.0 / (k + rank)
-    return sorted(fused.items(), key=lambda kv: (-kv[1], kv[0]))
-
-
 def parse_filters(items) -> dict:
     out = {}
     for it in items or []:
@@ -694,7 +676,9 @@ def retrieve(con, query: str, k: int = 5, mode: str = "auto", engine: str = "aut
         lists["vector"] = [x for x in vector_scores(con, embedder.embed([query])[0]) if ok(x[0])]
     depth = max(k * 5, 50)
     if mode == "hybrid":
-        ranked = rrf([lists["lexical"][:depth], lists["vector"][:depth]], rrf_k)
+        ranked = [(item[0], float(score)) for item, score in
+                  rrf_scores(lists["lexical"][:depth], lists["vector"][:depth], k=rrf_k,
+                             key=lambda pair: pair[0])]
     else:
         ranked = lists[mode]
     ranks = {name: {cid: i for i, (cid, _) in enumerate(lst, start=1)} for name, lst in lists.items()}

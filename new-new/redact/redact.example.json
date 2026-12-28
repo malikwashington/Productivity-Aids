@@ -8,29 +8,16 @@
       "vault_ttl_seconds": 3600,
       "roster": "<path/to/roster.txt - one full name per line, kept local>",
       "custom": [
-        {"label": "EMPLOYEE_ID", "pattern": "\\bE\\d{6}\\b"},
-        {"label": "TICKET_REF", "pattern": "\\bREF-[A-Z0-9]{8}\\b"}
+        {"label": "EMPLOYEE_ID", "pattern": "\\bE\\d{6}\\b", "class": "person_identifier"},
+        {"label": "TICKET_REF", "pattern": "\\bREF-[A-Z0-9]{8}\\b", "class": "<a class your policy defines>"}
       ],
       "allow": []
     },
     "pipeline": {
+      "_comment": "redact columns: each column's action comes from the client policy (--policy) for --destination, or from an override recorded in column-classify's config.",
       "detectors": "all",
       "mode": "token",
-      "key_env": "REDACT_TOKEN_KEY",
-      "class_actions": {
-        "credential": "drop",
-        "person_identifier": "hmac",
-        "person_attribute": {"action": "generalize", "how": "prefix", "n": 1},
-        "financial": "mask",
-        "special_category": "null"
-      },
-      "columns": {
-        "date_of_birth": {"action": "generalize", "how": "year"},
-        "postal_code": {"action": "generalize", "how": "zip3"},
-        "contact_email": {"action": "fake", "kind": "email", "label": "EMAIL"},
-        "free_text_notes": {"action": "redact", "mode": "token"}
-      },
-      "default_action": "keep"
+      "key_env": "REDACT_TOKEN_KEY"
     },
     "fixtures-gate": {
       "detectors": "all",

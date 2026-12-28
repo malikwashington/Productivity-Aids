@@ -24,6 +24,27 @@
 - **Branch:** `refactor/capability-consolidation`, off master.
 - **Before Part C:** this plan creates libs directly in `libs/`, so Part C has nothing of new-v3 left to move.
 
+## Tasks already run on `refactor/folds` (Ruling R1)
+
+The folds plan (`2026-12-25-folds`) needed nine of these tasks before its own, so they ran on its branch, `refactor/folds`, each just before the first folds task that used it (Ruling R1 in that run's `progress.md`). This plan's run must skip them and account for them at T26. The ranges below are from that `progress.md`:
+
+| Task | Commits (BASE..last fix) |
+|---|---|
+| T1 `ground-rules` | 9563855..36fb245 |
+| T4 | 6d1ae48..06bcbde |
+| T5 | f173b66..bf2332f |
+| T8 | 658508a..ce8613f |
+| T10 | c9bdec9..102ffe6 |
+| T13 | 945e187..82674e2 |
+| T17 | 2df8585..ac55867 |
+| T20 | 605749c..cff8272 |
+| T24 | d18336f..15d100a |
+
+Carried to T26 (close-out) from that run:
+- Ruling R8: the optional cross-interpreter step in `check_all.py` (spec §3.3) belongs to T26.
+- Delete `libs/ground-rules/tests/test_v3_ledger.py` together with the ledger.
+- The folds run once recorded that Python 3.9 was "checked by reading only". That is superseded: its final review ran every lib and tool suite under `/usr/bin/python3` (3.9.6), and `python3 -B -m ground_rules.contract --interpreters python3 /usr/bin/python3 --all` exits 0 (it now selects only libs that carry `tests/test_contract.py`).
+
 ## Global Constraints
 
 - Stdlib Python 3.9+ only. No third-party import, ever.
@@ -51,7 +72,7 @@ The plan follows the spec's recommendation on each. Malik confirmed all seven on
 | 2 | tool_schema: delete or fix | Fix: the fetch reports the version it served | Task 25 |
 | 3 | check_executed: is any success enough? | Add `started_at: float` to `Run`. The latest run per name decides, and an in-progress rerun gives not-completed. | Task 24 |
 | 4 | fixture_provenance with `synthetic=False` | Requires `vouched_by` | Task 16 |
-| 5 | Does `spend` build on `budgets`? | Yes, for the identity-counted cap. The folds plan decides the rest. | none here |
+| 5 | Does `spend` build on `budgets`? | Yes, for the identity-counted cap. The folds plan decides the rest. Implemented by folds Task 21: `spend.memory.Spend` counts calls through `budgets.run_budget`. | none here |
 | 6 | Packs | `privacy` += disclosure, untrusted-input; `scaffolding` += testgate; new `delivery` and `review` packs | Task 26 |
 | 7 | peer_guard WAIT | Add `WAIT`, not permissive | Task 7 |
 
@@ -217,7 +238,7 @@ The order puts security and state-destroying defects first. After Task 1 the lib
   - b2 D12: the digest comes from a version-independent normalised token stream, not `ast.dump`. It gets a P7 golden.
   - b2 D14: aliases and `from sys import ...` are tracked.
   - b3 16: `assertIsInstance` and `pytest.raises` count as assertions, and a syntax error is a finding.
-- Later home: `merge_lint` moves to sql-lint, as a fold (§6).
+- Later home: `merge_lint` moves to sql-lint, as a fold (§6). Done in folds Task 31: static-scan now has 6 members. The closed ledger TSV gets a note row for each moved test file, with no status change, saying where the tests went.
 
 ### Task 6: `decisions` (§2.10)
 - Members: `decision_merge`, `gap_register`, `decide_number`, `carry_forward`. 74 tests.
@@ -258,6 +279,7 @@ The order puts security and state-destroying defects first. After Task 1 the lib
   - b1 D19: evidence is collapsed by source.
   - b2 D19: zero positives is undersampled.
   - b3 13 (`verdict_tripwire`): zero cases is inconclusive.
+- Later home: `engine_attestation` moves into llm-eval (§6). Done in folds Task 32: evidence now has 6 members. The closed ledger TSV gets a note row for each moved test file, with no status change, saying where the tests went.
 
 ### Task 11: `remote-truth` (§2.3)
 - Members: `absence_verdict`, `endpoint_proof`, `stable_paging`, `freshness_window`, `vouched_freshness`, `decay_pin`, `hook_liveness`. 122 tests.
@@ -383,7 +405,7 @@ The order puts security and state-destroying defects first. After Task 1 the lib
 - [ ] **Step 2:** Move the contract text from `new-v3/capabilities/README.md` into `libs/ground-rules/README.md`, as "The capability contract", updated for libs. Remove the README's paste-in framing, because libs are imported and packs export them. If migration Part C has already created `standards/`, write it as `standards/CAPABILITY-CONTRACT.md` instead and link it from the README.
 - [ ] **Step 3:** Run `git rm -r new-v3/capabilities new-v3/v3_ledger.py`. Keep `docs/superpowers/plans/v3-test-ledger.tsv` as the record.
 - [ ] **Step 4:** Edit `NEW-MODULES-ANALYSIS.md`, section "new-v3/capabilities": "Done at <commit>: 26 libs, 70 defects fixed, ledger 2,735 accounted for", with the Step 1 summary pasted in.
-- [ ] **Step 5:** Add packs per Ruling 6: edit `packs/privacy.json` and `packs/scaffolding.json`, and create `packs/delivery.json` and `packs/review.json`. If Part D has not yet created `packs/`, create the files in its format (`{"name", "modules": [...]}`) and note in Part D's Task 13 that they exist.
+- [ ] **Step 5:** Add packs per Ruling 6: edit `packs/privacy.json` and `packs/scaffolding.json`, and create `packs/delivery.json` and `packs/review.json`. `packs/privacy.json` may already exist from folds Task 19; edit it rather than create it. `packs/ai.json` is the folds plan's. If Part D has not yet created `packs/`, create the files in its format (`{"name", "modules": [...]}`) and note in Part D's Task 13 that they exist.
 - [ ] **Step 6:** Run, in order:
   - `python3 -B guardrails/registry/build_registry.py --write`
   - `python3 -B check_all.py --fail-on-skip`. Expected: exit 0.

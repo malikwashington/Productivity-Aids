@@ -124,6 +124,11 @@ def test_command(root: Path, name: str, module_dir: Path, audit: Path, watch_lea
     return cmd + ["-t", str(top)]
 
 
+# 3.9 raises fewer ResourceWarnings than 3.10+, so a listed module can run clean on 3.9 and still
+# leak on 3.10+. "It no longer leaks" is only enforced where the leak would have shown.
+STRICT_LEAKS = sys.version_info >= (3, 10)
+
+
 def all_skipped(out: str, ran: int, skipped: int) -> bool:
     """run_tests fails a suite where nothing ran, skipped tests included; that suite
     counts as skips here, not as a failure."""
@@ -156,8 +161,10 @@ def tests_step(root: Path) -> Optional[List[Result]]:
             ok, ran, skipped, out = go(True)
             warning = ""
             if name in known:
-                if ok:
+                if ok and STRICT_LEAKS:
                     ok, out = False, "remove %s from known-resource-leaks.txt: it no longer leaks" % name
+                elif ok:
+                    warning = "known leak: %s (%s)" % (name, known[name])
                 else:
                     ok, ran, skipped, out = go(False)
                     if ok:

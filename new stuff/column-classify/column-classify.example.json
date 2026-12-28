@@ -14,9 +14,21 @@
     "session_user\\s*\\("
   ],
 
-  "allowlist": [
-    "<catalog>.<schema>.<view>.<column that looks sensitive but is not>"
-  ],
+  "policy": "client-policy.json",
+
+  "columns": {
+    "<catalog>.<schema>.<view>.<column that looks sensitive but is not>": {
+      "extends": [],
+      "overrides": [
+        {
+          "destination": "release",
+          "action": {"action": "keep"},
+          "reason": "<why this column is not sensitive for this destination>",
+          "decision": {"by": "<role>", "justification": "<at least 20 characters>", "covers": ["<scope>"]}
+        }
+      ]
+    }
+  },
 
   "classes": [
     {

@@ -76,7 +76,7 @@ Exit codes: 0 ok, 1 mismatch / not reproducible / bad signature, 2 bad input.
 ## Notes
 
 - **Vendor snippets, not executed here:** `github-actions/build-attest.yml` uses first-party actions pinned
-  by SHA (`checkout` v4.2.2, `setup-python` v5.6.0, `upload-artifact` v4.6.2). Re-check those SHAs against
+  by SHA (`checkout` v7.0.1, `setup-python` v5.6.0, `upload-artifact` v4.6.2). Re-check those SHAs against
   the release tags before first use. `azure-devops/azure-pipelines.yml` and `gitlab/.gitlab-ci.yml` are
   also included. None of the three was run in the authoring environment. The GitLab image digest is a
   `__PIN_DIGEST__` placeholder.
@@ -84,8 +84,12 @@ Exit codes: 0 ok, 1 mismatch / not reproducible / bad signature, 2 bad input.
   different bytes from a Linux checkout. Commit a `.gitattributes` with `* text=auto eol=lf` if builds must
   match across platforms.
 - Symlinks are refused (exit 2), because they make archives host-dependent.
-- The SBOM parser is an inline copy that covers `requirements*.txt` and `package-lock.json` v2/v3 only, so
-  this module stands alone. For poetry, .NET, Maven or Terraform, use `../supply-chain-check/sbom.py`.
+- The SBOM is built by `supply-chain-check/sbom.py` (`depends_on`, found by name), so it covers every
+  lockfile that module reads, limited to the files that are packaged (`--exclude` applies). An unpinned
+  requirement appears as a component without a version. A missing supply-chain-check, or a lockfile it
+  cannot parse, is exit 2. There is no fallback copy.
+- `_kitpath.py` is a copy of `guardrails/registry/_kitpath.py` (drift group `kitpath`). It is the registry bootstrap that finds
+  supply-chain-check, so it cannot be loaded by name itself.
 - `provenance.json` holds `argv` and builder details, so it differs between runs. Only the archive bytes are
   covered by the reproducibility claim.
 - Signing is skipped with a `SKIP` message when `ssh-keygen` is not on PATH. It never fails the build silently,

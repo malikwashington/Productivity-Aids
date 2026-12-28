@@ -1,0 +1,16 @@
+{
+  "name": "ai",
+  "modules": [
+    "agent-loop",
+    "injection-pack",
+    "llm-audit",
+    "llm-client",
+    "llm-eval",
+    "llmkit",
+    "pricing",
+    "prompt-registry",
+    "promptcache",
+    "spend",
+    "structured-output"
+  ]
+}

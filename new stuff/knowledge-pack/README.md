@@ -121,6 +121,10 @@ Per section:
 
 `{field}` substitution is literal and forgiving: an unknown or empty field becomes `""`.
 
+## Dependencies
+
+`verify` compares each generated page, and finds pages whose row has gone, through `generated_artifact` in the `artifacts` lib, found by name through `_kitpath.py`. A missing lib exits 2. `_kitpath.py` is a copy of the registry's, because this folder is vendored on its own and has to find the registry from where it sits (drift group `kitpath`). A CRLF checkout does not count as stale.
+
 ## Safety and re-runs
 
 - A page **without** the generator marker is never overwritten — `build` reports it as *left alone*,

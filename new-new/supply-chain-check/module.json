@@ -3,6 +3,8 @@
   "name": "supply-chain-check",
   "version": "0.1.0",
   "category": "security",
+  "depends_on": ["container-kit", "tf-bootstrap"],
+  "exports": {"sbom": "sbom.py"},
   "purpose": "Pin check, CycloneDX SBOM + diff, license policy with expiring waivers, and an exact mirror/offline artifact list - all from lockfiles, stdlib only.",
   "stacks": ["python", "node", "dotnet", "java", "terraform", "helm", "docker", "github-actions"],
   "entrypoints": {

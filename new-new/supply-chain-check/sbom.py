@@ -77,8 +77,13 @@ def to_cdx_component(c):
     return out
 
 
-def build(root, name=None, version=None, include_dev=False):
+def build(root, name=None, version=None, include_dev=False, only=None, epoch=None):
+    """CycloneDX document and parse errors for the lockfiles under root. `only` limits it to lockfiles
+    whose relative path is in that set; `epoch` (else SOURCE_DATE_EPOCH) stamps metadata.timestamp."""
     comps, errors = lockfiles.discover(root)
+    if only is not None:
+        comps = [c for c in comps if c["source"] in only]
+        errors = [e for e in errors if e.split(": cannot parse", 1)[0] in only]
     seen, cdx = set(), []
     for c in comps:
         if c.get("dev") and not include_dev:
@@ -104,8 +109,10 @@ def build(root, name=None, version=None, include_dev=False):
     meta = {"tools": [TOOL], "component": {"type": "application", "bom-ref": "root",
                                              "name": name, "version": version or "0.0.0"}}
     sde = os.environ.get("SOURCE_DATE_EPOCH")
-    if sde and sde.isdigit():
-        meta["timestamp"] = dt.datetime.fromtimestamp(int(sde), dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if epoch is None and sde and sde.isdigit():
+        epoch = int(sde)
+    if epoch is not None:
+        meta["timestamp"] = dt.datetime.fromtimestamp(epoch, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     bom = {"bomFormat": "CycloneDX", "specVersion": "1.5", "serialNumber": "urn:uuid:%s" % serial,
            "version": 1, "metadata": meta, "components": cdx,
            "dependencies": [{"ref": "root", "dependsOn": [x["bom-ref"] for x in cdx]}]}

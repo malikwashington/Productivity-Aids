@@ -3,6 +3,7 @@
   "name": "tf-bootstrap",
   "version": "0.1.0",
   "category": "iac",
+  "exports": {"tf_bootstrap": "tf_bootstrap.py"},
   "purpose": "Per-tenant/env backend.hcl, Terraform version and lock-hash checks, offline provider mirror, and account/subscription/project bootstrap Terraform.",
   "stacks": ["terraform"],
   "entrypoints": {

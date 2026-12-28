@@ -635,7 +635,8 @@ def main(argv=None) -> int:
     try:
         if a.cmd == "derive":
             spec = derive(a.columns, a.profile, a.rows, a.tenants, a.seed)
-            Path(a.out).write_text(json.dumps(spec, indent=2) + "\n", encoding="utf-8", newline="\n")
+            with open(Path(a.out), "w", encoding="utf-8", newline="\n") as fh:  # write_text(newline=) is 3.10+
+                fh.write(json.dumps(spec, indent=2) + "\n")
             print(f"wrote {a.out}: {len(spec['tables'])} tables; review generators before use")
             return 0
         spec = load_spec(a.spec)

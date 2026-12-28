@@ -49,6 +49,15 @@ class Redshift(v.Dialect):
     def to_text(self, x):
         return f"CAST(CAST({x} AS BIGINT) AS VARCHAR)"
 
+    def as_text(self, x):
+        return f"CAST({x} AS VARCHAR)"
+
+    def regex_substr(self, val, pattern):
+        return f"REGEXP_SUBSTR(CAST({val} AS VARCHAR), {v.lit(pattern)})"
+
+    def is_ascii(self, x):
+        return f"(OCTET_LENGTH({x}) = LEN({x}))"
+
 
 def generate(plan, source_schema, target_schema, unmask_role=None, tables=None, tenants=None,
              physical=False) -> str:

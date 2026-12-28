@@ -5,6 +5,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
@@ -172,6 +173,73 @@ class Build(unittest.TestCase):
         self.assertIn("missing: SLOS.md", out)
         cfg.write_text(json.dumps({"manifest": "x", "colour": "red"}))
         self.assertEqual(run("build", "--config", cfg)[0], 2)
+
+
+class StaleRunbooks(Build):
+    """The stale-runbook check's output, from the code before it moved to artifacts generated_artifact."""
+
+    def drop_component(self, name):
+        m = json.loads(self.manifest.read_text())
+        m["components"] = [c for c in m["components"] if c["name"] != name]
+        self.manifest.write_text(json.dumps(m))
+
+    def test_stale_file_reported_as_before(self):
+        self.build()
+        self.drop_component("web-ui")
+        self.build()  # the web-ui runbook stays on disk, now with no component
+        # a hand-written runbook for no component has no marker and is not on the surface
+        (self.out / "RUNBOOK-legacy.md").write_text("# our legacy notes\n")
+        # the .generated.md twin of a live runbook is claimed, and so is not stale
+        (self.out / "RUNBOOK-intake-api.generated.md").write_text(
+            (self.out / "RUNBOOK-intake-api.md").read_text())
+        code, out, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "DRIFT stale: RUNBOOK-web-ui.md (component no longer in the manifest)\n"
+                              "12 document(s) checked, 1 drifted\n")
+
+    def test_crlf_checkout_is_not_stale(self):
+        # Passes on the code before the change too (read_text folds CRLF); kept as a regression test.
+        self.build("--html")
+        for p in self.out.iterdir():
+            p.write_bytes(p.read_bytes().replace(b"\n", b"\r\n"))
+        code, out, _ = self.verify("--html")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("DRIFT", out)
+
+    def test_no_runbooks_on_disk_is_not_stale(self):
+        # Nothing on the surface: the lib's comparison is INCONCLUSIVE, but this check only reports
+        # orphans, so the exit code and message stay as they were (clean, nothing stale).
+        self.out.mkdir()
+        self.assertEqual(hp.stale_generated(self.out, {"INDEX.md": "x"}), [])
+        code, out, _ = self.verify()
+        self.assertEqual(code, 1)
+        self.assertNotIn("stale:", out)
+
+    def test_orphans_come_from_generated_artifact(self):
+        # A tree with no stale runbook fails when the owner names one orphaned, and the call carries
+        # the runbooks the manifest claims and the marked ones on disk.
+        self.build()
+        real = hp._generated_artifact()
+        seen = {}
+
+        def compare(rendered, present, **kw):
+            seen["rendered"], seen["present"] = set(rendered), set(present)
+            return real.compare(rendered, present, **kw)._replace(orphaned=["RUNBOOK-worker.md"])
+
+        with mock.patch.object(hp, "_generated_artifact", return_value=mock.Mock(compare=compare)):
+            code, out, _ = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("stale: RUNBOOK-worker.md (component no longer in the manifest)", out)
+        self.assertIn("RUNBOOK-worker.md", seen["rendered"])
+        self.assertIn("RUNBOOK-worker.generated.md", seen["rendered"])
+        self.assertEqual(seen["present"], {n for n in EXPECTED if n.startswith("RUNBOOK-")})
+
+    def test_missing_lib_exits_2(self):
+        self.build()
+        with mock.patch.object(hp, "_generated_artifact", side_effect=LookupError("artifacts not found")):
+            code, _, err = self.verify()
+        self.assertEqual(code, 2)
+        self.assertIn("artifacts not found", err)
 
 
 if __name__ == "__main__":

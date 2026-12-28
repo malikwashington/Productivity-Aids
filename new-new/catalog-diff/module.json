@@ -3,6 +3,7 @@
   "name": "catalog-diff",
   "version": "0.1.0",
   "category": "data-quality",
+  "depends_on": ["sql-text"],
   "purpose": "Diff two catalog-harvest folders: objects, columns, types, nullability, view/procedure bodies and privilege (segregation) drift",
   "stacks": ["any"],
   "entrypoints": {

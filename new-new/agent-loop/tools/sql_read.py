@@ -24,6 +24,14 @@ HERE = Path(__file__).resolve().parent
 if str(HERE.parent) not in sys.path:
     sys.path.insert(0, str(HERE.parent))     # the module's own _kitpath.py
 from _kitpath import resolve  # noqa: E402
+try:
+    sys.path.insert(0, str(resolve("sql-text", start=HERE)))
+    from sql_text import strip  # noqa: E402
+except LookupError as exc:  # a required module is not in the registry: bad input, exit 2
+    if __name__ != "__main__":
+        raise
+    print(f"sql_read: required module missing: {exc}", file=sys.stderr)
+    sys.exit(2)
 FORBIDDEN = re.compile(r"\b(insert|update|delete|drop|alter|create|attach|detach|pragma|replace|vacuum|"
                        r"reindex|analyze|begin|commit|rollback|savepoint|release|grant|revoke|truncate|"
                        r"merge|upsert|load_extension|writefile|readfile)\b", re.I)
@@ -34,39 +42,8 @@ class ToolError(Exception):
     pass
 
 
-def strip_sql(sql: str) -> str:
-    """Remove comments and string-literal contents (string-aware), for keyword scanning."""
-    out, i, n = [], 0, len(sql)
-    while i < n:
-        c = sql[i]
-        if c in "'\"`":
-            q = c
-            out.append(q)
-            i += 1
-            while i < n:
-                if sql[i] == q:
-                    if i + 1 < n and sql[i + 1] == q:
-                        i += 2
-                        continue
-                    break
-                i += 1
-            out.append(q)
-            i += 1
-        elif sql.startswith("--", i):
-            j = sql.find("\n", i)
-            i = n if j < 0 else j
-        elif sql.startswith("/*", i):
-            j = sql.find("*/", i + 2)
-            i = n if j < 0 else j + 2
-            out.append(" ")
-        else:
-            out.append(c)
-            i += 1
-    return "".join(out)
-
-
 def builtin_check(sql: str) -> str:
-    bare = strip_sql(sql).strip()
+    bare = strip.blank_literals(sql).strip()
     if bare.endswith(";"):
         bare = bare[:-1].rstrip()
     if ";" in bare:

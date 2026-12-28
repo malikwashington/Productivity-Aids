@@ -38,6 +38,31 @@ class FakeTransport:
         return status, payload(request) if callable(payload) else payload
 
 
+class HashingEmbedderTest(unittest.TestCase):
+    def test_hashing_embedder_golden(self):
+        # Recorded from rag-lite's embedder on 2026-12-25: the stored vectors must not move.
+        self.assertEqual(embed.HashingEmbedder(dim=8).embed(["refund policy for orders"]),
+                         [[0.0, 0.0, -1.0, 0.0, 0.0, 1.0, -1.0, 0.0]])
+
+    def test_plain_lists_not_normalised_and_empty_text_is_zero(self):
+        out = embed.HashingEmbedder(dim=16).embed(["the", "", "data_set rows"])
+        self.assertIsInstance(out[0], list)
+        self.assertEqual(out[0], [0.0] * 16)       # a stopword alone leaves nothing
+        self.assertEqual(out[1], [0.0] * 16)
+        self.assertGreater(sum(abs(x) for x in out[2]), 0)
+        self.assertEqual(out, embed.HashingEmbedder(16).embed(["the", "", "data_set rows"]))
+
+    def test_max_tokens_cuts_the_text_before_hashing(self):
+        h = embed.HashingEmbedder(dim=64)
+        self.assertEqual(h._vector("alpha beta gamma delta", 2), h._vector("alpha beta"))
+        self.assertNotEqual(h._vector("alpha beta gamma delta"), h._vector("alpha beta"))
+
+    def test_bad_dim(self):
+        for bad in (0, -1, True, 2.5):
+            with self.assertRaises(ValueError):
+                embed.HashingEmbedder(dim=bad)
+
+
 @unittest.skipUnless(np, "numpy not installed")
 class FakeEmbedderTest(unittest.TestCase):
     def test_deterministic_unit_rows(self):
@@ -49,6 +74,9 @@ class FakeEmbedderTest(unittest.TestCase):
         self.assertEqual(float(np.abs(a[1]).sum()), 0.0)
         self.assertTrue(np.array_equal(a[0], a[2]))
         self.assertEqual(e.name, "fake-32")
+        # rows are HashingEmbedder's vectors scaled to unit length
+        raw = np.asarray(embed.HashingEmbedder(dim=32).embed(["revenue grew strongly"])[0])
+        np.testing.assert_allclose(a[0], raw / np.linalg.norm(raw), rtol=1e-6)
 
     def test_shared_words_score_higher(self):
         e = embed.FakeEmbedder(dims=256)

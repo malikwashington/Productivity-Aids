@@ -2,7 +2,7 @@
 
 Profile every column of a CSV file or database table, then diff two profiles for drift.
 
-**Technology:** Python 3.9+ standard library (any DB-API driver, imported only when used; `sqlite3` built in)
+**Technology:** Python 3.9+ standard library (any DB-API driver, imported only when used; `sqlite3` built in). Needs the `column-actions`, `data-classes` and `column-classify` modules, found by name through `_kitpath`.
 
 ## Why
 
@@ -24,7 +24,8 @@ quantile SQL.
 
 ```bash
 # profile one or more CSV files; candidate FKs are searched across all of them
-python data_profile.py profile --csv customers.csv --csv orders.csv --sensitive column_classes.csv
+python data_profile.py profile --csv customers.csv --csv orders.csv --sensitive column_classes.csv \
+    --policy client-policy.json
 
 # profile a table over DB-API (sqlite built in; any other driver by module name)
 python data_profile.py profile --dbapi sqlite --database local.db --table customer
@@ -48,7 +49,8 @@ python data_profile.py diff --base profile_last_week.json --new profile.json
 | `--dsn-env` | the *name* of an env var that holds the connect string; the value is never printed |
 | `--table` | `[catalog.]schema.table`; only plain identifiers are accepted, and every part is quoted |
 | `--dialect` | `sqlite` (built in) or `postgres`, `snowflake`, `databricks`, `redshift`, `sqlserver` from `sql/<dialect>.json` |
-| `--sensitive` | a text file of `table.column` or `column` names, one per line, or a `new stuff/column-classify` output CSV. Rows with `data_classes` set count as sensitive. |
+| `--sensitive` | a text file of `table.column` or `column` names, one per line, or a `new stuff/column-classify` `column_classes.csv`, read through its `load_classes`. A row counts as sensitive when its `release` action under `--policy` is anything but `keep`: a recorded override to `keep` releases it, and a class with no `release` rule resolves to `drop`, so it counts. A row no pattern matched, and any profiled column no row of the file names, counts when the policy's optional `unclassified` sets a `release` rule other than `keep`. Each row resolves for its own object; a table matches every object ending in its name, so one object's override never loosens another's column. A class the policy does not define exits 2. |
+| `--policy` | the client policy (`data-classes`) a `column_classes.csv` was written under. Required with one (exit 2 without it); a file classified under another policy exits 2, naming both hashes. A plain name list needs no policy. |
 | `--columns-csv` | `Lineage/catalog-harvest` `columns.csv` (`table_schema, table_name, column_name, data_type`), for `compile` |
 | `--config` | caps and thresholds; copy `data-profile.example.json` |
 
@@ -88,3 +90,8 @@ Exit codes: 0 clean, 1 drift found (`diff`), 2 bad input.
   function. Databricks uses `PERCENTILE_APPROX`, which is approximate.
 - To get the catalog and classifications this module consumes, pair it with `Lineage/catalog-harvest`
   and `new stuff/column-classify`.
+
+## Copied files
+
+`_kitpath.py` is a copy of `guardrails/registry/_kitpath.py` (drift group `kitpath`), the registry
+bootstrap that finds `column-actions`, `data-classes` and `column-classify` by name.

@@ -7,6 +7,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -72,7 +73,6 @@ class TestPinCheck(unittest.TestCase):
     def test_dirty_finds_every_rule(self):
         got = self.rules(DIRTY)
         for expected in [
-            (".github/workflows/ci.yml", "gha-unpinned"),
             ("Dockerfile", "docker-from-unpinned"),
             ("requirements.txt", "req-unpinned"),
             ("web/package.json", "npm-no-lockfile"),
@@ -84,11 +84,67 @@ class TestPinCheck(unittest.TestCase):
             ("dotnet/App.csproj", "dotnet-no-lockfile"),
         ]:
             self.assertIn(expected, got)
-        # pinned SHA, local action, stage reference and ~> constraint are NOT findings
-        self.assertEqual(got.count((".github/workflows/ci.yml", "gha-unpinned")), 2)
+        # stage reference and ~> constraint are NOT findings
         self.assertEqual(got.count(("Dockerfile", "docker-from-unpinned")), 1)
         self.assertEqual(got.count(("infra/main.tf", "tf-provider-version")), 2)
         self.assertEqual(got.count(("chart/Chart.yaml", "helm-dep-version")), 2)
+
+    def test_gha_unpinned_is_not_supply_chain_checks_rule(self):
+        # the dirty workflow still has unpinned `uses:`; pipeline-lint (GHA001) owns that check
+        self.assertTrue(os.path.exists(os.path.join(DIRTY, ".github", "workflows", "ci.yml")))
+        self.assertFalse([r for r in self.rules(DIRTY) if r[1] == "gha-unpinned"])
+        self.assertFalse(hasattr(pin_check, "check_github"))
+
+    def test_docker_rule_comes_from_container_kit(self):
+        container_lint = pin_check.owner("container_lint")
+        fake = [(3, "from-digest", "owner wording: pin it")]
+        with mock.patch.object(container_lint, "lint_text", return_value=fake) as lt:
+            out = pin_check.check_dockerfile("FROM x@sha256:" + "a" * 64 + "\n", "Dockerfile")
+        lt.assert_called_once()
+        self.assertEqual(out, [{"path": "Dockerfile", "line": 3, "rule": "docker-from-unpinned",
+                                "msg": "owner wording: pin it"}])
+        # only from-digest maps; the owner's other rules are not supply-chain pins
+        with mock.patch.object(container_lint, "lint_text", return_value=[(1, "healthcheck", "m")]):
+            self.assertEqual(pin_check.check_dockerfile("FROM scratch\n", "Dockerfile"), [])
+
+    def test_docker_placeholder_digest_is_still_unpinned(self):
+        out = pin_check.check_dockerfile("FROM img@sha256:__PIN_DIGEST__\n", "Dockerfile")
+        self.assertEqual([f["rule"] for f in out], ["docker-from-unpinned"])
+
+    def test_docker_owner_expands_global_arg_defaults(self):
+        # the old local scan flagged FROM ${BASE}; the owner expands the ARG default first
+        text = "ARG BASE=img@sha256:" + "b" * 64 + "\nFROM ${BASE}\n"
+        self.assertEqual(pin_check.check_dockerfile(text, "Dockerfile"), [])
+
+    def test_tf_rule_comes_from_tf_bootstrap(self):
+        tf_bootstrap = pin_check.owner("tf_bootstrap")
+        fake = [{"code": "NO_LOCK_FILE", "message": "owner wording: lock it"},
+                {"code": "NO_REQUIRED_VERSION", "message": "not a pin rule here"}]
+        with mock.patch.object(tf_bootstrap, "check_dir", return_value=fake) as cd:
+            got = [f for f in pin_check.scan(DIRTY) if f["rule"] == "tf-no-lockfile"]
+        cd.assert_called_once()
+        self.assertEqual([(f["path"], f["msg"]) for f in got], [("infra/main.tf", "owner wording: lock it")])
+        with mock.patch.object(tf_bootstrap, "check_dir", return_value=[]):
+            self.assertNotIn("tf-no-lockfile", [f["rule"] for f in pin_check.scan(DIRTY)])
+
+    def test_tf_provider_version_uses_owner_pin_ok(self):
+        tf_bootstrap = pin_check.owner("tf_bootstrap")
+        text = 'terraform {\n  required_providers {\n    aws = {\n      version = "5.1.0"\n    }\n  }\n}\n'
+        self.assertEqual(pin_check.check_terraform_text(text, "m.tf"), ([], True))
+        with mock.patch.object(tf_bootstrap, "pin_ok", return_value=False):
+            found, has = pin_check.check_terraform_text(text, "m.tf")
+        self.assertTrue(has)
+        self.assertEqual([(f["rule"], f["line"]) for f in found], [("tf-provider-version", 3)])
+
+    def test_missing_owner_is_exit_two(self):
+        with mock.patch.object(pin_check, "_load", side_effect=LookupError("unknown module 'x'")):
+            pin_check._OWNERS.clear()
+            try:
+                code, _, err = run(pin_check.main, ["--root", DIRTY])
+            finally:
+                pin_check._OWNERS.clear()
+        self.assertEqual(code, 2)
+        self.assertIn("unknown module", err)
 
     def test_strict_requires_hashes(self):
         self.assertNotIn(("requirements.txt", "req-no-hash"), self.rules(DIRTY))
@@ -112,6 +168,33 @@ class TestPinCheck(unittest.TestCase):
 
 
 class TestSbom(unittest.TestCase):
+
+    def test_errors_outside_only_are_dropped(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        os.makedirs(os.path.join(tmp, "sub"))
+        with open(os.path.join(tmp, "requirements.txt"), "w") as fh:
+            fh.write("a==1.0\n")
+        with open(os.path.join(tmp, "sub", "package-lock.json"), "w") as fh:
+            fh.write("{not json")
+        _, errors = sbom.build(tmp)
+        self.assertTrue(errors)
+        doc, errors = sbom.build(tmp, only={"requirements.txt"})
+        self.assertEqual(errors, [])
+        self.assertEqual([c["purl"] for c in doc["components"]], ["pkg:pypi/a@1.0"])
+
+    def test_only_limits_the_lockfiles_and_epoch_stamps_the_document(self):
+        full, _ = sbom.build(DIRTY, "app", "1.0.0")
+        sources = sorted({c["properties"][0]["value"] for c in full["components"]})
+        self.assertGreater(len(sources), 1)
+        part, _ = sbom.build(DIRTY, "app", "1.0.0", only={sources[0]}, epoch=1700000000)
+        self.assertEqual({c["properties"][0]["value"] for c in part["components"]}, {sources[0]})
+        self.assertEqual(part["dependencies"][0]["dependsOn"], [c["bom-ref"] for c in part["components"]])
+        self.assertEqual(part["metadata"]["timestamp"], "2023-11-14T22:13:20Z")
+        with mock.patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "0"}):
+            again, _ = sbom.build(DIRTY, "app", "1.0.0", epoch=1700000000)
+        self.assertEqual(again["metadata"]["timestamp"], "2023-11-14T22:13:20Z")
+
     def test_generate_is_cyclonedx_and_deterministic(self):
         a, _ = sbom.build(DIRTY, "app", "1.0.0")
         b, _ = sbom.build(DIRTY, "app", "1.0.0")

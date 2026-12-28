@@ -14,7 +14,7 @@ wants to read. This one is a single file:
 
 - Every tool declares an **effect**: `read` runs; `write` follows policy (`allow|approve|deny`); `irreversible` **always** needs an approval, whatever the config says. A timeout counts as a reject.
 - The model sees only the allowlisted tools, never the effect or the handler.
-- Tool outputs are **untrusted data**. They pass through an optional `screen()` hook, are truncated, and are wrapped in a tag the output cannot close early.
+- Tool outputs are **untrusted data**. They pass through an optional `screen()` hook, are truncated, and are fenced with `llmkit.untrusted.fence`, which rewrites any marker-shaped text inside so the output cannot close the fence early. Each result is followed by `untrusted.fence_spec` for its own markers, which quotes them and states `FENCE_RULE`, so the model can tell this block's close from a forged one. It is said per result, not in the system prompt, so the prompt's cache prefix stays stable.
 - Budgets (steps, tokens, cost, wall time) and loop detection stop the run with a partial report instead of letting it run away.
 - Every model step and tool step lands in the hash-chained audit log.
 
@@ -81,3 +81,7 @@ Exit codes: 0 completed; 1 stopped early (`budget_exhausted`, `loop_detected`, `
 - A tool exception is reported to the model as `Tool failed: <Type>: <message>`. The stack trace is never sent.
 - `anthropic/translate.py` and `openai-compatible/translate.py` convert the tool and message shapes if you drive the loop with your own client instead of `../llm-client`.
 - `send_notification` in the example is **simulated**: it appends to an outbox file. Swap in your approved channel; the loop's approval gate stays in front of it.
+
+- The `sql_read` tool's keyword scan uses `sql_text.strip.blank_literals` from the `sql-text` lib (`depends_on`). It now blanks empty quotes and `[ident]` names, which its old local copy did not. A backslash is an ordinary character, as in SQLite, so `'q\'s'` reads as the literal `'q\'`, the word `s`, and an unterminated literal that blanks the rest of the statement.
+
+- Tool arguments are checked by the `structured-output` module (`depends_on`), found by registry name; the loop has no validator of its own. A required argument that is `None`, `""`, `[]` or `{}` counts as missing unless its schema explicitly accepts it (`minLength: 0`, `minItems: 0`, `minProperties: 0`, an `enum`/`const` holding the value, or `null` in `type`). The old local checker let an empty required argument through. A rejected call is reported to the model as `<json-pointer>: <message>` lines.

@@ -48,7 +48,7 @@ class RegistryResolveTests(unittest.TestCase):
         self.tmp = Path(tmp.name)
 
     def test_siblings_load_through_the_registry(self):
-        near = relocated(self.tmp, ["llm-client", "llm-audit", "structured-output", "prompt-registry"])
+        near = relocated(self.tmp, ["llm-client", "llm-audit", "structured-output", "prompt-registry", "holder-lock"])
         ev = load(near, "llm_eval.py", "ev_reloc")
         for name in ("llm_client", "structured_output", "prompt_registry"):
             self.assertIsNotNone(ev.sibling(name), name)

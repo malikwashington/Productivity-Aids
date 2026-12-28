@@ -58,6 +58,7 @@ The design that follows:
 
 **libs/**
 - `llmkit/`, `finkit/`, `xlkit/`
+- Built by the folds, each with one owner: column-actions, data-classes, pricing, spend, promptcache, sql-text, holder-lock, and the consolidation libs ground-rules, testgate, artifacts, rows, temporaries, content-pins, budgets, static-scan, evidence.
 - `devtools/`: testkit, fixtures, run_tests, check_map, library_checklist. Its `templates/` move to scaffolding and its `skills/` move to `scaffolding/claude/`.
 
 **tools/**
@@ -89,12 +90,12 @@ The design that follows:
 **standards/**
 - `CONVENTIONS.md`: the kit's contract, rewritten to cover the whole repo.
 - The action-pinning policy: one checkout version, and an explicit owner allowlist that includes `astral-sh`.
-- The test discipline now in `devtools/templates/CONTRIBUTING.md`.
+- The test discipline now in `new-new/repo-bootstrap/templates/common/CONTRIBUTING.md` (the devtools copy is gone).
 - The tie-break rule above.
 - The adr-log seed decisions.
 - The naming convention file from naming-tagging.
 
-**Removed:** `new-new/`, `new stuff/`, `utilities/` (its contents are spread across tools and scaffolding), and `new stuff/sql-scope-guard`.
+**Removed:** `new-new/`, `new stuff/`, `utilities/` (its contents are spread across tools and scaffolding).
 
 Moving modules out of one flat folder breaks the kit's current assumptions, so the registry has to exist first:
 
@@ -119,11 +120,26 @@ Nothing else is thin enough to delete. Rarely needed modules such as egress-allo
 |---|---|---|
 | `structured-output` | `llmkit/jsonschema_lite.py` and `runners.extract_json` | It must first match jsonschema_lite on two points. `validate(True, {"enum":[1]})` returns no errors *(checked)*, and a required `""` is reported to pass. |
 | `injection-pack` `screen()` | `llmkit/untrusted.scan` / `is_suspect` | Keep `untrusted.fence`. agent-loop's `wrap()` is weaker and should use `fence`. |
-| `llm-client` | `llmkit/anthropic_http.py` and `openai_compat.py` | It supersedes only the wire, and only once the features that exist only in llmkit have moved. Its own pricing and budget are deleted, not fixed in place. See the llm-client fold below. |
+| `llm-client` | llmkit's Anthropic and OpenAI-compatible HTTP clients (retired in the folds) | It supersedes only the wire, and only once the features that exist only in llmkit have moved. Its own pricing and budget are deleted, not fixed in place. See the llm-client fold below. |
 | `repo-bootstrap` | The PR template and CONTRIBUTING in `devtools/templates` | It must first take devtools' stricter Verification and Review-record sections. `test-map`, `seam-tests` and `missing-tests` stay in devtools. |
 | `pipeline-lint` | The generic workflow-hardening asserts in `devtools/tests/test_templates.py` | devtools keeps its repo-specific asserts: pipefail, porcelain check, interpreter assert. Add `astral-sh` to `allowed_owners`. |
 
+Done in 9cdc3e2..09f0267 (refactor/folds):
+- `structured-output`: 6a97911 (with 7219cce, df14cbf); `jsonschema_lite` and `runners.extract_json` are retired.
+- `injection-pack`: 7c3bed0.
+- `llm-client`: aa86422 (it keeps the wire; pricing, spend and promptcache come from the libs).
+- `llmkit`: c98fd5f retires its Anthropic and OpenAI-compatible HTTP clients, once their features had moved.
+- `repo-bootstrap`: d853d17.
+- `pipeline-lint`: c6e199c.
+
 ## Fold into existing modules
+
+Done in 9cdc3e2..09f0267 (refactor/folds), one line per fold:
+- `report-contract` and `param-template`: ade139b.
+- `sql-scope-guard-tenant`: 9f2f5ba; `new stuff/sql-scope-guard` is deleted in the same commit.
+- Masking: 6fe133a (column-actions), f463e30 (data-classes), 1cada3f (column-classify), c530a9e (redact), 99aee53 (mask-clone, safe-extract), 6cd1c36 (sanitize, data-profile, tenant-isolation, dq-assert), 09b8edf (seam tests and `packs/privacy.json`).
+- llm-client and llmkit: 0651620 (pricing), 76bdbae (spend), 9a83131 (promptcache), aa86422 (llm-client), c98fd5f (llmkit HTTP clients retired, `packs/ai.json`).
+- One owner per duplicated check: d49e8bb (supply-chain-check), c6e199c (Actions pin), 9d7bfc4 (SBOM, commit headers, secret patterns), f461d88 (holder lock, Terraform plan reader, `read_classified`).
 
 - `report-contract` and `param-template` go into `reports/report-registry/server/`. They are two halves of one feature: admission control for report requests. `report_core._where` binds filter values but never checks them against an allowed list. Calling `resolve()` before `_select` closes that.
 - `sql-scope-guard-tenant` goes into `claude-hooks/kit/sql-and-write-gates/` as `sql_scope_guard.py`, a third gate next to `sql_guardrail.py`. It needs an entry in `settings.example.json`. Once it is in place, the text-level WHERE check in `kit/guards/guard-sql.ps1` is only needed on machines without sqlglot.
@@ -142,10 +158,10 @@ Nothing else is thin enough to delete. Rarely needed modules such as egress-allo
 | `llm-client` | the wire: providers, retries, modes, `pre_send`, the call ledger, and `client.runner(model)`, which returns llmkit's `runner(prompt, label) -> str` so batching, agentloop and the judges keep their interface | llm-client, minus `compute_cost` and its budget check |
 | `pricing` | exact decimal cost per call. It returns None instead of guessing when a price is missing | `llmkit/pricing.py` |
 | `spend` | budgets that reserve the estimated cost before a call and settle it after, under one lock | `llmkit/agentloop.Spend`, extracted |
-| `structured-output` | schema-checked JSON replies | the existing new-new module, plus `anthropic_http`'s refusal of unsupported schema keywords before sending |
-| `promptcache` | the stable-prefix rule and classifying each call's cache outcome | `llmkit/promptcache.py` and the prefix check in `openai_compat`, reading llm-client's usage numbers |
+| `structured-output` | schema-checked JSON replies | the existing new-new module, plus llmkit's retired Anthropic client's refusal of unsupported schema keywords before sending |
+| `promptcache` | the stable-prefix rule and classifying each call's cache outcome | `llmkit/promptcache.py` and the prefix check in llmkit's retired OpenAI-compatible runner, reading llm-client's usage numbers |
 
-  - `llmkit/anthropic_http.py` and `openai_compat.py` are retired once their features have moved.
+  - llmkit's Anthropic and OpenAI-compatible HTTP clients are retired once their features have moved.
   - llm-client's `pre_send` hook is where the privacy policy's `llm` destination rule runs, so data is redacted under the data-class rules before it reaches a model. `Request.metadata` already has `approval_ref`, which is where a `decision:` reference goes.
   - The AI pack (`packs/ai.json`) contains llm-client, pricing, spend, structured-output, promptcache, injection-pack, llm-audit, llm-eval, prompt-registry and agentloop.
   - Order: these modules depend on one another by name, so the fold needs the registry and `resolve()` from the migration plan's Part A and Task 5. The same goes for the masking fold.
@@ -168,12 +184,12 @@ Nothing else is thin enough to delete. Rarely needed modules such as egress-allo
 | `llm-eval` | A tamper-evident baseline using `llmkit/pins`: `gate()` records `results_sha256` and `cases_sha256` but is reported never to re-check them. Also run `drift.spread` over the judge's k samples. |
 | `rag-lite` | `chance_at_k` next to recall, and a `grounded`-style claim check in `answer`. Keep `vecindex` for indexes too large for SQLite. |
 | `redact` | A Claude hook mode (the guard ROADMAP 1 asks for) and an `llmkit` wrapper beside `untrusted.fence`. |
-| `column-classify` | Tests, a `module.json`, and an adapter for catalog-harvest output. |
+| `column-classify` | Tests, a `module.json`, and an adapter for catalog-harvest output. Tests and `module.json` done in 1cada3f (refactor/folds); the adapter is not built. |
 | `claude-project-bootstrap` | Point its default at `claude-hooks/kit`: line 57 uses `Gates and Hooks/`, so it currently wires no hooks. Offer `guard.py`/`gate.py`, and use the `devtools/skills/test-writer` skill in place of its generic agent. |
 | `lineage graph/catalog-harvest` | Four kit modules read its output, so add the fields they need: comment columns, Redshift privileges, `functions.csv` for Redshift procedures, and a `table`/`object` column for `tenant-isolation audit` and `column-classify`. As things stand, `catalog-comments` reports 0% coverage with no warning. |
-| `recon` | Copy `read_classified` from `reports/reference-compare`. Recon's copy keys tags without the values (`recon.py:398`), so stale tags survive, and it only warns on an unknown label (`recon.py:406-408`). |
-| `git-hooks` | Call `claude-hooks/kit/secrets-scan`, and fix the macOS install by using `pwd -P` in `install.sh`. |
-| `artifact-attest` | Use supply-chain-check's SBOM, keeping its own as the fallback. |
+| `recon` | Done in f461d88 (refactor/folds): one owner for `read_classified`. Original note: copy `read_classified` from `reports/reference-compare`. Recon's copy keys tags without the values (`recon.py:398`), so stale tags survive, and it only warns on an unknown label (`recon.py:406-408`). |
+| `git-hooks` | Call `claude-hooks/kit/secrets-scan`, and fix the macOS install by using `pwd -P` in `install.sh`. The secrets-scan call is done in 9d7bfc4 (refactor/folds). |
+| `artifact-attest` | Use supply-chain-check's SBOM, keeping its own as the fallback. Done in 9d7bfc4 (refactor/folds), with no fallback (decided 2026-12-25). |
 | `report-pin` | Append certify events to a hash-chained log the way `llmkit/pins` does. |
 
 ## Keep as they are
@@ -213,12 +229,15 @@ These move unchanged to the places listed under Placement.
    - `param_template` literal mode: turns `:p_region_code` into `'EU'_code`.
      Fixed in a323976 (fix/known-defects).
 4. Action pin skew. devtools templates pin `actions/checkout` v7.0.1 and every kit workflow pins v4.2.2. `CONVENTIONS.md` allows first-party `actions/*` only, while devtools uses `astral-sh/setup-uv`.
+   Done in c6e199c..70436f5 (refactor/folds): one checkout pin, `astral-sh` allowed.
 5. Copied helpers have already drifted:
    - four JSON-schema validators that disagree: agent-loop, mcp-stdio, structured-output, `llmkit/jsonschema_lite`;
    - five copies of the SQL comment stripper;
    - two RRF implementations and two offline embedders.
 
-   The kit's drift check (`_integration/golden-drift.json`) tracks only three helper groups, none of these.
+   The kit's drift check (`_integration/golden-drift.json`) then tracked three helper groups, none of these.
+
+   Done in 6a97911..e604f4e (refactor/folds): the JSON-schema validators in 6a97911, the SQL comment strippers in a56ae1c (sql-text), RRF and the embedder in e604f4e. The drift check now keeps only reasoned copies: `kitpath`, `libpath`, `service-dockerignore` (close-out commit).
 6. `llm-client` checks its budget against the ledger total before each call but reserves nothing, so parallel calls can overshoot it. `llmkit`'s `Spend` reserves first.
    Fixed in 3f0befc..faad3e0 (fix/known-defects): the budget is reserved before each send, and a stuck reserve can be released.
 7. More defects. The seven verifier items were each reproduced on a scratch copy at 0b0d1b7. The two marked high are safety checks that fail open, and I read the code for both myself *(checked)*.
@@ -242,7 +261,7 @@ Also fixed in that branch, beyond the list above:
 
 - `segregation-check` flags a late `checked_at` as approval after the deploy (0857806).
 - `sql-migrate` gained `mark-applied`, which records an applied but unrecorded migration. The plan's advice, `baseline`, refuses once any migration is recorded, so it was a dead end (445e2be).
-- The holder lock is one file, `_holderlock.py`, copied into llm-audit, llm-client and deploy-evidence. The drift check tracks it as group `holder-lock`.
+- The holder lock became one file, `_holderlock.py`, copied into llm-audit, llm-client and deploy-evidence. Superseded by f461d88 (refactor/folds): it is now the `holder-lock` lib, which llm-audit and deploy-evidence resolve by name and llm-client reaches through the `spend` lib; the copies and their drift group are gone.
 - `llm-eval` gate re-checks the baseline's recorded hashes (5f2ff10..55eb354).
 - `structured-output` no longer treats `True` as `1` in `enum`, `const` and `uniqueItems` (60df7ac).
 

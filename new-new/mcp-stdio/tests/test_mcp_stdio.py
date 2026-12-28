@@ -235,8 +235,22 @@ class ToolKindTests(Base):
     def test_schema_subset(self):
         sch = {"type": "object", "properties": {"n": {"type": "integer", "minimum": 1}, "e": {"enum": ["a"]},
                                                 "l": {"type": "array", "items": {"type": "string"}}}}
-        self.assertEqual(m.validate_schema({"n": 2, "e": "a", "l": ["x"]}, sch), [])
-        self.assertEqual(len(m.validate_schema({"n": True, "e": "b", "l": [1]}, sch)), 3)
+        self.assertEqual(m.check_args({"n": 2, "e": "a", "l": ["x"]}, sch), [])
+        self.assertEqual(len(m.check_args({"n": True, "e": "b", "l": [1]}, sch)), 3)
+
+    def test_validator_is_structured_output(self):
+        self.assertFalse(hasattr(m, "validate_schema"))
+        self.assertEqual(m.structured_output().__name__, "mcp_stdio_structured_output")
+
+    def test_empty_required_argument_is_rejected_through_structured_output(self):
+        # The old local validator let "" through a required string; the owner reports it missing.
+        srv = self.server()
+        with self.assertRaises(m.RpcError) as cm:
+            srv.call_tool("echo", {"text": ""})
+        self.assertEqual(cm.exception.data["errors"], ["/: missing required property 'text'"])
+        sch = {"type": "object", "required": ["text"],
+               "properties": {"text": {"type": "string", "minLength": 0}}}
+        self.assertEqual(m.check_args({"text": ""}, sch), [])
 
 
 class ProbeSubprocessTests(Base):

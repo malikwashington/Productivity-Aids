@@ -1,5 +1,5 @@
 {
-  "allowed_owners": ["actions"],
+  "allowed_owners": ["actions", "astral-sh"],
   "disable": [],
   "ignore": [
     {"rule": "GHA002", "path": "*/.github/workflows/<approved-third-party>.yml", "reason": "<ticket or approval reference>"}

@@ -22,7 +22,7 @@ import os
 import sys
 
 from .. import fsio
-from ..jsonschema_lite import validate
+from .._kit import structured_output
 from .core import (INSTRUCTIONS, RANK, RESPONSE_SCHEMA, build_worklist, join_verdicts,
                    leaked_terms, merge_runs, tally)
 
@@ -108,13 +108,15 @@ def cmd_ingest(args) -> int:
     carried = _load(_p(args.out_dir, "carried.json"), {})
     paths = sorted(glob.glob(_p(args.out_dir, "responses_*.json")))
     runs = []
+    so = structured_output()
     for path in paths:
         doc = _load(path)
-        problems = validate(doc, RESPONSE_SCHEMA)
+        problems = so.validate(doc, RESPONSE_SCHEMA)
         if problems:
             # Kept anyway: merge_runs ignores malformed entries, and dropping the whole
             # file would discard the valid verdicts in it.
-            print(f"  ! {os.path.basename(path)}: {problems[:3]}")
+            print(f"  ! {os.path.basename(path)}: "
+                  + "; ".join(f"{e['path']}: {e['message']}" for e in problems[:3]))
         runs.append(doc)
 
     results, unanswered, cache_updates = join_verdicts(mapping, merge_runs(runs), carried)

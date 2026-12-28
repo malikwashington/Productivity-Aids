@@ -1,4 +1,6 @@
+import contextlib
 import datetime as dt
+import io
 import importlib.util
 import json
 import os
@@ -7,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -195,159 +198,12 @@ class ClientIntegration(unittest.TestCase):
             self.assertEqual(la.verify(Path(d) / "a.jsonl"), [])
 
 
-class LockTests(unittest.TestCase):
+class ConcurrentWriters(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.path = Path(self.tmp.name) / "x.lock"
 
     def tearDown(self):
         self.tmp.cleanup()
-
-    def plant(self, pid, host=None, token="other-token", age=0):
-        self.path.write_text(json.dumps({"pid": pid, "host": host or socket.gethostname(), "token": token}))
-        if age:
-            t = self.path.stat().st_mtime - age
-            os.utime(self.path, (t, t))
-
-    def test_old_lock_of_live_process_is_not_stolen(self):
-        self.plant(os.getpid(), age=61)
-        with self.assertRaises(TimeoutError):
-            with la._Lock(self.path, timeout=0.2):
-                pass
-        self.assertTrue(self.path.exists())
-
-    def test_lock_of_other_host_is_not_broken(self):
-        proc = subprocess.Popen([sys.executable, "-c", "pass"])
-        proc.wait()
-        self.plant(proc.pid, host="some-other-host", age=61)
-        with self.assertRaises(TimeoutError):
-            with la._Lock(self.path, timeout=0.2):
-                pass
-
-    def test_lock_of_dead_process_is_broken(self):
-        proc = subprocess.Popen([sys.executable, "-c", "pass"])
-        proc.wait()
-        self.plant(proc.pid)
-        with la._Lock(self.path, timeout=1.0):
-            self.assertEqual(json.loads(self.path.read_text())["pid"], os.getpid())
-        self.assertFalse(self.path.exists())
-
-    def test_release_does_not_remove_another_holders_lock(self):
-        with la._Lock(self.path):
-            self.plant(os.getpid(), token="someone-else")
-        self.assertTrue(self.path.exists())
-        self.assertEqual(json.loads(self.path.read_text())["token"], "someone-else")
-
-    def test_single_writer_reacquires_after_release(self):
-        for _ in range(3):
-            with la._Lock(self.path, timeout=0.5):
-                self.assertTrue(self.path.exists())
-            self.assertFalse(self.path.exists())
-
-    def test_empty_lock_is_held_until_grace_then_broken(self):
-        self.path.write_text("")
-        with self.assertRaises(TimeoutError):          # fresh and unreadable: a writer may be mid-create
-            with la._Lock(self.path, timeout=0.2):
-                pass
-        t = self.path.stat().st_mtime - 60
-        os.utime(self.path, (t, t))
-        with la._Lock(self.path, timeout=1.0):
-            pass
-
-    def test_unparseable_lock_is_broken_after_grace(self):
-        self.path.write_text("{not json")
-        t = self.path.stat().st_mtime - 60
-        os.utime(self.path, (t, t))
-        with la._Lock(self.path, timeout=1.0):
-            pass
-
-    def test_break_aborts_if_lock_was_replaced_since_observed(self):
-        proc = subprocess.Popen([sys.executable, "-c", "pass"])
-        proc.wait()
-        self.plant(proc.pid)
-        b = la._Lock(self.path, timeout=0.2)
-        observed = b._observe()
-        self.assertIsNotNone(observed)
-        a = la._Lock(self.path, timeout=0.2)
-        a.__enter__()                          # A breaks the dead holder and takes the lock
-        self.assertFalse(b._break(observed))   # B must not delete A's live lock
-        self.assertEqual(json.loads(self.path.read_text())["token"], a.token)
-        with self.assertRaises(TimeoutError):
-            with b:
-                pass
-        a.__exit__(None, None, None)
-
-    def test_young_guard_is_not_broken(self):
-        guard = self.path.with_name(self.path.name + ".break")
-        guard.write_text("other-breaker")
-        t = guard.stat().st_mtime - 30            # older than GRACE, younger than GUARD_GRACE
-        os.utime(guard, (t, t))
-        self.plant(self._dead_pid())
-        b = la._Lock(self.path, timeout=0.1)
-        self.assertFalse(b._break(b._observe()))
-        self.assertTrue(guard.exists())
-        self.assertEqual(guard.read_text(), "other-breaker")
-
-    def test_abandoned_guard_is_broken_after_guard_grace(self):
-        guard = self.path.with_name(self.path.name + ".break")
-        guard.write_text("dead-breaker")
-        t = guard.stat().st_mtime - 120
-        os.utime(guard, (t, t))
-        self.plant(self._dead_pid())
-        with la._Lock(self.path, timeout=1.0):
-            pass
-
-    def test_breaker_does_not_remove_another_breakers_guard(self):
-        guard = self.path.with_name(self.path.name + ".break")
-        self.plant(self._dead_pid())
-        b = la._Lock(self.path, timeout=0.1)
-        observed = b._observe()
-        real = b._observe
-
-        def stalled():
-            guard.write_text("successor-token")   # guard was reclaimed while B stalled
-            return real()
-        b._observe = stalled
-        b._break(observed)
-        self.assertTrue(guard.exists())
-        self.assertEqual(guard.read_text(), "successor-token")
-
-    def _dead_pid(self):
-        proc = subprocess.Popen([sys.executable, "-c", "pass"])
-        proc.wait()
-        return proc.pid
-
-    def test_windows_dispatch_uses_helper_not_os_kill(self):
-        # Cannot run Windows here: only the dispatch is checked, with os.name and the helper stubbed.
-        import unittest.mock as mock
-        calls = []
-        with mock.patch.object(os, "name", "nt"), \
-                mock.patch.object(la._Lock, "_pid_alive_windows", staticmethod(lambda p: calls.append(p) or False)), \
-                mock.patch.object(os, "kill", side_effect=AssertionError("os.kill used on nt")):
-            self.assertFalse(la._Lock._pid_alive(4242))
-        self.assertEqual(calls, [4242])
-
-    def test_posix_pid_alive(self):
-        self.assertTrue(la._Lock._pid_alive(os.getpid()))
-        self.assertFalse(la._Lock._pid_alive(self._dead_pid()))
-        self.assertTrue(la._Lock._pid_alive(0))
-
-    def test_timeout_message_names_holder(self):
-        self.plant(os.getpid())
-        with self.assertRaises(TimeoutError) as cm:
-            with la._Lock(self.path, timeout=0.1):
-                pass
-        self.assertIn(f"pid {os.getpid()}", str(cm.exception))
-
-    def test_failed_write_removes_lock_file(self):
-        real = os.write
-        os.write = lambda fd, data: (_ for _ in ()).throw(OSError("disk full"))
-        try:
-            with self.assertRaises(OSError):
-                la._Lock(self.path).__enter__()
-        finally:
-            os.write = real
-        self.assertFalse(self.path.exists())
 
     def test_concurrent_processes_do_not_fork_the_chain(self):
         log = Path(self.tmp.name) / "c.jsonl"
@@ -361,6 +217,135 @@ class LockTests(unittest.TestCase):
             self.assertEqual(p.wait(), 0)
         self.assertEqual(la.verify(log), [])
         self.assertEqual([r["seq"] for r in la.records(log)], list(range(1, 101)))
+
+
+def _chain_verify_lib():
+    from _kitpath import resolve
+    lib = str(resolve("content-pins", start=HERE))
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    from content_pins import chain_verify
+    return chain_verify
+
+
+GOLDEN = (HERE / "golden_log.jsonl").read_text(encoding="utf-8").splitlines()
+
+
+def _edit(line, **changes):
+    rec = json.loads(line)
+    for key, value in changes.items():
+        if value is None:
+            del rec[key]
+        else:
+            rec[key] = value
+    return la.canonical(rec)
+
+
+class ChainVerifyTests(unittest.TestCase):
+    """GOLDEN was written by the pre-chain_verify code (ce8613f); the expected problems are what that
+    code printed for the same tampered copies."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def check(self, name, lines, **kw):
+        path = self.d / (name + ".jsonl")
+        path.write_text("".join(x + "\n" for x in lines), encoding="utf-8")
+        return la.verify(path, **kw)
+
+    def test_existing_chain_still_verifies(self):
+        self.assertEqual(self.check("clean", GOLDEN), [])
+        self.assertEqual([json.loads(x)["sha256"] for x in GOLDEN],
+                         [la.record_hash(json.loads(x)) for x in GOLDEN])
+        self.assertEqual(json.loads(GOLDEN[0])["sha256"],
+                         "1db7c0ae844ccb152be00a50a666de2765468b8085dd37d38e4e3b8c038a52dc")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(la.main(["verify", "--log", str(self.d / "clean.jsonl")]), 0)
+
+    def test_edited_entry_is_reported_as_before(self):
+        g = GOLDEN
+        cases = {
+            "edited": ([g[0], _edit(g[1], cost=0.0), g[2], g[3]], {},
+                       ["edited.jsonl:2: seq 2 edited (sha256 does not match its content)"]),
+            "rehashed": ([g[0], self.rehashed(g[1], actor="x"), g[2], g[3]], {},
+                         ["rehashed.jsonl:3: seq 3 prev_sha256 does not link to the record before it"]),
+            "gap": ([g[0], g[1], g[3]], {},
+                    ["gap.jsonl:3: gap, seq 3..3 missing",
+                     "gap.jsonl:3: seq 4 prev_sha256 does not link to the record before it"]),
+            "swap": ([g[0], g[2], g[1], g[3]], {},
+                     ["swap.jsonl:2: gap, seq 2..2 missing",
+                      "swap.jsonl:2: seq 3 prev_sha256 does not link to the record before it",
+                      "swap.jsonl:3: seq 2 after 3 (reordered or duplicated)",
+                      "swap.jsonl:3: seq 2 prev_sha256 does not link to the record before it",
+                      "swap.jsonl:4: gap, seq 3..3 missing",
+                      "swap.jsonl:4: seq 4 prev_sha256 does not link to the record before it"]),
+            "headcut": (g[1:], {},
+                        ["headcut.jsonl:1: log does not start at seq 1 / genesis (head truncated?)"]),
+            "headcut_allowed": (g[1:], {"allow_truncated_head": True}, []),
+            "badjson": ([g[0], "{nope", g[2], g[3]], {}, ["badjson.jsonl:2: not valid JSON"]),
+            "nosha": ([g[0], _edit(g[1], sha256=None), g[2], g[3]], {},
+                      ["nosha.jsonl:2: seq 2 edited (sha256 does not match its content)"]),
+            "noprev": ([g[0], _edit(g[1], prev_sha256=None), g[2], g[3]], {},
+                       ["noprev.jsonl:2: seq 2 edited (sha256 does not match its content)",
+                        "noprev.jsonl:2: seq 2 prev_sha256 does not link to the record before it"]),
+            "badgenesis": ([_edit(g[0], prev_sha256="f" * 64), g[1], g[2], g[3]], {},
+                           ["badgenesis.jsonl:1: seq 1 edited (sha256 does not match its content)",
+                            "badgenesis.jsonl:1: log does not start at seq 1 / genesis (head truncated?)"]),
+            "badgenesis_allowed": ([_edit(g[0], prev_sha256="f" * 64), g[1], g[2], g[3]],
+                                   {"allow_truncated_head": True},
+                                   ["badgenesis_allowed.jsonl:1: seq 1 edited (sha256 does not match its content)"]),
+            "dup": ([g[0], g[1], g[1], g[2]], {},
+                    ["dup.jsonl:3: seq 2 after 2 (reordered or duplicated)",
+                     "dup.jsonl:3: seq 2 prev_sha256 does not link to the record before it"]),
+            "badjson_first": (["{nope"] + g[1:], {}, ["badjson_first.jsonl:1: not valid JSON"]),
+        }
+        for name, (lines, kw, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.check(name, lines, **kw), expected)
+
+    @staticmethod
+    def rehashed(line, **changes):
+        rec = json.loads(line)
+        rec.update(changes)
+        rec["sha256"] = la.record_hash(rec)
+        return la.canonical(rec)
+
+    def test_empty_log_reports_no_records_as_before(self):
+        path = self.d / "empty.jsonl"
+        path.write_text("", encoding="utf-8")
+        self.assertEqual(la.verify(path), ["no records found at %s" % path])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(la.main(["verify", "--log", str(path)]), 1)
+
+    def test_uses_content_pins(self):
+        cv = _chain_verify_lib()
+        seen = []
+        real = cv.verify
+
+        def spy(records, **kw):
+            seen.append(([r.index for r in records], kw.get("from_checkpoint")))
+            return real(records, **kw)
+
+        with mock.patch.object(cv, "verify", spy):
+            self.assertEqual(self.check("clean", GOLDEN), [])
+            self.assertEqual(self.check("cut", GOLDEN[1:], allow_truncated_head=True), [])
+        self.assertEqual(seen, [([0, 1, 2, 3], 0), ([0, 1, 2], 0)])
+
+    def test_a_break_the_library_reports_is_reported(self):
+        cv = _chain_verify_lib()
+        stub = cv.Report(cv.BROKEN, (cv.Break(2, "stubbed"),), 0, 3)
+        with mock.patch.object(cv, "verify", return_value=stub):
+            self.assertEqual(self.check("stub", GOLDEN),
+                             ["stub.jsonl:3: seq 3 prev_sha256 does not link to the record before it"])
+
+    def test_the_module_keeps_no_walk_of_its_own(self):
+        source = (HERE.parent / "llm_audit.py").read_text(encoding="utf-8")
+        self.assertNotIn('rec.get("sha256") != record_hash(rec)', source)
+        self.assertNotIn('rec.get("prev_sha256") != prev_sha', source)
 
 
 if __name__ == "__main__":

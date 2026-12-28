@@ -12,6 +12,9 @@
     "owners_security": "@<org>/<security-team>",
     "security_contact": "security@example.com",
     "security_url": "https://example.com/security",
-    "security_ack_days": "3"
+    "security_ack_days": "3",
+    "tests_dir": "tests",
+    "max_files_per_commit": "1",
+    "one_file_branches": "build/*"
   }
 }

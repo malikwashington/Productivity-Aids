@@ -1,0 +1,9 @@
+{
+  "name": "spend",
+  "exports": {
+    "memory": "spend/memory.py",
+    "ledger": "spend/ledger.py"
+  },
+  "depends_on": ["budgets", "holder-lock", "pricing"],
+  "optional_depends_on": []
+}

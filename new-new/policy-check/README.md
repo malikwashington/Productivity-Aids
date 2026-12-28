@@ -111,4 +111,4 @@ Exit codes: 0 clean at the threshold, 1 failing findings, 2 bad plan, rule or wa
   so cross-resource checks can read `configuration` references. They must never put a value in a message.
 - The action SHAs in the workflow were written from the upstream release tags and **have not been checked
   online from this machine**. Confirm each SHA against the upstream tag before first use.
-- `_tfjson.py` is shared byte-for-byte with `drift-watch`. Fix it in one place, then copy it to the other.
+- `_tfjson.py` is the one Terraform plan reader, exported as `tfjson`. drift-watch loads it through the registry; edit it here only.

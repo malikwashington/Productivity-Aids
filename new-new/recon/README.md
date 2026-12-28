@@ -16,15 +16,52 @@ Each side is reduced to one row per bucket. A bucket is a date (day or month) or
 
 Buckets that match are done. Only mismatched buckets are drilled into row by row, capped by `drill_cap`, so the cost follows the size of the problem, not the size of the table. The row-hash sum catches a change that leaves counts and sums intact, such as a renamed customer.
 
-The comparison works across platforms because values are normalised in SQL before hashing:
+The comparison works across platforms because values are rendered by type in SQL before hashing:
 
 - strings are trimmed;
-- NULL becomes empty;
+- ints are rendered as whole numbers;
 - decimals are rendered at a fixed scale;
 - timestamps become UTC ISO `YYYY-MM-DDTHH:MM:SS`;
 - dates become `YYYY-MM-DD`.
 
-The hash is md5 (or sha256) of the `|`-joined values. Every supported engine has those, so a postgres source reconciles against a snowflake target.
+The row text is then the `rows` lib's `rowset_fingerprint` text rule, written in SQL for every dialect:
+
+1. NULL and `''` become `~`: `COALESCE(NULLIF(v, ''), '~')`.
+2. Inside a value, `\` becomes `\\` first, then `~` becomes `\~`, then `|` becomes `\|`, by nested `REPLACE` in that order.
+3. The fields are joined with `|`.
+
+The backslash is written as a character code (`CHR(92)`, or `CHAR(92)` in SQL Server and `char(92)` in SQLite), so no engine's string-literal escaping can change it. The hash is md5 (or sha256) of that text. Every supported engine has those, so a postgres source reconciles against a snowflake target. With md5, a row's hash is `rowset_fingerprint.row_digest` of the same rendered values (trimmed strings, ints, `fixed(value, scale)` for decimals, date and timestamp text). The key text and the hash buckets use the same rule.
+
+The rule folds as the lib does, because the text carries no types: NULL and `''` hash alike, as do `1` and `'1'`, and a boolean the engine renders as `true` and the text `'true'`.
+
+### Optional: NULL distinct from the empty string
+
+By default NULL and `''` hash alike (Ruling R71), so a loader that turns NULL into `''`, or the reverse, goes unnoticed. Set `"null_distinct_from_empty": true` in the config to catch it. It is one setting for the whole config, so both sides use it, and it mirrors the lib's `null_distinct_from_empty=True` option.
+
+- Field SQL becomes `COALESCE(v, '~')` (no `NULLIF`): NULL is `~`, `''` is the empty string, so an empty field joins as nothing between two `|`. Escaping is unchanged. With md5 the row hash equals `row_digest(values, null_distinct_from_empty=True)`.
+- Drill-down keys use the same mode, and drilled values keep NULL as NULL: a NULL against `''` is reported as a `value` difference with the NULL shown as `<NULL>` and the note "NULL on one side only (null_distinct_from_empty)".
+- Default output is byte-identical to before; the setting only changes SQL and keys when it is true.
+- **Oracle is refused** (exit 2, nothing written): it stores `''` as NULL, so the two cannot be told apart and the setting would silently fold them. This applies when either side is Oracle. The Oracle `dialect.json` carries `"empty_is_null": true`; a custom dialect for an engine with the same behaviour should set it too.
+- **Still folded in this mode:** leading and trailing whitespace in strings is trimmed in SQL (`TRIM`, or `LTRIM(RTRIM())` in SQL Server), so `'  '` becomes `''` and is equal to `''` (not to NULL). Only the trimmed blank and `''` fold with each other; NULL is separate. Also still folded: `1` and `'1'`, and `true` and `'true'`. Numeric and date columns never hold `''` on a real engine; SQLite's templates read a `''` there as NULL.
+- Changing the setting changes every row hash and every hash bucket, so regenerate both sides' bucket CSVs together.
+
+### Behaviour change: the text rule (F4)
+
+Before, NULL became an empty string and fields were joined with `|` unescaped, so `("a|b", "c")` and `("a", "b|c")` collided. Now recon follows the lib's rule. So:
+
+- Rows with a NULL or empty field, or a value containing `\`, `~` or `|`, hash differently from before. Bucket hash sums from before this change cannot be compared with new ones: regenerate the bucket CSVs on both sides.
+- Hash buckets (`"by": "hash"`) move, because the key text changes the same way.
+- Drill-down keys are rendered by the same rule: an empty key part shows as `~`, a `|`, `~` or `\` in a part shows escaped, and the parts of a composite key are joined with `|`.
+- A NULL decimal in SQLite used to render as `0.00` (`printf` of NULL). It is now NULL, which hashes as `~`.
+- A dialect file has to name `"backslash"` and `"concat"` (`"op"` or `"fn"`). A dialect file that still has `"null"`, or that lacks either key, is refused with exit 2.
+
+### Where the SQL does not match the lib
+
+- **Decimal ties.** A decimal with more decimals than its `scale` is rounded half away from zero by every engine here, but `fixed` rounds half to even. For example, 0.125 at scale 2 is `0.13` in SQL and `0.12` in `fixed`. A value with no more decimals than `scale` is never rounded, so it matches.
+- **SQLite reals.** A non-integer decimal goes through a double, about 16 significant digits. An integer stored in a decimal column is exact.
+- **SQLite type affinity (known limit).** SQLite lets a column declared int or decimal hold text, and its templates cast that text to a number: `'abc'` in an int or decimal column renders as `0`, so it reconciles equal to a real `0`. A large REAL loses digits past about 16 significant ones before rendering, so two big values that differ only there hash alike. A real engine refuses text in a numeric column; on SQLite, check such columns another way.
+- **Booleans.** Booleans are compared as `string` columns, which casts them to text. Postgres, Snowflake and Databricks give `true`/`false`, matching the lib. Redshift's text form of a boolean, and what an Oracle column standing in for one holds (`1`/`0`, `Y`/`N`), are unverified: no live engine has been run. SQL Server `bit` gives `1`/`0`. A boolean compared across engines that render it differently differs.
+- **Vendor dialects.** Only the SQLite SQL is run against the lib (`tests/test_text_rule.py`). Each vendor dialect's field SQL is pinned as text in that test, and each dialect's full statements are parsed by sqlglot. None has been run on a live engine.
 
 ## Usage
 
@@ -56,6 +93,7 @@ The config is a JSON file; copy `recon.example.json` to start. Its keys are:
 | `measures` | int/decimal columns to sum, min and max per bucket |
 | `bucket` | `{"by": "date", "column": c, "grain": "day"\|"month"}` or `{"by": "hash", "buckets": N}` |
 | `hash` | `md5` (default) or `sha256` |
+| `null_distinct_from_empty` | `true` keeps NULL distinct from `''` (default `false`: they fold, R71). Refused for Oracle. See above. |
 | `drill_cap` | maximum rows fetched per side from the mismatched buckets (default 1000) |
 
 For connections, use `--sqlite` for both sides, or `--source-sqlite` / `--target-sqlite`. For any other DB-API driver, use `--connect` plus `--connect-env`, or the per-side `--source-connect` / `--target-connect` flags. The env var holds the `connect()` kwargs as JSON, and its value is never printed.
@@ -78,3 +116,7 @@ Exit codes are the same as reference-compare: 0 match or every difference classi
 - Native hashes (`HASH`, `XXHASH64`, `FNV_HASH`) are faster but platform-specific. md5 is the default because the point is cross-platform comparison.
 - Dialect caveats are in each `dialect.json` `notes`, chiefly time zones on zone-less timestamps, Oracle `''` = NULL, and SQL Server hashing bytes rather than UTF-8 text.
 - Tests run two sqlite databases end to end. The vendor dialects are compiled and passed through the read-only check in the tests, but they have not been run against live engines.
+
+- Reading a classified diffs file is reference-compare's `read_classified` (`depends_on`, export `reference_compare`); recon keeps no copy.
+- Read-only keyword scanning comes from the `sql-text` lib (`depends_on`); the comment and literal blanking is no longer a local copy.
+- The row text rule and the drill-key join come from the `rows` lib (`depends_on`, `rowset_fingerprint`). recon writes the lib's rule in SQL and keeps no separate escaping rule of its own.

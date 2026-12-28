@@ -36,6 +36,7 @@ import argparse
 import csv
 import datetime as dt
 import fnmatch
+import importlib.util
 import json
 import re
 import sys
@@ -44,7 +45,24 @@ from typing import Any, Dict, List, Optional
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import _tfjson  # noqa: E402
+from _kitpath import resolve  # noqa: E402
+
+
+def _load_tfjson():
+    """policy-check's Terraform plan reader, found through the registry."""
+    spec = importlib.util.spec_from_file_location("tfjson", str(resolve("policy-check", "tfjson", start=HERE)))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+try:
+    _tfjson = _load_tfjson()
+except LookupError as exc:  # a required module is not in the registry: bad input, exit 2
+    if __name__ != "__main__":
+        raise
+    print(f"drift-watch: required module missing: {exc}", file=sys.stderr)
+    sys.exit(2)
 
 DEFAULTS = {
     "security": {

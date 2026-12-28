@@ -1,5 +1,6 @@
 # Modules whose tests leave files, sockets or databases open. check_all runs these
 # without --fail-on-resource-warning. Remove a line once its module stops leaking.
+# "It no longer leaks" is checked on Python 3.10+ only: 3.9 raises fewer ResourceWarnings.
 catalog-comments  # unclosed sqlite connection
 data-profile  # unclosed sqlite connection
 lineage  # unclosed files in glue and catalog tests

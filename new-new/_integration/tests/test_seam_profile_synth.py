@@ -38,7 +38,8 @@ class ProfileToSynth(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.d = Path(self.tmp.name)
-        (self.d / "orders.csv").write_text(ORDERS, encoding="utf-8", newline="\n")
+        with open((self.d / "orders.csv"), "w", encoding="utf-8", newline="\n") as fh:  # write_text(newline=) is 3.10+
+            fh.write(ORDERS)
 
     def tearDown(self):
         self.tmp.cleanup()

@@ -10,7 +10,7 @@ Test and CI tooling to copy into a project. Standard library only (Python 3.9+);
 | `check_map.py` | Keeping requirement-to-test maps honest: `python3 devtools/check_map.py tests/maps/*.md` fails when a map cites a test that does not exist or is defined twice. |
 | `library_checklist.py` | Picking the pattern-library entries that matter for some code before writing its tests: `python3 devtools/library_checklist.py PATH [PATH ...] [--library DIR] [--root DIR] [--top N] [--kind pattern\|anti-pattern] [--json]`. Entries that cite the target files come first, as regression tests to pin. Entries that only share rare words with the code come after, as leads to read. Anti-patterns lead each tier. The library is read, never written. It defaults to `$PATTERN_LIBRARY`, else `~/Documents/Projects/pattern library`. |
 | `skills/test-writer/` | A Claude skill that writes tests from that checklist. Each test is proved to fail without the fix, the tests are mapped with `check_map.py`, and new failure modes go back to the pattern librarian. To install it, link the folder into your skills folder: `ln -s "$PWD/devtools/skills/test-writer" ~/.claude/skills/test-writer`. |
-| `templates/` | CI workflows, PR template, CONTRIBUTING rules, and formats for test maps, seam tests and a missing-tests register. [`templates/README.md`](templates/README.md) says when to use each. |
+| `templates/` | CI workflows and formats for test maps, seam tests and a missing-tests register. The PR template and CONTRIBUTING moved to `new-new/repo-bootstrap`. [`templates/README.md`](templates/README.md) says when to use each. |
 
 ## Tests
 

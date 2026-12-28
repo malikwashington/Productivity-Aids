@@ -1,7 +1,7 @@
 import subprocess
 import unittest
 
-from llmkit.runners import RunnerError, claude_cli, extract_json
+from llmkit.runners import RunnerError, claude_cli
 
 
 class FakeRun:
@@ -29,16 +29,6 @@ class ClaudeCliTest(unittest.TestCase):
     def test_nonzero_exit_raises(self):
         with self.assertRaises(RunnerError):
             claude_cli(run=FakeRun(returncode=1, stderr="boom"))("p")
-
-
-class ExtractJsonTest(unittest.TestCase):
-    def test_finds_the_enveloped_object_after_prose(self):
-        reply = 'Schema was {"type": "x"}. Answer:\n{"responses": {"a": "}{\\" brace"}} done'
-        self.assertEqual(extract_json(reply, "responses"), {"responses": {"a": '}{" brace'}})
-
-    def test_truncated_or_missing(self):
-        self.assertIsNone(extract_json('{"responses": {"a": 1}'))
-        self.assertIsNone(extract_json("nothing"))
 
 
 if __name__ == "__main__":

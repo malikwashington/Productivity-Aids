@@ -5,6 +5,8 @@ can hand to someone. The same rule set also generates warehouse SQL.
 
 **Technology:** Python 3.9+ (standard library only). The `sql/` dialects are text generators for
 PostgreSQL 13+, Snowflake and Databricks SQL, and nothing in them connects to a database.
+Needs the `column-actions`, `data-classes` and `column-classify` modules, found by name through
+`_kitpath`.
 
 ## Why
 
@@ -33,7 +35,7 @@ format.
 ```bash
 # cleanse; exit 1 if more than 5% of rows are rejected
 python sanitize.py run --input extract.csv --rules sanitize.json --out clean.csv \
-                       --classes column_classes.csv --max-reject-rate 0.05
+                       --classes column_classes.csv --policy client-policy.json --max-reject-rate 0.05
 
 # the same rules as an in-warehouse view (preview text; review it, then run it yourself)
 python sanitize.py sql --rules sanitize.json --dialect snowflake \
@@ -47,7 +49,8 @@ python sanitize.py sql --rules sanitize.json --dialect snowflake \
 |---|---|
 | `--input` | CSV with a header row. The encoding is detected in this order: a BOM (`utf-8-sig`, `utf-16`), then strict `utf-8`, then `cp1252`. The audit records which one was used. |
 | `--rules` | the rule set. Copy `sanitize.example.json`. |
-| `--classes` | `column_classes.csv` from `new stuff/column-classify/`. Any column with `data_classes` set is treated as classified. You can also list them under `classified_columns`. |
+| `--classes` | `column_classes.csv` from `new stuff/column-classify/`, read through its `load_classes`. A column is classified when its `dev_copy` action under `--policy` is anything but `keep`: a recorded override to `keep` unclassifies it, and a class with no `dev_copy` rule resolves to `drop`, so it counts. A class the policy does not define exits 2. A row no pattern matched, and any input column with no row in the file, counts when the policy's optional `unclassified` sets a `dev_copy` rule other than `keep`. A column name classified under any object in the file counts, whatever the row order. You can also list names under `classified_columns`. |
+| `--policy` | the client policy (`data-classes`) the classes were written under. Required with `--classes`. A file classified under another policy exits 2, naming both hashes. |
 | `--max-reject-rate` | the share of rejected rows (0–1) above which the run exits 1 |
 | `--quarantine` / `--flags` / `--audit` | output paths. By default they are written beside `--out`. |
 
@@ -91,7 +94,7 @@ column is a config error (exit 2), because a number rule would strip the leading
   a classified column, so a classified raw value never leaves the input file.
 - `sanitize_audit.json` contains:
   - rows in, rows out and rows rejected, plus the reject rate and the threshold;
-  - the input encoding and the classified columns;
+  - the input encoding, the classified columns and the policy (version and sha256) they were read under;
   - **sha256 of the input, the rule set, the output, the quarantine file and the flags file**;
   - counts per column and rule, split into `changed`, `rejected`, `flagged` and `nulled`.
 
@@ -131,9 +134,9 @@ a value that Python's parser would refuse.
 
 ## Notes
 
-- **Value hashes.** When `key_env` is set, `value_hash` is a keyed HMAC computed by
-  `_tokenizer.py`, which is shared byte-identically with `redact`, `mask-clone` and
-  `safe-extract`. The key is read only from the environment. Without `key_env`, the hash is a
+- **Value hashes.** When `key_env` is set, `value_hash` is the first 16 hex digits of a keyed
+  HMAC-SHA256 from `column-actions`' tokenizer (`digest`, label `SANITIZE`), the tokenizer every
+  tokenizing tool uses. The key is read only from the environment. Without `key_env`, the hash is a
   plain sha256. A plain sha256 of a phone number or a date can be reversed by a dictionary attack,
   and the audit says so. For classified data, always set `key_env`.
 - **An ambiguous date stays as the raw text in the CSV.** In SQL it becomes NULL (a DATE column
@@ -147,3 +150,8 @@ a value that Python's parser would refuse.
   schema on `search_path`, so check where that is before you run the output.
 - Pair it with `new stuff/column-classify/` (which columns are classified) and with `redact`
   (removing PII from free text). This tool normalises values. It does not detect PII inside them.
+
+## Copied files
+
+`_kitpath.py` is a copy of `guardrails/registry/_kitpath.py` (drift group `kitpath`), the registry
+bootstrap that finds `column-actions`, `data-classes` and `column-classify` by name.

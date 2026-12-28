@@ -28,7 +28,7 @@ python golden-run/golden_run.py drift --config _integration/golden-drift.json
 | `--only NAME` | Run only these modules (repeatable). Integration and drift still run unless you switch them off. A partial run never overwrites `out/RESULTS.md`. |
 | `--no-node`, `--no-integration`, `--no-drift`, `--no-write` | Skip the Node test files, the seam tests or the drift check, or don't write `out/RESULTS.md`. |
 | `--timeout SECS` | Timeout for each command (default 600). |
-| `golden-drift.json` | Groups of files that must stay byte-identical (line endings normalized): the HMAC `_tokenizer.py`, the Terraform-plan `_tfjson.py`, and the service-skeleton `.dockerignore` files. |
+| `golden-drift.json` | Groups of files that must stay byte-identical (line endings normalized): the registry bootstrap copies (`_kitpath.py`, `_libpath.py`) and the service-skeleton `.dockerignore` files. |
 | `tests/` | Seam tests and kit scans. Each skips cleanly when a sibling module it needs is missing. |
 
 The tests in `tests/`:
@@ -47,6 +47,7 @@ The tests in `tests/`:
 | `test_seam_access_review_segregation.py` | An access-review entitlements CSV is checked by segregation-check. |
 | `test_seam_service_smoke_contract.py` | A live service-skeleton on 127.0.0.1 passes smoke-probe and `contract-check validate --live`. |
 | `test_seam_sql_pipeline.py` | Rendered load-patterns SQL is sql-lint clean, and a catalog-diff draft migration passes `sql-migrate verify`. |
+| `test_missing_dependency_exit.py` | A CLI copied into a kit without a required module exits 2 with `required module missing`, not 1 with a traceback (dq-assert's lazy column-classify loader included). |
 
 ## Output
 

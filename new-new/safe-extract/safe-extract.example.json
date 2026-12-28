@@ -6,8 +6,7 @@
     "contact_email": ["person_identifier"]
   },
   "column_actions": {
-    "contact_email": "hmac",
-    "member_ref": "mask:4",
+    "member_ref": {"action": "mask", "keep_last": 4},
     "internal_note": "drop"
   },
   "max_rows": 50000,

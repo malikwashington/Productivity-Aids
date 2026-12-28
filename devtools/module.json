@@ -1,3 +1,4 @@
 {
-  "name": "devtools"
+  "name": "devtools",
+  "depends_on": ["pipeline-lint"]
 }
