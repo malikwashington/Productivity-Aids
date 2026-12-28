@@ -14,7 +14,7 @@ A config's `"privacy"` value is `{"policy": "<client policy file>", "approval_re
 | `Gate.approval_ref`, `Gate.policy` | The decision id, and redact's policy object (None under the opt-out). `gate["policy"]` reads the same, as callers did when the decision was a dict. |
 | `PrivacyConfigError` | A `ValueError`: the value is missing where required, malformed, or the policy file cannot be read or lacks a rule for a class redact detects; or redact's export is not a readable file. |
 
-A missing `redact` raises `LookupError` (exit 2 in the callers). The redact file is checked (exists, readable) on every `load`; only its import is kept, once per resolved path per process. llm-client passes its own registry lookup as `resolver` and imports this lib once per process as `outbound_privacy`, so every Client holds the same `Gate` class.
+A missing `redact` raises `LookupError` (exit 2 in the callers). The redact file is checked (exists, readable) on every `load`; only a successful import is kept, once per resolved path per process. A redact that fails while importing (a SyntaxError, or anything it raises) is `PrivacyConfigError` and is not kept, so the next `load` tries again. llm-client passes its own registry lookup as `resolver` and imports this lib once per process as `outbound_privacy`, so every Client holds the same `Gate` class.
 
 Users: llm-client (`Client.privacy` is a `Gate`).
 

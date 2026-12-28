@@ -8,7 +8,8 @@ destination "llm"; with `"policy": null`, it passes text through unchanged, unde
 `approval_ref`. A malformed value raises `PrivacyConfigError`.
 
 redact is found by name, and only once a policy is set: a missing redact raises LookupError
-(exit 2 in the callers), and an export that is not a readable file raises PrivacyConfigError. It is
+(exit 2 in the callers), and an export that is not a readable file, or that fails while it is
+imported, raises PrivacyConfigError. It is
 looked up through `load`'s `resolver(name, export)`, so the caller's registry decides; without one,
 this lib's `_kitpath.resolve` starting from this lib's folder. The file is checked on every `load`;
 only its import is kept, once per resolved path per process.
@@ -129,5 +130,8 @@ def _load_redact(resolver):
     except OSError as e:
         sys.modules.pop(name, None)
         raise PrivacyConfigError(f"cannot read module file {path}: {e}")
+    except Exception as e:              # a SyntaxError, or anything redact raises while importing
+        sys.modules.pop(name, None)
+        raise PrivacyConfigError(f"cannot load module file {path}: {type(e).__name__}: {e}")
     _REDACT[path] = mod
     return mod

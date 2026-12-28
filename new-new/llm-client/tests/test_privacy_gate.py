@@ -143,5 +143,68 @@ class RequiredLibFileMissing(unittest.TestCase):
                     lc._lib(lib, module)
 
 
+class UnloadableLib(unittest.TestCase):
+    """A required lib or redact that fails while importing is ConfigError / exit 2, and is not cached."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.tmp = Path(d.name)
+        isolate = [mock.patch.dict(lc._LIBS, clear=True), mock.patch.dict(sys.modules),
+                   mock.patch.object(sys, "path", list(sys.path))]
+        for patch in isolate:
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def resolve_to(self, lib, target):
+        real = lc.resolve
+
+        def resolve(name, *a, **kw):
+            return target if name == lib else real(name, *a, **kw)
+        patch = mock.patch.object(lc, "resolve", resolve)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_a_required_lib_with_a_syntax_error_is_exit_2_and_not_cached(self):
+        lib = self.tmp / "outbound-privacy"
+        shutil.copytree(REAL_ROOT / REAL["outbound-privacy"]["path"], lib,
+                        ignore=shutil.ignore_patterns("__pycache__", "tests"))
+        good = (lib / "outbound_privacy.py").read_text(encoding="utf-8")
+        (lib / "outbound_privacy.py").write_text("def broken(:\n", encoding="utf-8")
+        sys.modules.pop("outbound_privacy", None)
+        self.resolve_to("outbound-privacy", lib)
+        with self.assertRaisesRegex(lc.ConfigError, "outbound-privacy.*SyntaxError"):
+            lc.Client(OPT_OUT)
+        self.assertFalse("outbound_privacy" in sys.modules, "half-built module left behind")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(lc.main(["hash", "hi", "--mode", "live"]), 2)
+        self.assertIn("SyntaxError", err.getvalue())
+        (lib / "outbound_privacy.py").write_text(good, encoding="utf-8")       # repaired
+        gate = lc.Client(OPT_OUT).privacy
+        self.assertEqual(Path(sys.modules["outbound_privacy"].__file__).resolve(),
+                         (lib / "outbound_privacy.py").resolve())
+        self.assertEqual(gate.approval_ref, "D-1")
+
+    def test_a_redact_that_raises_at_import_is_exit_2_and_not_cached(self):
+        redact = self.tmp / "redact.py"
+        redact.write_text("raise RuntimeError('boom at import')\n", encoding="utf-8")
+        self.resolve_to("redact", redact)
+        cfg = {"mode": "mock", "privacy": {"policy": str(POLICY), "approval_ref": "D-1"}}
+        with self.assertRaisesRegex(lc.ConfigError, "boom at import"):
+            lc.Client(cfg)
+        cfg_file = self.tmp / "c.json"
+        cfg_file.write_text(json.dumps(cfg), encoding="utf-8")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(lc.main(["ask", "hi", "--config", str(cfg_file)]), 2)
+        self.assertIn("boom at import", err.getvalue())
+        real = REAL_ROOT / REAL["redact"]["path"]       # repaired: the real redact, finding its own deps
+        redact.write_text((real / "redact.py").read_text(encoding="utf-8")
+                          .replace("from _kitpath import resolve", "from _kitpath import resolve\n"
+                                   "HERE = Path(%r)" % str(real)), encoding="utf-8")
+        self.assertTrue(lc.Client(cfg).privacy.changes("card 4111111111111111"))   # repaired, loaded
+
+
 if __name__ == "__main__":
     unittest.main()

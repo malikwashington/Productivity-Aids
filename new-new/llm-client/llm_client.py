@@ -325,7 +325,8 @@ def _lib(name: str, module: Optional[str] = None):
     """A required lib (pricing, spend, promptcache, outbound-privacy), found by name and imported
     once per process as `module` (default: the lib's name), so its classes are the same for every
     Client. One the registry does not name raises LookupError; one whose folder lacks the module,
-    or that fails to import, raises ConfigError. `main` reports both as exit 2."""
+    or that raises anything while importing, raises ConfigError and is not cached, so a later call
+    tries again. `main` reports both as exit 2."""
     if name not in _LIBS:
         module = module or name
         folder = Path(resolve(name, start=HERE))
@@ -334,10 +335,15 @@ def _lib(name: str, module: Optional[str] = None):
                               f"or {module}.py in {folder}")
         if str(folder) not in sys.path:
             sys.path.insert(0, str(folder))
+        before = set(sys.modules)
         try:
             _LIBS[name] = importlib.import_module(module)
-        except ImportError as e:
-            raise ConfigError(f"required module {name!r} in {folder} could not be imported: {e}")
+        except Exception as e:          # ImportError, a SyntaxError, or anything the lib raises importing
+            for key in set(sys.modules) - before:       # no half-built package or submodule is kept
+                if key == module or key.startswith(module + "."):
+                    del sys.modules[key]
+            raise ConfigError(f"required module {name!r} in {folder} could not be imported: "
+                              f"{type(e).__name__}: {e}")
     return _LIBS[name]
 
 

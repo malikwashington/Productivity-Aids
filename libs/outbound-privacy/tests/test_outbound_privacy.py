@@ -1,5 +1,6 @@
 import _libpath  # noqa: F401  (puts outbound-privacy and redact on sys.path)
 
+import sys
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -105,6 +106,22 @@ class RedactModule(unittest.TestCase):
         with mock.patch("os.access", return_value=False):
             with self.assertRaisesRegex(op.PrivacyConfigError, "cannot read module file"):
                 load(self.SPEC)
+
+    def test_a_redact_that_fails_at_import_is_refused_and_not_cached(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            bad = Path(d) / "redact.py"
+            for body, error in (("def broken(:\n", "SyntaxError"), ("raise RuntimeError('boom')\n", "boom")):
+                bad.write_text(body, encoding="utf-8")
+                with self.subTest(error=error), self.assertRaisesRegex(op.PrivacyConfigError, error):
+                    op.load(self.SPEC, sends=True, base_dir=FIX, who="mode live", resolver=lambda n, e: bad)
+                self.assertFalse("outbound_privacy_redact" in sys.modules, "half-built module left behind")
+            bad.write_text("class PolicyError(Exception): pass\nclass RedactError(Exception): pass\n"
+                           "def load_policy(path): return 'P'\n"
+                           "def redact_for(text, policy, destination): return text.upper(), {}\n",
+                           encoding="utf-8")
+            gate = op.load(self.SPEC, sends=True, base_dir=FIX, who="mode live", resolver=lambda n, e: bad)
+            self.assertEqual(gate.redact_text("ok"), "OK")                      # repaired, loaded
 
     def test_one_gate_class_and_redact_loaded_once(self):
         a = load(self.SPEC)
