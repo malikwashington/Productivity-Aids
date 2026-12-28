@@ -460,10 +460,60 @@ class ScorerDetailLeakTests(unittest.TestCase):
         for n in ("results.jsonl", "EVAL.md", "run.json"):
             self.assertNotIn(self.ADDRESS, (self.d / "o" / n).read_text(encoding="utf-8"), n)
 
-    def test_numeric_got_stays_readable(self):
+    def test_numeric_got_is_withheld_it_is_text_from_the_output(self):
         files = self.run_case({"id": "a", "input": "x", "scorers": [{"type": "numeric_tolerance"}],
-                               "expected": 5}, "total 7")
-        self.assertIn("got 7.0", files["results.jsonl"])
+                               "expected": 5}, "card 4111111111111111")
+        for name, body in files.items():
+            self.assertNotIn("4111111111111111", body, name)
+
+    def test_contains_none_does_not_record_the_matched_value(self):
+        files = self.run_case({"id": "a", "input": "x", "scorers": [
+            {"type": "contains_none", "values": [self.ADDRESS]}]}, "mail " + self.ADDRESS)
+        for name, body in files.items():
+            self.assertNotIn(self.ADDRESS, body, name)
+
+    @unittest.skipUnless(HAS_LC and SO_DIR, "llm-client and structured-output siblings missing")
+    def test_every_scorer_type_keeps_output_out_of_every_file(self):
+        card = "4111111111111111"
+        text = "mail %s card %s [%s]" % (self.ADDRESS, card, card)
+        specs = {"exact": {"type": "exact"}, "contains_all": {"type": "contains_all", "values": ["zzz"]},
+                 "contains_none": {"type": "contains_none", "values": [self.ADDRESS, card]},
+                 "regex": {"type": "regex", "pattern": "zzz"},
+                 "json_schema": {"type": "json_schema", "schema": {"type": "object"}},
+                 "numeric_tolerance": {"type": "numeric_tolerance", "value": 5},
+                 "set_f1": {"type": "set_f1"}, "citation_present": {"type": "citation_present", "allowed": ["d"]},
+                 "max_latency_ms": {"type": "max_latency_ms", "value": 1},
+                 "max_cost_usd": {"type": "max_cost_usd", "value": 1}}
+        self.assertEqual(set(specs), set(ev.SCORERS), "a new scorer needs a spec here")
+        for retain in (False, True):
+            for name, spec in specs.items():
+                extra = {"retain_output_preview": True,
+                         "privacy": {"policy": str(self.POLICY), "approval_ref": "D-1"}} if retain else {}
+                files = self.run_case({"id": "a", "input": "x", "scorers": [spec], "expected": "y"}, text, **extra)
+                for fname, body in files.items():
+                    for secret in (self.ADDRESS, card):
+                        self.assertNotIn(secret, body, f"{name} retain={retain} {fname}")
+
+
+class TwoPassRedactionTests(unittest.TestCase):
+    @unittest.skipUnless(HAS_LC, "llm-client sibling missing")
+    def test_preview_cut_inside_a_hyphenated_card_is_redacted_after_the_cut(self):
+        policy = LC_DIR / "tests" / "fixtures" / "llm-policy.json"
+        text = "x" * 283 + " " + "4111111111111111" + "-"      # the cut lands between the digits and the hyphen
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "c.jsonl").write_text('{"id": "a", "input": "x", "scorers": ["contains_all"], '
+                                             '"expected": ["x"]}\n', encoding="utf-8")
+
+            class Client:
+                privacy = None
+
+                def call(self, r):
+                    return {"text": text}
+            cfg = {"cases": str(Path(d) / "c.jsonl"), "model_under_test": "m", "out_dir": str(Path(d) / "o"),
+                   "retain_output_preview": True, "privacy": {"policy": str(policy), "approval_ref": "D-1"}}
+            preview = ev.run_eval(cfg, Client())["results"][0]["output_preview"]
+        self.assertNotIn("4111111111111111", preview)
+        self.assertTrue(preview.endswith("[CARD]"), preview[-20:])
 
 
 if __name__ == "__main__":

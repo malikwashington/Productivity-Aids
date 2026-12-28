@@ -351,11 +351,19 @@ class AmbiguousSampleTests(unittest.TestCase):
         self.assertEqual(row["order_id"], 7)
 
     def test_sample_shown_when_explicitly_unclassified_here(self):
+        self.compiled[0]["check"]["table"] = "s.orders_view"      # same qualified name as the row
         row = self.sample([("s.customers", "email", ["person_identifier"]), ("s.orders_view", "email", [])])
         self.assertEqual(row["email"], "alice.synthetic@example.test")
 
     def test_sample_shown_when_classified_nowhere(self):
         row = self.sample([("s.customers", "customer_id", ["person_identifier"])])
+        self.assertEqual(row["email"], "alice.synthetic@example.test")
+
+    def test_clearance_for_another_schemas_object_is_not_clearance(self):
+        self.compiled[0]["check"]["table"] = "main.orders_view"
+        row = self.sample([("main.customers", "email", ["person_identifier"]), ("archive.orders_view", "email", [])])
+        self.assertRegex(row["email"], r"^sha256:")
+        row = self.sample([("main.customers", "email", ["person_identifier"]), ("main.orders_view", "email", [])])
         self.assertEqual(row["email"], "alice.synthetic@example.test")
 
     def test_sample_hidden_when_check_has_no_table(self):

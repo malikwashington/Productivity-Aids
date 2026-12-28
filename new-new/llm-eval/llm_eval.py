@@ -38,6 +38,8 @@ Outputs:
 Exit codes: 0 ok / gate passed, 1 gate failed (regression) or calibration below the bar,
 2 bad input or config (including judge model == model under test).
 
+Retained output (preview and anything a scorer detail quotes from the model: parsed numbers, matched
+values, cited ids) is withheld by default and, when retained, redacted twice (before and after the cut).
 Retained output: results.jsonl keeps a 300-character preview only with "retain_output_preview": true,
 and only through the privacy gate (the client's, or the config's "privacy" key). Default: no preview,
 the sha256 only.
@@ -226,6 +228,13 @@ def echo(ctx: dict, text) -> str:
     return ctx.get("echo", withheld)(str(text))
 
 
+def retained(gate, text: str, n: int) -> str:
+    """Model output as it may be kept: redact the whole text, cut, and redact the cut again. The second
+    pass catches an identifier the cut left only partly matched (a card number whose next character,
+    which stopped the detector on the full text, is the one removed)."""
+    return gate.redact_text(gate.redact_text(text)[:n])
+
+
 def sc_exact(out: Output, case, spec, ctx):
     exp = spec.get("value", case.get("expected"))
     got = out.text.strip()
@@ -244,7 +253,7 @@ def sc_contains_all(out, case, spec, ctx):
 def sc_contains_none(out, case, spec, ctx):
     t = out.text.lower() if spec.get("ignore_case", True) else out.text
     bad = [str(v) for v in spec.get("values", []) if (str(v).lower() if spec.get("ignore_case", True) else str(v)) in t]
-    return _r(not bad, f"found forbidden: {bad}" if bad else "")
+    return _r(not bad, f"found forbidden: {echo(ctx, bad)}" if bad else "")
 
 
 def sc_regex(out, case, spec, ctx):
@@ -291,7 +300,7 @@ def sc_numeric_tolerance(out, case, spec, ctx):
     tol = max(float(spec.get("abs", 0)), abs(exp) * float(spec.get("rel", 0)))
     if not spec.get("abs") and not spec.get("rel"):
         tol = 1e-9
-    return _r(abs(got - exp) <= tol, f"got {got}, expected {exp} +/- {tol}")
+    return _r(abs(got - exp) <= tol, f"got {echo(ctx, got)}, expected {exp} +/- {tol}")
 
 
 def _items(text: str) -> List[str]:
@@ -558,7 +567,7 @@ def run_eval(cfg: dict, client=None, judge_client=None, out_dir: Optional[Path] 
     gate = preview_gate(cfg, client)
     ctx = {"cfg": cfg}
     if gate:
-        ctx["echo"] = lambda t: repr(gate.redact_text(t)[:60])
+        ctx["echo"] = lambda t: repr(retained(gate, t, 60))
     out_dir = Path(out_dir or rel(cfg, cfg.get("out_dir", "out")))
     out_dir.mkdir(parents=True, exist_ok=True)
     results = []
@@ -582,7 +591,7 @@ def run_eval(cfg: dict, client=None, judge_client=None, out_dir: Optional[Path] 
             scores.append(r)
         results.append({"id": case["id"], "tags": case["tags"], "pass": all(x["pass"] for x in scores),
                         "scores": scores, "model": mut, "output_sha256": sha256_text(out.text),
-                        "output_preview": gate.redact_text(out.text)[:300] if gate else None,
+                        "output_preview": retained(gate, out.text, 300) if gate else None,
                         "request_sha256": out.request_sha256,
                         "latency_ms": out.latency_ms, "cost_usd": out.cost_usd, "usage": out.usage,
                         "error": out.error, **pmeta})
