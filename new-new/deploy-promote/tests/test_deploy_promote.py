@@ -453,7 +453,11 @@ class FixRound1Test(unittest.TestCase):
     def test_f3_oserror_in_evidence_step_is_incomplete_not_a_crash(self):
         import errno
         dp.hook_change_window = mock.Mock(return_value=True)
-        dp.sibling = mock.Mock(return_value=MODULE.parent / "deploy-evidence" / "deploy_evidence.py")
+        stub_dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, stub_dir, True)
+        stub = stub_dir / "deploy_evidence.py"
+        stub.write_text("pass\n", encoding="utf-8")
+        dp.sibling = mock.Mock(return_value=stub)
         dp.tempfile = mock.Mock()
         dp.tempfile.mkstemp.side_effect = OSError(errno.ENOSPC, "No space left on device")
         buf = io.StringIO()
