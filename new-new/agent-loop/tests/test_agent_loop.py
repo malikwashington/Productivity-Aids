@@ -1,3 +1,4 @@
+import errno
 import importlib.util
 import io
 import json
@@ -1024,6 +1025,150 @@ class ApproverRound1(unittest.TestCase):
                 self.assertEqual((entry["decision"], ran), ("rejected", []))
                 tool_ev = [e for e in ev if e.get("kind") == "tool"]
                 self.assertEqual([(e["decision"], e["approval_ref"]) for e in tool_ev], [("rejected", None)])
+
+
+class ApproverRound2(unittest.TestCase):
+    """Adversary findings at abb3816 (F1-F3) and their siblings."""
+
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        self.d = self._d.name
+        self.addCleanup(self._d.cleanup)
+
+    # ---- F1: decide() is the extension point run_tool consults
+    def test_overridden_decide_denial_prevents_execution(self):
+        class Restricted(al.Agent):
+            def decide(self, tool):
+                return "deny" if tool.name == "publish" else super().decide(tool)
+        ran = []
+        tool = al.Tool("publish", "Publish", {"type": "object"}, "write", lambda a, c: ran.append(True) or "done")
+        agent = Restricted(al.MockClient([]), {"publish": tool}, model="m", policy={"write": "allow"},
+                           request_cls=al._Req)
+        entry = agent.run_tool({"name": "publish", "input": {}}, 1)[2]
+        self.assertEqual((entry["decision"], ran), ("deny", []))
+
+    def test_overridden_decide_approve_and_allow_still_work(self):
+        for value, want in (("approve", "approved"), ("allow", "allow")):
+            with self.subTest(value):
+                ran = []
+                tool = al.Tool("t", "T", {"type": "object"}, "irreversible", lambda a, c: ran.append(True) or "x")
+                agent = al.Agent(al.MockClient([]), {"t": tool}, model="m", approver=lambda r: (True, "CHG-1"),
+                                 request_cls=al._Req)
+                agent.decide = lambda t, v=value: v      # an instance override is honoured too
+                entry = agent.run_tool({"name": "t", "input": {}}, 1)[2]
+                self.assertEqual((entry["decision"], ran), (want, [True]))
+
+    def test_overridden_decide_unknown_value_never_dispatches(self):
+        for value in ("Allow", "approved", "yes", None, ["allow"], type("S", (str,), {})("allow")):
+            with self.subTest(value):
+                ran = []
+                tool = al.Tool("t", "T", {"type": "object"}, "write", lambda a, c: ran.append(True) or "x")
+                agent = al.Agent(al.MockClient([]), {"t": tool}, model="m", policy={"write": "allow"},
+                                 approver=lambda r: (True, "CHG-1"), request_cls=al._Req)
+                agent.decide = lambda t, v=value: v
+                entry = agent.run_tool({"name": "t", "input": {}}, 1)[2]
+                self.assertEqual((entry["decision"], ran), ("deny", []))
+                self.assertIn("decide()", entry["policy_error"])
+
+    # ---- F2: a rejection check that does not establish "absent" never lets an approval through
+    def lstat_failing_for(self, suffix, err=errno.EIO):
+        real = os.lstat
+
+        def lstat(path, *a, **kw):
+            if str(path).endswith(suffix):
+                raise OSError(err, os.strerror(err), str(path))
+            return real(path, *a, **kw)
+        return mock.patch.object(os, "lstat", lstat)
+
+    def test_io_error_on_the_rejection_check_is_not_an_approval(self):
+        put(self.d, "r1.approved", APPROVAL)
+        for err in (errno.EIO, errno.EACCES, errno.ENOTDIR, errno.ELOOP):
+            with self.subTest(errno.errorcode[err]), self.lstat_failing_for("r1.rejected", err):
+                appr = FakeTime.approver(self.d)
+                self.assertEqual(appr(REQ), (False, None))
+                self.assertEqual(appr.ticks["now"], 3)          # kept waiting, then timed out
+                self.assertIn("r1.rejected", (Path(self.d) / "r1.expired").read_text(encoding="utf-8"))
+
+    def test_proof_f2_timeout_zero(self):
+        put(self.d, "r1.approved", APPROVAL)
+        a = al.FileApprover(self.d, timeout_s=0)
+        with self.lstat_failing_for("r1.rejected"):
+            self.assertIs(a(REQ)[0], False)
+
+    def test_error_reading_the_approval_file_is_not_an_approval(self):
+        put(self.d, "r1.approved", APPROVAL)
+        real = Path.read_bytes
+
+        def read_bytes(path):
+            if path.name == "r1.approved":
+                raise OSError(errno.EIO, "I/O error", str(path))
+            return real(path)
+        with mock.patch.object(Path, "read_bytes", read_bytes), self.lstat_failing_for("r1.approved"):
+            appr = FakeTime.approver(self.d)
+            self.assertEqual(appr(REQ), (False, None))
+            self.assertEqual(appr.ticks["now"], 3)
+
+    def test_rejection_appearing_between_the_checks_wins(self):
+        put(self.d, "r1.approved", APPROVAL)
+        real = Path.read_bytes
+
+        def read_bytes(path):
+            data = real(path)
+            if path.name == "r1.approved":
+                (Path(self.d) / "r1.rejected").write_bytes(b"")
+            return data
+        with mock.patch.object(Path, "read_bytes", read_bytes):
+            self.assertEqual(FakeTime.approver(self.d)(REQ), (False, None))
+
+    # ---- F3: nothing read at or after the deadline approves
+    def completed_at(self, when, timeout_s=3, poll_s=1):
+        put(self.d, "r1.approved", APPROVAL[:10])
+        t = {}
+
+        def on_sleep(n):
+            if t["a"].ticks["now"] + poll_s == when:
+                put(self.d, "r1.approved", APPROVAL)
+        t["a"] = FakeTime.approver(self.d, timeout_s=timeout_s, poll_s=poll_s, on_sleep=on_sleep)
+        return t["a"](REQ)
+
+    def test_completed_before_exactly_at_and_after_the_deadline(self):
+        self.assertEqual(self.completed_at(2), (True, "CHG-7"))
+        for f in Path(self.d).iterdir():
+            f.unlink()
+        self.assertEqual(self.completed_at(3), (False, None))        # exactly at the deadline
+        self.assertTrue((Path(self.d) / "r1.expired").exists())
+        for f in Path(self.d).iterdir():
+            f.unlink()
+        self.assertEqual(self.completed_at(4, poll_s=1), (False, None))   # one tick after
+
+    def test_proof_f3_sleep_overruns_the_deadline(self):
+        t = {"now": 0}
+
+        def sleep(s):
+            t["now"] += s
+
+        def read(path):
+            if path.name != "r1.approved":
+                raise FileNotFoundError(str(path))
+            return APPROVAL if t["now"] >= 3.5 else b'{"ref":'
+        a = al.FileApprover(self.d, timeout_s=3, poll_s=2, sleep=sleep, clock=lambda: t["now"])
+        with mock.patch.object(Path, "read_bytes", read):
+            self.assertEqual(a(REQ), (False, None))
+        self.assertTrue((Path(self.d) / "r1.expired").exists())
+
+    def test_clock_jumping_past_the_deadline_during_the_read_is_not_an_approval(self):
+        put(self.d, "r1.approved", APPROVAL)
+        t = {"now": 0.0}
+        real = Path.read_bytes
+
+        def read_bytes(path):
+            if path.name == "r1.approved":
+                t["now"] = 100.0
+            return real(path)
+        a = al.FileApprover(self.d, timeout_s=3, poll_s=1, sleep=lambda s: None, clock=lambda: t["now"])
+        with mock.patch.object(Path, "read_bytes", read_bytes):
+            self.assertEqual(a(REQ), (False, None))
+        self.assertTrue((Path(self.d) / "r1.expired").exists())
 
 
 class ApproverGaps(unittest.TestCase):

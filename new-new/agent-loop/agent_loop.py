@@ -384,9 +384,12 @@ class FileApprover:
         """(decision, note), or (None, why-not) while there is no decision yet. Every read of the folder
         goes through here. A rejection wins and counts whatever it holds. An approval counts only once
         it is a complete JSON object: a missing, partial, empty, non-UTF-8 or unreadable file is waited
-        on, since the writer may not be done. A complete object without a ref is refused, not approved."""
-        if os.path.lexists(self.dir / f"{rid}.rejected"):
-            return (False, None), None
+        on, since the writer may not be done. A complete object without a ref is refused, not approved.
+        The rejection is checked before and after the approval is read, and an approval is returned only
+        when both checks established that no rejection file exists."""
+        rejected = self._rejection(rid)
+        if rejected is not False:
+            return rejected
         f = self.dir / f"{rid}.approved"
         try:
             body = json.loads(f.read_bytes().decode("utf-8"))
@@ -399,7 +402,23 @@ class FileApprover:
         ref = body.get("ref")
         if not isinstance(ref, str) or not ref.strip():
             return (False, None), f"{f.name} was refused: it has no \"ref\" (got {_shown(ref)})"
+        rejected = self._rejection(rid)         # a rejection written while the approval was being read
+        if rejected is not False:
+            return rejected
         return (True, ref), None
+
+    def _rejection(self, rid: str):
+        """False only when lstat says <id>.rejected does not exist (ENOENT). A rejection file of any kind
+        is ((False, None), None); any other outcome (EACCES, EIO, ENOTDIR, ...) is (None, why): there is
+        no decision on this poll, and an error is never read as "no rejection"."""
+        f = self.dir / f"{rid}.rejected"
+        try:
+            os.lstat(str(f))
+        except FileNotFoundError:
+            return False
+        except Exception as e:      # noqa: BLE001
+            return None, f"could not tell whether {f.name} exists: {_failure(e)}"
+        return (False, None), None
 
     def _mark(self, name: str, text: str) -> Optional[str]:
         """Writes <dir>/<name>; returns the failure instead of raising (a read-only folder)."""
@@ -416,16 +435,21 @@ class FileApprover:
         failed = self._mark(f"{rid}.request.json", json.dumps(req, indent=2, default=str))
         if failed:
             return False, None, failed          # nobody can see the request, so nobody can approve it
-        deadline = self.clock() + self.timeout_s
-        while True:
+        deadline = self.clock() + self.timeout_s     # decided once
+        note = None
+        # A read counts only if it started and finished before the deadline by self.clock: once the
+        # clock reaches it (a slow poll, an overrunning sleep, a jump) nothing more is read or honoured.
+        while self.clock() < deadline:
             decision, note = self.read_decision(rid)
+            if decision is not None and decision[0] is True and self.clock() >= deadline:
+                note = "the approval was read after the deadline"
+                break
             if decision is not None:
                 failed = self._mark(f"{rid}.refused", f"{now()}\n{note}\n") if note else None
                 return decision + ((f"{note}; {failed}",) if failed else ())
-            if self.clock() >= deadline:
-                failed = self._mark(f"{rid}.expired", now() + (f"\n{note}\n" if note else ""))
-                return (False, None) + ((f"timed out; {failed}",) if failed else ())
             self.sleep(self.poll_s)
+        failed = self._mark(f"{rid}.expired", now() + (f"\n{note}\n" if note else ""))
+        return (False, None) + ((f"timed out; {failed}",) if failed else ())
 
 
 def _approval(answer) -> Tuple[bool, Optional[str], Optional[str]]:
@@ -619,9 +643,14 @@ class Agent:
         if errs:
             entry.update(decision="invalid_args", is_error=True)
             return "Invalid arguments:\n" + "\n".join(errs[:10]), True, entry
-        decision, problem = self._decide(tool)
-        if problem:
-            entry["policy_error"] = problem
+        decision = self.decide(tool)             # the extension point: a subclass or caller may override it
+        if type(decision) is not str or decision not in ("allow", "approve", "deny"):
+            entry["policy_error"] = f"decide() returned {_shown(decision)}, not allow|approve|deny"
+            decision = "deny"
+        elif decision == "deny":
+            default, problem = self._decide(tool)
+            if default == "deny" and problem:
+                entry["policy_error"] = problem
         if decision == "approve":
             rid = f"s{step}-{name}-{entry['args_sha256'][:10]}"
             ok, ref, problem = _approval(self.approver({"id": rid, "tool": name, "effect": tool.effect,
