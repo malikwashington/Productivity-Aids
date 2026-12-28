@@ -335,6 +335,90 @@ class TestRun(Base):
         self.assertEqual(self.state.steps("r1")["c"]["attempts"], 2)
         self.assertEqual(self.state.q("SELECT status FROM effects"), [])
 
+    def rollback_wf(self, log):
+        # 'a' fails only in run "one" and then triggers rollback 'w'; the first rollback loses its reply
+        self.delivery_mod(
+            "def check(run):\n"
+            "    if run == 'one': raise RuntimeError('offline')\n"
+            "def rollback(path):\n"
+            "    first = not os.path.exists(path)\n"
+            "    _app(path, 'x')\n"
+            "    if first: raise workflow_runner_timeout('lost reply')\n"
+            "def workflow_runner_timeout(msg):\n"
+            "    import workflow_runner\n"
+            "    return workflow_runner.StepTimeout(msg)\n")
+        return self.wf([{"id": "a", "type": "python", "target": f"{self.mod}:check", "effect": "read",
+                         "args": {"run": "{{run.id}}"}, "on_fail": "goto:w"},
+                        {"id": "w", "type": "python", "target": f"{self.mod}:rollback",
+                         "args": {"path": str(log)}, "handler": True}])
+
+    def test_force_does_not_leak_into_a_later_run(self):
+        log = self.dir / "rollbacks.txt"
+        r = self.runner(self.rollback_wf(log))
+        self.assertEqual(r.start(run_id="one"), "needs_review")
+        r.resume("one", force=["w"])
+        self.assertEqual(log.read_text(), "xx")
+        self.assertEqual(r.start(run_id="two"), "succeeded")
+        self.assertEqual(self.status("two")["w"], "skipped")
+        self.assertEqual(log.read_text(), "xx")
+
+    def test_reused_runner_unforced_resume_does_not_run_an_earlier_forced_handler(self):
+        log = self.dir / "rollbacks.txt"
+        r = self.runner(self.rollback_wf(log))
+        self.assertEqual(r.start(run_id="one"), "needs_review")
+        self.assertEqual(r.start(run_id="two"), "succeeded")
+        r.resume("one", force=["w"])
+        self.state.set_run("two", "failed")  # make run "two" resumable
+        self.assertEqual(r.resume("two"), "succeeded")
+        self.assertEqual(self.status("two")["w"], "skipped")
+        self.assertEqual(log.read_text(), "xx")
+
+    def test_refused_force_does_not_leak_into_a_later_run(self):
+        log = self.dir / "rollbacks.txt"
+        wf = self.rollback_wf(log)
+        r = self.runner(wf)
+        self.assertEqual(r.start(run_id="one"), "needs_review")
+        self.runner(wf).resume("one", force=["w"])  # another runner resolves the review
+        with self.assertRaises(wr.WorkflowError):
+            r.resume("one", force=["w"])  # refused: 'w' is no longer in needs_review
+        self.assertEqual(r.start(run_id="two"), "succeeded")
+        self.assertEqual(self.status("two")["w"], "skipped")
+        self.assertEqual(log.read_text(), "xx")
+
+    def test_cmd_undecodable_stdout_fails_and_is_not_passed_on(self):
+        sent = self.dir / "sent.txt"
+        self.delivery_mod("def write(path, value):\n    _app(path, repr(value))\n")
+        program = "import sys; sys.stdout.buffer.write(bytes([34, 255, 34]))"
+        wf = self.wf([{"id": "read", "type": "cmd", "effect": "read", "argv": [PY, "-B", "-c", program]},
+                      {"id": "write", "type": "python", "needs": ["read"], "target": f"{self.mod}:write",
+                       "args": {"path": str(sent), "value": "{{steps.read.output.json}}"}}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "failed")
+        self.assertEqual(self.status("r1"), {"read": "failed", "write": "skipped"})
+        self.assertIn("stdout", self.state.steps("r1")["read"]["error"])
+        self.assertIsNone(self.state.outputs("r1").get("read"))
+        self.assertFalse(sent.exists())
+
+    def test_cmd_write_with_undecodable_stdout_needs_review(self):
+        program = "import sys; sys.stdout.buffer.write(bytes([34, 255, 34]))"
+        wf = self.wf([{"id": "c", "type": "cmd", "effect": "write", "retry": {"max": 1},
+                       "argv": [PY, "-B", "-c", program]}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "needs_review")
+        self.assertEqual(self.state.steps("r1")["c"]["attempts"], 1)
+        self.assertEqual([r["status"] for r in self.state.q("SELECT status FROM effects")], ["started"])
+
+    def test_cmd_nonzero_exit_with_unparseable_stdout_is_retried(self):
+        program = "print('[' * 1000000); raise SystemExit(3)"
+        wf = self.wf([{"id": "c", "type": "cmd", "retry": {"max": 1}, "argv": [PY, "-B", "-c", program]}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "failed")
+        self.assertEqual(self.state.steps("r1")["c"]["attempts"], 2)
+        self.assertEqual(self.state.q("SELECT status FROM effects"), [])
+
+    def test_cmd_success_with_parser_breaking_stdout_has_no_json(self):
+        program = "print('[' * 1000000)"
+        wf = self.wf([{"id": "c", "type": "cmd", "effect": "read", "argv": [PY, "-B", "-c", program]}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
+        self.assertNotIn("json", self.state.outputs("r1")["c"])
+
     def bump_wf(self, counter, **extra):
         step = {"id": "w", "type": "python", "target": f"{self.mod}:bump", "args": {"path": counter},
                 "effect": "write"}

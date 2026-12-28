@@ -22,7 +22,10 @@ out without anyone recording who said yes. This runner keeps three promises:
    dies in between, `resume` marks the step `needs_review`, stops with exit 1 and prints
    `step <id>: side effect may have run; review then re-run with --force <id>`. It is never
    silently re-run and never silently skipped. A step that times out (python thread abandoned, or cmd killed) gets the same treatment, since it may have acted; it is not retried. A `needs_review` step stays that way across `resume` even if the step is not reached, and the run never ends `succeeded` while one exists. Check whether the effect happened, then
-   `resume --run ID --force <id>` runs just that step (repeat `--force` for several).
+   `resume --run ID --force <id>` runs just that step (repeat `--force` for several). A force
+   applies to that one resume of that one run and is dropped when the resume ends; a later run or
+   a resume of another run never sees it. Forcing a `handler` step runs it even though its
+   trigger (the `goto` of a failed step) did not fire in this resume.
 3. **Irreversible means approved.** `validate` refuses a workflow in which an `effect: irreversible`
    step has no `approval` among its transitive `needs`. An approval is attributed (`--by`, `--note`),
    cannot come from the role that started the run, can be limited to named approver roles, and
@@ -51,7 +54,7 @@ python workflow_runner.py export   --workflow wf.json --target github-actions --
 |---|---|
 | `validate` | structure, types, cycles, unknown `needs`, templates that read steps outside `needs`, sandboxed branch expressions, irreversible-behind-approval. Prints `WARN` (exit stays 0) for a write step with no `idempotency_key` |
 | `plan` | topological order, effect, idempotency key where it can be resolved statically, and the gating approval of each irreversible step |
-| `run` / `resume` | execute; `resume` refuses if the workflow file changed since the run started (`--allow-changed` to override). `resume --force STEP` re-runs a step in `needs_review` (exit 2 if the step is in any other state; `--force` with any command other than `resume` is exit 2) |
+| `run` / `resume` | execute; `resume` refuses if the workflow file changed since the run started (`--allow-changed` to override). `resume --force STEP` re-runs a step in `needs_review`, in that resume of that run only, a handler included although its trigger did not fire (exit 2 if the step is in any other state; `--force` with any command other than `resume` is exit 2) |
 | `approve` / `reject` | resolve a pending approval with attribution; writes `<step>.decision.json` |
 | `status` | all runs, or one run's steps with attempts, errors and who decided |
 | `graph` | Mermaid: approvals as hexagons, branches as diamonds, irreversible steps red, `on_fail` goto dashed |
@@ -108,6 +111,11 @@ problems, 2 bad input or config.
   exit, such as a lost reply after the call went out, leaves the effect `started` and the step
   `needs_review`; recover with `resume --force <step>`. Set `"dedupes": true` when the destination
   deduplicates on the key, to keep the retry.
+- **`cmd` output.** A non-zero exit is classified by its exit code alone (retried, then failed);
+  stdout is not read. On exit 0, stdout and stderr must decode in the locale encoding (UTF-8 in
+  practice). If they do not, the step fails and its output is not passed on; for a write step
+  that is an ambiguous outcome (the command ran), so it goes to `needs_review`. `output.json` is
+  set only when stdout parses as JSON.
 - **Python step timeouts** abandon the worker thread (Python cannot kill a thread). Use a `cmd`
   step for work that must be hard-killed.
 - Steps run sequentially in topological order. There is no parallelism; that is deliberate, for
