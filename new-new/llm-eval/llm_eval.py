@@ -792,6 +792,11 @@ def _judge_plan(spec: dict, case: dict):
         if c["id"] in thresholds:
             raise ConfigError(f"{where}: duplicate rubric id {c['id']!r}")
         t = c.get("threshold", 0.5)
+        if isinstance(t, str):      # a numeric string is read as float() read it before
+            try:
+                t = float(t)
+            except ValueError:
+                pass
         if isinstance(t, bool) or not isinstance(t, (int, float)) or not 0 <= t <= 1:
             raise ConfigError(f"{where}: rubric {c['id']!r} threshold must be a number from 0 to 1; got {_brief(t)}")
         thresholds[c["id"]] = float(t)
@@ -971,7 +976,7 @@ def _to_output(resp, cost) -> Output:
     if isinstance(lat, bool) or not isinstance(lat, (int, float)) or not 0 <= lat < 2 ** 63:
         raise ValueError("reply latency_ms is not a finite, non-negative number")
     sha = _get(resp, "request_sha256", "") or ""
-    return Output(text=text, latency_ms=int(lat), cost_usd=cost, usage=_usage(_get(resp, "usage", {})),
+    return Output(text=text, latency_ms=lat, cost_usd=cost, usage=_usage(_get(resp, "usage", {})),
                   request_sha256=sha if isinstance(sha, str) else "", error=_reply_error(resp))
 
 

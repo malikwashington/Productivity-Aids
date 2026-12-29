@@ -1957,27 +1957,45 @@ class ParkedAtTheRoundCapTask10(unittest.TestCase):
                                      "unpriced_calls": 0})
         self.assertEqual(m["cost_usd"], 4.0)
 
-    @unittest.expectedFailure
     def test_a_fractional_latency_above_the_ceiling_fails(self):
-        """Gap (01cd1f7 F2, a verdict regression from round 4): `_to_output` truncates latency_ms with
-        int(), so a reply that took 100.9 ms passes a 100 ms max_latency_ms ceiling ("100ms vs 100.0ms").
-        Before round 4 an Output's latency was kept as given and the case failed. Parked at the round cap
-        by a controller ruling; routed to the final review's fix wave."""
+        """`_to_output` keeps latency_ms as given, so a reply that took 100.9 ms fails a 100 ms
+        max_latency_ms ceiling, as before round 4."""
         client = type("C", (), {"call": lambda self, req: ev.Output(text="ok", latency_ms=100.9)})()
         with tempfile.TemporaryDirectory() as d:
             row = self.run_in(d, {"id": "c", "input": "q", "scorers": [{"type": "max_latency_ms", "value": 100}]},
                               client)["results"][0]
         self.assertFalse(row["pass"])
 
-    @unittest.expectedFailure
     def test_a_numeric_string_judge_threshold_is_still_accepted(self):
-        """Gap (01cd1f7 F3, a regression from round 4): `_judge_plan` refuses a threshold given as a
-        numeric string ("0.75") with a ConfigError before any judge call, so a configuration that ran
-        before Task 10 (float() read it) now aborts. Parked at the round cap by a controller ruling;
-        routed to the final review's fix wave."""
+        """A judge threshold given as a numeric string ("0.75") is read as float() read it before Task 10,
+        so that configuration still runs."""
         c = ev.ScriptedClient({"judge:c": {"criteria": [{"id": "r", "score": 0.8, "evidence": "yes"}]}})
         spec = {"k": 1, "rubric": [{"id": "r", "criterion": "Says yes", "threshold": "0.75"}]}
         self.assertTrue(ev.run_judge(c, "j", {"id": "c"}, "yes", spec, "q")["pass"])
+
+    def test_a_threshold_string_is_held_to_the_number_rule(self):
+        """A string threshold is accepted exactly when float() reads it as a number from 0 to 1; any other
+        string ("abc", "nan", "inf", "1.5", "") is the same ConfigError as a bad number."""
+        for t, ok in (("0", True), ("1", True), (" 0.5 ", True), ("1e-1", True), ("abc", False),
+                      ("nan", False), ("inf", False), ("1.5", False), ("-0.1", False), ("", False)):
+            with self.subTest(threshold=t):
+                c = ev.ScriptedClient({"judge:c": {"criteria": [{"id": "r", "score": 0.8, "evidence": "yes"}]}})
+                spec = {"k": 1, "rubric": [{"id": "r", "criterion": "Says yes", "threshold": t}]}
+                if ok:
+                    ev.run_judge(c, "j", {"id": "c"}, "yes", spec, "q")
+                else:
+                    with self.assertRaises(ev.ConfigError):
+                        ev.run_judge(c, "j", {"id": "c"}, "yes", spec, "q")
+
+    def test_every_latency_is_compared_as_given(self):
+        """No latency is rounded before the ceiling: at or under 100 ms passes, any fraction over fails."""
+        for lat, passes in ((100, True), (100.0, True), (99.99, True), (100.001, False), (100.5, False)):
+            with self.subTest(latency=lat):
+                client = type("C", (), {"call": lambda self, req, lat=lat: ev.Output(text="ok", latency_ms=lat)})()
+                with tempfile.TemporaryDirectory() as d:
+                    row = self.run_in(d, {"id": "c", "input": "q", "scorers": [{"type": "max_latency_ms", "value": 100}]},
+                                      client)["results"][0]
+                self.assertEqual(row["pass"], passes)
 
     @unittest.expectedFailure
     def test_baseline_refuses_a_results_file_with_nan_or_infinity_tokens(self):
