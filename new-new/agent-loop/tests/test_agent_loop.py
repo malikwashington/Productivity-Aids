@@ -2004,6 +2004,14 @@ class ApproverRound5(unittest.TestCase):
         self.assertEqual(box.get("r"), (False, None))
 
     @staticmethod
+    def release_reader(fifo):
+        """Lets a writer blocked opening the pipe go: open it for reading, without blocking, and close."""
+        try:
+            os.close(os.open(str(fifo), os.O_RDONLY | os.O_NONBLOCK))
+        except OSError:
+            pass
+
+    @staticmethod
     def release(fifo):
         """Lets a reader blocked opening the pipe go: open it for writing, without blocking, and close."""
         try:
@@ -2037,8 +2045,9 @@ class ApproverRound5Gaps(unittest.TestCase):
     def test_a_pipe_appearing_after_the_open_found_nothing_does_not_block(self):
         """Open gap: when opening <id>.approved finds no file, the approver reads it by path
         (Path.read_bytes), so a file that has just appeared is still seen. If what appears in that instant
-        is a named pipe, that read blocks until a writer opens it, past the deadline. Only a writer of the
-        approvals folder can do this, and it never approves: the approver just stops answering."""
+        is a named pipe with no writer, that read blocks past the deadline. It is not true that this path
+        never approves: a pipe whose writer sends a valid approval, or a link to one, approves, and the
+        size bound does not hold on it (ParkedAtRoundCap). Only a writer of the approvals folder can do this."""
         with tempfile.TemporaryDirectory() as d:
             fifo = Path(d) / "r1.approved"
             os.mkfifo(str(fifo))
@@ -2068,6 +2077,145 @@ class ApproverRound5Gaps(unittest.TestCase):
             th.join(5)
             self.assertFalse(th.is_alive())     # the patches are gone before the next test runs
             self.assertTrue(answered_in_time)
+
+
+class ParkedAtRoundCap(unittest.TestCase):
+    """Re-review of e6c2c37: minors parked at task 14's round cap (routed to the final review's fix wave)."""
+
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        self.d = self._d.name
+        self.addCleanup(self._d.cleanup)
+
+    def after_the_open_found_nothing(self, call):
+        """Runs call() as if <id>.approved appeared just after the non-blocking open (and the lstat before
+        it) found nothing: both report ENOENT, so the approver falls back to reading it by path."""
+        real_open, real_lstat = os.open, os.lstat
+
+        def open_(path, flags, *a, **kw):
+            if str(path).endswith("r1.approved"):
+                raise FileNotFoundError(str(path))
+            return real_open(path, flags, *a, **kw)
+
+        def lstat(path, *a, **kw):
+            if str(path).endswith("r1.approved"):
+                raise FileNotFoundError(str(path))
+            return real_lstat(path, *a, **kw)
+        with mock.patch.object(os, "open", open_), mock.patch.object(os, "lstat", lstat):
+            return call()
+
+    # ---- 1. the by-path fallback
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "no named pipes")
+    @unittest.expectedFailure
+    def test_no_approval_through_a_pipe_that_appears_after_the_open(self):
+        """Wanted: a named pipe is never read as an approval. Today, a pipe that appears after the open
+        found nothing is read by path, and if its writer sends a valid approval, it approves. Parked at task 14's round cap; only someone who can write the approvals folder
+        can cause it. The fix: treat ENOENT from the non-blocking open as "no file", not a reason to read by path."""
+        fifo = Path(self.d) / "r1.approved"
+        os.mkfifo(str(fifo))
+
+        def write():
+            try:
+                with open(str(fifo), "wb") as fh:       # blocks until the approver opens the pipe
+                    fh.write(APPROVAL)
+            except OSError:
+                pass
+        th = threading.Thread(target=write, daemon=True)
+        th.start()
+        self.addCleanup(lambda: (ApproverRound5.release_reader(fifo), th.join(5)))
+        got = self.after_the_open_found_nothing(lambda: FakeTime.approver(self.d)(REQ))
+        self.assertEqual(got, (False, None))
+
+    @unittest.skipUnless(hasattr(os, "symlink"), "no symlinks")
+    @unittest.expectedFailure
+    def test_no_approval_through_a_link_that_appears_after_the_open(self):
+        """Wanted: a symlink is never read as an approval. Today, a link that appears after the open found
+        nothing is read by path, following the link, so a link to a valid approval elsewhere approves. Parked at task 14's round cap; only someone who can write the approvals folder
+        can cause it. The fix: treat ENOENT from the non-blocking open as "no file", not a reason to read by path."""
+        target = Path(tempfile.mkdtemp()) / "elsewhere.approved"
+        self.addCleanup(shutil.rmtree, str(target.parent), True)
+        target.write_bytes(APPROVAL)
+        os.symlink(str(target), str(Path(self.d) / "r1.approved"))
+        got = self.after_the_open_found_nothing(lambda: FakeTime.approver(self.d)(REQ))
+        self.assertEqual(got, (False, None))
+
+    @unittest.expectedFailure
+    def test_the_size_bound_holds_on_the_fallback(self):
+        """Wanted: at most APPROVAL_MAX_BYTES + 1 bytes are ever read. Today, a file that appears after the
+        open found nothing is read whole by path (200 MB in the re-review), and only then refused. Parked at task 14's round cap; only someone who can write the approvals folder
+        can cause it. The fix: treat ENOENT from the non-blocking open as "no file", not a reason to read by path."""
+        big = Path(self.d) / "r1.approved"
+        big.write_bytes(b" " * (al.APPROVAL_MAX_BYTES * 16))
+        sizes, real = [], Path.read_bytes
+
+        def read_bytes(path):
+            data = real(path)
+            sizes.append(len(data))
+            return data
+        with mock.patch.object(Path, "read_bytes", read_bytes):
+            got = self.after_the_open_found_nothing(lambda: FakeTime.approver(self.d)(REQ))
+        self.assertEqual(got, (False, None))                 # refused either way
+        self.assertLessEqual(max(sizes), al.APPROVAL_MAX_BYTES + 1)
+
+    # ---- 2. the final read's lead, as the README now states it
+    def read_costing(self, cost, done_at, timeout_s, poll_s):
+        t = {"now": 0.0}
+        a = al.FileApprover(self.d, timeout_s=timeout_s, poll_s=poll_s, sleep=lambda s: t.__setitem__("now", t["now"] + s),
+                            clock=lambda: t["now"])
+        a._mark = lambda *x: None
+
+        def _read(f):
+            start = t["now"]
+            t["now"] += cost
+            return APPROVAL if start >= done_at else APPROVAL[:10]
+        with mock.patch.object(al.FileApprover, "_read", staticmethod(_read)):
+            return a({"id": "r1"})
+
+    def test_the_final_read_starts_within_two_reads_and_half_a_millisecond_of_the_deadline(self):
+        """Pin, fails closed: the final read's lead is the last read's duration plus 0.5 ms, but a poll read
+        that already leaves less than that ends the wait, so the last read can start up to two reads plus
+        0.5 ms before the deadline. An approval written in that window can miss; one written earlier is read."""
+        # the re-review's reproduction: 8.5 ms before the deadline, 5 ms reads: missed, within two reads
+        self.assertEqual(self.read_costing(0.005, 0.5039 - 0.0085, 0.5039, 0.01), (False, None))
+        for i in range(60):
+            timeout_s = 0.5 + i * 0.0013
+            for poll_s in (0.01, 0.003):
+                for cost in (0.001, 0.005):
+                    before = 2 * cost + al.READ_MARGIN_S + 0.0005
+                    with self.subTest(timeout_s=timeout_s, poll_s=poll_s, cost=cost):
+                        self.assertEqual(self.read_costing(cost, timeout_s - before, timeout_s, poll_s),
+                                         (True, "CHG-7"))
+
+    # ---- 3. a non-copyable config's comparison uses str()
+    @unittest.expectedFailure
+    def test_a_lock_taken_during_the_approval_does_not_deny_the_call(self):
+        """Wanted: the tool runs. Parked at task 14's round cap: a config that cannot be deep-copied is
+        compared by canonical JSON, which shows a lock by str(), and str() of a lock includes whether it
+        is held, so a shared lock that another thread takes during the approval wait denies the call."""
+        lock, ran = threading.Lock(), []
+        tool = al.Tool("w", "", {"type": "object"}, "write", lambda a, c: ran.append(True) or "ok", config={"l": lock})
+
+        def appr(r):
+            lock.acquire()                      # the application takes its own lock meanwhile
+            return True, "CHG-1"
+        self.addCleanup(lambda: lock.locked() and lock.release())
+        agent = al.Agent(None, {"w": tool}, model="m", request_cls=al._Req, policy={"write": "approve"}, approver=appr)
+        entry = agent.run_tool({"name": "w", "input": {}}, 1)[2]
+        self.assertEqual((entry["decision"], ran), ("approved", [True]))
+
+    # ---- 4. the interactive reference
+    def test_the_interactive_ref_is_unique_per_call_though_not_per_user_name(self):
+        """Pin: mapping the user name into the reference set is not one-to-one ('j\u00f6rg' and 'j_rg', or two
+        names sharing their first 40 characters, give the same name part), but the ref also holds the
+        request id, which is unique per call, so no two calls share a ref."""
+        def ref(user, rid):
+            with mock.patch.dict(os.environ, {"USERNAME": user, "USER": user}):
+                a = al.InteractiveApprover(timeout_s=1, input_fn=lambda p: "y", out=io.StringIO())
+                return a({"id": rid, "tool": "t", "effect": "write", "args": {}})[1]
+        self.assertEqual(ref("j\u00f6rg", "r1"), ref("j_rg", "r1"))
+        self.assertEqual(ref("a" * 40 + "X", "r1"), ref("a" * 40 + "Y", "r1"))
+        self.assertNotEqual(ref("j\u00f6rg", "abc-s1-c1-t-01"), ref("j_rg", "abc-s1-c2-t-01"))
+        self.assertIsNone(al.ref_problem(ref("j\u00f6rg", "abc-s1-c1-t-01")))
 
 
 class SqlTool(unittest.TestCase):
