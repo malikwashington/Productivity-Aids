@@ -11,8 +11,8 @@ for a backslash, pipe or tilde inside a part and a bare ~ for an empty part, and
 to its first 400 plus "~sha256:" and a sha256. recon writes and reads the same format, so a tag made in either tool
 carries to the other. When two reference columns are compared with one actual column, `column` names the
 reference column too ("name (reference alias)"). A file from before key_format is matched on the plain "|" form
-only. A tag is carried over only to a difference that is the only one with its identity, and only while both of
-its values are unchanged; if either value changes, the difference must be classified again. A classification
+only. A tag is carried over only to as many differences with one identity as the earlier file tagged, and only while
+both of its values are unchanged; if either value changes, the difference must be classified again. A classification
 other than logic, timing or data is refused as bad input.
 
 Usage:
@@ -206,11 +206,12 @@ def read_classified(path: Path) -> dict:
     return {**legacy, **tags}
 
 
-def read_classified_split(path: Path) -> tuple:
+def read_classified_split(path: Path, rows_of: dict | None = None) -> tuple:
     """(format 2 tags, legacy tags) from an earlier diffs CSV, each keyed on the difference and both values.
     An identity held by more than one row of the file is taken only when every one of those rows carries the
     same classification: rows tagged differently, or tagged and untagged, leave it untaken, so it is never
-    read as the tag of the one row that was meant (an older recon wrote two drill_capped rows of one identity)."""
+    read as the tag of the one row that was meant (an older recon wrote two drill_capped rows of one identity).
+    If rows_of is given it is filled with (format 2 or legacy, identity) -> how many rows of the file hold it."""
     if not path.is_file():
         raise InputError(f"--classified file not found: {path}")
     tags, legacy, bad = {}, {}, []
@@ -225,6 +226,9 @@ def read_classified_split(path: Path) -> tuple:
                 label = (r.get("classification") or "").strip().lower()
                 key = tuple(r.get(f) or "" for f in ("kind", "key", "column", "actual", "reference"))
                 labels_of.setdefault((bool((r.get("key_format") or "").strip()), key), set()).add(label)
+                if rows_of is not None:
+                    ident_ = (bool((r.get("key_format") or "").strip()), key)
+                    rows_of[ident_] = rows_of.get(ident_, 0) + 1
                 if not label:
                     continue
                 if label not in CLASSES:
@@ -256,11 +260,16 @@ def carry_tags(diffs: list, classified) -> None:
     difference and both values. A legacy tag (no key_format) matches on the key as the calling tool wrote it
     before key_format: `_legacy` when the difference carries one (recon sets it), else this tool's plain "|" form.
     A file's origin cannot be known, so each tool reads legacy rows in its own old format. Either kind of tag is
-    carried over only when exactly one current difference has that identity: one classification never approves
-    two differences. recon calls this too, so both tools read and write one format."""
-    tags, legacy = read_classified_split(Path(classified)) if classified else ({}, {})
-    plain_keys = []
+    carried over only when the current differences with that identity are no more than the earlier file's
+    rows of it (every one of which carries the same tag): one classification never approves a difference that the
+    earlier file did not hold. A legacy tag on a value or column_sum difference matches on the plain column name
+    (`_legacy_column`), as before a second reference column was told apart by "(reference ...)".
+    recon calls this too, so both tools read and write one format."""
+    rows_of: dict = {}
+    tags, legacy = read_classified_split(Path(classified), rows_of) if classified else ({}, {})
+    plain_keys, plain_cols = [], []
     for d in diffs:
+        plain_cols.append(d.pop("_legacy_column", None) or str(d.get("column", "")))
         parts = d.pop("_parts", None)
         old = d.pop("_legacy", None)
         if old is None:
@@ -269,22 +278,25 @@ def carry_tags(diffs: list, classified) -> None:
         d["key"] = join_key(parts) if parts is not None else ""
         d["key_format"] = KEY_FORMAT
 
-    def ident(d, key):
-        return (str(d.get("kind", "")), key, *(str(d.get(f, "")) for f in TAG_KEY[2:]))
+    def ident(d, key, column=None):
+        rest = [str(d.get(f, "")) for f in TAG_KEY[2:]]
+        if column is not None:
+            rest[0] = column
+        return (str(d.get("kind", "")), key, *rest)
     current = Counter(ident(d, d["key"]) for d in diffs)
-    plain = Counter(ident(d, lk) for d, lk in zip(diffs, plain_keys))
+    plain = Counter(ident(d, lk, pc) for d, lk, pc in zip(diffs, plain_keys, plain_cols))
     used, shared = set(), set()
-    for d, plain_key in zip(diffs, plain_keys):
-        k, lk = ident(d, d["key"]), ident(d, plain_key)
+    for d, plain_key, plain_col in zip(diffs, plain_keys, plain_cols):
+        k, lk = ident(d, d["key"]), ident(d, plain_key, plain_col)
         tag = None
         if k in tags:
-            if current[k] == 1:
+            if current[k] <= rows_of.get((True, k), 1):
                 tag = tags[k]
                 used.add(("2", k))
             else:
                 shared.add(("2", k))
         elif lk in legacy:
-            if plain[lk] == 1:
+            if plain[lk] <= rows_of.get((False, lk), 1):
                 tag = legacy[lk]
                 used.add(("1", lk))
             else:
@@ -330,8 +342,18 @@ def compare(a) -> int:
     # Two reference columns compared with one actual column (a --map onto a column that also matches by name) are
     # two differences: name each by its reference column too, so one classification cannot approve both.
     on_actual, ref_names = Counter(i for i, _, _ in vp), Counter(r_head)
-    label = {(i, j): name if on_actual[i] == 1 else f"{name} (reference {r_head[j]})" if ref_names[r_head[j]] == 1
-             else f"{name} (reference column {j + 1})" for i, j, name in vp}
+    # A label must not equal a real column name, or a tag for that column would approve this one.
+    taken = {name for _, _, name in vp}
+    label = {}
+    for i, j, name in vp:
+        if on_actual[i] == 1:
+            label[i, j] = name
+            continue
+        text = f"{name} (reference {r_head[j]})" if ref_names[r_head[j]] == 1 else f"{name} (reference column {j + 1})"
+        while text in taken:
+            text += f" [{j + 1}]"
+        taken.add(text)
+        label[i, j] = text
 
     diffs: list[dict] = []
     for h in a_only:
@@ -368,7 +390,8 @@ def compare(a) -> int:
                 an, rn = as_num(av), as_num(rv)
                 if an is not None and rn is not None and abs(an - rn) <= a.tolerance:
                     continue
-                diffs.append({"kind": "value", "_parts": k, "column": label[i, j], "actual": av, "reference": rv})
+                diffs.append({"kind": "value", "_parts": k, "column": label[i, j], "_legacy_column": name,
+                              "actual": av, "reference": rv})
     else:
         sig = lambda r, side: tuple(r[i if side == "a" else j] for i, j, _ in pairs)  # noqa: E731
         ac, rc = Counter(sig(r, "a") for r in a_rows), Counter(sig(r, "r") for r in r_rows)
@@ -388,7 +411,8 @@ def compare(a) -> int:
         sa, sr = sum(v for v in avals if v is not None), sum(v for v in rvals if v is not None)
         sums.append((label[i, j], sa, sr))
         if abs(sa - sr) > a.tolerance:
-            diffs.append({"kind": "column_sum", "column": label[i, j], "actual": sa, "reference": sr})
+            diffs.append({"kind": "column_sum", "column": label[i, j], "_legacy_column": name,
+                          "actual": sa, "reference": sr})
 
     for d in diffs:
         if "_parts" in d:
