@@ -48,7 +48,7 @@ def main(argv=None) -> int:
     if not src_is_dir:
         print(f"build_index: no source folder {src}", file=sys.stderr)
         return 2
-    if src == out or out in src.parents or src in out.parents:
+    if _inside(src, out) or _inside(out, src):
         print(f"build_index: --source {src} and --out {out} must not contain one another", file=sys.stderr)
         return 2
     out.mkdir(parents=True, exist_ok=True)
@@ -86,6 +86,18 @@ def main(argv=None) -> int:
         return finish(run, "publishing finished but did not read back as published", staged=staged)
     what = "publishing failed" if isinstance(failure, Exception) else "publishing interrupted"
     return finish(run, what, failure, rollback_error)
+
+
+def _inside(folder: Path, other: Path) -> bool:
+    """True when folder is other or lies under it. Compares by what is on disk (samefile), so a path given
+    in another letter case on a case-insensitive filesystem is still seen as the same folder."""
+    for p in (folder, *folder.parents):
+        try:
+            if p == other or (p.exists() and other.exists() and os.path.samefile(p, other)):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def build(src: Path, stage: Path, tmp_index: Path, index: Path):
