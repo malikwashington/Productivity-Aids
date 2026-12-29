@@ -55,6 +55,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from collections.abc import Mapping, Sequence
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 HERE = Path(__file__).resolve().parent
@@ -188,19 +189,22 @@ def _failure(e: BaseException) -> str:
 
 def _read_usage(resp) -> Tuple[Dict[str, int], Optional[str]]:
     """The response's token counts by class, and the first unreadable one as 'field=value' (None
-    when all read). A missing count is 0. Never raises: what cannot be read is reported, not thrown."""
+    when all read). A missing count is 0. Never raises: what cannot be read is reported, not thrown.
+    Usage may be any Mapping: it is read once, through its public keys() and [], into a plain dict
+    (not dict(u), which takes a fast path past a subclass's own mapping), and that copy is validated."""
     counts = dict.fromkeys(USAGE_KEYS, 0)
     try:
         u = _get(resp, "usage") or {}
+        if not isinstance(u, Mapping):
+            return counts, f"usage={_shown(u)}"
+        u = {k: u[k] for k in u.keys()}
     except Exception as e:      # noqa: BLE001
         return counts, f"usage unreadable ({_failure(e)})"
-    if not isinstance(u, dict):
-        return counts, f"usage={_shown(u)}"
     bad = None
     for k in USAGE_KEYS:
         v: Any = None
         try:
-            v = dict.get(u, k)
+            v = u.get(k)
             n = _usage_count(v)
         except Exception:       # noqa: BLE001
             n = None
@@ -209,9 +213,9 @@ def _read_usage(resp) -> Tuple[Dict[str, int], Optional[str]]:
         else:
             counts[k] = n
     try:        # a count the loop does not know is spend it cannot judge: it is not ignored
-        for k in list(dict.keys(u)):
+        for k in list(u):
             if not (isinstance(k, str) and k in USAGE_KEYS):
-                n = _plain(dict.get(u, k))
+                n = _plain(u[k])
                 if n is not None:
                     name = k[:60] if isinstance(k, str) else _shown(k)
                     bad = bad or f"unknown field {name}={_shown(n)}"
@@ -233,17 +237,19 @@ def _read_cost(resp) -> Tuple[Any, Optional[decimal.Decimal]]:
 
 
 def _tool_call_names(resp) -> List[Any]:
-    """The names of a response's tool calls, for logging a stop. Never raises: an entry that is not
-    a dict is logged with no name, and calls that cannot be listed at all are not logged."""
+    """The names of a response's tool calls, for logging a stop. Never raises: the calls may be any
+    Sequence but str or bytes, copied once with list(); an entry is read through its Mapping protocol
+    into a plain dict, and one that is not a Mapping is logged with no name. Calls that cannot be
+    listed at all are not logged."""
     try:
         calls = _get(resp, "tool_calls")
-        items = list(calls) if isinstance(calls, (list, tuple)) else []
+        items = list(calls) if isinstance(calls, Sequence) and not isinstance(calls, (str, bytes)) else []
     except Exception:       # noqa: BLE001
         return []
     names: List[Any] = []
     for x in items:
         try:
-            names.append(dict.get(x, "name") if isinstance(x, dict) else None)
+            names.append({k: x[k] for k in x.keys()}.get("name") if isinstance(x, Mapping) else None)
         except Exception:       # noqa: BLE001
             names.append(None)
     return names

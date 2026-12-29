@@ -669,11 +669,9 @@ class LoopTests(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertTrue((Path(d) / "r.json").is_file())
 
-    @unittest.expectedFailure
     def test_dict_subclass_usage_is_counted_through_its_mapping(self):
-        """Open gap (adversary 01fa6d6 F1, Critical; parked at the round cap by a controller ruling and
-        routed to the final review's fix wave): _read_usage reads a dict subclass with dict.get, which
-        bypasses a UserDict-backed mapping, so its 10 tokens count as 0 and a write tool runs."""
+        """A dict subclass is read through its public mapping (keys() and []), not with dict.get, so a
+        UserDict-backed usage's 10 tokens count, the budget stops the run and the write tool never runs."""
         from collections import UserDict
         Usage = type("Usage", (UserDict, dict), {})
         ran = []
@@ -688,11 +686,9 @@ class LoopTests(unittest.TestCase):
                          ("budget_exhausted", "max_tokens 5 exceeded by step 1 (10 used)", 10, [], [5],
                           ["budget_stopped"]))
 
-    @unittest.expectedFailure
     def test_userlist_tool_calls_are_logged_when_stopped(self):
-        """Open gap (adversary 01fa6d6 F2; parked at the round cap by a controller ruling):
-        _tool_call_names reads only list and tuple, so an overspending response's tool calls given as a
-        UserList are dropped from tool_log instead of being logged budget_stopped."""
+        """Tool calls may be any Sequence but str or bytes, so an overspending response's tool calls given as
+        a UserList are logged budget_stopped."""
         from collections import UserList
         calls = UserList([{"id": "1", "name": "save", "input": {}}])
         t = al.Tool("save", "save", {"type": "object"}, "read", lambda *_: "ok")
@@ -701,16 +697,87 @@ class LoopTests(unittest.TestCase):
         self.assertEqual((rep["status"], [(x["tool"], x["decision"]) for x in rep["tool_log"]]),
                          ("budget_exhausted", [("save", "budget_stopped")]))
 
-    @unittest.expectedFailure
     def test_read_only_usage_mapping_is_accepted(self):
-        """Open gap (adversary 01fa6d6 F3, a regression from 15a6e0f; parked at the round cap by a
-        controller ruling): _read_usage accepts only a dict, so a read-only mapping such as
-        MappingProxyType is malformed usage and a valid run ends in error."""
+        """Usage may be any Mapping, so a read-only mapping such as MappingProxyType is valid usage (as at
+        15a6e0f) and the run completes with its tokens counted."""
         from types import MappingProxyType
         a = self.agent([], tools={}, budgets={"max_tokens": 5})
         a.client.call = lambda req: {"text": "done", "usage": MappingProxyType({"input_tokens": 3})}
         rep = a.run("t")
         self.assertEqual((rep["status"], rep["usage"]["input_tokens"]), ("completed", 3))
+
+    def test_every_mapping_type_of_usage_is_counted_through_its_public_protocol(self):
+        """The class rule for usage: whatever Mapping type it is, its counts are read through keys() and [],
+        so 10 tokens stop a 5-token budget; a value that is not a Mapping is malformed usage."""
+        from collections import OrderedDict, UserDict
+        from collections.abc import Mapping
+        from types import MappingProxyType
+
+        class Plain(Mapping):
+            def __init__(self, **kw):
+                self._d = kw
+
+            def __getitem__(self, k):
+                return self._d[k]
+
+            def __iter__(self):
+                return iter(self._d)
+
+            def __len__(self):
+                return len(self._d)
+
+        class Masked(dict):         # its own mapping says 10; dict's storage says nothing
+            def keys(self):
+                return ["input_tokens"]
+
+            def __getitem__(self, k):
+                return {"input_tokens": 10}[k]
+
+            def __len__(self):
+                return 1
+
+        usages = {"OrderedDict": OrderedDict(input_tokens=10), "MappingProxyType": MappingProxyType({"input_tokens": 10}),
+                  "UserDict": UserDict(input_tokens=10), "abc.Mapping": Plain(input_tokens=10),
+                  "UserDict and dict": type("U", (UserDict, dict), {})(input_tokens=10), "masked dict": Masked()}
+        for label, usage in usages.items():
+            with self.subTest(label):
+                a = self.agent([], tools={}, budgets={"max_tokens": 5})
+                a.client.call = lambda req, usage=usage: {"text": "done", "usage": usage}
+                rep = a.run("t")
+                self.assertEqual((rep["status"], rep["usage"]["input_tokens"]), ("budget_exhausted", 10))
+        for usage in ([("input_tokens", 10)], "input_tokens=10", 10):
+            with self.subTest(usage=usage):
+                a = self.agent([], tools={}, budgets={"max_tokens": 5})
+                a.client.call = lambda req, usage=usage: {"text": "done", "usage": usage}
+                rep = a.run("t")
+                self.assertEqual(rep["status"], "error")
+                self.assertIn("malformed usage", rep["reason"])
+
+    def test_every_sequence_of_tool_calls_is_logged_when_stopped(self):
+        """The class rule for tool calls: any Sequence but str or bytes (tuple, UserList, a Sequence of its
+        own), with entries that are any Mapping, is logged budget_stopped by name."""
+        from collections import UserDict, UserList
+        from collections.abc import Sequence
+        from types import MappingProxyType
+
+        class Calls(Sequence):
+            def __init__(self, items):
+                self._items = items
+
+            def __getitem__(self, i):
+                return self._items[i]
+
+            def __len__(self):
+                return len(self._items)
+
+        entry = {"id": "1", "name": "save", "input": {}}
+        t = al.Tool("save", "save", {"type": "object"}, "read", lambda *_: "ok")
+        for calls in ((entry,), UserList([entry]), Calls([entry]), [UserDict(entry)], [MappingProxyType(entry)]):
+            with self.subTest(calls=type(calls).__name__):
+                rep = self.agent([{"usage": {"input_tokens": 10}, "tool_calls": calls}], tools={"save": t},
+                                 budgets={"max_tokens": 5}).run("t")
+                self.assertEqual((rep["status"], [(x["tool"], x["decision"]) for x in rep["tool_log"]]),
+                                 ("budget_exhausted", [("save", "budget_stopped")]))
 
     def test_loop_detection(self):
         rep = self.agent([turn(("echo", {"x": "same"})) for _ in range(10)], max_repeats=2).run("t")
