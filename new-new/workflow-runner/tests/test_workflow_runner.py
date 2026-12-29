@@ -1064,12 +1064,9 @@ class TestCoverageGaps(Base):
 
     # -- parked at the round cap (final adversary, eed54e7)
 
-    @unittest.expectedFailure
     def test_llm_dedupes_write_retry_passes_the_key(self):
-        """Parked gap (adversary eed54e7 F1): an llm write with dedupes is retried after a lost reply but the
-        key never reaches the client, so the destination cannot deduplicate and delivers twice. Parked at the
-        round cap by a controller ruling; routed to the final review's fix wave (it retries a write without
-        the key the task exists to require)."""
+        """An llm step gets no key from the runner, so "dedupes": true on it is refused before any call; an
+        llm write can never be retried on a dedupes promise and delivered twice."""
         state, calls, deliveries = self.state, [], []
 
         class Client:
@@ -1092,12 +1089,10 @@ class TestCoverageGaps(Base):
             return
         self.assertLessEqual(len(deliveries), 1)
 
-    @unittest.expectedFailure
     def test_python_retry_never_calls_a_replacement_without_the_key(self):
-        """Parked gap (adversary eed54e7 F2): the preflight checks the target once, but each attempt loads it
-        again, so a target replaced after the first attempt by one that does not declare the key is retried
-        without it and the run succeeds. Parked at the round cap by a controller ruling; routed to the final
-        review's fix wave (it retries a write without the key the task exists to require)."""
+        """Every attempt checks the callable it is about to call, so a target replaced after the first attempt
+        by one that does not declare the key is not called: the attempt raises NotApplied and the step
+        fails rather than delivering without the key."""
         log = self.dir / "keys.txt"
         self.delivery_mod(
             "def fallback(path):\n"
@@ -1112,6 +1107,35 @@ class TestCoverageGaps(Base):
         key = self.state.steps("r1")["w"]["idem_key"]
         calls = log.read_text().split()
         self.assertTrue(calls == [key, key] or (calls == [key] and result != "succeeded"), (result, calls))
+
+    def test_dedupes_is_valid_only_where_the_runner_delivers_the_key(self):
+        """The class rule: "dedupes": true is a validation error on every step type the runner passes no key
+        to (llm, approval, branch), and valid on cmd and python; false is valid anywhere."""
+        steps = {"llm": {"prompt": "p"}, "approval": {}, "branch": {"expr": "True"},
+                 "cmd": {"argv": ["true"]}, "python": {"target": f"{self.mod}:boom"}}
+        for t, extra in steps.items():
+            for value in (True, False):
+                with self.subTest(type=t, dedupes=value):
+                    wf = self.wf([dict({"id": "w", "type": t, "dedupes": value}, **extra)])
+                    bad = [e for e in wr.validate(wf) if "dedupes" in e]
+                    if value and t not in ("cmd", "python"):
+                        self.assertTrue(bad and "w" in bad[0], bad)
+                    else:
+                        self.assertEqual(bad, [])
+
+    def test_first_attempt_never_calls_a_dedupes_target_without_the_key(self):
+        """The per-attempt check covers the first attempt too: a target that does not declare the key when it
+        is about to be called (here the preflight is bypassed, as if the target changed after it) is not
+        called; the attempt raises NotApplied, so the step fails and is not sent to review."""
+        from unittest import mock
+        log = self.dir / "keys.txt"
+        self.delivery_mod("def nokey(path):\n    _app(path, 'called\\n')\n")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:nokey", "args": {"path": str(log)},
+                       "effect": "write", "dedupes": True, "idempotency_key": "order42", "retry": {"max": 2}}])
+        with mock.patch.object(wr.Runner, "check_dedupes_targets", lambda self: None):
+            result = self.runner(wf).start(run_id="r1")
+        self.assertFalse(log.exists(), log.read_text() if log.exists() else "")
+        self.assertEqual((result, self.status("r1")["w"]), ("failed", "failed"))
 
     @unittest.expectedFailure
     def test_exception_with_undecodable_text_still_records_needs_review(self):

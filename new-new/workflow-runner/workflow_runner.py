@@ -33,8 +33,11 @@ Step fields:
                       An irreversible step must have an approval among its transitive needs.
     dedupes           true = the destination deduplicates on the key the runner passes, so an ambiguous
                       failure is retried anyway. Must be the JSON boolean true or false; any other value
-                      is a validation error. For a python step the target must declare idempotency_key,
-                      or run/resume refuses the workflow (WorkflowError naming the step). This check
+                      is a validation error, and so is true on a step that is not cmd or python (the
+                      runner passes no key to it). For a python step the target must declare
+                      idempotency_key, or run/resume refuses the workflow (WorkflowError naming the
+                      step); every attempt checks again the callable it is about to call, and raises
+                      NotApplied without calling it if that callable does not declare the key. This check
                       is a preflight, with these costs: the target module of every such step is
                       imported before any step runs, so its import side effects happen before approvals
                       and earlier steps; an import failure stops the run (exit 2) even if that step is
@@ -301,6 +304,9 @@ def validate(wf) -> list:
             errs.append(f"{sid}: an approval step cannot itself be irreversible")
         if "dedupes" in s and not isinstance(s["dedupes"], bool):
             errs.append(f"{sid}: dedupes must be the JSON boolean true or false, not {s['dedupes']!r}")
+        elif s.get("dedupes") is True and t not in ("cmd", "python"):
+            errs.append(f"{sid}: dedupes is valid only on a cmd or python step, where the runner delivers the "
+                        f"key; a {t} step gets no key, so its destination cannot deduplicate")
         of = s.get("on_fail", "stop")
         if not (of in ("stop", "continue") or goto_target(s)):
             errs.append(f"{sid}: on_fail must be stop | continue | goto:<step-id>")
@@ -869,7 +875,11 @@ class Runner:
         if t == "python":
             fn = self.load_target(inp["target"])
             kwargs = dict(inp["args"])
-            if key and declares_keyword(fn, "idempotency_key"):
+            declares = declares_keyword(fn, "idempotency_key")
+            if step.get("dedupes") is True and not declares:  # checked on the callable about to be called
+                raise NotApplied(f"\"dedupes\": true but {inp['target']} as loaded for this attempt does not "
+                                 "declare an idempotency_key parameter; it was not called")
+            if key and declares:
                 kwargs["idempotency_key"] = key
             return self.with_timeout(lambda: fn(**kwargs), timeout)
         if t == "llm":
