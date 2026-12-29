@@ -121,8 +121,7 @@ problems, 2 bad input or config.
   `idempotency_key`) gets one; an uncached read step never does. A `python` target gets the keyword
   `idempotency_key` only if the function actually called declares it by name (keyword-only or
   ordinary parameter). Its own signature is used, not the one behind a decorator's `__wrapped__`, and
-  a bare `**kwargs` does not count, since it may forward the keyword to code that rejects it. If the
-  step's own `args` already hold `idempotency_key`, that value is passed and the runner's is not.
+  a bare `**kwargs` does not count, since it may forward the keyword to code that rejects it.
 - **`cmd` return codes.** `0` is success. Any non-zero code, a negative one (POSIX: killed by that
   signal) included, is a `CmdExit`: it is retried, then the step fails. On any non-zero code stdout is not read. On exit 0, stdout and stderr must decode in
   the locale encoding (UTF-8 in practice). If they do not, the step fails and its output is not

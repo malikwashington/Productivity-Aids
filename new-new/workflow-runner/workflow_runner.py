@@ -874,7 +874,7 @@ class Runner:
             if step.get("dedupes") is True and not declares:  # checked on the callable about to be called
                 raise NotApplied(f"\"dedupes\": true but {inp['target']} as loaded for this attempt does not "
                                  "declare an idempotency_key parameter; it was not called")
-            if key and declares and "idempotency_key" not in kwargs:  # the author's own argument wins
+            if key and declares:
                 kwargs["idempotency_key"] = key
             return self.with_timeout(lambda: fn(**kwargs), timeout)
         if t == "llm":

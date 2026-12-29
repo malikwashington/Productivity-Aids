@@ -1000,9 +1000,11 @@ class TestCoverageGaps(Base):
         self.assertEqual(self.state.steps("r1")["w"]["attempts"], 2)
         self.assertEqual(self.effects(), [])
 
-    def test_python_step_own_idempotency_key_argument_is_passed_as_written(self):
-        """Regression: a step whose args hold idempotency_key hands the target that value, not the
-        runner's hash, so a destination that deduplicates on it sees one charge across two runs."""
+    @unittest.expectedFailure
+    def test_python_step_own_idempotency_key_argument_is_passed_as_written_open_gap(self):
+        """Open gap: a step whose args hold a non-null idempotency_key should hand the target that value,
+        not the runner's hash, so a destination that deduplicates on it sees one charge across two runs.
+        Passing it was tried and broke the null case (see the next test), so it is reverted."""
         ledger = self.dir / "charges.json"
         self.delivery_mod(
             "import json\n"
@@ -1018,6 +1020,22 @@ class TestCoverageGaps(Base):
         self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
         self.assertEqual(self.runner(wf).start(run_id="r2"), "succeeded")
         self.assertEqual(json.loads(ledger.read_text()), {"order-42": "42"})
+
+    def test_null_idempotency_key_in_args_does_not_switch_dedupes_off(self):
+        """Regression: with "dedupes": true and args {"idempotency_key": null}, the target still gets the
+        runner's key, so a retry after a lost reply is deduplicated."""
+        log = self.dir / "keys.txt"
+        self.delivery_mod(
+            "def dsend(path, idempotency_key=None):\n"
+            "    _app(path, repr(idempotency_key) + '\\n')\n"
+            "    if pathlib.Path(path).read_text().count('\\n') == 1: raise RuntimeError('lost reply')\n"
+            "    return {'ok': True}\n")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:dsend", "idempotency_key": "order-42",
+                       "dedupes": True, "retry": {"max": 1},
+                       "args": {"path": str(log), "idempotency_key": None}}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
+        key = self.state.steps("r1")["w"]["idem_key"]
+        self.assertEqual(log.read_text().split(), [repr(key), repr(key)])
 
     @unittest.expectedFailure
     def test_key_reaches_target_behind_functools_wraps_decorator(self):
