@@ -349,6 +349,18 @@ class EveryRebuildTrustsOnlyTheClientsOwnConfig(Isolated):
         config["extra"]["nested"].append("x")
         self.assertEqual(client.cfg["extra"], {"nested": [{"k": 1}]})
 
+    def test_a_nested_change_to_the_callers_config_after_construction_is_not_seen(self):
+        """Ruling (re-review O2, final review): the constructor takes a private deep copy, so
+        `cfg["extra_headers"]["X-Token"] = "two"` after building the Client does not reach it. Deliberate:
+        a privacy decision (policy, approval_ref) must not change under a live client; to change the
+        configuration, build a new Client."""
+        cfg = {"mode": "mock", "extra_headers": {"X-Token": "one"},
+               "privacy": {"policy": None, "approval_ref": "D-1"}}
+        client = lc.Client(cfg)
+        cfg["extra_headers"]["X-Token"] = "two"
+        self.assertEqual(client.cfg["extra_headers"], {"X-Token": "one"})
+        self.assertEqual(lc.Client(cfg).cfg["extra_headers"], {"X-Token": "two"})
+
     def test_a_live_object_in_the_config_is_kept_as_given(self):
         events = []
         client = lc.Client({"mode": "mock", "privacy": {"policy": None, "approval_ref": "D-1"},

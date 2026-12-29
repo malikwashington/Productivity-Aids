@@ -407,6 +407,30 @@ class RecordKinds(unittest.TestCase):
         self.assertNotIn("cat=", cef.format_cef({"seq": 1}))             # an llm-client record has no kind
 
 
+class ExportCsvFormulas(unittest.TestCase):
+    @unittest.expectedFailure
+    def test_a_cell_beginning_with_a_formula_character_is_not_evaluated_by_a_spreadsheet(self):
+        """Open gap (re-review, minor, parked): export_csv writes approval_ref and the other free-text
+        columns as they are, and an approval reference may now begin with `=`, `+`, `-` or `@`, so a
+        spreadsheet that opens the export evaluates it as a formula. Wanted: such a cell is written so it
+        is not evaluated (for example prefixed with a single quote), and still holds the reference."""
+        import csv as _csv
+        refs = ["=HYPERLINK(1)", "+1", "-2", "@SUM(1)"]
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "a.jsonl"
+            log = la.AuditLog(path)
+            for ref in refs:
+                log.append(ev(approval_ref=ref))
+            out = Path(d) / "out.csv"
+            la.export_csv(path, out)
+            with out.open(encoding="utf-8", newline="") as fh:
+                cells = [r["approval_ref"] for r in _csv.DictReader(fh)]
+        self.assertEqual(len(cells), len(refs))
+        for ref, cell in zip(refs, cells):
+            self.assertNotIn(cell[:1], ("=", "+", "-", "@"), f"{ref!r} written as {cell!r}")
+            self.assertIn(ref, cell)
+
+
 class PreDispatchSeverity(unittest.TestCase):
     """An approved call is one severity-8 event (the tool record); the record written before the tool
     runs is a severity-5 'tool cleared to run' event."""

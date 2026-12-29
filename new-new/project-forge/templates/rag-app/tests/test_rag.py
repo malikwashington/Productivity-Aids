@@ -214,6 +214,19 @@ class Rebuild(unittest.TestCase):
             self.assertEqual((d / "left.md").read_text(), "left by a killed run\n")
         self.assertEqual(sorted(p.name for p in self.out.iterdir()), sorted(["corpus", "rag.sqlite"] + [d.name for d in stale]))
 
+    @unittest.expectedFailure
+    def test_a_later_build_removes_stale_temporary_indexes(self):
+        """Open gap (re-review O5, minor, parked): each run names its temporary index `.rag.sqlite.tmp-<id>`,
+        and only a run's own file is removed, so one left by a killed run, and the fixed-name
+        `.rag.sqlite.tmp` a version before this change left, stay in out/ after a later successful build.
+        Wanted: a later successful build leaves no stale temporary index files behind."""
+        shutil.copytree(str(self.base_out), str(self.out))
+        stale = [self.out / (".rag.sqlite.tmp-" + "0" * 32), self.out / ".rag.sqlite.tmp"]
+        for f in stale:
+            f.write_bytes(b"left by a killed run\n")
+        self.assertEqual(self._load_script().main(["--out", str(self.out)]), 0)
+        self.assertEqual(sorted(p.name for p in self.out.iterdir() if p.name.startswith(".rag.sqlite.tmp")), [])
+
     def test_corpus_stays_private_where_chmod_is_refused(self):
         """Pins the chosen behaviour: where the filesystem refuses chmod, publishing still succeeds and the
         corpus keeps mkdtemp's 0700, because no other mode can be set there. Simulated: chmod on the staging

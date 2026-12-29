@@ -32,7 +32,13 @@ EV = load(resolve("llm-eval", start=HERE) / "llm_eval.py", "seam_money_llm_eval"
 class MoneyRuleSeam(unittest.TestCase):
     def assert_agree(self, cost):
         a, e = AL._exact_cost(cost), EV._exact_cost(cost)
-        self.assertEqual((a is None, a), (e is None, e), f"agent-loop {a!r}, llm-eval {e!r} for {cost!r}")
+        self.assertEqual((a is None, a), (e is None, e), f"agent-loop {self.shown(a)}, llm-eval {self.shown(e)} "
+                         f"for {self.shown(cost)}")
+
+    @staticmethod
+    def shown(x):
+        """repr(x), except for an int past the 4300-digit limit of Python 3.11+, where repr raises ValueError."""
+        return f"an int of {x.bit_length()} bits" if isinstance(x, int) and x.bit_length() > 4000 else repr(x)
 
     def test_the_two_copies_agree_on_every_ordinary_cost(self):
         for cost in (None, True, False, 0, 1, 7, 10 ** 6, 0.0, 0.1, 0.1 + 0.2, 1e-9, 2.5, 1e300,

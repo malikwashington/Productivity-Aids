@@ -697,6 +697,44 @@ class LoopTests(unittest.TestCase):
         self.assertEqual((rep["status"], [(x["tool"], x["decision"]) for x in rep["tool_log"]]),
                          ("budget_exhausted", [("save", "budget_stopped")]))
 
+    @unittest.expectedFailure
+    def test_userlist_tool_calls_within_budget_run_the_tool(self):
+        """Open gap (re-review O1, minor, parked): a response whose tool_calls is a UserList and that is NOT
+        over budget ends the run with status error ("tool_calls is a UserList, not a list"); the pre-branch
+        code completed and ran the tool, and the over-budget path above accepts the same shape.
+        Wanted: the run completes and the tool runs."""
+        from collections import UserList
+        ran = []
+        t = al.Tool("save", "save", {"type": "object"}, "read", lambda *_: ran.append(1) or "ok")
+        calls = UserList([{"id": "1", "name": "save", "input": {}}])
+        rep = self.agent([{"usage": {"input_tokens": 1}, "tool_calls": calls}, turn(text="done")],
+                         tools={"save": t}).run("t")
+        self.assertEqual((rep["status"], ran), ("completed", [1]))
+
+    @unittest.expectedFailure
+    def test_audit_tokens_equal_the_counted_usage_for_a_dict_subclass(self):
+        """Open gap (re-review O1, minor, parked): the audit event's `tokens` is built with dict(usage), so a
+        usage mapping whose dict() view is empty (a dict subclass that serves its counts from keys() and []) is audited as no tokens
+        while the 10 tokens are counted into the report. Wanted: the audited tokens equal what was counted."""
+        class Usage(dict):      # holds its counts outside dict storage and does not override __iter__
+            def __len__(self):
+                return 1
+
+            def keys(self):
+                return ["input_tokens"]
+
+            def __getitem__(self, key):
+                return {"input_tokens": 10}[key]
+        events = Events()
+        a = self.agent([], audit=events)
+        replies = [{"usage": Usage(), "text": "done"}]
+        a.client.call = lambda req: (self.client.requests.append(req), replies.pop(0))[1]
+        rep = a.run("t")
+        self.assertEqual(rep["usage"]["input_tokens"], 10)
+        model_events = [e for e in events if e.get("kind") == "model"]
+        self.assertEqual(len(model_events), 1)
+        self.assertEqual(model_events[0]["tokens"], {"input_tokens": 10})
+
     def test_read_only_usage_mapping_is_accepted(self):
         """Usage may be any Mapping, so a read-only mapping such as MappingProxyType is valid usage (as at
         15a6e0f) and the run completes with its tokens counted."""

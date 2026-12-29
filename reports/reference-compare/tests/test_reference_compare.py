@@ -237,6 +237,50 @@ class CompositeKeyTest(Case):
         self.assertEqual(code, 0)
 
 
+class RepeatedIdentityInTheClassifiedFile(Case):
+    """An earlier file that holds one difference identity in more than one row (as from concatenating two
+    diffs files) whose rows disagree: tagged differently, or once tagged and once untagged."""
+
+    CASES = {"tagged differently": ("timing", "data"), "tagged and untagged": ("timing", "")}
+
+    def classified(self, first: str, second: str) -> str:
+        rows = [{"kind": "value", "key": "1", "column": "name", "actual": "Alpha", "reference": "Gamma",
+                 "key_format": rc.KEY_FORMAT, "classification": c, "note": "checked" if c else ""}
+                for c in (first, second)]
+        path = self.dir / "classified.csv"
+        with path.open("w", encoding="utf-8-sig", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=rc.FIELDS)
+            w.writeheader()
+            w.writerows(rows)
+        return str(path)
+
+    def run_with(self, classified: str) -> tuple[int, str]:
+        act, ref = self.files([["id", "name"], ["1", "Alpha"]], [["id", "name"], ["1", "Gamma"]])
+        return self.run_main("--actual", act, "--reference", ref, "--keys", "id", "--classified", classified)
+
+    def test_the_difference_stays_unclassified_and_the_run_exits_1(self):
+        """Pin (re-review O3): no tag is carried when the earlier rows of one identity disagree, so the
+        difference is unclassified and the exit code is 1. That verdict is right: one row's tag must not be
+        read as the other's."""
+        for label, (first, second) in self.CASES.items():
+            with self.subTest(case=label):
+                code, _ = self.run_with(self.classified(first, second))
+                self.assertEqual(code, 1)
+
+    @unittest.expectedFailure
+    def test_stderr_says_why_the_earlier_rows_were_not_carried(self):
+        """Open gap (re-review O3, minor, parked): when the earlier rows of one difference identity
+        disagree, no tag is carried and the run exits 1 with "unclassified", with nothing on stderr saying
+        why (before the branch the file exited 0). Wanted: a line on stderr naming the identity (kind, key,
+        column) and saying its earlier rows disagree."""
+        for label, (first, second) in self.CASES.items():
+            code, err = self.run_with(self.classified(first, second))
+            self.assertEqual(code, 1, label)
+            lines = [ln for ln in err.splitlines() if "disagree" in ln.lower()]
+            self.assertTrue(lines, f"{label}: nothing on stderr says the earlier rows disagree: {err!r}")
+            self.assertTrue(any("name" in ln and "1" in ln for ln in lines), f"{label}: identity not named: {lines}")
+
+
 class KeyFormatTest(Case):
     def run_out(self, *args):
         out, err = io.StringIO(), io.StringIO()

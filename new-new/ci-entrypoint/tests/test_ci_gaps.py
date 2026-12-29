@@ -21,8 +21,6 @@ import ci  # noqa: E402
 
 PY = "{python}"
 OSES = ("windows", "linux", "darwin")
-# The 5378710 F3 proof's own precondition: this checkout's filesystem resolves a preset name
-# whatever its case (true on default macOS and Windows volumes, false on most Linux ones).
 
 
 def run(argv):
@@ -239,6 +237,18 @@ class GapTests(unittest.TestCase):
                 self.assertEqual(code, 2, err)
                 self.assertIn("'deploy'", err)
                 self.assertNotIn("synthetic-marker", out + err)
+
+    @unittest.expectedFailure
+    def test_a_bad_env_key_shaped_like_name_equals_value_prints_no_value(self):
+        """Open gap (re-review O6, minor, parked): a bad env KEY is printed with repr in the config error, so
+        a key shaped like `TOKEN=value` (the very shape the no-'=' rule exists to catch) prints its value.
+        Wanted: no part of the text after the first '=' in a bad key appears in the output."""
+        cfg = {"stages": {"test": {"steps": [[PY, "--version"]]},
+                          "deploy": {"steps": [["publish"]], "env": {"TOKEN=synthetic-marker": "1"}}}}
+        code, out, err = run(["--config", self.write(cfg), "--stage", "test", "--dry-run"])
+        self.assertEqual(code, 2, err)
+        self.assertIn("'deploy'", err)
+        self.assertNotIn("synthetic-marker", out + err)
 
     @unittest.skip("belongs to agent-loop: tests/test_agent_loop.py reads the approval file while it is "
                    "being written, a pre-existing flake seen once under load in this task's checks; "

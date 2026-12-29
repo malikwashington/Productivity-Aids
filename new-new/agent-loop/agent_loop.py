@@ -369,7 +369,7 @@ APPROVAL_MAX_DEPTH = 32
 NUMBER_MAX_CHARS = 100
 REF_MAX_CHARS = 200
 REF_CHARS = frozenset(chr(c) for c in range(0x21, 0x7F)) | {" "}
-READ_MARGIN_S = 0.0005      # the final read starts one read's duration plus this before the deadline
+READ_MARGIN_S = 0.0005      # the final read starts about two reads' durations plus this before the deadline
 
 
 def _strict_object(pairs):
