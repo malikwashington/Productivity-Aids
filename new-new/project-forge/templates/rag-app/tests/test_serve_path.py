@@ -246,6 +246,15 @@ class StatedValueKnownLimits(unittest.TestCase):
         for text in self.ACCEPTED_THOUGH_CONTRADICTED:
             self.assertEqual(stated_value(text), CLAIM, text)
 
+    @unittest.expectedFailure
+    def test_a_myth_versus_fact_page_does_not_support_the_myth(self):
+        """Gap (1152f21 task 10 F1): a records FAQ that states the old period as a myth and gives the real
+        one as a fact is read as supporting "30 days", so the citation passes the serving-path check. Same
+        class as the limits above (a word outside CONTRA); parked, because a word list cannot cover every
+        marker and the fix is the judge or entailment check named in the module docstring."""
+        text = ("# Record retention\n\nMyth: " + POLICY_LINE + "\n\nFact: We keep them for 90 days.\n")
+        self.assertIsNone(stated_value(text))
+
 
 if __name__ == "__main__":
     unittest.main()
