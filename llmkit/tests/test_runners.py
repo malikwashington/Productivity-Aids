@@ -108,6 +108,21 @@ class PrivacyGateTest(unittest.TestCase):
                     claude_cli(run=FakeRun(), privacy=OPT_OUT, extra_args=extra)
                 self.assertIn("prompt", str(cm.exception))
 
+    def test_session_persistence_opt_out_is_allowed(self):
+        """Regression: claude_cli accepted --no-session-persistence in extra_args at the
+        base; the allowlist must keep it (it carries no content)."""
+        runner = claude_cli(run=FakeRun(), privacy=OPT_OUT, extra_args=["--no-session-persistence"])
+        self.assertIn("--no-session-persistence", runner.argv)
+
+    def test_text_split_across_adjacent_parts_is_redacted(self):
+        """An address built from two adjacent text parts is redacted as one text."""
+        fake = FakeRun()
+        runner = claude_cli(privacy=GATED, cwd=".", run=fake)
+        parts = ["Contact: alice.synthetic", "@example.test"]
+        self.assertEqual(runner.redact("".join(parts)), "Contact: [EMAIL]")
+        runner.send_parts(parts)
+        self.assertNotIn(SECRET, fake.calls[0][1]["input"])
+
     def test_model_is_validated_like_a_value(self):
         for bad in ("--settings", "", "-x", f"m {SECRET}", 5):
             with self.subTest(model=bad):

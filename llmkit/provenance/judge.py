@@ -21,7 +21,7 @@ from .._kit import structured_output
 from ..runners import FencedJson, Json, render_parts
 from .core import INSTRUCTIONS, VERDICT_SCHEMA
 
-__all__ = ["plan_batches", "build_prompt", "judge_batch", "judge_items"]
+__all__ = ["plan_batches", "build_prompt", "build_parts", "judge_batch", "judge_items"]
 
 # A batch where at least this share of statements came back valid is kept and its gaps
 # are left unanswered (ingest reports them); below it, the whole batch is retried.
@@ -52,7 +52,13 @@ def plan_batches(items: list, chunk: int) -> tuple[list, dict]:
     return batches, groups
 
 
-def build_prompt(sources: list, statements: list) -> list:
+def build_prompt(sources: list, statements: list) -> str:
+    """-> the prompt as one string, unredacted: for a caller that builds or stores a prompt
+    itself. The judge never sends this string; it sends `build_parts` through the gate."""
+    return render_parts(build_parts(sources, statements), lambda text: text)[0]
+
+
+def build_parts(sources: list, statements: list) -> list:
     """-> the prompt as parts for a gated runner's `send_parts`. Sources and statements go
     as one `FencedJson` value, so the gate redacts every string (at any depth, keys
     included: statement ids are keys) before it serializes and fences them; nothing here
@@ -98,7 +104,7 @@ def judge_batch(sources: list, statements: list, runner, *, attempts: int = 3,
     """-> (verdicts by statement id, problem). verdicts is None when every attempt
     failed; problem names a partial answer or the last failure."""
     send = _send(runner, redact)
-    parts = build_prompt(sources, statements)
+    parts = build_parts(sources, statements)
     n_ids = len(statements)
     need = max(1, int(MIN_ANSWERED * n_ids))
     problem = None
