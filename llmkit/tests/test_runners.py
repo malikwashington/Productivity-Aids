@@ -262,14 +262,31 @@ class SendPartsTest(unittest.TestCase):
 class CoverageTest(unittest.TestCase):
     """Gaps found in verification that the tests above do not already hold."""
 
-    def test_model_names_outside_the_pattern_are_refused(self):
-        """Pins a ruling: `model` uses the same deliberate allowlist pattern as flag values
-        (a letter or digit, then letters, digits and . _ : -), so names with "/", "@" or a
-        bracketed suffix are refused rather than widening what reaches argv."""
-        for name in ("anthropic/claude-x", "claude@2025", "opus[1m]"):
+    def test_real_model_names_with_slash_at_or_brackets_are_accepted(self):
+        """`model` allows / @ [ ] besides letters, digits and . _ : - (final review, rider R4, reversing an
+        earlier pin): `opus[1m]` and a Vertex `name@version` are real names, and the value goes after
+        --model, where it cannot be read as a flag."""
+        for name in ("anthropic/claude-x", "claude-sonnet-4@20250514", "opus[1m]", "claude-opus-4-5"):
+            with self.subTest(model=name):
+                fake = FakeRun()
+                claude_cli(name, run=fake, privacy=OPT_OUT)("hi")
+                argv = fake.calls[0][0]
+                self.assertEqual(argv[argv.index("--model") + 1], name)
+
+    def test_model_names_outside_the_pattern_are_still_refused(self):
+        """Everything else stays outside: a leading non-alphanumeric (so never a flag), spaces, quotes,
+        shell and control characters, and non-ASCII letters."""
+        for name in ("-opus", "/opus", "[1m]", "opus 4", "opus;rm", "opus\n", "op\u00e9", "", "op$", "op'x"):
             with self.subTest(model=name):
                 with self.assertRaises(ValueError):
                     claude_cli(name, run=FakeRun(), privacy=OPT_OUT)
+
+    def test_extra_args_values_do_not_gain_the_model_characters(self):
+        """The widening is for `model` only: a --fallback-model value keeps the narrower pattern."""
+        for value in ("opus[1m]", "a/b", "x@1"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    claude_cli(run=FakeRun(), privacy=OPT_OUT, extra_args=["--fallback-model", value])
 
     def test_label_never_reaches_the_provider(self):
         """`label` is not redacted because it is never sent: it names the call in logs and

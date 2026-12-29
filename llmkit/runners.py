@@ -187,6 +187,9 @@ def gated(runner: Runner, *, privacy: dict | None, who: str) -> Runner:
 
 # A name or number value starts with a letter or digit, so it never looks like a flag.
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]*")
+# A model name also allows / @ [ ] (`opus[1m]`, a Vertex `name@version`, a `provider/name`); it is the
+# value after --model, so it cannot be read as a flag. extra_args values keep _NAME.
+_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]*")
 
 # Flags claude_cli lets through `extra_args`: name -> pattern its value must fully match, or
 # None for a flag with no value. Only what the repo uses; add a flag only once it is known
@@ -243,9 +246,9 @@ def claude_cli(model: str | None = None, *, privacy: dict | None, timeout: float
     unseen content would be unsound.
 
     `run` is the subprocess seam, so tests never reach the real binary."""
-    if model is not None and not (isinstance(model, str) and _NAME.fullmatch(model)):
+    if model is not None and not (isinstance(model, str) and _MODEL.fullmatch(model)):
         raise ValueError(f"model: {model!r} is not a model name (a letter or digit, then letters, "
-                         "digits and . _ : -)")
+                         "digits and . _ : / @ [ ] -)")
     extra_args = _check_extra_args(extra_args)
     raw = _claude_cli_raw(model, timeout=timeout, executable=executable,
                           extra_args=extra_args, cwd=cwd, run=run)
