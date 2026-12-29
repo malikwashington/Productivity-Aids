@@ -329,11 +329,11 @@ def records(path) -> List[dict]:
     return [r for _, _, r, _ in read_records(path) if r is not None]
 
 
-# The record kinds the report counts as calls: none (an llm-client call) and agent-loop's "model" and
-# "tool". Any other kind - agent-loop's "approval" and "dispatch" records, written just before a tool
-# runs, or a kind added later - stays in the chain and is verified, but is not a call: counting it would
-# count the same tool call twice. The report lists what it did not count.
-CALL_KINDS = (None, "model", "tool")
+# The record kinds the report does not count as calls: agent-loop's "approval" and "dispatch" records,
+# written just before a tool runs. Its "tool" record after the run is the call; counting the record
+# before it would count the same tool call twice. They stay in the chain, are verified, and the report
+# lists them. Every other record, with or without a kind, is counted as before.
+NON_CALL_KINDS = ("approval", "dispatch")
 
 
 def record_kind(r: dict):
@@ -363,10 +363,10 @@ def _agg(recs, key):
 def report(path) -> str:
     every = records(path)
     probs = verify(path) if every else []
-    recs = [r for r in every if record_kind(r) in CALL_KINDS]
+    recs = [r for r in every if record_kind(r) not in NON_CALL_KINDS]
     other: Dict[str, int] = {}
     for r in every:
-        if record_kind(r) not in CALL_KINDS:
+        if record_kind(r) in NON_CALL_KINDS:
             k = str(record_kind(r))
             other[k] = other.get(k, 0) + 1
     lines = ["# LLM audit report", "",
