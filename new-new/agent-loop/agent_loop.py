@@ -87,8 +87,9 @@ def canonical(o) -> str:
 
 
 def sha256_text(s: str) -> str:
-    # surrogatepass: a response with an unpaired surrogate must still hash, not raise mid-run
-    return hashlib.sha256(s.encode("utf-8", "surrogatepass")).hexdigest()
+    # Strict UTF-8: text with an unpaired surrogate cannot be written as UTF-8 either, so it fails here,
+    # before any tool runs, rather than in a handler that has already opened its file for writing.
+    return hashlib.sha256(s.encode("utf-8")).hexdigest()
 
 
 # Precision is unbounded so any finite cost sums exactly; the traps stay as a backstop (a trap marks
@@ -140,9 +141,12 @@ def _cost_limit(x: Any) -> Optional[decimal.Decimal]:
 
 
 def _usage_count(v: Any) -> Optional[int]:
-    """A usage count as an int, 0 if absent, or None when it is not a non-negative whole number."""
+    """A usage count as an int, 0 if absent, or None when it is not a non-negative whole number (a
+    string of decimal digits counts as its number)."""
     if v is None:
         return 0
+    if isinstance(v, str):      # a count serialized as a string, as before: ASCII digits only, never signed
+        return int(v) if v.isascii() and v.isdigit() else None
     n = _plain(v)
     if n is None:
         return None
@@ -156,7 +160,8 @@ def _usage_count(v: Any) -> Optional[int]:
 # when reported (anthropic, bedrock, vertex: all three; openai-compatible, azure-openai: cache_read;
 # ollama: none). cache_write is every cache write and cache_write_1h the 1-hour part of it, so the
 # budget counts cache_write, or cache_write_1h when cache_write is absent (see _billed_tokens).
-# A numeric key not listed here fails closed as malformed usage; the test
+# A numeric key not listed here fails closed as malformed usage, except total_tokens when it is no more
+# than the tokens already counted (a provider's aggregate of the counts above, not more spend); the test
 # test_loop_knows_every_usage_key_llm_client_yields keeps this list in step with llm-client.
 USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read", "cache_write", "cache_write_1h")
 
@@ -216,6 +221,10 @@ def _read_usage(resp) -> Tuple[Dict[str, int], Optional[str]]:
         for k in list(u):
             if not (isinstance(k, str) and k in USAGE_KEYS):
                 n = _plain(u[k])
+                if k == "total_tokens" and n is not None:
+                    t = _usage_count(n)
+                    if t is not None and t <= _billed_tokens(counts):
+                        continue
                 if n is not None:
                     name = k[:60] if isinstance(k, str) else _shown(k)
                     bad = bad or f"unknown field {name}={_shown(n)}"
@@ -997,7 +1006,7 @@ class Agent:
                 break
             req = self.Req(model=self.model, messages=messages, system=self.system,
                            tools=[t.schema() for t in self.tools.values()] or None,
-                           max_tokens=min(self.max_tokens, remaining),
+                           max_tokens=min(int(self.max_tokens), remaining),
                            metadata={"actor": self.actor, "purpose": self.purpose, "step": step})
             try:
                 resp = self.client.call(req)

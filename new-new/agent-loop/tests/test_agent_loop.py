@@ -461,6 +461,48 @@ class LoopTests(unittest.TestCase):
         rep, calls = self.overrun(turn(text="ok", usage={"service_tier": "standard"}, cost=0))
         self.assertEqual(rep["status"], "completed")      # a field that is not a count is not spend
 
+    def test_total_tokens_that_the_counts_account_for_is_not_unknown_spend(self):
+        # Recheck task 9 F2 / task 14 F3: the OpenAI fixture's total_tokens beside its counts stopped the run.
+        rep = self.agent([turn(text="ok", usage={"input_tokens": 6, "output_tokens": 4, "total_tokens": 10})],
+                         budgets={"max_tokens": 100}).run("t")
+        self.assertEqual((rep["status"], rep["final_text"], rep["usage"]["input_tokens"], rep["usage"]["output_tokens"]),
+                         ("completed", "ok", 6, 4))
+
+    def test_total_tokens_above_the_counts_still_fails_closed(self):
+        rep, calls = self.overrun(turn(("echo", {"x": "a"}), usage={"input_tokens": 1, "output_tokens": 1,
+                                                                   "total_tokens": 4}, cost=0))
+        self.assertStopped(rep, calls, "error")
+        self.assertEqual(rep["reason"], "malformed usage: unknown field total_tokens=4")
+
+    def test_usage_counts_given_as_digit_strings_are_counted(self):
+        # Recheck task 9 F3: "6" and "4" were read as 6 and 4 at the base, and malformed at 1152f21.
+        rep = self.agent([turn(text="ok", usage={"input_tokens": "6", "output_tokens": "4"})],
+                         budgets={"max_tokens": 100}).run("t")
+        self.assertEqual((rep["status"], rep["usage"]["input_tokens"], rep["usage"]["output_tokens"]),
+                         ("completed", 6, 4))
+        rep, calls = self.overrun(turn(("echo", {"x": "a"}), usage={"input_tokens": "-6"}, cost=0))
+        self.assertStopped(rep, calls, "error")         # a sign is not a count: it could lower the total
+        self.assertEqual(rep["reason"], "malformed usage: input_tokens='-6'")
+
+    def test_request_cap_with_max_tokens_given_as_a_string(self):
+        # Recheck task 9 F1: a config's "max_tokens": "4096" raised TypeError in min() at 1152f21.
+        rep = self.agent([turn(text="ok", usage={"input_tokens": 6, "output_tokens": 4})],
+                         budgets={"max_tokens": 100}, max_tokens="4096").run("t")
+        self.assertEqual((rep["status"], rep["final_text"]), ("completed", "ok"))
+        self.assertEqual(self.client.requests[0].max_tokens, 100)
+
+    def test_unpaired_surrogate_in_tool_arguments_leaves_the_file_alone(self):
+        # Recheck task 14 F1: with surrogate-tolerant hashing the call reached a handler that truncated its
+        # file before UTF-8 encoding failed. Strict hashing stops the run before any tool runs, as at the base.
+        with tempfile.TemporaryDirectory() as d:
+            note = Path(d) / "deployment.md"
+            note.write_bytes(b"Previous handover\n")
+            tool = echo_tool(fn=lambda a, c: note.write_text(a["x"], encoding="utf-8") or "written")
+            rep = self.agent([turn(("echo", {"x": "Deployment complete. All green \ud83d"})), turn(text="done")],
+                             tools={"echo": tool}).run("t")
+            self.assertNotEqual(rep["status"], "completed")
+            self.assertEqual(note.read_bytes(), b"Previous handover\n")
+
     def test_loop_knows_every_usage_key_llm_client_yields(self):
         lc = llm_client()
         self.assertLessEqual({"input_tokens", "output_tokens", *lc.CACHE_USAGE}, set(al.USAGE_KEYS))
