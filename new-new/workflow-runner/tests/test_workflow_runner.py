@@ -325,14 +325,20 @@ class TestRun(Base):
         self.assertFalse(log.exists())
         self.assertIsNone(self.state.run("r1"))
 
-    def test_signal_killed_write_cmd_needs_review(self):
-        program = "import os, signal; print('sent', flush=True); os.kill(os.getpid(), signal.SIGTERM)"
-        wf = self.wf([{"id": "w", "type": "cmd", "effect": "write", "retry": {"max": 1},
-                       "argv": [PY, "-B", "-c", program]}])
-        self.assertEqual(self.runner(wf).start(run_id="r1"), "needs_review")
-        self.assertEqual(self.state.steps("r1")["w"]["attempts"], 1)
-        self.assertIn("signal", self.state.steps("r1")["w"]["error"])
-        self.assertEqual([r["status"] for r in self.state.q("SELECT status FROM effects")], ["started"])
+    def test_signal_killed_write_cmd_is_retried(self):
+        """Regression: the brief says "A `cmd` non-zero exit is retried as now", and a negative return
+        code is a non-zero exit. A write cmd killed on attempt 1 and fine on attempt 2 succeeds."""
+        marker = self.dir / "tried"
+        program = ("import os, signal, sys, pathlib\n"
+                   "m = pathlib.Path(sys.argv[1])\n"
+                   "if not m.exists():\n"
+                   "    m.write_text('1'); os.kill(os.getpid(), signal.SIGKILL)\n"
+                   "print('{\"done\": true}')\n")
+        wf = self.wf([{"id": "w", "type": "cmd", "effect": "write", "idempotency_key": "k1", "retry": {"max": 1},
+                       "argv": [PY, "-B", "-c", program, str(marker)]}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
+        self.assertEqual(self.state.steps("r1")["w"]["attempts"], 2)
+        self.assertEqual([r["status"] for r in self.state.q("SELECT status FROM effects")], ["done"])
 
     def test_signal_killed_read_cmd_fails(self):
         program = "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"
@@ -994,15 +1000,47 @@ class TestCoverageGaps(Base):
         self.assertEqual(self.state.steps("r1")["w"]["attempts"], 2)
         self.assertEqual(self.effects(), [])
 
-    @unittest.skipIf(os.name != "nt", "Windows only: there a killed process has a positive exit code")
+    def test_python_step_own_idempotency_key_argument_is_passed_as_written(self):
+        """Regression: a step whose args hold idempotency_key hands the target that value, not the
+        runner's hash, so a destination that deduplicates on it sees one charge across two runs."""
+        ledger = self.dir / "charges.json"
+        self.delivery_mod(
+            "import json\n"
+            "def charge(order, ledger, idempotency_key):\n"
+            "    p = pathlib.Path(ledger)\n"
+            "    seen = json.loads(p.read_text()) if p.exists() else {}\n"
+            "    seen.setdefault(idempotency_key, order)\n"
+            "    p.write_text(json.dumps(seen))\n"
+            "    return {'charged': order}\n")
+        wf = self.wf([{"id": "c", "type": "python", "target": f"{self.mod}:charge", "effect": "write",
+                       "args": {"order": "{{params.order}}", "ledger": str(ledger),
+                                "idempotency_key": "order-{{params.order}}"}}], params={"order": "42"})
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
+        self.assertEqual(self.runner(wf).start(run_id="r2"), "succeeded")
+        self.assertEqual(json.loads(ledger.read_text()), {"order-42": "42"})
+
     @unittest.expectedFailure
-    def test_windows_killed_write_cmd_needs_review(self):
-        """Open gap, untestable here: on Windows a killed process exits with a positive code, so it
-        looks like CmdExit and a write step is retried instead of going to review."""
-        program = "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"
-        wf = self.wf([{"id": "w", "type": "cmd", "effect": "write", "retry": {"max": 1},
-                       "argv": [PY, "-B", "-c", program]}])
-        self.assertEqual(self.runner(wf).start(run_id="r1"), "needs_review")
+    def test_key_reaches_target_behind_functools_wraps_decorator(self):
+        """Open gap, pre-existing: the task text says the key goes to a python step "only when the
+        target function accepts it (checked with inspect.signature)". inspect.signature follows
+        functools.wraps and reports idempotency_key, but the runner uses follow_wrapped=False and
+        ignores **kwargs, so the target gets no key and "dedupes": true is refused."""
+        out = self.dir / "got.txt"
+        self.delivery_mod(
+            "import functools\n"
+            "def logged(fn):\n"
+            "    @functools.wraps(fn)\n"
+            "    def wrapper(*args, **kwargs):\n"
+            "        return fn(*args, **kwargs)\n"
+            "    return wrapper\n"
+            "@logged\n"
+            "def wsend(path, idempotency_key=None):\n"
+            "    pathlib.Path(path).write_text(repr(idempotency_key))\n"
+            "    return {'sent': True}\n")
+        wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:wsend", "effect": "write",
+                       "idempotency_key": "k1", "dedupes": True, "args": {"path": str(out)}}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
+        self.assertEqual(out.read_text(), repr(self.state.steps("r1")["w"]["idem_key"]))
 
     def test_write_cmd_with_invalid_utf8_stderr_at_exit_0_needs_review(self):
         """Pins the documented choice (same as before the task): on exit 0 stderr must decode too, as it
