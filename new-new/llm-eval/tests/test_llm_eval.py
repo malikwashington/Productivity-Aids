@@ -139,6 +139,7 @@ class Scorers(unittest.TestCase):
         self.assertFalse(r["pass"])
         self.assertIn("expected integer, got string", r["detail"])
 
+    @unittest.skipUnless(HAS_SO, "structured-output sibling missing")
     def test_json_schema_unrecognised_message_is_withheld(self):
         so = ev.sibling("structured_output")
         real = so.validate
