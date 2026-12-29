@@ -23,7 +23,6 @@ PY = "{python}"
 OSES = ("windows", "linux", "darwin")
 # The 5378710 F3 proof's own precondition: this checkout's filesystem resolves a preset name
 # whatever its case (true on default macOS and Windows volumes, false on most Linux ones).
-PRESETS_IGNORE_CASE = (MODULE / "presets" / "Python.json").is_file()
 
 
 def run(argv):
@@ -171,11 +170,9 @@ class GapTests(unittest.TestCase):
                     self.fail(f"{json.dumps(cfg)[:300]} {argv} raised {e!r}")
                 self.assertIn(code, (0, 1, 2), (cfg, argv, err))  # 1: a mutated step may fail
 
-    @unittest.expectedFailure
     def test_a_config_error_does_not_print_env_values(self):
-        """Open gap (adversary 5378710 F1): an invalid env in any stage, even one not selected, is
-        reported with the whole mapping, so its values reach the CI log; --dry-run promises env names
-        only. Parked at the round cap by a controller ruling; routed to the final review's fix wave."""
+        """An invalid env in any stage, even one not selected, is reported by stage and key, never with
+        the mapping, so no env value reaches the CI log (--dry-run promises env names only)."""
         cfg = {"stages": {"test": {"steps": [[PY, "--version"]]},
                           "deploy": {"steps": [["publish"]],
                                      "env": {"DEPLOY_URL": "synthetic-marker", "OPTIONAL": None}}}}
@@ -199,12 +196,9 @@ class GapTests(unittest.TestCase):
         self.assertEqual(code, 2, err)
         self.assertIn(f"stage 'test' has no steps on {host}", err)
 
-    @(unittest.expectedFailure if PRESETS_IGNORE_CASE else
-      unittest.skip("case-sensitive filesystem: 'Python' never named a preset here, at 15a6e0f either"))
     def test_a_preset_name_in_another_case_resolves_where_the_filesystem_ignores_case(self):
-        """Open gap (adversary 5378710 F3): at 15a6e0f `--preset Python` loaded python.json on a
-        case-insensitive filesystem; the exact-name check now refuses it (exit 2, unknown preset).
-        Parked at the round cap by a controller ruling."""
+        """When exactly one preset matches ignoring case, it is used: `--preset Python` loads python.json, as
+        it did at 15a6e0f on a case-insensitive filesystem (and now on any filesystem)."""
         here = os.getcwd()
         os.chdir(str(self.tmp))  # no ci.json here, so only the preset is used
         try:
@@ -213,6 +207,38 @@ class GapTests(unittest.TestCase):
             os.chdir(here)
         self.assertEqual(code, 0, err)
         self.assertIn("plan: setup -> test", out)
+
+    def test_preset_names_resolve_ignoring_case_only_when_one_matches(self):
+        """Any spelling that matches exactly one preset ignoring case resolves to it; a name matching none is
+        still an unknown preset (exit 2), and a path is never a preset name."""
+        here = os.getcwd()
+        os.chdir(str(self.tmp))
+        try:
+            for name, code in (("PYTHON", 0), ("pYtHoN", 0), ("SQL-ONLY", 0), ("pythn", 2), ("../python", 2)):
+                with self.subTest(name=name):
+                    got, out, err = run(["--preset", name, "--list"])
+                    self.assertEqual(got, code, err)
+                    if code == 2:
+                        self.assertIn("preset", err)
+        finally:
+            os.chdir(here)
+
+    def test_no_invalid_env_value_of_any_kind_is_printed(self):
+        """The class rule: whatever makes a stage's env invalid (a None, a list, a nested object, a NUL in a
+        string, a bad name beside a valid secret, an env that is not an object), the error names the stage
+        and the key and prints no value."""
+        cases = ({"URL": "synthetic-marker", "BAD": None}, {"URL": "synthetic-marker", "BAD": ["x"]},
+                 {"URL": "synthetic-marker", "BAD": {"k": "synthetic-marker"}},
+                 {"BAD": "synthetic-marker\0"}, {"URL": "synthetic-marker", "A=B": "1"},
+                 ["synthetic-marker"], "synthetic-marker")
+        for env in cases:
+            with self.subTest(env=env):
+                cfg = {"stages": {"test": {"steps": [[PY, "--version"]]},
+                                  "deploy": {"steps": [["publish"]], "env": env}}}
+                code, out, err = run(["--config", self.write(cfg), "--stage", "test", "--dry-run"])
+                self.assertEqual(code, 2, err)
+                self.assertIn("'deploy'", err)
+                self.assertNotIn("synthetic-marker", out + err)
 
     @unittest.skip("belongs to agent-loop: tests/test_agent_loop.py reads the approval file while it is "
                    "being written, a pre-existing flake seen once under load in this task's checks; "

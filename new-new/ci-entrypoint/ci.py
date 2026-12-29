@@ -98,6 +98,9 @@ def load_preset(name) -> dict:
     if not _is_name(name):
         raise ConfigError(f"preset must be a non-empty preset name, not {name!r}")
     avail = sorted(x.stem for x in (HERE / "presets").glob("*.json"))
+    folded = [a for a in avail if a.lower() == name.lower()]
+    if name not in avail and len(folded) == 1:  # exactly one preset matches ignoring case: use it
+        name = folded[0]
     if name not in avail:  # a name, never a path
         raise ConfigError(f"unknown preset {name!r}; available: {', '.join(avail)}")
     data = read_json(HERE / "presets" / f"{name}.json")
@@ -184,6 +187,18 @@ def _is_env(x) -> bool:
 ENV_RULE = "an object of NAME: value (string, number or boolean; no '=' in names)"
 
 
+def _env_problem(x) -> str:
+    """What is wrong with an env value, naming the key but never printing a value (values can be secrets)."""
+    if not isinstance(x, dict):
+        return f"a {type(x).__name__}"
+    for k, v in x.items():
+        if not (_is_name(k) and "=" not in k):
+            return f"a mapping with the name {k!r}" if isinstance(k, str) else f"a mapping with a {type(k).__name__} name"
+        if not (isinstance(v, (int, float, bool)) or (isinstance(v, str) and "\0" not in v)):
+            return f"a mapping whose {k!r} value is {'a string holding NUL' if isinstance(v, str) else 'a ' + type(v).__name__}"
+    return "a mapping"
+
+
 def check_layer(cfg: dict) -> None:
     """Top-level value types of one config layer (ci.json or a preset), checked before it is merged."""
     _normalize(cfg, {"env": {}, "env_allowlist": [], "events": {}}, ("default_timeout",))
@@ -229,7 +244,8 @@ def check_stage_values(name: str, where: str, d: dict) -> None:
     }
     for key, (ok, rule) in rules.items():
         if key in d and not ok(d[key]):
-            raise ConfigError(f"stage {name!r}: {where}{key} must be {rule}, not {d[key]!r}")
+            shown = _env_problem(d[key]) if key == "env" else repr(d[key])   # env values are never printed
+            raise ConfigError(f"stage {name!r}: {where}{key} must be {rule}, not {shown}")
 
 
 def validate(cfg: dict) -> None:
