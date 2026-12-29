@@ -1764,7 +1764,7 @@ class ApproverRound5(unittest.TestCase):
     run_one = ApproverRound4.one_call
     agent = ApproverRound4.agent
 
-    # ---- F1: a reference is ASCII letters, digits, space and - _ . : / # @ +
+    # ---- F1: a reference is printable ASCII (U+0021 to U+007E) and an interior space
     def test_proof_f1_invisible_ref(self):
         ran, audit = [], []
         tool = echo_tool("send", "irreversible", lambda a, c: ran.append(True))
@@ -1785,11 +1785,13 @@ class ApproverRound5(unittest.TestCase):
         "word joiner U+2060": "CHG\u20607", "zero width space": "CHG\u200b7", "no-break space": "CHG\u00a07",
         "ideographic space": "CHG\u30007", "Latin letter with accent": "CHG-\u00e9-7", "CJK": "\u53d8\u66f4-7",
         "Cyrillic homoglyph": "\u0421HG-7", "fullwidth letter": "\uff23HG-7", "combining accent": "CHG-e\u0301",
-        "apostrophe": "CHG'7", "quote": 'CHG"7', "backslash": "CHG\\7", "asterisk": "CHG*7", "dollar": "CHG$7",
-        "semicolon": "CHG;7", "angle bracket": "<CHG-7>", "leading space": " CHG-7", "trailing space": "CHG-7 ",
+        "tab": "CHG\t7", "newline": "CHG\n7", "NUL": "CHG\x007", "DEL U+007F": "CHG\x7f7",
+        "C1 control U+0085": "CHG\x857", "leading space": " CHG-7", "trailing space": "CHG-7 ",
         "punctuation only": "-#/:", "space only": "   ", "empty": "", "201 characters": "C" * 201,
     }
-    ACCEPTED = ("CHG-7", "7", "C" * 200, "chg_7.rev:2/a#b", "user@corp+ops", "CHG 7", "interactive:abc-s1-c1-t-0123:op")
+    ACCEPTED = ("CHG-7", "7", "C" * 200, "chg_7.rev:2/a#b", "user@corp+ops", "CHG 7", "interactive:abc-s1-c1-t-0123:op",
+                "CHG'7", 'CHG"7', "CHG\\7", "CHG*7", "CHG$7", "CHG;7", "<CHG-7>",
+                "".join(chr(c) for c in range(0x21, 0x7F)) + "7", "!-CHG 7-~")
 
     def test_refs_outside_the_ascii_rule_are_refused(self):
         for label, ref in self.REFUSED.items():
@@ -2273,17 +2275,28 @@ class FinalAdversaryParked(unittest.TestCase):
         gate._read = read
         self.assertEqual(gate({"id": "r1"}), (True, "CHG-7"))
 
-    @unittest.expectedFailure
     def test_a_change_ticket_url_is_a_valid_reference(self):
-        """Gap (849b4ad F3): the ASCII reference set has no ? = & % ~, so a change-ticket URL that approved
-        at ad9c76d (https://changes.example/view?id=743) is refused. A regression from round 5 (F1, the
-        ASCII rule). Parked at the round cap by a controller ruling; routed to the final review's fix wave."""
+        """The reference set is printable ASCII plus an interior space, so a change-ticket URL
+        (https://changes.example/view?id=743, with ? = & % ~) is a valid reference, as at ad9c76d."""
         gate = al.FileApprover(self.d)
         for ref in ("https://changes.example/view?id=743", "https://t.example/c?a=1&b=2",
                     "https://t.example/CHG%2D7", "https://t.example/~ops/CHG-7"):
             with self.subTest(ref):
                 gate._read = lambda path, ref=ref: json.dumps({"by": "change-approver", "ref": ref}).encode()
                 self.assertEqual(gate.read_decision("r1")[0], (True, ref))
+
+    def test_the_reference_set_is_exactly_printable_ascii_and_an_interior_space(self):
+        """The class rule: in the middle of a reference, a character is accepted when it is U+0021 to U+007E or
+        a space, and refused otherwise (controls, DEL, every non-ASCII code point), with the refusal naming
+        the character."""
+        for cp in list(range(0, 0x300)) + [0x2028, 0x200B, 0xFEFF, 0x3164, 0xFF21, 0x1F600]:
+            ref = "CHG" + chr(cp) + "7"
+            with self.subTest(cp=hex(cp)):
+                problem = al.ref_problem(ref)
+                if 0x21 <= cp <= 0x7E or cp == 0x20:
+                    self.assertIsNone(problem)
+                else:
+                    self.assertIn(f"U+{cp:04X}", problem or "")
 
 
 class SqlTool(unittest.TestCase):

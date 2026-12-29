@@ -50,7 +50,6 @@ import os
 import re
 import secrets
 import stat
-import string
 import sys
 import threading
 import time
@@ -354,15 +353,16 @@ def load_tools(path: Path) -> Dict[str, Tool]:
 #     APPROVAL_MAX_BYTES of strict UTF-8 JSON - no NaN/Infinity, no duplicate key in any object, nesting
 #     at most APPROVAL_MAX_DEPTH, every number token at most NUMBER_MAX_CHARS characters and every float
 #     finite (so a 4301-digit integer is refused on 3.9 as on 3.11+) - whose top level is an object;
-#   the reference: a str of 1..REF_MAX_CHARS characters, every one in REF_CHARS (ASCII letters, digits,
-#     space and - _ . : / # @ +), at least one a letter or digit, not starting or ending with a space.
+#   the reference: a str of 1..REF_MAX_CHARS characters, every one in REF_CHARS (printable ASCII,
+#     U+0021 to U+007E, and space), at least one a letter or digit, not starting or ending with a space.
 #     A reference is an identifier a person must read back from the audit, so the set is closed and
-#     visible: no character outside it (an invisible filler, a homoglyph, an accent) can be in one.
+#     visible: no character outside it (an invisible filler, a homoglyph, an accent, a control
+#     character) can be in one. Every URL fits, since a non-ASCII URL is percent-encoded.
 APPROVAL_MAX_BYTES = 64 * 1024
 APPROVAL_MAX_DEPTH = 32
 NUMBER_MAX_CHARS = 100
 REF_MAX_CHARS = 200
-REF_CHARS = frozenset(string.ascii_letters + string.digits + " -_.:/#@+")
+REF_CHARS = frozenset(chr(c) for c in range(0x21, 0x7F)) | {" "}
 READ_MARGIN_S = 0.0005      # the final read starts one read's duration plus this before the deadline
 
 
@@ -422,8 +422,8 @@ def ref_problem(ref: Any) -> Optional[str]:
         return f"ref is {len(ref)} characters, more than {REF_MAX_CHARS}"
     bad = next((c for c in ref if c not in REF_CHARS), None)
     if bad is not None:
-        return (f"ref holds U+{ord(bad):04X}, which is not an ASCII letter, digit, space or one of"
-                " - _ . : / # @ +")
+        return (f"ref holds U+{ord(bad):04X}, which is not printable ASCII (U+0021 to U+007E) or a space;"
+                " a non-ASCII reference is refused (percent-encode a URL)")
     if ref[0] == " " or ref[-1] == " ":
         return "ref starts or ends with a space"
     if not any(c.isalnum() for c in ref):
