@@ -141,7 +141,7 @@ def _get(o, k, d=None):
 #
 # Every Decimal enters through _money, which bounds its exponent, so no later step (a sum, float(), text)
 # costs more than the digits it was given: a zero with any exponent is 0; a nonzero value whose adjusted
-# exponent is below EXP_MIN is not a usable figure; one beyond float range becomes BEYOND, which is only
+# exponent is below EXP_MIN, or that float() turns into 0.0, is not a usable figure; one beyond float range becomes BEYOND, which is only
 # ever refused (a total, a limit) or shown as "invalid", never printed as a figure.
 _COST_CTX = decimal.Context(prec=decimal.MAX_PREC, Emax=decimal.MAX_EMAX, Emin=decimal.MIN_EMIN)
 EXP_MIN, EXP_MAX = -400, 400
@@ -156,9 +156,12 @@ def _money(d: decimal.Decimal) -> Optional[decimal.Decimal]:
         return d.copy_abs() if EXP_MIN <= d.as_tuple().exponent <= EXP_MAX else decimal.Decimal(0)
     if d.adjusted() < EXP_MIN:
         return None
-    if d.adjusted() > EXP_MAX or not math.isfinite(float(d)):
+    if d.adjusted() > EXP_MAX:
         return BEYOND
-    return d
+    f = float(d)
+    if f == 0.0:            # underflows a float: run.json would hold 0.0 where EVAL.md shows a figure
+        return None
+    return d if math.isfinite(f) else BEYOND
 
 
 def _exact_cost(c) -> Optional[decimal.Decimal]:
@@ -220,12 +223,29 @@ class Spend:
         return _json_float(self.known) if self.priced else None
 
 
+FLOAT_RANGE_ERROR = "reported cost total exceeds float range (about 1.8e308); refusing to write it"
+
+
 def _json_float(d: decimal.Decimal) -> float:
     """A spend as the float JSON holds. A finite sum beyond float range has no JSON number (inf is not
-    one), so the run is refused as bad input rather than written as Infinity."""
-    if not _in_float_range(d):
-        raise ConfigError("reported cost total exceeds float range (about 1.8e308); refusing to write it")
-    return float(d)
+    one), so the run is refused as bad input rather than written as Infinity. Checks the value itself,
+    not only the BEYOND sentinel, so a sum that never went through _money is caught too."""
+    if d is BEYOND or not d.is_finite() or d.adjusted() > EXP_MAX:
+        raise ConfigError(FLOAT_RANGE_ERROR)
+    f = float(d)
+    if not math.isfinite(f):
+        raise ConfigError(FLOAT_RANGE_ERROR)
+    return f
+
+
+def _json_out(obj, what: str, **kw) -> str:
+    """The one JSON edge for output files and reports: allow_nan=False, so a NaN or infinite number that
+    any producer let through is refused (ConfigError, exit 2) instead of written as NaN or Infinity.
+    Callers serialise everything of a run before writing any of it."""
+    try:
+        return json.dumps(obj, allow_nan=False, **kw)
+    except ValueError as e:
+        raise ConfigError(f"refusing to write {what}: {e}")
 
 
 def _dec_str(d: decimal.Decimal) -> str:
@@ -243,8 +263,15 @@ def _dec_str(d: decimal.Decimal) -> str:
 
 
 def _brief(v) -> str:
-    """A config value for an error message, cut so a long value is not echoed whole."""
-    r = repr(v) if not isinstance(v, (str, bytes)) or len(v) <= 60 else repr(v[:60]) + "..."
+    """A config value for an error message, cut so a long value is not echoed whole. Never raises: a
+    large int is described by its size (repr of one past the interpreter's digit limit raises), and a
+    value whose repr fails by its type."""
+    if isinstance(v, int) and not isinstance(v, bool) and v.bit_length() > 256:
+        return f"an integer of {v.bit_length()} bits"
+    try:
+        r = repr(v) if not isinstance(v, (str, bytes)) or len(v) <= 60 else repr(v[:60]) + "..."
+    except Exception:       # noqa: BLE001 - e.g. a list holding a huge int
+        return f"a {type(v).__name__}"
     return r if len(r) <= 80 else r[:80] + "..."
 
 
@@ -776,6 +803,8 @@ def _judge_sample(resp, rubric, thresholds, candidate: str) -> Dict[str, tuple]:
     reply raises) for a reply that is not usable: text that is not a string or does not parse, a
     criterion that is not an object, a score that is missing, not a number, not finite or outside 0-1,
     or evidence that is not a string. A criterion the reply leaves out is a failed vote."""
+    if _reply_error(resp):
+        raise ValueError("judge reply carried an error")
     text = _get(resp, "text", "")
     if not isinstance(text, str):
         raise ValueError("judge reply text is not a string")
@@ -917,6 +946,19 @@ def _usage(u) -> Dict[str, int]:
             if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool) and 0 <= v < COUNT_MAX}
 
 
+def _reply_error(resp) -> Optional[str]:
+    """The error a reply carries (an Output's `error`, or an `error` key or attribute), or None. A string
+    is the client's own message and is kept as given; any other truthy value is named by its type only,
+    so nothing the reply holds is quoted."""
+    try:
+        e = _get(resp, "error")
+    except Exception:       # noqa: BLE001 - an unreadable error field is still an error
+        return "reply error field could not be read"
+    if not e:
+        return None
+    return e if isinstance(e, str) else f"reply carried an error ({type(e).__name__})"
+
+
 def _to_output(resp, cost) -> Output:
     """A reply as an Output, with the cost read when it was received (a reply is read for its cost once).
     Raises for a reply that cannot be read (text not a string, a latency that is not a finite number);
@@ -929,8 +971,8 @@ def _to_output(resp, cost) -> Output:
     if isinstance(lat, bool) or not isinstance(lat, (int, float)) or not 0 <= lat < 2 ** 63:
         raise ValueError("reply latency_ms is not a finite, non-negative number")
     sha = _get(resp, "request_sha256", "") or ""
-    return Output(text=text, latency_ms=int(lat), cost_usd=cost,
-                  usage=_usage(_get(resp, "usage", {})), request_sha256=sha if isinstance(sha, str) else "")
+    return Output(text=text, latency_ms=int(lat), cost_usd=cost, usage=_usage(_get(resp, "usage", {})),
+                  request_sha256=sha if isinstance(sha, str) else "", error=_reply_error(resp))
 
 
 def make_client(cfg: dict, mode: Optional[str], for_judge: bool = False):
@@ -1015,7 +1057,7 @@ def run_eval(cfg: dict, client=None, judge_client=None, out_dir: Optional[Path] 
             try:
                 out = _to_output(resp, cost)
             except Exception as e:  # noqa: BLE001 - counted above with its price; the case fails
-                out = Output(cost_usd=cost, error=f"malformed model reply ({e.__class__.__name__})")
+                out = Output(cost_usd=cost, error=_reply_error(resp) or f"malformed model reply ({e.__class__.__name__})")
         scores = []
         for s in case["scorers"]:
             spec = _spec(s)
@@ -1038,19 +1080,23 @@ def run_eval(cfg: dict, client=None, judge_client=None, out_dir: Optional[Path] 
                         "latency_ms": out.latency_ms, "cost_usd": _cost_field(cost), "usage": out.usage,
                         "error": out.error, **pmeta})
     cost = {"candidate_usd": cand_spend.usd(), "judge_usd": judge_spend.usd(),     # checked before any write
-            "total_known_usd": _json_float(_COST_CTX.add(cand_spend.known, judge_spend.known)),
+            "total_known_usd": _json_float(_COST_CTX.add(cand_spend.known, judge_spend.known)),   # not via _money
             "unpriced_calls": cand_spend.unpriced + judge_spend.unpriced}
     res_path = out_dir / "results.jsonl"
-    res_path.write_text("".join(canonical(r) + "\n" for r in results), encoding="utf-8")
+    # every file is serialised through the JSON edge before any is written: a refusal leaves out/ as it was
+    res_bytes = "".join(_json_out(r, "results.jsonl", sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                                  default=str) + "\n" for r in results).encode("utf-8")
     passed = sum(r["pass"] for r in results)
     manifest = {"finished_at": now(), "model_under_test": mut, "mode": cfg.get("_mode"),
                 "judge_model": judge_cfg.get("model"), "cases_file": cases_path.name,
-                "cases_sha256": sha256_file(cases_path), "results_sha256": sha256_file(res_path),
+                "cases_sha256": sha256_file(cases_path), "results_sha256": hashlib.sha256(res_bytes).hexdigest(),
                 "n": len(results), "passed": passed, "cost": cost,
                 "cost_usd": cost["total_known_usd"],     # deprecated: kept for one release, use cost
                 "prompts": sorted({(r.get("prompt_id"), r.get("prompt_sha256")) for r in results if r.get("prompt_id")})}
-    (out_dir / "run.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-    (out_dir / "EVAL.md").write_text(eval_md(results, manifest), encoding="utf-8")
+    run_json, md = _json_out(manifest, "run.json", indent=2), eval_md(results, manifest)
+    res_path.write_bytes(res_bytes)
+    (out_dir / "run.json").write_text(run_json, encoding="utf-8")
+    (out_dir / "EVAL.md").write_text(md, encoding="utf-8")
     return {"results": results, "manifest": manifest, "results_path": str(res_path)}
 
 
@@ -1357,7 +1403,7 @@ def main(argv=None) -> int:
                 judge_client = make_client(cfg, a.mode, for_judge=True) if (cfg.get("judge") or {}).get("model") else client
             if a.cmd == "calibrate":
                 rep = calibrate(cfg, Path(a.labelled), judge_client)
-                print(json.dumps(rep, indent=2))
+                print(_json_out(rep, "the calibration report", indent=2))
                 if a.min_agreement is not None and rep["agreement"] < a.min_agreement:
                     print(f"agreement {rep['agreement']:.1%} below {a.min_agreement:.0%}", file=sys.stderr)
                     return 1
@@ -1373,8 +1419,10 @@ def main(argv=None) -> int:
                 snaps["cases_snapshot"] = (rel(cfg, cfg.get("cases")), ".cases.jsonl")
             for key, (src, suffix) in snaps.items():
                 bl[key] = baseline_path.stem + suffix
+            text = _json_out(bl, "baseline.json", indent=2, sort_keys=True) + "\n"     # before any write
+            for key, (src, suffix) in snaps.items():
                 (baseline_path.parent / bl[key]).write_bytes(Path(src).read_bytes())
-            baseline_path.write_text(json.dumps(bl, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            baseline_path.write_text(text, encoding="utf-8")
             print(f"baseline {baseline_path.name}: {sum(bl['cases'].values())}/{len(bl['cases'])} passing, "
                   f"by {bl['created_by']}, results {bl['results_sha256'][:12]}")
             return 0

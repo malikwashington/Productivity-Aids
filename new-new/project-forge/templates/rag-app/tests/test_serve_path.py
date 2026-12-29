@@ -228,5 +228,24 @@ class StatedValue(unittest.TestCase):
             self.assertIsNone(stated_value(text), text)
 
 
+class StatedValueKnownLimits(unittest.TestCase):
+    """Known limits of the scripted check, kept visible on purpose. Each text below contradicts or
+    withdraws the claim in words the check does not know (a negation outside its word list, a verdict
+    after the value, a later sentence that withdraws the rule, a question answered "No."), and the check
+    still reads "30 days" from it. These tests assert today's behaviour so the limit is on record; they
+    are not what a real evaluation should accept. A real one needs a judge or an entailment check, not
+    this fixture-corpus parser (see the module docstring)."""
+    ACCEPTED_THOUGH_CONTRADICTED = (
+        "It is false that request records are retained for 30 days.",
+        "Request records are retained for 30 days, which is obsolete.",
+        "Request records are retained for 30 days. That rule was withdrawn in 2025.",
+        "Request records are retained for 30 days? No.",
+    )
+
+    def test_contradictions_outside_the_word_list_are_still_read_as_the_value(self):
+        for text in self.ACCEPTED_THOUGH_CONTRADICTED:
+            self.assertEqual(stated_value(text), CLAIM, text)
+
+
 if __name__ == "__main__":
     unittest.main()
