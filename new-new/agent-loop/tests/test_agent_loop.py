@@ -2218,6 +2218,70 @@ class ParkedAtRoundCap(unittest.TestCase):
         self.assertIsNone(al.ref_problem(ref("j\u00f6rg", "abc-s1-c1-t-01")))
 
 
+class FinalAdversaryParked(unittest.TestCase):
+    """The final adversary pass at 849b4ad (F1-F3): regressions from round 5, parked at the round cap by
+    a controller ruling and routed to the final review's fix wave."""
+
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        self.d = self._d.name
+        self.addCleanup(self._d.cleanup)
+
+    @unittest.expectedFailure
+    def test_a_handler_keeping_state_in_its_config_sees_it_on_the_next_call(self):
+        """Gap (849b4ad F1): the handler gets a deep copy of tool.config, so state a handler keeps in a nested
+        config value (here a duplicate-send list) is lost after every call, and the same message is sent
+        twice. At ad9c76d the handler got dict(tool.config), which shared nested values across calls.
+        A regression from round 5 (minor b). Parked at the round cap by a controller ruling; routed to the
+        final review's fix wave."""
+        sent = []
+
+        def send(args, ctx):
+            if args["id"] not in ctx["sent"]:
+                sent.append(args["id"])
+                ctx["sent"].append(args["id"])
+            return "ok"
+        tool = al.Tool("send", "", {"type": "object"}, "write", send, {"sent": []})
+        calls = [{"id": k, "name": "send", "input": {"id": 7}} for k in ("a", "b")]
+        agent = al.Agent(al.MockClient([{"tool_calls": calls}, {"text": "done"}]), {"send": tool}, model="m",
+                         request_cls=al._Req, policy={"write": "allow"})
+        report = agent.run("send")
+        self.assertEqual((report["status"], sent), ("completed", [7]))
+
+    @unittest.expectedFailure
+    def test_one_slow_read_does_not_stop_the_polls(self):
+        """Gap (849b4ad F2): the final read's lead is the last read's duration, so one slow read (600 ms here)
+        ends the polling with 400 ms left and a 50 ms poll; an approval completed 300 ms before the
+        deadline is never read. A regression from round 5 (F3, the read-to-deadline loop). Parked at the
+        round cap by a controller ruling; routed to the final review's fix wave."""
+        t, reads = [0.0], []
+
+        def sleep(s):
+            t[0] += s
+
+        def read(path):
+            reads.append(t[0])
+            if len(reads) == 1:
+                sleep(0.6)
+            return b'{"ref":"CHG-7"}' if t[0] >= 0.7 else b'{"ref":'
+        gate = al.FileApprover(self.d, timeout_s=1, poll_s=0.05, clock=lambda: t[0], sleep=sleep)
+        gate._mark = lambda *args: None
+        gate._read = read
+        self.assertEqual(gate({"id": "r1"}), (True, "CHG-7"))
+
+    @unittest.expectedFailure
+    def test_a_change_ticket_url_is_a_valid_reference(self):
+        """Gap (849b4ad F3): the ASCII reference set has no ? = & % ~, so a change-ticket URL that approved
+        at ad9c76d (https://changes.example/view?id=743) is refused. A regression from round 5 (F1, the
+        ASCII rule). Parked at the round cap by a controller ruling; routed to the final review's fix wave."""
+        gate = al.FileApprover(self.d)
+        for ref in ("https://changes.example/view?id=743", "https://t.example/c?a=1&b=2",
+                    "https://t.example/CHG%2D7", "https://t.example/~ops/CHG-7"):
+            with self.subTest(ref):
+                gate._read = lambda path, ref=ref: json.dumps({"by": "change-approver", "ref": ref}).encode()
+                self.assertEqual(gate.read_decision("r1")[0], (True, ref))
+
+
 class SqlTool(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
