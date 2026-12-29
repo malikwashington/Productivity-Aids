@@ -378,13 +378,23 @@ class RecordKinds(unittest.TestCase):
         self.assertIn("Records with an approval_ref: 1", md)
         self.assertIn("Not counted as calls: 1 record (approval 1)", md)
 
-    def test_report_ignores_any_kind_it_does_not_know(self):
+    def test_report_counts_a_kind_other_than_the_pre_dispatch_ones(self):
         self.agent_run(extra_kinds=("dispatch", "something-new"))
         md = la.report(self.log)
-        self.assertIn("| agent-loop | 3 |", md)
-        self.assertIn("| t | 2 |", md)
-        self.assertIn("Records with an approval_ref: 1", md)
-        self.assertIn("Not counted as calls: 3 records (approval 1, dispatch 1, something-new 1)", md)
+        self.assertIn("| agent-loop | 4 |", md)             # model, something-new, tool, model
+        self.assertIn("| t | 3 |", md)
+        self.assertIn("Records with an approval_ref: 2", md)
+        self.assertIn("Not counted as calls: 2 records (approval 1, dispatch 1)", md)
+
+    def test_priced_call_with_a_custom_kind_is_in_the_totals(self):
+        # Recheck task 14 F2: a caller's own kind ("embedding") was dropped from every total at 1152f21.
+        la.AuditLog(self.log).append({"actor": "search", "kind": "embedding", "model": "embed-v1",
+                                      "tokens": {"input_tokens": 500, "output_tokens": 0}, "cost": 0.0125})
+        self.assertFalse(la.verify(self.log))
+        md = la.report(self.log)
+        self.assertIn("Total cost: $0.0125", md)
+        self.assertIn("| search | 1 | 500 | 0 |", md)
+        self.assertNotIn("Not counted as calls", md)
 
     def test_kind_is_read_at_the_top_level_or_under_extra(self):
         self.assertEqual(la.record_kind({"kind": "approval"}), "approval")     # agent-loop's fallback writer
