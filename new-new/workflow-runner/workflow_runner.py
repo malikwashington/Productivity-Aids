@@ -12,8 +12,8 @@ only when re-run with `--force <step>`. A force applies to that one resume of th
 
 Step fields:
     id, type          cmd (argv list, no shell) | python ("module:function") | approval | llm | branch
-                      cmd return code: 0 = success; > 0 = the command reported failure (CmdExit, a
-                      NotApplied: retried); < 0 = killed by a signal on POSIX (ambiguous, see effect).
+                      cmd return code: 0 = success; any non-zero code, a negative one (killed by a
+                      signal on POSIX) included, is CmdExit, a NotApplied: retried.
                       On a non-zero code stdout is not read. On 0, output that does not decode fails the
                       step and is not passed on; output.json only if stdout is JSON.
     needs             ids this step waits for
@@ -25,8 +25,8 @@ Step fields:
     handler           true = only ever runs as a goto target (rollback / cleanup / alert)
     effect            read | write | irreversible.  write/irreversible steps are idempotency-cached.
                       Such a step is NOT retried after an ambiguous failure (any exception that is not
-                      NotApplied, and not a positive cmd exit code, e.g. a lost reply after the call
-                      went out, or a cmd killed by a signal):
+                      NotApplied, and not a non-zero cmd exit code, e.g. a lost reply after the call
+                      went out):
                       it goes to needs_review with the effect kept 'started'; recover with --force <step>.
                       A python step raises NotApplied (a StepFailed subclass) to say it changed nothing,
                       which keeps the retry.
@@ -124,10 +124,6 @@ class CmdExit(NotApplied):
 
 class StepTimeout(StepFailed):
     """The attempt was abandoned or killed at its deadline; it may have acted before that."""
-
-
-class CmdSignalled(StepFailed):
-    """A cmd step was ended by a signal (negative return code). It reported nothing, so it may have acted."""
 
 
 def declares_keyword(fn, name) -> bool:
@@ -855,9 +851,8 @@ class Runner:
                 raise StepTimeout(f"timed out after {timeout}s (process killed)")
             if p.returncode != 0:  # classified by the return code alone; stdout is not looked at
                 err = decode_output(p.stderr, "replace").strip()[-300:]
-                if p.returncode < 0:  # POSIX: killed by signal -returncode, it reported nothing
-                    raise CmdSignalled(f"killed by signal {-p.returncode}: {err}")
-                raise CmdExit(f"exit {p.returncode}: {err}")
+                suffix = f" (killed by signal {-p.returncode})" if p.returncode < 0 else ""
+                raise CmdExit(f"exit {p.returncode}{suffix}: {err}")
             out = {"returncode": 0}
             for stream, data in (("stdout", p.stdout), ("stderr", p.stderr)):
                 try:  # the output is passed on to later steps, so it is never altered to make it decode
@@ -879,7 +874,7 @@ class Runner:
             if step.get("dedupes") is True and not declares:  # checked on the callable about to be called
                 raise NotApplied(f"\"dedupes\": true but {inp['target']} as loaded for this attempt does not "
                                  "declare an idempotency_key parameter; it was not called")
-            if key and declares:
+            if key and declares and "idempotency_key" not in kwargs:  # the author's own argument wins
                 kwargs["idempotency_key"] = key
             return self.with_timeout(lambda: fn(**kwargs), timeout)
         if t == "llm":

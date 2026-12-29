@@ -121,11 +121,10 @@ problems, 2 bad input or config.
   `idempotency_key`) gets one; an uncached read step never does. A `python` target gets the keyword
   `idempotency_key` only if the function actually called declares it by name (keyword-only or
   ordinary parameter). Its own signature is used, not the one behind a decorator's `__wrapped__`, and
-  a bare `**kwargs` does not count, since it may forward the keyword to code that rejects it.
-- **`cmd` return codes.** `0` is success. A positive code means the command reported failure: it is
-  retried, then the step fails. A negative code (POSIX: killed by that signal) reported nothing, so
-  it is ambiguous: a write step goes to `needs_review` with its effect kept `started`, and a read
-  step fails. On any non-zero code stdout is not read. On exit 0, stdout and stderr must decode in
+  a bare `**kwargs` does not count, since it may forward the keyword to code that rejects it. If the
+  step's own `args` already hold `idempotency_key`, that value is passed and the runner's is not.
+- **`cmd` return codes.** `0` is success. Any non-zero code, a negative one (POSIX: killed by that
+  signal) included, is a `CmdExit`: it is retried, then the step fails. On any non-zero code stdout is not read. On exit 0, stdout and stderr must decode in
   the locale encoding (UTF-8 in practice). If they do not, the step fails and its output is not
   passed on; for a write step that is an ambiguous outcome (the command ran), so it goes to
   `needs_review`. `output.json` is set only when stdout parses as JSON.
