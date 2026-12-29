@@ -295,8 +295,11 @@ class ReportRegistry:
 
     @staticmethod
     def _shape(r: dict) -> tuple[str | None, dict]:
-        """(first shape problem or None, a copy of the report holding only list fields of object entries)."""
-        problem, clean = None, {}
+        """(first shape problem or None, a copy of the report holding only list fields of object entries).
+        The declaration is the evidence for the result check, so it must be unambiguous: a column name
+        declared twice (exactly equal; names differing only by case are two columns, looked up by exact
+        name) is refused."""
+        problem, clean, seen = None, {}, set()
         for field_ in ('columns', 'parameters', 'approved_filters'):
             value = r.get(field_)
             if value is None and field_ != 'columns':
@@ -311,7 +314,11 @@ class ReportRegistry:
                     problem = problem or f"Report {r['id']}: {field_}[{i}] is not an object"
                 elif field_ == 'columns' and not (isinstance(entry.get('name'), str) and entry['name']):
                     problem = problem or f"Report {r['id']}: columns[{i}].name is not a non-empty string"
+                elif field_ == 'columns' and entry['name'] in seen:
+                    problem = problem or f"Report {r['id']}: columns[{i}].name {entry['name']!r} is declared twice"
                 else:
+                    if field_ == 'columns':
+                        seen.add(entry['name'])
                     kept.append(entry)
             clean[field_] = kept
         if r.get('template') is not None and not isinstance(r['template'], str):

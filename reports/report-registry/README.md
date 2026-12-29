@@ -19,6 +19,8 @@ A request is refused when:
   outside its `allowed` list;
 - a parameter is unknown, outside its `allowed` list, or required and absent;
 - a requested column is not one the report declares, or is named twice.
+- the report declares one column name twice (exactly equal names; `id` and `ID` are two columns, each looked up
+  by its exact name).
 
 `run_report` returns the contract's `basis`: `certified`, `governed` (the report is still a draft) or
 `ad hoc: variant of <id>` (fewer columns than declared).

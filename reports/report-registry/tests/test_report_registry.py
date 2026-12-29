@@ -613,12 +613,10 @@ class LateFindingsTest(Case):
         with self.assertRaisesRegex(rc.ReportError, "STRING.*INT"):
             self.service(sx).run_report("RPT-001")
 
-    @unittest.expectedFailure
     def test_duplicate_declaration_cannot_erase_a_subsets_type_check(self):
-        """Parked gap (F2): with two declarations of the same column name, the contract reads the first (typed)
-        and the subset type lookup keeps the last (untyped), so a picked column returned as STRING passes against
-        a declared INT, labelled a variant. Wanted: refuse the duplicate declaration, or the STRING/INT mismatch.
-        Parked at the round cap by a controller ruling; routed to the final review's fix wave."""
+        """A column name declared twice is refused as a definition error, so the contract and the subset type
+        lookup can never read different declarations and a picked column returned as STRING cannot pass
+        against a declared INT."""
         self.declare_with(columns=[{"name": "id", "type": "INT", "label": "ID"}, {"name": "id", "label": "Copy"}],
                           approved_filters=[])
         with self.assertRaises(rc.ReportError):
@@ -631,6 +629,28 @@ class LateFindingsTest(Case):
         sx = FakeStatements([("id", None)], [["1"]])
         self.patched_column(sx, type_name=...)
         self.assertEqual(self.service(sx).run_report("RPT-001").rows, [["1"]])
+
+    def test_every_exact_duplicate_declaration_is_refused_before_any_sql(self):
+        """The class rule (ruling: exact names, since lookup is by exact name): a name declared two or more
+        times is refused, whatever the declarations' types, for a full run and for a picked subset that
+        holds it, before any statement is sent. Names differing only by case stay two columns (pinned
+        in DeclaredColumnsTest)."""
+        cases = {"three identical names": [{"name": "id", "type": "INT", "label": "A"},
+                                           {"name": "id", "type": "INT", "label": "B"},
+                                           {"name": "id", "type": "INT", "label": "C"}],
+                 "different types": [{"name": "id", "type": "INT", "label": "A"},
+                                     {"name": "id", "type": "STRING", "label": "B"}],
+                 "inside a picked subset": [{"name": "id", "type": "INT", "label": "A"},
+                                            {"name": "qty", "type": "INT", "label": "Q"},
+                                            {"name": "qty", "type": "STRING", "label": "Q2"}]}
+        for label, columns in cases.items():
+            for picks in (None, ["id", "qty"] if label == "inside a picked subset" else ["id"]):
+                with self.subTest(label, picks=picks):
+                    self.declare_with(columns=columns, approved_filters=[])
+                    sx = FakeStatements([("id", "INT"), ("qty", "INT")], [["1", "2"]])
+                    with self.assertRaisesRegex(rc.ReportError, "declared twice"):
+                        self.service(sx).run_report("RPT-001", **({"columns": picks} if picks else {}))
+                    self.assertEqual(sx.calls, [])
 
     def test_the_returned_type_is_read_from_type_name_else_type_text(self):
         """Whichever field the driver gave is checked: type_name when it has a value, else type_text (also when
