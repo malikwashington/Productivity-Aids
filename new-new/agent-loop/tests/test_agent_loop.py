@@ -2029,6 +2029,47 @@ class ApproverRound4Gaps(unittest.TestCase):
         self.assertEqual(len([e for e in sink.of("tool") if e["tool_calls"] == ["irr"]]), 1)
 
 
+class ApproverRound5Gaps(unittest.TestCase):
+    """What round 5 leaves open."""
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "no named pipes")
+    @unittest.expectedFailure
+    def test_a_pipe_appearing_after_the_open_found_nothing_does_not_block(self):
+        """Open gap: when opening <id>.approved finds no file, the approver reads it by path
+        (Path.read_bytes), so a file that has just appeared is still seen. If what appears in that instant
+        is a named pipe, that read blocks until a writer opens it, past the deadline. Only a writer of the
+        approvals folder can do this, and it never approves: the approver just stops answering."""
+        with tempfile.TemporaryDirectory() as d:
+            fifo = Path(d) / "r1.approved"
+            os.mkfifo(str(fifo))
+            real_open, real_lstat = os.open, os.lstat
+            on = {"gone": True}
+
+            def open_(path, flags, *a, **kw):    # the open (and the lstat before it) ran before the pipe appeared
+                if on["gone"] and str(path).endswith("r1.approved"):
+                    raise FileNotFoundError(str(path))
+                return real_open(path, flags, *a, **kw)
+
+            def lstat(path, *a, **kw):
+                if on["gone"] and str(path).endswith("r1.approved"):
+                    raise FileNotFoundError(str(path))
+                return real_lstat(path, *a, **kw)
+            box = {}
+
+            def call():
+                with mock.patch.object(os, "open", open_), mock.patch.object(os, "lstat", lstat):
+                    box["r"] = FakeTime.approver(d)(REQ)
+            th = threading.Thread(target=call, daemon=True)
+            th.start()
+            th.join(2)
+            answered_in_time = "r" in box
+            on["gone"] = False                  # later polls take the real, non-blocking path
+            ApproverRound5.release(fifo)        # unblock the stuck reader so the thread ends
+            th.join(5)
+            self.assertFalse(th.is_alive())     # the patches are gone before the next test runs
+            self.assertTrue(answered_in_time)
+
+
 class SqlTool(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
