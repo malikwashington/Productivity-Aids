@@ -439,20 +439,77 @@ class SharedIdentityTest(Case):
         self.assertEqual(sorted(r["column"] for r in read_diffs(self.out)),
                          ["name (reference column 2)", "name (reference column 3)"])
 
-    def test_a_tag_matching_two_current_differences_is_carried_to_neither(self):
-        # the label given to alias's difference is also a real actual column with the same values
+    def test_a_generated_label_never_equals_a_real_column_name(self):
+        """Regression (recheck F1): the label given to alias's difference ("name (reference alias)") is also a
+        real actual column. Before the branch a tag for the real column did not approve another column's
+        difference; the generated label now steps aside, so the two differences keep distinct identities."""
         act, ref = self.files([["id", "name", "name (reference alias)"], ["1", "Alpha", "Alpha"]],
                               [["id", "name", "alias", "name (reference alias)"], ["1", "Gamma", "Gamma", "Gamma"]])
         args = ("--actual", act, "--reference", ref, "--keys", "id", "--map", "alias=name")
         self.assertEqual(self.run_out(*args)[0], 1)
-        rows = read_diffs(self.out)
-        same = [r for r in rows if r["column"] == "name (reference alias)"]
-        self.assertEqual(len(same), 2)
+        cols = [r["column"] for r in read_diffs(self.out) if r["kind"] == "value"]
+        self.assertEqual(len(cols), 3)
+        self.assertEqual(len(set(cols)), 3)
+
+    def test_a_tag_for_a_real_column_does_not_approve_the_mapped_difference_that_moved_in(self):
+        """Regression (recheck F1, fail-open): "At 15a6e0f, a classification for the actual column `Status
+        (reference CRM)` did not approve a difference in the actual column `Status`."
+        """
+        act, ref = self.files([["id", "Status", "Status (reference CRM)"], ["1", "Open", "Open"]],
+                              [["id", "Status", "CRM", "Status (reference CRM)"], ["1", "Open", "Open", "Closed"]])
+        args = ("--actual", act, "--reference", ref, "--keys", "id", "--map", "CRM=Status")
+        self.assertEqual(self.run_out(*args)[0], 1)
         tag_all(self.out, "timing")
-        code, out, err = self.run_out(*args, "--classified", str(self.out))
+        ref = str(write_csv(self.dir / "reference.csv", [["id", "Status", "CRM", "Status (reference CRM)"],
+                                                         ["1", "Open", "Closed", "Open"]]))
+        args = ("--actual", act, "--reference", ref, "--keys", "id", "--map", "CRM=Status")
+        code, out, _ = self.run_out(*args, "--classified", str(self.out))
         self.assertEqual(code, 1)
-        self.assertIn("RESULT: 2 unclassified differences", out)
-        self.assertIn("1 earlier classification(s) not carried over: each matches more than one current difference", err)
+        self.assertIn("RESULT: 1 unclassified differences", out)
+
+    def test_legacy_tag_carries_to_the_one_mapped_difference(self):
+        """Regression (recheck F2): "At 15a6e0f, an earlier classification for a mapped value difference carried
+        over when the input files, mapping and values remained unchanged." Only alias differs, so the plain
+        column name "name" in the old file names exactly one current difference."""
+        act, ref = self.files([["id", "name"], ["1", "Alpha"]], [["id", "name", "alias"], ["1", "Alpha", "Gamma"]])
+        old = str(write_csv(self.dir / "legacy.csv", [LEGACY_FIELDS, ["value", "1", "name", "Alpha", "Gamma", "timing", "checked"]]))
+        code, _, _ = self.run_out("--actual", act, "--reference", ref, "--keys", "id", "--map", "alias=name",
+                                  "--classified", old)
+        self.assertEqual(code, 0)
+
+    def test_legacy_tag_is_not_carried_to_two_mapped_differences(self):
+        """The base carried one old tag to both columns; that approved a difference nobody tagged, so it stays
+        stopped when both name and alias differ."""
+        act, ref = self.files([["id", "name"], ["1", "Alpha"]], [["id", "name", "alias"], ["1", "Gamma", "Gamma"]])
+        old = str(write_csv(self.dir / "legacy.csv", [LEGACY_FIELDS, ["value", "1", "name", "Alpha", "Gamma", "timing", "checked"]]))
+        code, _, _ = self.run_out("--actual", act, "--reference", ref, "--keys", "id", "--map", "alias=name",
+                                  "--classified", old)
+        self.assertEqual(code, 1)
+
+    def test_repeated_unmatched_headers_classified_alike_exit_0(self):
+        """Regression (recheck F3): "At 15a6e0f, classifying both repeated column-only differences identically
+        and feeding the resulting CSV back into the unchanged comparison produced exit 0."
+        """
+        act, ref = self.files([["id", "name"], ["1", "Alpha"]],
+                              [["id", "name", "Note", "Note"], ["1", "Alpha", "customer", "internal"]])
+        args = ("--actual", act, "--reference", ref, "--keys", "id")
+        self.assertEqual(self.run_out(*args)[0], 1)
+        self.assertEqual(len(read_diffs(self.out)), 2)
+        tag_all(self.out, "data")
+        self.assertEqual(self.run_out(*args, "--classified", str(self.out))[0], 0)
+
+    def test_repeated_unmatched_headers_with_one_tagged_stay_stopped(self):
+        act, ref = self.files([["id", "name"], ["1", "Alpha"]],
+                              [["id", "name", "Note", "Note"], ["1", "Alpha", "customer", "internal"]])
+        args = ("--actual", act, "--reference", ref, "--keys", "id")
+        self.run_out(*args)
+        rows = read_diffs(self.out)
+        rows[0]["classification"] = "data"
+        with self.out.open("w", encoding="utf-8-sig", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=rc.FIELDS)
+            w.writeheader()
+            w.writerows(rows)
+        self.assertEqual(self.run_out(*args, "--classified", str(self.out))[0], 1)
 
     def test_layout_keeps_the_seven_shared_columns_first(self):
         self.assertEqual(rc.FIELDS[:7], LEGACY_FIELDS)
