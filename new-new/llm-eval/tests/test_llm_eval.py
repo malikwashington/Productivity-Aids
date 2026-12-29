@@ -1922,6 +1922,84 @@ class CostGapsLeftOpen(unittest.TestCase):
         self.assertEqual((s.usd(), s.unpriced), (0.25, 0))
 
 
+class ParkedAtTheRoundCapTask10(unittest.TestCase):
+    """Findings of the final adversary pass on Task 10 (01cd1f7) and one from the last re-review. The
+    fix-round cap was reached, so a controller ruling parked them; each is routed to the final review's
+    fix wave. The tests assert what a user would want."""
+
+    def run_in(self, d, case, client, **cfg):
+        p = Path(d) / "c.jsonl"
+        p.write_text(json.dumps(case) + "\n")
+        return ev.run_eval(dict(cfg, cases=str(p), model_under_test="m", out_dir=str(Path(d) / "o")), client)
+
+    @unittest.expectedFailure
+    def test_a_mapping_reply_with_cost_as_an_attribute_is_priced(self):
+        """Gap (01cd1f7 F1, loses spend): `_get` reads only keys from a reply that is a Mapping, so a
+        UserDict-style reply carrying `cost_usd` (and `text`) as attributes loses all four prices: one
+        candidate and three judge calls at $1 are recorded as 4 unpriced calls and a total of $0. At
+        af984da the candidate's $1 was read from the attribute. Parked at the round cap by a controller
+        ruling; routed to the final review's fix wave."""
+        from collections import UserDict
+
+        class Client:
+            def call(self, req):
+                text = "yes"
+                if req.metadata["purpose"] == "judge":
+                    text = json.dumps({"criteria": [{"id": "r", "score": 1, "evidence": "yes"}]})
+                reply = UserDict(text=text)
+                reply.text, reply.cost_usd = text, 1.0
+                return reply
+
+        judge = {"model": "j", "k": 3, "rubric": [{"id": "r", "criterion": "Says yes"}]}
+        with tempfile.TemporaryDirectory() as d:
+            m = self.run_in(d, {"id": "c", "input": "q", "scorers": ["judge"]}, Client(), judge=judge)["manifest"]
+        self.assertEqual(m["cost"], {"candidate_usd": 1.0, "judge_usd": 3.0, "total_known_usd": 4.0,
+                                     "unpriced_calls": 0})
+        self.assertEqual(m["cost_usd"], 4.0)
+
+    @unittest.expectedFailure
+    def test_a_fractional_latency_above_the_ceiling_fails(self):
+        """Gap (01cd1f7 F2, a verdict regression from round 4): `_to_output` truncates latency_ms with
+        int(), so a reply that took 100.9 ms passes a 100 ms max_latency_ms ceiling ("100ms vs 100.0ms").
+        Before round 4 an Output's latency was kept as given and the case failed. Parked at the round cap
+        by a controller ruling; routed to the final review's fix wave."""
+        client = type("C", (), {"call": lambda self, req: ev.Output(text="ok", latency_ms=100.9)})()
+        with tempfile.TemporaryDirectory() as d:
+            row = self.run_in(d, {"id": "c", "input": "q", "scorers": [{"type": "max_latency_ms", "value": 100}]},
+                              client)["results"][0]
+        self.assertFalse(row["pass"])
+
+    @unittest.expectedFailure
+    def test_a_numeric_string_judge_threshold_is_still_accepted(self):
+        """Gap (01cd1f7 F3, a regression from round 4): `_judge_plan` refuses a threshold given as a
+        numeric string ("0.75") with a ConfigError before any judge call, so a configuration that ran
+        before Task 10 (float() read it) now aborts. Parked at the round cap by a controller ruling;
+        routed to the final review's fix wave."""
+        c = ev.ScriptedClient({"judge:c": {"criteria": [{"id": "r", "score": 0.8, "evidence": "yes"}]}})
+        spec = {"k": 1, "rubric": [{"id": "r", "criterion": "Says yes", "threshold": "0.75"}]}
+        self.assertTrue(ev.run_judge(c, "j", {"id": "c"}, "yes", spec, "q")["pass"])
+
+    @unittest.expectedFailure
+    def test_baseline_refuses_a_results_file_with_nan_or_infinity_tokens(self):
+        """Gap (last re-review of Task 10): `baseline` reads results.jsonl with json.loads, which accepts
+        the non-JSON tokens NaN and Infinity, and copies the file into its snapshot, so a results file no
+        strict reader accepts becomes the pinned baseline. Wanted: exit 2 with a message, and no baseline
+        or snapshot written. Parked at the round cap by a controller ruling; routed to the final review's
+        fix wave."""
+        for token in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(token=token), tempfile.TemporaryDirectory() as d:
+                d = Path(d)
+                r, cfg = d / "r.jsonl", d / "e.json"
+                r.write_text('{"id": "a", "pass": true, "tags": [], "cost_usd": %s}\n' % token)
+                cfg.write_text(json.dumps({"cases": "c.jsonl", "model_under_test": "m", "baseline": str(d / "b.json")}))
+                err = io.StringIO()
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                    rc = ev.main(["baseline", "--config", str(cfg), "--by", "x", "--results", str(r)])
+                self.assertEqual(rc, 2)
+                self.assertIn("error:", err.getvalue())
+                self.assertEqual(sorted(p.name for p in d.iterdir()), ["e.json", "r.jsonl"])
+
+
 def _label(v) -> str:
     """A subtest label for any value: str() of an int over the interpreter's digit limit raises."""
     return f"int of {v.bit_length()} bits" if isinstance(v, int) and v.bit_length() > 64 else repr(v)[:24]
