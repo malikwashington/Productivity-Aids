@@ -32,7 +32,8 @@ Inputs:
 Outputs:
     <out_dir>/results.jsonl   one line per case: pass, per-scorer detail, output hash, cost, latency
     <out_dir>/EVAL.md         pass rate by tag, every failure with its reasons
-    <out_dir>/run.json        manifest: model, mode, cases_sha256, prompt shas, totals
+    <out_dir>/run.json        manifest: model, mode, cases_sha256, prompt shas, totals, and cost:
+                              candidate, judge and known total spend, and the unpriced call count
     baseline.json             attributed (created_by) and pinned (results_sha256, cases_sha256)
 
 Exit codes: 0 ok / gate passed, 1 gate failed (regression) or calibration below the bar,
@@ -53,13 +54,17 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import decimal
 import hashlib
 import importlib.util
 import json
 import math
+import numbers
+import operator
 import re
 import statistics
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -126,7 +131,170 @@ class Output:
 
 
 def _get(o, k, d=None):
-    return o.get(k, d) if isinstance(o, dict) else getattr(o, k, d)
+    return o.get(k, d) if isinstance(o, Mapping) else getattr(o, k, d)
+
+
+# Money follows agent-loop's rule: a reported cost is used only when it is a finite, non-negative number
+# (an int or other integral number, a float through its repr so 0.1 is 0.1, or a Decimal); anything else
+# (missing, NaN, infinite, negative, a bool, a string) makes the call unpriced, counted and never added as 0.
+# Sums are exact Decimals; the JSON fields are floats, converted at the edge.
+#
+# Every Decimal enters through _money, which bounds its exponent, so no later step (a sum, float(), text)
+# costs more than the digits it was given: a zero with any exponent is 0; a nonzero value whose adjusted
+# exponent is below EXP_MIN, or that float() turns into 0.0, is not a usable figure; one beyond float range becomes BEYOND, which is only
+# ever refused (a total, a limit) or shown as "invalid", never printed as a figure.
+_COST_CTX = decimal.Context(prec=decimal.MAX_PREC, Emax=decimal.MAX_EMAX, Emin=decimal.MIN_EMIN)
+EXP_MIN, EXP_MAX = -400, 400
+BEYOND = decimal.Decimal("1E+401")
+
+
+def _money(d: decimal.Decimal) -> Optional[decimal.Decimal]:
+    """A finite, non-negative Decimal with a bounded exponent; None when it is not a usable figure."""
+    if not d.is_finite() or d.is_signed() and not d.is_zero():
+        return None
+    if d.is_zero():
+        return d.copy_abs() if EXP_MIN <= d.as_tuple().exponent <= EXP_MAX else decimal.Decimal(0)
+    if d.adjusted() < EXP_MIN:
+        return None
+    if d.adjusted() > EXP_MAX:
+        return BEYOND
+    f = float(d)
+    if f == 0.0:            # underflows a float: run.json would hold 0.0 where EVAL.md shows a figure
+        return None
+    return d if math.isfinite(f) else BEYOND
+
+
+def _exact_cost(c) -> Optional[decimal.Decimal]:
+    """A reported cost as an exact, bounded Decimal, or None (unpriced). Never raises."""
+    try:
+        if isinstance(c, bool):
+            return None
+        if isinstance(c, decimal.Decimal):
+            d = c
+        elif isinstance(c, float):
+            if not math.isfinite(c):
+                return None
+            d = decimal.Decimal(float.__repr__(c))
+        elif isinstance(c, numbers.Integral):
+            d = decimal.Decimal(operator.index(c))
+        else:
+            return None
+        return _money(d)
+    except Exception:       # noqa: BLE001 - an integral type whose __index__ fails is not a usable price
+        return None
+
+
+def _in_float_range(d: decimal.Decimal) -> bool:
+    return d is not BEYOND
+
+
+def _cost_of(resp):
+    try:
+        return _get(resp, "cost_usd")
+    except Exception:       # noqa: BLE001 - an unreadable cost is an unpriced call
+        return None
+
+
+def _cost_field(cost) -> Optional[float]:
+    """A reported cost as a results.jsonl value: the priced figure as a float, or None when unpriced."""
+    d = _exact_cost(cost)
+    return None if d is None else _json_float(d)
+
+
+class Spend:
+    """The calls of one kind: the exact sum of the usable prices, and how many calls had none."""
+
+    def __init__(self):
+        self.known, self.priced, self.unpriced = decimal.Decimal(0), 0, 0
+
+    def add(self, cost) -> None:
+        d = _exact_cost(cost)
+        if d is None:
+            self.unpriced += 1
+        else:
+            self.known, self.priced = _money(_COST_CTX.add(self.known, d)), self.priced + 1
+
+    @property
+    def calls(self) -> int:
+        return self.priced + self.unpriced
+
+    def usd(self) -> Optional[float]:
+        """None when no call had a usable price; 0.0 is a real price."""
+        return _json_float(self.known) if self.priced else None
+
+
+FLOAT_RANGE_ERROR = "reported cost total exceeds float range (about 1.8e308); refusing to write it"
+
+
+def _json_float(d: decimal.Decimal) -> float:
+    """A spend as the float JSON holds. A finite sum beyond float range has no JSON number (inf is not
+    one), so the run is refused as bad input rather than written as Infinity. Checks the value itself,
+    not only the BEYOND sentinel, so a sum that never went through _money is caught too."""
+    if d is BEYOND or not d.is_finite() or d.adjusted() > EXP_MAX:
+        raise ConfigError(FLOAT_RANGE_ERROR)
+    f = float(d)
+    if not math.isfinite(f):
+        raise ConfigError(FLOAT_RANGE_ERROR)
+    return f
+
+
+def _json_out(obj, what: str, **kw) -> str:
+    """The one JSON edge for output files and reports: allow_nan=False, so a NaN or infinite number that
+    any producer let through is refused (ConfigError, exit 2) instead of written as NaN or Infinity.
+    Callers serialise everything of a run before writing any of it."""
+    try:
+        return json.dumps(obj, allow_nan=False, **kw)
+    except ValueError as e:
+        raise ConfigError(f"refusing to write {what}: {e}")
+
+
+def _dec_str(d: decimal.Decimal) -> str:
+    """A Decimal in plain notation, or to 7 significant digits when plain would be over 30 characters.
+    The plain length is worked out from the digits and exponent first, so a value such as 1E+1000000 is
+    never expanded. A negative zero prints as zero; a value beyond float range or not finite as invalid."""
+    if not d.is_finite() or d is BEYOND:
+        return "invalid"
+    if d.is_zero():
+        d = d.copy_abs()
+    t = d.as_tuple()
+    n, e = len(t.digits), t.exponent
+    plain = n + e if e >= 0 else (n + 1 if n > -e else 2 - e)
+    return format(d, "f") if plain + t.sign <= 30 else format(d, ".6E")
+
+
+def _brief(v) -> str:
+    """A config value for an error message, cut so a long value is not echoed whole. Never raises: a
+    large int is described by its size (repr of one past the interpreter's digit limit raises), and a
+    value whose repr fails by its type."""
+    if isinstance(v, int) and not isinstance(v, bool) and v.bit_length() > 256:
+        return f"an integer of {v.bit_length()} bits"
+    try:
+        r = repr(v) if not isinstance(v, (str, bytes)) or len(v) <= 60 else repr(v[:60]) + "..."
+    except Exception:       # noqa: BLE001 - e.g. a list holding a huge int
+        return f"a {type(v).__name__}"
+    return r if len(r) <= 80 else r[:80] + "..."
+
+
+def _cost_limit(v, where: str) -> decimal.Decimal:
+    """A max_cost_usd value as an exact Decimal. An int or float follows the cost rule. A string is read
+    only when float() reads it (the grammar the scorer took before; Decimal alone also takes "1__0"),
+    then as a decimal through the same bounds. Missing, negative, NaN, infinite, a bool, anything else,
+    a nonzero value below 1E-400, or one beyond float range is a config error, as for any other bad
+    scorer spec. Checked when cases load and again whenever a case is scored."""
+    if isinstance(v, str):
+        try:
+            float(v)
+            d = _money(decimal.Decimal(v.strip()))
+        except (ValueError, decimal.InvalidOperation):
+            d = None
+    else:
+        d = _exact_cost(v)
+    if d is None:
+        raise ConfigError(f"{where}: max_cost_usd value must be a finite, non-negative number "
+                          f"(zero, or between 1E-400 and float max); got {_brief(v)}")
+    if not _in_float_range(d):              # as for a cost total: beyond float range is refused, not a pass
+        raise ConfigError(f"{where}: max_cost_usd value {_brief(v)} exceeds float range")
+    return d
 
 
 def now() -> str:
@@ -197,6 +365,8 @@ def load_cases(path: Path) -> List[dict]:
             t = s.get("type") if isinstance(s, dict) else s
             if t not in SCORERS and t != "judge":
                 raise ConfigError(f"case {c['id']}: unknown scorer {t!r}")
+            if t == "max_cost_usd":
+                _cost_limit(_spec(s).get("value"), f"case {c['id']}")
         c.setdefault("tags", [])
         cases.append(c)
     if not cases:
@@ -525,10 +695,13 @@ def sc_max_latency_ms(out, case, spec, ctx):
 
 
 def sc_max_cost_usd(out, case, spec, ctx):
-    lim = float(spec["value"])
-    if out.cost_usd is None:
+    lim = _cost_limit(spec.get("value"), f"case {case.get('id')}")
+    c = _exact_cost(out.cost_usd)
+    if c is None:
         return _r(bool(spec.get("allow_unpriced")), "cost unknown (model unpriced)")
-    return _r(out.cost_usd <= lim, f"${out.cost_usd:.6f} vs ${lim}")
+    if not _in_float_range(c):
+        return _r(False, f"cost beyond float range vs ${_dec_str(lim)}")
+    return _r(c <= lim, f"${_dec_str(c)} vs ${_dec_str(lim)}")     # both exact: no float in the comparison
 
 
 SCORERS: Dict[str, Callable] = {
@@ -579,40 +752,121 @@ def check_judge_model(judge_model: str, model_under_test: str):
                           "(a model grading itself inflates scores)")
 
 
-def run_judge(judge_client, judge_model: str, case: dict, candidate: str, spec: dict, task_text: str) -> dict:
+def _call_counted(client, req, *spends):
+    """The one place a model reply is received. Its cost is added to every spend before anything reads
+    the reply, so whatever happens to the reply afterwards (it does not parse, a field is the wrong type,
+    reading it raises) the call is counted once, with its price. A call that raised has no reply and no
+    price: it is counted as unpriced. Returns (reply, cost, error); the reply is None on error."""
+    try:
+        resp = client.call(req)
+    except Exception as e:      # noqa: BLE001 - a failed call is recorded by the caller, never a crash
+        for s in spends:
+            s.add(None)
+        return None, None, e
+    cost = _cost_of(resp)
+    for s in spends:
+        s.add(cost)
+    return resp, cost, None
+
+
+def _judge_plan(spec: dict, case: dict):
+    """The judge spec, checked before any call: (rubric, k, max_tokens, thresholds). A bad spec is a
+    config error, so no judge call is made for a run that cannot finish."""
+    where = f"case {case.get('id')}"
     rubric = spec.get("rubric") or []
-    if not rubric:
-        raise ConfigError(f"case {case['id']}: judge scorer needs a rubric")
-    k = int(spec.get("k", 3))
+    if not isinstance(rubric, list) or not rubric:
+        raise ConfigError(f"{where}: judge scorer needs a rubric")
+    k, max_tokens = spec.get("k", 3), spec.get("max_tokens", 1024)
+    for name, v in (("k", k), ("max_tokens", max_tokens)):
+        try:
+            ok = not isinstance(v, bool) and int(v) >= 1 and (not isinstance(v, float) or v == int(v))
+        except (TypeError, ValueError, OverflowError):
+            ok = False
+        if not ok:
+            raise ConfigError(f"{where}: judge {name} must be a positive integer; got {_brief(v)}")
+    thresholds = {}
+    for c in rubric:
+        if not isinstance(c, dict) or not isinstance(c.get("id"), str) or not c["id"] \
+                or not isinstance(c.get("criterion"), str):
+            raise ConfigError(f"{where}: each rubric item needs a string id and criterion; got {_brief(c)}")
+        if c["id"] in thresholds:
+            raise ConfigError(f"{where}: duplicate rubric id {c['id']!r}")
+        t = c.get("threshold", 0.5)
+        if isinstance(t, bool) or not isinstance(t, (int, float)) or not 0 <= t <= 1:
+            raise ConfigError(f"{where}: rubric {c['id']!r} threshold must be a number from 0 to 1; got {_brief(t)}")
+        thresholds[c["id"]] = float(t)
+    return rubric, int(k), int(max_tokens), thresholds
+
+
+def _judge_sample(resp, rubric, thresholds, candidate: str) -> Dict[str, tuple]:
+    """One judge reply read as {criterion id: (vote, score)}. Raises ValueError (or whatever reading the
+    reply raises) for a reply that is not usable: text that is not a string or does not parse, a
+    criterion that is not an object, a score that is missing, not a number, not finite or outside 0-1,
+    or evidence that is not a string. A criterion the reply leaves out is a failed vote."""
+    if _reply_error(resp):
+        raise ValueError("judge reply carried an error")
+    text = _get(resp, "text", "")
+    if not isinstance(text, str):
+        raise ValueError("judge reply text is not a string")
+    got = {}
+    for g in parse_judge(text):
+        if not isinstance(g, dict):
+            raise ValueError("judge criterion is not an object")
+        got[g.get("id")] = g
+    out = {}
+    for c in rubric:
+        g = got.get(c["id"])
+        if g is None:
+            out[c["id"]] = (False, 0.0)
+            continue
+        s, ev = g.get("score"), g.get("evidence")
+        if isinstance(s, bool) or not isinstance(s, (int, float)) or not 0 <= s <= 1:   # NaN fails 0 <= s
+            raise ValueError("judge score is not a number from 0 to 1")
+        if ev is not None and not isinstance(ev, str):
+            raise ValueError("judge evidence is not a string")
+        ev, s, thr = ev or "", float(s), thresholds[c["id"]]
+        supported = bool(ev.strip()) and _ws(ev) in _ws(candidate)
+        out[c["id"]] = (s >= thr and supported, s if (supported or s < thr) else 0.0)
+    return out
+
+
+def run_judge(judge_client, judge_model: str, case: dict, candidate: str, spec: dict, task_text: str,
+              spend: Optional[Spend] = None) -> dict:
+    """Score `candidate` by majority over k judge samples. Every judge call's cost goes into the result's
+    judge_cost_usd / judge_calls / judge_unpriced, and into `spend` when given (the run's judge total).
+
+    Exits: a bad spec raises ConfigError before any call. After that, every sample ends in one of three
+    ways and the loop goes on: the call raised (counted unpriced, an invalid sample), the reply was not
+    usable (counted with its price, an invalid sample), or it was read. The result always carries the
+    usage. The only raise after a call is a spend beyond float range, which refuses the whole run."""
+    rubric, k, max_tokens, thresholds = _judge_plan(spec, case)
     ref = case.get("expected")
     lines = [f"- {c['id']}: {c['criterion']}" for c in rubric]
-    votes = {c["id"]: [] for c in rubric}
-    scores = {c["id"]: [] for c in rubric}
+    votes: Dict[str, list] = {c["id"]: [] for c in rubric}
+    scores: Dict[str, list] = {c["id"]: [] for c in rubric}
     invalid = 0
+    mine = Spend()
+    spends = (mine,) if spend is None else (mine, spend)
     for i in range(k):
         user = ("Criteria:\n" + "\n".join(lines) + f"\n\n<task>\n{task_text}\n</task>\n"
                 + (f"<reference>\n{ref if isinstance(ref, str) else canonical(ref)}\n</reference>\n" if ref is not None else "")
                 + f"<candidate>\n{candidate}\n</candidate>\n(sample {i + 1} of {k})")
-        req = make_request(model=judge_model, system=JUDGE_SYSTEM, max_tokens=int(spec.get("max_tokens", 1024)),
+        req = make_request(model=judge_model, system=JUDGE_SYSTEM, max_tokens=max_tokens,
                            messages=[{"role": "user", "content": user}],
                            metadata={"actor": "llm-eval", "purpose": "judge", "case_id": case["id"], "sample": i})
-        try:
-            got = {c.get("id"): c for c in parse_judge(_get(judge_client.call(req), "text", ""))}
-        except Exception as e:          # noqa: BLE001 - any judge failure is a failed sample, never a crash
-            got, invalid = {}, invalid + 1
-            _ = e
+        resp, _, err = _call_counted(judge_client, req, *spends)
+        sample: Dict[str, tuple] = {}
+        if err is None:
+            try:
+                sample = _judge_sample(resp, rubric, thresholds, candidate)
+            except Exception:       # noqa: BLE001 - an unusable reply is a failed sample, never a crash
+                err = True
+        if err is not None:
+            invalid += 1
         for c in rubric:
-            g = got.get(c["id"])
-            thr = float(c.get("threshold", 0.5))
-            if g is None:
-                votes[c["id"]].append(False)
-                scores[c["id"]].append(0.0)
-                continue
-            s = float(g.get("score", 0))
-            ev = g.get("evidence") or ""
-            supported = bool(ev.strip()) and _ws(ev) in _ws(candidate)
-            votes[c["id"]].append(s >= thr and supported)
-            scores[c["id"]].append(s if (supported or s < thr) else 0.0)
+            vote, sc = sample.get(c["id"], (False, 0.0))
+            votes[c["id"]].append(vote)
+            scores[c["id"]].append(sc)
     crit = {}
     for c in rubric:
         v = votes[c["id"]]
@@ -625,6 +879,7 @@ def run_judge(judge_client, judge_model: str, case: dict, candidate: str, spec: 
         detail += f"; {invalid} invalid judge sample(s)"
     res = _r(ok, detail, mean)
     res["criteria"] = crit
+    res.update(judge_cost_usd=mine.usd(), judge_calls=mine.calls, judge_unpriced=mine.unpriced)
     return res
 
 
@@ -682,12 +937,42 @@ def build_case_request(case: dict, cfg: dict, ctx: dict):
     return req, prompt_meta, task_text
 
 
-def _to_output(resp) -> Output:
-    if isinstance(resp, Output):
-        return resp
-    return Output(text=_get(resp, "text", "") or "", latency_ms=int(_get(resp, "latency_ms", 0) or 0),
-                  cost_usd=_get(resp, "cost_usd"), usage=dict(_get(resp, "usage", {}) or {}),
-                  request_sha256=_get(resp, "request_sha256", "") or "")
+def _usage(u) -> Dict[str, int]:
+    """The token counts of a reply's usage: string keys with non-negative int values. Anything else an
+    adapter puts there is dropped, so results.jsonl never carries it."""
+    if not isinstance(u, Mapping):
+        return {}
+    return {k: v for k, v in u.items()
+            if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool) and 0 <= v < COUNT_MAX}
+
+
+def _reply_error(resp) -> Optional[str]:
+    """The error a reply carries (an Output's `error`, or an `error` key or attribute), or None. A string
+    is the client's own message and is kept as given; any other truthy value is named by its type only,
+    so nothing the reply holds is quoted."""
+    try:
+        e = _get(resp, "error")
+    except Exception:       # noqa: BLE001 - an unreadable error field is still an error
+        return "reply error field could not be read"
+    if not e:
+        return None
+    return e if isinstance(e, str) else f"reply carried an error ({type(e).__name__})"
+
+
+def _to_output(resp, cost) -> Output:
+    """A reply as an Output, with the cost read when it was received (a reply is read for its cost once).
+    Raises for a reply that cannot be read (text not a string, a latency that is not a finite number);
+    the caller records that as a failed case, after the call was counted."""
+    text = _get(resp, "text", "")
+    text = "" if text is None else text
+    if not isinstance(text, str):
+        raise ValueError("reply text is not a string")
+    lat = _get(resp, "latency_ms", 0) or 0
+    if isinstance(lat, bool) or not isinstance(lat, (int, float)) or not 0 <= lat < 2 ** 63:
+        raise ValueError("reply latency_ms is not a finite, non-negative number")
+    sha = _get(resp, "request_sha256", "") or ""
+    return Output(text=text, latency_ms=int(lat), cost_usd=cost, usage=_usage(_get(resp, "usage", {})),
+                  request_sha256=sha if isinstance(sha, str) else "", error=_reply_error(resp))
 
 
 def make_client(cfg: dict, mode: Optional[str], for_judge: bool = False):
@@ -750,6 +1035,10 @@ def run_eval(cfg: dict, client=None, judge_client=None, out_dir: Optional[Path] 
         check_judge_model(judge_cfg.get("model"), mut)
     if any(_spec(s).get("type") == "json_schema" for c in cases for s in c["scorers"]):
         sibling("structured_output", required_for="the json_schema scorer")
+    for c in cases:                 # every judge spec is checked before the first call of the run
+        for s in c["scorers"]:
+            if _spec(s).get("type") == "judge":
+                _judge_plan(dict(judge_cfg, **_spec(s)), c)
     judge_client = judge_client or client
     gate = preview_gate(cfg, client)
     ctx = {"cfg": cfg}
@@ -758,20 +1047,28 @@ def run_eval(cfg: dict, client=None, judge_client=None, out_dir: Optional[Path] 
     out_dir = Path(out_dir or rel(cfg, cfg.get("out_dir", "out")))
     out_dir.mkdir(parents=True, exist_ok=True)
     results = []
+    cand_spend, judge_spend = Spend(), Spend()
     for case in cases:
         req, pmeta, task_text = build_case_request(case, cfg, ctx)
-        try:
-            out = _to_output(client.call(req))
-        except Exception as e:      # noqa: BLE001 - a failed call is a failed case, recorded
-            out = Output(error=f"{e.__class__.__name__}: {e}")
+        resp, cost, err = _call_counted(client, req, cand_spend)
+        if err is not None:         # a failed call is a failed case, recorded
+            out = Output(error=f"{err.__class__.__name__}: {err}")
+        else:
+            try:
+                out = _to_output(resp, cost)
+            except Exception as e:  # noqa: BLE001 - counted above with its price; the case fails
+                out = Output(cost_usd=cost, error=_reply_error(resp) or f"malformed model reply ({e.__class__.__name__})")
         scores = []
         for s in case["scorers"]:
             spec = _spec(s)
+            if spec["type"] == "max_cost_usd":     # a bad limit is a config error even when the call failed
+                _cost_limit(spec.get("value"), f"case {case['id']}")
             if out.error:
                 scores.append({"scorer": spec["type"], "pass": False, "score": 0.0, "detail": "model call failed"})
                 continue
             if spec["type"] == "judge":
-                r = run_judge(judge_client, judge_cfg["model"], case, out.text, dict(judge_cfg, **spec), task_text)
+                r = run_judge(judge_client, judge_cfg["model"], case, out.text, dict(judge_cfg, **spec), task_text,
+                              judge_spend)
             else:
                 r = SCORERS[spec["type"]](out, case, spec, ctx)
             r["scorer"] = spec.get("name") or spec["type"]
@@ -780,19 +1077,26 @@ def run_eval(cfg: dict, client=None, judge_client=None, out_dir: Optional[Path] 
                         "scores": scores, "model": mut, "output_sha256": sha256_text(out.text),
                         "output_preview": retained(gate, out.text, 300) if gate is not None else None,
                         "request_sha256": out.request_sha256,
-                        "latency_ms": out.latency_ms, "cost_usd": out.cost_usd, "usage": out.usage,
+                        "latency_ms": out.latency_ms, "cost_usd": _cost_field(cost), "usage": out.usage,
                         "error": out.error, **pmeta})
+    cost = {"candidate_usd": cand_spend.usd(), "judge_usd": judge_spend.usd(),     # checked before any write
+            "total_known_usd": _json_float(_COST_CTX.add(cand_spend.known, judge_spend.known)),   # not via _money
+            "unpriced_calls": cand_spend.unpriced + judge_spend.unpriced}
     res_path = out_dir / "results.jsonl"
-    res_path.write_text("".join(canonical(r) + "\n" for r in results), encoding="utf-8")
+    # every file is serialised through the JSON edge before any is written: a refusal leaves out/ as it was
+    res_bytes = "".join(_json_out(r, "results.jsonl", sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                                  default=str) + "\n" for r in results).encode("utf-8")
     passed = sum(r["pass"] for r in results)
-    costs = [r["cost_usd"] for r in results if isinstance(r["cost_usd"], (int, float))]
     manifest = {"finished_at": now(), "model_under_test": mut, "mode": cfg.get("_mode"),
                 "judge_model": judge_cfg.get("model"), "cases_file": cases_path.name,
-                "cases_sha256": sha256_file(cases_path), "results_sha256": sha256_file(res_path),
-                "n": len(results), "passed": passed, "cost_usd": round(sum(costs), 6) if costs else None,
+                "cases_sha256": sha256_file(cases_path), "results_sha256": hashlib.sha256(res_bytes).hexdigest(),
+                "n": len(results), "passed": passed, "cost": cost,
+                "cost_usd": cost["total_known_usd"],     # deprecated: kept for one release, use cost
                 "prompts": sorted({(r.get("prompt_id"), r.get("prompt_sha256")) for r in results if r.get("prompt_id")})}
-    (out_dir / "run.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-    (out_dir / "EVAL.md").write_text(eval_md(results, manifest), encoding="utf-8")
+    run_json, md = _json_out(manifest, "run.json", indent=2), eval_md(results, manifest)
+    res_path.write_bytes(res_bytes)
+    (out_dir / "run.json").write_text(run_json, encoding="utf-8")
+    (out_dir / "EVAL.md").write_text(md, encoding="utf-8")
     return {"results": results, "manifest": manifest, "results_path": str(res_path)}
 
 
@@ -807,12 +1111,66 @@ def by_tag(results: List[dict]) -> Dict[str, List[int]]:
     return agg
 
 
+# EVAL.md may render a manifest it did not build (an earlier release's, or one edited by hand), so every
+# value it shows is read through these: a figure only for a usable value, else "invalid" (present but
+# not usable) or the given text for null. They never raise and never call float() on a raw value.
+def _usd(v, null: str = "unpriced") -> str:
+    """A spend from a manifest: the money rule (_exact_cost) and float range, else "invalid"."""
+    if v is None:
+        return null
+    d = _exact_cost(v)
+    if d is None or not _in_float_range(d):
+        return "invalid"
+    return f"${_dec_str(d)}"
+
+
+COUNT_MAX = 10 ** 600     # str() of a larger int can exceed the interpreter's digit limit (640 at the least)
+
+
+def _count(v, null: str = "not recorded") -> str:
+    """A count from a manifest: a non-negative int below COUNT_MAX, not a bool, else "invalid"."""
+    if v is None:
+        return null
+    return str(v) if isinstance(v, int) and not isinstance(v, bool) and 0 <= v < COUNT_MAX else "invalid"
+
+
+def _cost_line(manifest) -> str:
+    """The EVAL.md cost line. A manifest from the release before the cost object has only cost_usd
+    (candidate calls only, or null): show it and say the breakdown is not available."""
+    if "cost" not in manifest:
+        if "cost_usd" not in manifest:
+            return "- Cost: not recorded"
+        shown = _usd(manifest["cost_usd"])
+        note = ("candidate calls only" if shown == "unpriced" or shown.startswith("$")
+                else "not a usable number")
+        return (f"- Cost: {shown}{' recorded' if shown.startswith('$') else ''} (an earlier release's "
+                f"cost_usd: {note}; judge and unpriced breakdown not available)")
+    cost = manifest["cost"]
+    if not isinstance(cost, dict):
+        return "- Cost: invalid (cost is not an object)"
+
+    def fig(key, null="unpriced"):
+        return _usd(cost[key], null) if key in cost else "not recorded"
+    unpriced = _count(cost["unpriced_calls"]) if "unpriced_calls" in cost else "not recorded"
+    return (f"- Cost: candidate {fig('candidate_usd')}  judge {fig('judge_usd')}  "
+            f"total known {fig('total_known_usd', 'not recorded')}  unpriced calls {unpriced}")
+
+
+def _sha12(v) -> str:
+    return v[:12] if isinstance(v, str) else ("not recorded" if v is None else "invalid")
+
+
+def _name(v) -> str:
+    return v if isinstance(v, str) and v else ("-" if v in (None, "") else "invalid")
+
+
 def eval_md(results, manifest) -> str:
-    lines = ["# Eval results", "", f"- Model under test: `{manifest['model_under_test']}`",
-             f"- Judge: `{manifest.get('judge_model') or '-'}`  Mode: `{manifest.get('mode') or '-'}`",
-             f"- Cases: {manifest['n']}  passed: {manifest['passed']}  "
-             f"cost: {'unpriced' if manifest.get('cost_usd') is None else '$%.4f' % manifest['cost_usd']}",
-             f"- cases_sha256 `{manifest['cases_sha256'][:12]}`  results_sha256 `{manifest['results_sha256'][:12]}`",
+    lines = ["# Eval results", "", f"- Model under test: `{_name(manifest.get('model_under_test'))}`",
+             f"- Judge: `{_name(manifest.get('judge_model'))}`  Mode: `{_name(manifest.get('mode'))}`",
+             f"- Cases: {_count(manifest.get('n'))}  passed: {_count(manifest.get('passed'))}",
+             _cost_line(manifest),
+             f"- cases_sha256 `{_sha12(manifest.get('cases_sha256'))}`  "
+             f"results_sha256 `{_sha12(manifest.get('results_sha256'))}`",
              "", "| tag | passed | total | pass rate |", "|---|---:|---:|---:|"]
     for t, (p, n) in sorted(by_tag(results).items()):
         lines.append(f"| {'(all)' if t == '*' else t} | {p} | {n} | {p / n:.0%} |")
@@ -916,28 +1274,73 @@ def diff_results(a: List[dict], b: List[dict]) -> str:
 
 
 # --------------------------------------------------------------------------------------- calibrate
-def calibrate(cfg: dict, labelled_path: Path, judge_client) -> dict:
+def _labelled_rows(cfg: dict, labelled_path: Path) -> List[tuple]:
+    """The labelled file, checked whole before any judge call: [(case, output, input, spec, labels)].
+    A row that is not an object, an id that is not a string or int, an output that is not a string, a
+    human map that is not an object or a label that is not a finite number, or a file whose labels name
+    no rubric criterion is a config error."""
     judge_cfg = cfg.get("judge") or {}
-    check_judge_model(judge_cfg.get("model"), cfg.get("model_under_test", ""))
-    rows = [json.loads(l) for l in Path(labelled_path).read_text(encoding="utf-8").splitlines() if l.strip()]
-    pairs: List[tuple] = []
-    per: Dict[str, List[tuple]] = {}
-    for row in rows:
+    name = Path(labelled_path).name
+    try:
+        lines = Path(labelled_path).read_text(encoding="utf-8").splitlines()
+    except OSError as e:
+        raise ConfigError(f"cannot read labelled rows {labelled_path}: {e}")
+    plan, matched = [], False
+    for n, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError as e:
+            raise ConfigError(f"{name}:{n}: invalid JSON: {e}")
+        if not isinstance(row, dict):
+            raise ConfigError(f"{name}:{n}: a labelled row must be a JSON object")
+        rid = row.get("id")
+        if isinstance(rid, bool) or not isinstance(rid, (str, int)) or rid == "":
+            raise ConfigError(f"{name}:{n}: a labelled row needs a string or integer id")
+        if not isinstance(row.get("output"), str):
+            raise ConfigError(f"{name}:{n}: labelled row {rid!r} needs a string output")
+        inp = row.get("input", "")
+        if not isinstance(inp, str):
+            raise ConfigError(f"{name}:{n}: labelled row {rid!r}: input must be a string")
+        human = row.get("human") or {}
+        if not isinstance(human, dict):
+            raise ConfigError(f"{name}:{n}: labelled row {rid!r}: human must be an object of labels")
+        for cid, h in human.items():
+            if isinstance(h, bool) or not isinstance(h, (int, float)) or not math.isfinite(h):
+                raise ConfigError(f"{name}:{n}: labelled row {rid!r}: label {cid!r} must be a finite number")
         rubric = row.get("rubric") or judge_cfg.get("rubric")
         if not rubric:
-            raise ConfigError(f"labelled row {row.get('id')}: no rubric (row or judge.rubric)")
+            raise ConfigError(f"labelled row {rid}: no rubric (row or judge.rubric)")
         spec = dict(judge_cfg, rubric=rubric)
-        case = {"id": row["id"], "expected": row.get("expected")}
-        res = run_judge(judge_client, judge_cfg["model"], case, row["output"], spec, row.get("input", ""))
-        for cid, human in (row.get("human") or {}).items():
+        case = {"id": rid, "expected": row.get("expected")}
+        _judge_plan(spec, case)
+        matched = matched or any(c["id"] in human for c in rubric)
+        plan.append((case, row["output"], inp, spec, human))
+    if not matched:
+        raise ConfigError("no human labels matched any rubric criterion")
+    return plan
+
+
+def calibrate(cfg: dict, labelled_path: Path, judge_client) -> dict:
+    """Judge agreement with human labels. Every row is checked before the first judge call, and every
+    judge call is counted in the report's cost, whatever its reply was."""
+    judge_cfg = cfg.get("judge") or {}
+    check_judge_model(judge_cfg.get("model"), cfg.get("model_under_test", ""))
+    plan = _labelled_rows(cfg, labelled_path)
+    pairs: List[tuple] = []
+    per: Dict[str, List[tuple]] = {}
+    spend = Spend()
+    for case, output, inp, spec, human in plan:
+        res = run_judge(judge_client, judge_cfg["model"], case, output, spec, inp, spend)
+        for cid, h in human.items():
             if cid in res["criteria"]:
-                pair = (bool(res["criteria"][cid]["pass"]), float(human) >= 0.5)
+                pair = (bool(res["criteria"][cid]["pass"]), float(h) >= 0.5)
                 pairs.append(pair)
                 per.setdefault(cid, []).append(pair)
-    if not pairs:
-        raise ConfigError("no human labels matched any rubric criterion")
     return {"n": len(pairs), "agreement": _agree(pairs), "kappa": _kappa(pairs),
-            "per_criterion": {k: {"n": len(v), "agreement": _agree(v), "kappa": _kappa(v)} for k, v in per.items()}}
+            "per_criterion": {k: {"n": len(v), "agreement": _agree(v), "kappa": _kappa(v)} for k, v in per.items()},
+            "cost": {"judge_usd": spend.usd(), "judge_calls": spend.calls, "unpriced_calls": spend.unpriced}}
 
 
 def _agree(pairs) -> float:
@@ -1000,7 +1403,7 @@ def main(argv=None) -> int:
                 judge_client = make_client(cfg, a.mode, for_judge=True) if (cfg.get("judge") or {}).get("model") else client
             if a.cmd == "calibrate":
                 rep = calibrate(cfg, Path(a.labelled), judge_client)
-                print(json.dumps(rep, indent=2))
+                print(_json_out(rep, "the calibration report", indent=2))
                 if a.min_agreement is not None and rep["agreement"] < a.min_agreement:
                     print(f"agreement {rep['agreement']:.1%} below {a.min_agreement:.0%}", file=sys.stderr)
                     return 1
@@ -1016,8 +1419,10 @@ def main(argv=None) -> int:
                 snaps["cases_snapshot"] = (rel(cfg, cfg.get("cases")), ".cases.jsonl")
             for key, (src, suffix) in snaps.items():
                 bl[key] = baseline_path.stem + suffix
+            text = _json_out(bl, "baseline.json", indent=2, sort_keys=True) + "\n"     # before any write
+            for key, (src, suffix) in snaps.items():
                 (baseline_path.parent / bl[key]).write_bytes(Path(src).read_bytes())
-            baseline_path.write_text(json.dumps(bl, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            baseline_path.write_text(text, encoding="utf-8")
             print(f"baseline {baseline_path.name}: {sum(bl['cases'].values())}/{len(bl['cases'])} passing, "
                   f"by {bl['created_by']}, results {bl['results_sha256'][:12]}")
             return 0

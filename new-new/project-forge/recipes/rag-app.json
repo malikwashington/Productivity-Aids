@@ -242,6 +242,10 @@
       "to": "tests/test_rag.py"
     },
     {
+      "from": "templates/rag-app/tests/test_serve_path.py",
+      "to": "tests/test_serve_path.py"
+    },
+    {
       "from": "templates/rag-app/evals",
       "to": "evals"
     },

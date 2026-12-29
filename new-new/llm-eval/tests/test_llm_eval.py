@@ -1,11 +1,13 @@
 import contextlib
 import io
 import json
+import math
 import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 MOD = HERE.parent
@@ -846,6 +848,1165 @@ class GapsPinnedByRulings(unittest.TestCase):
             text = "x" * (n - 11) + " " + address + " AFTER_LIMIT"
             self.assertEqual(gate.redaction_spans(text), [])
             self.assertEqual(ev.retained(gate, text, n), text[:n])
+
+
+class CostAccounting(unittest.TestCase):
+    """Judge spend and unpriced calls reach run.json and EVAL.md, summed exactly (agent-loop's money rule)."""
+    CAND = "Records are kept for 30 days."
+    RUBRIC = [{"id": "faithful", "criterion": "c", "threshold": 0.5}]
+    REPLY = json.dumps({"criteria": [{"id": "faithful", "score": 0.9, "evidence": "kept for 30 days"}]})
+    MISSING = object()
+
+    class Priced:
+        """Answers candidate and judge calls with the given costs, in order; MISSING leaves cost_usd unset
+        and an exception instance is raised instead of answering."""
+
+        def __init__(self, cand_costs, judge_costs, judge_text=None):
+            self.cand, self.judge = list(cand_costs), list(judge_costs)
+            self.judge_text = judge_text or CostAccounting.REPLY
+            self.calls = {"eval": 0, "judge": 0}
+
+        def call(self, req):
+            purpose = (_ev_get(req, "metadata") or {}).get("purpose")
+            self.calls[purpose] += 1
+            if purpose == "judge":
+                c, text = self.judge.pop(0), self.judge_text
+            else:
+                c, text = self.cand.pop(0), CostAccounting.CAND
+            if isinstance(c, BaseException):
+                raise c
+            return {"text": text} if c is CostAccounting.MISSING else {"text": text, "cost_usd": c}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_cases(self, client, n=1, k=3, judges=1):
+        scorers = [{"type": "judge", "name": f"j{i}", "rubric": self.RUBRIC, "k": k} for i in range(judges)]
+        p = self.d / "c.jsonl"
+        p.write_text("".join(json.dumps({"id": f"c{i}", "input": "how long?", "scorers": scorers or ["exact"],
+                                         "expected": self.CAND}) + "\n" for i in range(n)), encoding="utf-8")
+        cfg = {"cases": str(p), "model_under_test": "claude-sonnet-5-5", "out_dir": str(self.d / "o"),
+               "judge": {"model": "claude-haiku-5-5"}}
+        return ev.run_eval(cfg, client)
+
+    def test_judge_costs_in_manifest(self):
+        out = self.run_cases(self.Priced([1.0], [1.0, 1.0, 1.0]))
+        m = out["manifest"]
+        self.assertEqual(m["cost"]["total_known_usd"], 4.0)
+        self.assertEqual(m["cost"]["judge_usd"], 3.0)
+        self.assertEqual(m["cost"]["candidate_usd"], 1.0)
+        self.assertEqual(m["cost"]["unpriced_calls"], 0)
+        self.assertEqual(m["cost_usd"], 4.0)
+        self.assertEqual(json.loads((self.d / "o" / "run.json").read_text())["cost"], m["cost"])
+
+    def test_unpriced_judge_counted(self):
+        m = self.run_cases(self.Priced([1.0], [self.MISSING]), k=1)["manifest"]
+        self.assertEqual(m["cost"]["unpriced_calls"], 1)
+        self.assertIsNone(m["cost"]["judge_usd"])
+        self.assertEqual(m["cost"]["total_known_usd"], 1.0)
+
+    def test_run_judge_reports_its_usage(self):
+        j = self.Priced([], [0.25, self.MISSING, 0.5])
+        r = ev.run_judge(j, "claude-haiku-5-5", {"id": "c"}, self.CAND, {"rubric": self.RUBRIC, "k": 3}, "t")
+        self.assertEqual((r["judge_cost_usd"], r["judge_calls"], r["judge_unpriced"]), (0.75, 3, 1))
+
+    def test_malformed_judge_costs_are_unpriced_and_never_added(self):
+        bad = ["1.0", float("nan"), float("inf"), float("-inf"), -1.0, True, False, None, self.MISSING, [1]]
+        m = self.run_cases(self.Priced([2.0], [0.5] + bad), k=1 + len(bad))["manifest"]
+        self.assertEqual(m["cost"]["judge_usd"], 0.5)
+        self.assertEqual(m["cost"]["unpriced_calls"], len(bad))
+        self.assertEqual(m["cost"]["total_known_usd"], 2.5)
+
+    def test_malformed_candidate_costs_are_unpriced_and_never_added(self):
+        """The old manifest added a bool as 1 and a negative as itself; both are unpriced now."""
+        m = self.run_cases(self.Priced([True, -1.0, "3", 0.5], []), n=4, judges=0)["manifest"]
+        self.assertEqual((m["cost"]["candidate_usd"], m["cost"]["unpriced_calls"]), (0.5, 3))
+        self.assertEqual(m["cost_usd"], 0.5)
+
+    def test_sums_are_exact(self):
+        m = self.run_cases(self.Priced([0.1, 0.1, 0.1], [0.1, 0.2] * 3), n=3, k=2)["manifest"]
+        self.assertEqual(m["cost"]["candidate_usd"], 0.3)       # a float sum gives 0.30000000000000004
+        self.assertEqual(m["cost"]["judge_usd"], 0.9)
+        self.assertEqual(m["cost"]["total_known_usd"], 1.2)
+
+    def test_zero_is_a_real_price(self):
+        m = self.run_cases(self.Priced([0.0], [0.0]), k=1)["manifest"]
+        self.assertEqual(m["cost"], {"candidate_usd": 0.0, "judge_usd": 0.0, "total_known_usd": 0.0,
+                                     "unpriced_calls": 0})
+
+    def test_nothing_priced_totals_zero_and_counts_every_call(self):
+        m = self.run_cases(self.Priced([self.MISSING] * 2, [self.MISSING] * 4), n=2, k=2)["manifest"]
+        self.assertEqual(m["cost"], {"candidate_usd": None, "judge_usd": None, "total_known_usd": 0.0,
+                                     "unpriced_calls": 6})
+        self.assertEqual(m["cost_usd"], 0.0)
+
+    def test_no_judge_calls(self):
+        m = self.run_cases(self.Priced([1.5], []), judges=0)["manifest"]
+        self.assertEqual(m["cost"], {"candidate_usd": 1.5, "judge_usd": None, "total_known_usd": 1.5,
+                                     "unpriced_calls": 0})
+
+    def test_failed_and_unparsable_judge_calls_count_once_each(self):
+        """A reply that does not parse was still a billed call: its price counts. A call that raised has
+        no price to read, so it is unpriced. Each real call is counted exactly once."""
+        client = self.Priced([1.0], [1.0, RuntimeError("judge down"), 1.0], judge_text="not json")
+        out = self.run_cases(client)
+        m, score = out["manifest"], out["results"][0]["scores"][0]
+        self.assertEqual(client.calls, {"eval": 1, "judge": 3})
+        self.assertEqual((score["judge_cost_usd"], score["judge_calls"], score["judge_unpriced"]), (2.0, 3, 1))
+        self.assertEqual((m["cost"]["judge_usd"], m["cost"]["unpriced_calls"]), (2.0, 1))
+
+    def test_failed_candidate_call_is_unpriced_and_not_judged(self):
+        client = self.Priced([RuntimeError("down")], [1.0])
+        m = self.run_cases(client)["manifest"]
+        self.assertEqual(client.calls["judge"], 0)
+        self.assertEqual(m["cost"], {"candidate_usd": None, "judge_usd": None, "total_known_usd": 0.0,
+                                     "unpriced_calls": 1})
+
+    def test_several_judges_and_cases_all_count(self):
+        m = self.run_cases(self.Priced([1.0] * 2, [0.25] * 8), n=2, k=2, judges=2)["manifest"]
+        self.assertEqual((m["cost"]["judge_usd"], m["cost"]["total_known_usd"]), (2.0, 4.0))
+
+    def test_eval_md_shows_the_three_figures_and_the_unpriced_count(self):
+        self.run_cases(self.Priced([1.0], [1.0, 1.0, self.MISSING]))
+        md = (self.d / "o" / "EVAL.md").read_text()
+        self.assertIn("candidate $1.0", md)
+        self.assertIn("judge $2.0", md)
+        self.assertIn("total known $3.0", md)
+        self.assertIn("unpriced calls 1", md)
+        self.run_cases(self.Priced([self.MISSING], [self.MISSING]), k=1)
+        md = (self.d / "o" / "EVAL.md").read_text()
+        self.assertIn("candidate unpriced", md)
+        self.assertIn("judge unpriced", md)
+        self.assertIn("total known $0.0", md)
+        self.assertIn("unpriced calls 2", md)
+
+    def test_cost_figures_are_numbers_only(self):
+        out = self.run_cases(self.Priced([1.0], [1.0, 1.0, 1.0]))
+        for v in out["manifest"]["cost"].values():
+            self.assertTrue(v is None or type(v) in (int, float))
+        s = out["results"][0]["scores"][0]
+        self.assertEqual([type(s[k]) for k in ("judge_cost_usd", "judge_calls", "judge_unpriced")], [float, int, int])
+        for f in ("results.jsonl", "run.json", "EVAL.md"):
+            self.assertNotIn("kept for 30 days", (self.d / "o" / f).read_text())
+
+    def test_max_cost_scorer_applies_the_same_rule(self):
+        """A string cost crashed the scorer (TypeError) and a negative one passed any limit."""
+        for c in ("0.001", -1.0, float("nan"), True):
+            self.assertFalse(score("max_cost_usd", O("x", cost_usd=c), value=0.01)["pass"], c)
+            self.assertTrue(score("max_cost_usd", O("x", cost_usd=c), value=0.01, allow_unpriced=True)["pass"], c)
+        self.assertTrue(score("max_cost_usd", O("x", cost_usd=0.01), value=0.01)["pass"])
+        self.assertFalse(score("max_cost_usd", O("x", cost_usd=0.011), value=0.01)["pass"])
+
+
+class CostLimitTests(unittest.TestCase):
+    """max_cost_usd compares cost and limit as exact Decimals from their string forms. A Decimal against
+    a float compares by the float's binary value, so 0.3 against 0.3 failed."""
+    EQUAL = (0.1, 0.2, 0.3, 0.7, 1.1, 1e-9)
+    BAD_LIMITS = (-0.01, -1, float("nan"), float("inf"), float("-inf"), True, False, None, [1], {}, "abc", "",
+                  "NaN", "Infinity", "-inf", "-1", "0x1")
+
+    def check(self, cost, limit):
+        return score("max_cost_usd", O("x", cost_usd=cost), value=limit)
+
+    def test_a_cost_equal_to_its_limit_passes(self):
+        for x in self.EQUAL:
+            for lim in (x, repr(x)):
+                self.assertTrue(self.check(x, lim)["pass"], (x, lim))
+
+    def test_just_above_fails_and_just_below_passes(self):
+        for x in self.EQUAL:
+            self.assertFalse(self.check(math.nextafter(x, math.inf), x)["pass"], x)
+            self.assertTrue(self.check(math.nextafter(x, 0.0), x)["pass"], x)
+        self.assertFalse(self.check(0.30000000000000004, "0.3")["pass"])
+
+    def test_int_float_and_numeric_string_limits(self):
+        """The scorer took float(value) before, so int, float and numeric strings stay accepted."""
+        for lim in (1, 1.0, "1", "1.0", " 1 ", "1e0"):
+            self.assertTrue(self.check(1, lim)["pass"], lim)
+            self.assertTrue(self.check(1.0, lim)["pass"], lim)
+            self.assertFalse(self.check(1.0000000000000002, lim)["pass"], lim)
+        self.assertTrue(self.check(0.0, 0)["pass"])               # 0 is a real limit
+        self.assertFalse(self.check(1e-9, 0)["pass"])
+
+    def test_detail_shows_exact_figures(self):
+        self.assertEqual(self.check(1e-9, "0.3")["detail"], "$0.000000001 vs $0.3")
+        self.assertEqual(ev._usd(1e-9), "$0.000000001")             # EVAL.md: a nonzero cost never shows as $0
+        self.assertEqual(ev._usd(0.1 + 0.2), "$0.30000000000000004")
+
+    def test_each_malformed_limit_is_a_config_error(self):
+        for lim in self.BAD_LIMITS:
+            with self.assertRaises(ev.ConfigError, msg=repr(lim)):
+                self.check(0.1, lim)
+        with self.assertRaises(ev.ConfigError):
+            ev.SCORERS["max_cost_usd"](O("x", cost_usd=0.1), {}, {"type": "max_cost_usd"}, {"cfg": {}})
+
+    def test_malformed_limit_is_refused_before_any_call_exit_2(self):
+        with tempfile.TemporaryDirectory() as d:
+            for lim in self.BAD_LIMITS:
+                p = Path(d) / "c.jsonl"
+                p.write_text(json.dumps({"id": "a", "input": "x",
+                                         "scorers": [{"type": "max_cost_usd", "value": lim}]}) + "\n")
+                mock = Path(d) / "m.json"
+                mock.write_text(json.dumps({"a": {"text": "x", "cost_usd": 0.1}}))
+                cfg = Path(d) / "e.json"
+                cfg.write_text(json.dumps({"cases": str(p), "model_under_test": "m", "out_dir": str(Path(d) / "o")}))
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    rc = ev.main(["run", "--config", str(cfg), "--mock-responses", str(mock)])
+                self.assertEqual(rc, 2, repr(lim))
+                self.assertIn("max_cost_usd", err.getvalue())
+                self.assertFalse((Path(d) / "o" / "results.jsonl").exists(), repr(lim))
+
+
+class CostOverflowTests(unittest.TestCase):
+    """A finite cost sum beyond float range has no JSON number: the run is refused (exit 2), never inf."""
+
+    def run_main(self, d, costs, judge=None):
+        p = Path(d) / "c.jsonl"
+        scorers = ["exact"] if judge is None else [{"type": "judge", "rubric": CostAccounting.RUBRIC, "k": 1}]
+        p.write_text("".join(json.dumps({"id": f"c{i}", "input": "x", "expected": "x", "scorers": scorers}) + "\n"
+                             for i in range(len(costs))))
+        mock = {f"c{i}": {"text": "x", "cost_usd": c} for i, c in enumerate(costs)}
+        mp = Path(d) / "m.json"
+        mp.write_text(json.dumps(mock))
+        cfg = Path(d) / "e.json"
+        cfg.write_text(json.dumps({"cases": str(p), "model_under_test": "m", "out_dir": str(Path(d) / "o"),
+                                   "judge": {"model": "j"}}))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            rc = ev.main(["run", "--config", str(cfg), "--mock-responses", str(mp)])
+        return rc, err.getvalue()
+
+    def test_candidate_sum_beyond_float_range_is_exit_2_and_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            rc, err = self.run_main(d, [1e308, 1e308])
+            self.assertEqual(rc, 2)
+            self.assertIn("float range", err)
+            self.assertEqual(sorted(p.name for p in (Path(d) / "o").iterdir()), [])
+
+    def test_huge_int_cost_is_exit_2(self):
+        with tempfile.TemporaryDirectory() as d:
+            rc, err = self.run_main(d, [10 ** 400])
+            self.assertEqual(rc, 2)
+
+    def test_judge_spend_beyond_float_range_is_refused(self):
+        j = CostAccounting.Priced([], [10 ** 400])
+        with self.assertRaises(ev.ConfigError):
+            ev.run_judge(j, "j", {"id": "c"}, CostAccounting.CAND, {"rubric": CostAccounting.RUBRIC, "k": 1}, "t")
+
+    def test_largest_float_sum_still_written(self):
+        with tempfile.TemporaryDirectory() as d:
+            rc, err = self.run_main(d, [1e308])
+            self.assertEqual(rc, 0, err)
+            m = json.loads((Path(d) / "o" / "run.json").read_text(), parse_constant=lambda t: 1 / 0)
+            self.assertEqual(m["cost"]["total_known_usd"], 1e308)
+
+
+class CostLimitGrammarTests(unittest.TestCase):
+    """Fix round 2, F1: a string limit is read only when float() would read it (the grammar the scorer took
+    before); Decimal alone accepts '1__0' as 10, and the gate then passed a $9 call against it."""
+    REFUSED = ("1__0", "_1", "1_", "1e1__0", "1._0", "1 0")
+
+    def run_main(self, d, lim, cost=9):
+        p = Path(d) / "c.jsonl"
+        p.write_text(json.dumps({"id": "a", "input": "q", "scorers": [{"type": "max_cost_usd", "value": lim}]}) + "\n")
+        mock = Path(d) / "m.json"
+        mock.write_text(json.dumps({"a": {"text": "reply", "cost_usd": cost}}))
+        cfg = Path(d) / "e.json"
+        cfg.write_text(json.dumps({"cases": str(p), "model_under_test": "m", "out_dir": str(Path(d) / "o")}))
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            return ev.main(["run", "--config", str(cfg), "--mock-responses", str(mock)])
+
+    def test_adversary_proof_1__0_is_exit_2(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(self.run_main(d, "1__0"), 2)
+            self.assertFalse((Path(d) / "o" / "results.jsonl").exists())
+
+    def test_strings_float_refused_are_config_errors_at_score_time_too(self):
+        for lim in self.REFUSED:
+            with self.assertRaises(ev.ConfigError, msg=lim):
+                score("max_cost_usd", O("x", cost_usd=9), value=lim)
+
+    def test_strings_float_accepted_stay_accepted(self):
+        """float() took single underscores between digits (PEP 515), so '1_0' stays a limit of 10."""
+        self.assertTrue(score("max_cost_usd", O("x", cost_usd=9), value="1_0")["pass"])
+        self.assertFalse(score("max_cost_usd", O("x", cost_usd=11), value="1_0")["pass"])
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(self.run_main(d, "1_0"), 0)
+
+    def bypass_load(self, lim):
+        """A case list that never went through load_cases' check (a limit added after load)."""
+        real = ev.load_cases
+
+        def load(path):
+            cases = real(path)
+            cases[0]["scorers"] = [{"type": "max_cost_usd", "value": lim}]
+            return cases
+        return mock.patch.object(ev, "load_cases", load)
+
+    def test_score_time_check_holds_when_load_is_bypassed(self):
+        for lim in ("1__0", -1, float("nan"), True, None):
+            for client in ({"a": {"text": "x", "cost_usd": 9}}, None):
+                with tempfile.TemporaryDirectory() as d, self.bypass_load(lim):
+                    p = Path(d) / "c.jsonl"
+                    p.write_text('{"id": "a", "input": "q", "scorers": ["exact"], "expected": "x"}\n')
+                    cfg = {"cases": str(p), "model_under_test": "m", "out_dir": str(Path(d) / "o")}
+                    c = ev.ScriptedClient(client) if client else ev.ScriptedClient({})   # {}: the call fails
+                    with self.assertRaises(ev.ConfigError, msg=(lim, bool(client))):
+                        ev.run_eval(cfg, c)
+                    self.assertFalse((Path(d) / "o" / "results.jsonl").exists())
+
+
+class PreviousReleaseManifestTests(unittest.TestCase):
+    """Fix round 2, F3: a run.json written by the previous release has a top-level cost_usd (candidate calls
+    only, or null) and no cost object. eval_md must render it, saying the breakdown is not available."""
+    OLD = ('{"finished_at": "2026-12-01T00:00:00Z", "model_under_test": "m", "mode": "mock", "judge_model": null, '
+           '"cases_file": "cases.jsonl", "cases_sha256": "%s", "results_sha256": "%s", "n": 1, "passed": 1, '
+           '"cost_usd": %s, "prompts": []}')
+    ROWS = [{"id": "a", "tags": [], "pass": True, "scores": []}]
+
+    def old(self, cost):
+        return json.loads(self.OLD % ("a" * 64, "b" * 64, cost))
+
+    def test_adversary_proof_renders(self):
+        md = ev.eval_md([{"id": "a", "pass": True}], dict(model_under_test="m", n=1, passed=1, cases_sha256="a" * 64,
+                                                          results_sha256="b" * 64, cost_usd=1.0))
+        self.assertIn("$1.0", md)
+
+    def test_priced_previous_release_manifest(self):
+        md = ev.eval_md(self.ROWS, self.old("1.0"))
+        self.assertIn("- Cost: $1.0 recorded", md)
+        self.assertIn("breakdown not available", md)
+
+    def test_unpriced_previous_release_manifest(self):
+        md = ev.eval_md(self.ROWS, self.old("null"))
+        self.assertIn("- Cost: unpriced", md)
+        self.assertIn("breakdown not available", md)
+
+    def test_cost_object_with_missing_fields(self):
+        m = dict(self.old("2.0"), cost={"candidate_usd": 2.0})
+        md = ev.eval_md(self.ROWS, m)
+        self.assertIn("candidate $2.0", md)
+        self.assertIn("judge not recorded", md)
+        self.assertIn("unpriced calls not recorded", md)
+
+
+class ManifestValueRenderingTests(unittest.TestCase):
+    """Fix round 3: eval_md applies the money rule to every cost value it reads from a manifest, and the
+    count rule (a non-negative int, not a bool) to every count. It never raises for any JSON value; a
+    value that fails shows as "invalid", an absent one as "not recorded", never as a figure."""
+    BIG = "1" + "0" * 400
+    INVALID = ('"x"', '"1.5"', "[]", "{}", "true", "false", "NaN", "Infinity", "-Infinity", "-1", BIG)
+    NEW = ('{"model_under_test": "m", "n": 1, "passed": 1, "cases_sha256": "%s", "results_sha256": "%s", '
+           '"cost_usd": 1.0, "cost": {%s}}' % ("a" * 64, "b" * 64, "%s"))
+    OLD = ('{"model_under_test": "m", "n": 1, "passed": 1, "cases_sha256": "%s", "results_sha256": "%s"%s}'
+           % ("a" * 64, "b" * 64, "%s"))
+    GOOD = {"candidate_usd": "1.0", "judge_usd": "2.0", "total_known_usd": "3.0", "unpriced_calls": "0"}
+    LABEL = {"candidate_usd": "candidate", "judge_usd": "judge", "total_known_usd": "total known",
+             "unpriced_calls": "unpriced calls"}
+    ROWS = [{"id": "a", "tags": [], "pass": True, "scores": []}]
+
+    def cost_line(self, manifest_text):
+        md = ev.eval_md(self.ROWS, json.loads(manifest_text))
+        return next(l for l in md.splitlines() if l.startswith("- Cost:"))
+
+    def new_line(self, key, value):
+        fields = dict(self.GOOD)
+        if value is None:
+            del fields[key]
+        else:
+            fields[key] = value
+        return self.cost_line(self.NEW % ", ".join(f'"{k}": {v}' for k, v in fields.items()))
+
+    def segment(self, line, key):
+        """The text shown for one field of the new-shape line."""
+        order = list(self.LABEL)
+        i = order.index(key)
+        start = line.index(self.LABEL[key] + " ") + len(self.LABEL[key]) + 1
+        end = line.index("  " + self.LABEL[order[i + 1]]) if i + 1 < len(order) else len(line)
+        return line[start:end]
+
+    def test_every_invalid_value_in_every_new_field_shows_invalid(self):
+        for key in self.LABEL:
+            for v in self.INVALID:
+                if key == "unpriced_calls" and v == self.BIG:
+                    continue                                   # a large count is still a count
+                with self.subTest(key=key, value=v[:12]):
+                    seg = self.segment(self.new_line(key, v), key)
+                    self.assertEqual(seg, "invalid")
+
+    def test_counts_must_be_non_negative_ints(self):
+        for v in ("1.0", "2.5", "true", "-1"):
+            self.assertEqual(self.segment(self.new_line("unpriced_calls", v), "unpriced_calls"), "invalid", v)
+        self.assertEqual(self.segment(self.new_line("unpriced_calls", "3"), "unpriced_calls"), "3")
+
+    def test_null_and_absent_new_fields(self):
+        for key in self.LABEL:
+            self.assertEqual(self.segment(self.new_line(key, None), key), "not recorded", key)
+        for key, shown in (("candidate_usd", "unpriced"), ("judge_usd", "unpriced"),
+                           ("total_known_usd", "not recorded"), ("unpriced_calls", "not recorded")):
+            self.assertEqual(self.segment(self.new_line(key, "null"), key), shown, key)
+
+    def test_valid_new_fields_still_show_figures(self):
+        line = self.new_line("candidate_usd", "0.1")
+        self.assertEqual(line, "- Cost: candidate $0.1  judge $2.0  total known $3.0  unpriced calls 0")
+        self.assertIn("candidate $0.0 ", self.new_line("candidate_usd", "-0.0"))   # negative zero is zero
+
+    def test_cost_that_is_not_an_object(self):
+        for v in ('"x"', "[]", "1", "null", "true"):
+            line = self.cost_line(self.NEW.replace('{%s}', v) % ())
+            self.assertEqual(line, "- Cost: invalid (cost is not an object)", v)
+
+    def test_old_shape_values(self):
+        for v in self.INVALID:
+            line = self.cost_line(self.OLD % f', "cost_usd": {v}')
+            self.assertNotIn("$", line, v[:12])
+            self.assertTrue(line.startswith("- Cost: invalid ("), line)
+            self.assertNotIn("recorded (", line)
+        self.assertTrue(self.cost_line(self.OLD % ', "cost_usd": null').startswith("- Cost: unpriced ("))
+        self.assertTrue(self.cost_line(self.OLD % ', "cost_usd": 1.5').startswith("- Cost: $1.5 recorded ("))
+        self.assertEqual(self.cost_line(self.OLD % ""), "- Cost: not recorded")
+
+    def test_other_manifest_lines_never_raise(self):
+        for v in self.INVALID + ("null",):
+            m = json.loads(self.OLD % "")
+            for k in ("n", "passed", "cases_sha256", "results_sha256", "model_under_test", "judge_model", "mode"):
+                m[k] = json.loads(v)
+            md = ev.eval_md(self.ROWS, m)
+            self.assertIn("- Cases: ", md)
+        md = ev.eval_md(self.ROWS, {})
+        self.assertIn("- Cost: not recorded", md)
+        self.assertIn("- Cases: not recorded  passed: not recorded", md)
+
+
+class HugeLimitTests(unittest.TestCase):
+    """Fix round 3, item 2: a limit beyond float range is refused as a config error, as an overflowing
+    total is; before, "1e999" read as inf (or, as a Decimal, a finite huge number) and passed any cost."""
+
+    def test_limit_beyond_float_range_is_a_config_error(self):
+        for lim in ("1e999", "1e400", 10 ** 400, "1" + "0" * 400):
+            with self.assertRaises(ev.ConfigError, msg=str(lim)[:12]):
+                score("max_cost_usd", O("x", cost_usd=1e308), value=lim)
+
+    def test_largest_float_limit_still_works(self):
+        self.assertTrue(score("max_cost_usd", O("x", cost_usd=1e308), value=1.7976931348623157e308)["pass"])
+        self.assertTrue(score("max_cost_usd", O("x", cost_usd=1e308), value="1e308")["pass"])
+
+
+class ResultsRowCostTests(unittest.TestCase):
+    """Fix round 4: the per-case cost_usd in results.jsonl is the normalised figure (a float, or null for
+    an unpriced call), so a NaN or infinite cost no longer writes a bare NaN/Infinity token."""
+    CAND, RUBRIC, Priced = CostAccounting.CAND, CostAccounting.RUBRIC, CostAccounting.Priced
+    setUp, tearDown, run_cases = CostAccounting.setUp, CostAccounting.tearDown, CostAccounting.run_cases
+
+    def test_results_jsonl_stays_strict_json_for_a_nan_cost(self):
+        for c in (float("nan"), float("inf")):
+            self.run_cases(self.Priced([c], []), judges=0)
+
+            def refuse(token):
+                raise ValueError(f"non-JSON constant {token}")
+
+            for line in (self.d / "o" / "results.jsonl").read_text().splitlines():
+                self.assertIsNone(json.loads(line, parse_constant=refuse)["cost_usd"])
+
+
+class JudgePathSpendTests(unittest.TestCase):
+    """Fix round 4, F1: a judge call's usage is recorded where its reply is received, before the reply is
+    read, so a reply that is malformed in any way still returns judge_cost_usd / judge_calls /
+    judge_unpriced, and the run's judge spend holds the same figures."""
+    RUBRIC, CAND = CostAccounting.RUBRIC, CostAccounting.CAND
+    setUp, tearDown, run_cases = CostAccounting.setUp, CostAccounting.tearDown, CostAccounting.run_cases
+
+    class Replies:
+        """Answers judge calls with the given texts (an exception instance is raised), each at $1."""
+
+        def __init__(self, texts, cost=1.0):
+            self.texts, self.cost, self.calls = list(texts), cost, 0
+
+        def call(self, req):
+            self.calls += 1
+            t = self.texts.pop(0)
+            if isinstance(t, BaseException):
+                raise t
+            return {"text": t, "cost_usd": self.cost}
+
+    def reply(self, **crit):
+        return json.dumps({"criteria": [dict({"id": "faithful", "score": 0.9, "evidence": "kept for 30 days"},
+                                             **crit)]})
+
+    MALFORMED = {
+        "score null": dict(score=None), "score a string": dict(score="0.9"), "score a bool": dict(score=True),
+        "score above 1": dict(score=5), "score below 0": dict(score=-0.5), "score a list": dict(score=[1]),
+        "evidence a number": dict(evidence=5), "evidence a list": dict(evidence=["x"]),
+    }
+    SHAPES = {
+        "criteria not a list": json.dumps({"criteria": {"id": "faithful"}}),
+        "criterion not an object": json.dumps({"criteria": ["faithful"]}),
+        "criterion with no score": json.dumps({"criteria": [{"id": "faithful", "evidence": "kept for 30 days"}]}),
+        "score NaN": '{"criteria": [{"id": "faithful", "score": NaN, "evidence": "kept for 30 days"}]}',
+        "not json": "not json",
+    }
+
+    def judge(self, client, k=1, spend=None):
+        return ev.run_judge(client, "j", {"id": "c"}, self.CAND, {"rubric": self.RUBRIC, "k": k}, "t", spend)
+
+    def parsers(self):
+        """The fallback parser always, and the structured-output parser when it is present."""
+        out = [("fallback", mock.patch.dict(ev._SIB, {"structured_output": None}))]
+        return out + ([("structured-output", contextlib.nullcontext())] if HAS_SO else [])
+
+    def test_adversary_proof_null_score_is_counted(self):
+        for name, ctx in self.parsers():
+            with self.subTest(parser=name), ctx:
+                spend = ev.Spend()
+                r = self.judge(self.Replies([self.reply(score=None)]), spend=spend)
+                self.assertEqual((r["judge_calls"], r["judge_cost_usd"], r["judge_unpriced"]), (1, 1.0, 0))
+                self.assertFalse(r["pass"])
+                self.assertIn("1 invalid judge sample", r["detail"])
+                self.assertEqual((spend.usd(), spend.unpriced), (1.0, 0))
+
+    def test_every_malformed_reply_is_an_invalid_sample_and_still_counted(self):
+        texts = {**{k: self.reply(**v) for k, v in self.MALFORMED.items()}, **self.SHAPES}
+        for parser, ctx in self.parsers():
+            for name, text in texts.items():
+                with self.subTest(parser=parser, reply=name), ctx:
+                    r = self.judge(self.Replies([text]))
+                    self.assertEqual((r["judge_calls"], r["judge_cost_usd"], r["judge_unpriced"]), (1, 1.0, 0))
+                    self.assertFalse(r["pass"])
+                    self.assertIn("invalid judge sample", r["detail"])
+
+    def test_a_good_sample_still_passes_beside_bad_ones(self):
+        r = self.judge(self.Replies([self.reply(), self.reply(score=None), self.reply()]), k=3)
+        self.assertTrue(r["pass"])
+        self.assertEqual((r["criteria"]["faithful"]["votes"], r["judge_cost_usd"]), ("2/3", 3.0))
+
+    def test_a_reply_whose_text_raises_when_read_is_counted(self):
+        class Reply:
+            cost_usd = 1.0
+
+            @property
+            def text(self):
+                raise RuntimeError("stream closed")
+
+        class Client:
+            def call(self, req):
+                return Reply()
+
+        r = self.judge(Client())
+        self.assertEqual((r["judge_calls"], r["judge_cost_usd"], r["judge_unpriced"]), (1, 1.0, 0))
+
+    def test_a_reply_whose_text_is_not_a_string_is_counted(self):
+        for text in (5, None, ["x"], {"criteria": []}):
+            with self.subTest(text=text):
+                r = self.judge(self.Replies([text]))
+                self.assertEqual((r["judge_calls"], r["judge_cost_usd"]), (1, 1.0))
+                self.assertFalse(r["pass"])
+
+    def test_through_run_eval_every_call_reaches_the_manifest(self):
+        """A malformed judge reply used to crash the run with a traceback (TypeError at float(None))."""
+        client = CostAccounting.Priced([1.0], [1.0, 1.0, 1.0], judge_text=self.reply(score=None))
+        out = self.run_cases(client)
+        m, s = out["manifest"], out["results"][0]["scores"][0]
+        self.assertEqual((s["judge_cost_usd"], s["judge_calls"], s["judge_unpriced"]), (3.0, 3, 0))
+        self.assertEqual((m["cost"]["judge_usd"], m["cost"]["total_known_usd"]), (3.0, 4.0))
+        self.assertFalse(out["results"][0]["pass"])
+
+    def test_bad_judge_config_is_refused_before_any_call(self):
+        for spec in ({"k": 0}, {"k": -1}, {"k": "x"}, {"k": True}, {"max_tokens": "x"},
+                     {"rubric": [{"id": "faithful", "criterion": "c", "threshold": "x"}]},
+                     {"rubric": [{"id": "faithful", "criterion": "c", "threshold": float("nan")}]},
+                     {"rubric": ["faithful"]}, {"rubric": [{"criterion": "c"}]}):
+            with self.subTest(spec=spec):
+                client = self.Replies([self.reply()] * 3)
+                with self.assertRaises(ev.ConfigError):
+                    ev.run_judge(client, "j", {"id": "c"}, self.CAND, dict({"rubric": self.RUBRIC, "k": 1}, **spec), "t")
+                self.assertEqual(client.calls, 0)
+
+    def test_a_bad_judge_spec_on_a_later_case_is_refused_before_any_call(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "c.jsonl"
+            p.write_text(json.dumps({"id": "a", "input": "q", "scorers": [{"type": "judge", "rubric": self.RUBRIC, "k": 1}]})
+                         + "\n" + json.dumps({"id": "b", "input": "q", "scorers": [{"type": "judge", "rubric": self.RUBRIC,
+                                                                                     "k": 0}]}) + "\n")
+            client = CostAccounting.Priced([1.0, 1.0], [1.0])
+            cfg = {"cases": str(p), "model_under_test": "m", "out_dir": str(Path(d) / "o"), "judge": {"model": "j"}}
+            with self.assertRaises(ev.ConfigError):
+                ev.run_eval(cfg, client)
+            self.assertEqual(client.calls, {"eval": 0, "judge": 0})
+
+
+class CandidatePathSpendTests(unittest.TestCase):
+    """Fix round 4 (attack): the candidate call is received in the same place, so a reply that cannot be
+    read after it arrived is a failed case whose price still counts, never an unpriced call or a crash."""
+
+    def run_one(self, reply):
+        class Client:
+            def call(self, req):
+                return reply
+
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "c.jsonl"
+            p.write_text('{"id": "a", "input": "q", "scorers": ["exact"], "expected": "x"}\n')
+            out = ev.run_eval({"cases": str(p), "model_under_test": "m", "out_dir": str(Path(d) / "o")}, Client())
+            rows = [json.loads(l, parse_constant=lambda t: 1 / 0)
+                    for l in (Path(d) / "o" / "results.jsonl").read_text().splitlines()]
+            return out["manifest"]["cost"], rows[0]
+
+    def test_unreadable_fields_after_the_reply_arrived(self):
+        for reply in ({"text": "x", "cost_usd": 1.0, "latency_ms": "slow"},
+                      {"text": "x", "cost_usd": 1.0, "latency_ms": float("nan")},
+                      {"text": 5, "cost_usd": 1.0},
+                      ev.Output(text=5, cost_usd=1.0), ev.Output(text="x", cost_usd=1.0, latency_ms=-1)):
+            with self.subTest(reply=reply):
+                cost, row = self.run_one(reply)
+                self.assertEqual((cost["candidate_usd"], cost["unpriced_calls"]), (1.0, 0))
+                self.assertFalse(row["pass"])
+                self.assertTrue(row["error"])
+
+    def test_the_cost_is_read_once_and_the_scorer_sees_that_figure(self):
+        class Reply:
+            text, reads = "x", 0
+
+            @property
+            def cost_usd(self):
+                Reply.reads += 1
+                return 0.5 if Reply.reads == 1 else 99.0
+
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "c.jsonl"
+            p.write_text('{"id": "a", "input": "q", "scorers": [{"type": "max_cost_usd", "value": 1}]}\n')
+            client = type("C", (), {"call": lambda self, req: Reply()})()
+            out = ev.run_eval({"cases": str(p), "model_under_test": "m", "out_dir": str(Path(d) / "o")}, client)
+        self.assertEqual((Reply.reads, out["manifest"]["cost"]["candidate_usd"]), (1, 0.5))
+        self.assertTrue(out["results"][0]["pass"])
+        self.assertEqual(out["results"][0]["cost_usd"], 0.5)
+
+    def test_usage_keeps_only_token_counts(self):
+        cost, row = self.run_one({"text": "x", "cost_usd": 1.0,
+                                  "usage": {"input_tokens": 3, "note": "kept for 30 days", "x": float("nan")}})
+        self.assertEqual(row["usage"], {"input_tokens": 3})
+        self.assertTrue(row["pass"])
+        for usage in (5, "x", [1], None):
+            cost, row = self.run_one({"text": "x", "cost_usd": 1.0, "usage": usage})
+            self.assertEqual((row["usage"], row["pass"], cost["candidate_usd"]), ({}, True, 1.0), usage)
+
+
+class CostShapeTests(unittest.TestCase):
+    """Fix round 4 (attack): the shapes a provider adapter or a mock can give for a reply and its cost."""
+
+    def cost_of(self, reply):
+        s = ev.Spend()
+        s.add(ev._cost_of(reply))
+        return s.usd(), s.unpriced
+
+    def test_a_mapping_that_is_not_a_dict_is_read(self):
+        import types
+        self.assertEqual(self.cost_of(types.MappingProxyType({"cost_usd": 0.5})), (0.5, 0))
+
+    def test_an_object_with_attributes_is_read(self):
+        self.assertEqual(self.cost_of(ev.Output(cost_usd=0.5)), (0.5, 0))
+        self.assertEqual(self.cost_of(type("R", (), {"cost_usd": 0.25})()), (0.25, 0))
+
+    def test_shapes_with_no_usable_cost_are_unpriced(self):
+        import decimal
+        for reply in ([0.5], "0.5", None, 5, {"usage": {"cost_usd": 0.5}}, {"cost_usd": " 0.5"},
+                      {"cost_usd": "+0.5"}, {"cost_usd": decimal.Decimal("NaN")}, {"cost_usd": decimal.Decimal("-1")},
+                      {"cost_usd": decimal.Decimal("sNaN")}, {"cost_usd": decimal.Decimal("1E-1000000")},
+                      {"cost_usd": 1 + 0j}):
+            with self.subTest(reply=reply):
+                self.assertEqual(self.cost_of(reply), (None, 1))
+
+    def test_a_decimal_or_an_integral_number_is_a_price(self):
+        import decimal
+        import numbers
+
+        class Int64:                            # numpy's integers register as numbers.Integral
+            def __init__(self, v):
+                self.v = v
+
+            def __index__(self):
+                return self.v
+        numbers.Integral.register(Int64)
+        self.assertEqual(self.cost_of({"cost_usd": decimal.Decimal("0.1")}), (0.1, 0))
+        self.assertEqual(self.cost_of({"cost_usd": decimal.Decimal("0E-1000000")}), (0.0, 0))
+        self.assertEqual(self.cost_of({"cost_usd": Int64(2)}), (2.0, 0))
+
+    def test_results_row_cost_is_the_normalised_figure(self):
+        """The row's cost_usd is the priced figure as a float, or null: never a raw string, NaN or Decimal."""
+        import decimal
+        for given, written in ((0.5, 0.5), (decimal.Decimal("0.1"), 0.1), ("1.0", None), (float("nan"), None),
+                               (float("inf"), None), (True, None), ([1], None)):
+            with self.subTest(given=given):
+                _, row = CandidatePathSpendTests.run_one(self, {"text": "x", "cost_usd": given})
+                self.assertEqual(row["cost_usd"], written)
+                self.assertIs(type(row["cost_usd"]), type(written))
+
+
+class ExponentTests(unittest.TestCase):
+    """Fix round 4, F3: a Decimal is never expanded to fixed notation when that costs its exponent. A
+    zero with any exponent is zero; a nonzero value with an exponent outside [-400, 400] is refused (a
+    limit: config error; a cost: unpriced, or beyond float range, refused at the total)."""
+    HUGE_EXP = ("1e999999999999999999", "1e-999999999999999999", "5e+1000000", "1e-1000000")
+
+    def test_adversary_proof_zero_limit_with_a_huge_exponent(self):
+        for lim in ("0e-999999999999999999", "0e+999999999999999999", "-0e-999999999", "0.0e-1000000"):
+            with self.subTest(lim=lim):
+                r = score("max_cost_usd", O("x", cost_usd=0.0), value=lim)
+                self.assertTrue(r["pass"])
+                self.assertLess(len(r["detail"]), 40)
+                self.assertFalse(score("max_cost_usd", O("x", cost_usd=1e-9), value=lim)["pass"])
+
+    def test_nonzero_limits_with_huge_exponents_are_config_errors_with_short_messages(self):
+        for lim in self.HUGE_EXP:
+            with self.subTest(lim=lim):
+                with self.assertRaises(ev.ConfigError) as cm:
+                    score("max_cost_usd", O("x", cost_usd=0.0), value=lim)
+                self.assertLess(len(str(cm.exception)), 200)
+
+    def test_a_long_limit_string_is_not_echoed_whole(self):
+        with self.assertRaises(ev.ConfigError) as cm:
+            score("max_cost_usd", O("x", cost_usd=0.0), value="x" * 100000)
+        self.assertLess(len(str(cm.exception)), 200)
+
+    def test_dec_str_never_expands(self):
+        import decimal
+        for d in ("0E-1000000", "0E+1000000", "1E+1000000", "1E-1000000", "123E-999999", "1" + "0" * 50):
+            with self.subTest(d=d[:12]):
+                self.assertLess(len(ev._dec_str(decimal.Decimal(d))), 40)
+        for d, shown in (("0.0", "0.0"), ("1E-9", "0.000000001"), ("0.1234567890123456789", "0.1234567890123456789"),
+                         ("1E+20", "100000000000000000000"), ("-0.0", "0.0"), ("5E-324", "5.000000E-324"),
+                         ("0E-5", "0.00000"), ("12.5", "12.5")):
+            self.assertEqual(ev._dec_str(decimal.Decimal(d)), shown, d)
+
+    def test_float_and_int_extremes_in_the_manifest(self):
+        """Values at the float and int extremes render as figures or "invalid", never raise."""
+        rows = [{"id": "a", "tags": [], "pass": True, "scores": []}]
+        for v, shown in ((5e-324, "$5.000000E-324"), (1.7976931348623157e308, "$1.797693E+308"), (-0.0, "$0.0"),
+                         (10 ** 308, "$1.000000E+308"), (10 ** 309, "invalid"), (10 ** 5000, "invalid"),
+                         (2 ** 63, "$9223372036854775808")):
+            with self.subTest(v=_label(v)):
+                md = ev.eval_md(rows, {"cost": {"candidate_usd": v, "judge_usd": None, "total_known_usd": 0.0,
+                                                "unpriced_calls": 0}})
+                line = next(l for l in md.splitlines() if l.startswith("- Cost:"))
+                self.assertEqual(line.split("candidate ")[1].split("  judge")[0], shown)
+
+    def test_huge_counts_never_raise(self):
+        rows = [{"id": "a", "tags": [], "pass": True, "scores": []}]
+        for v in (10 ** 5000, 2 ** 64):
+            md = ev.eval_md(rows, {"n": v, "passed": v, "cost": {"unpriced_calls": v}})
+            self.assertIn("- Cases: ", md)
+        md = ev.eval_md(rows, {"n": 10 ** 5000})
+        self.assertIn("- Cases: invalid", md)
+
+    def test_a_huge_exponent_cost_in_a_run(self):
+        import decimal
+        for c, rc in ((decimal.Decimal("1E+1000000"), 2), (decimal.Decimal("1E-1000000"), 0),
+                      (decimal.Decimal("0E-1000000"), 0), (10 ** 5000, 2)):
+            with self.subTest(c=_label(c)), tempfile.TemporaryDirectory() as d:
+                p = Path(d) / "c.jsonl"
+                p.write_text('{"id": "a", "input": "q", "scorers": [{"type": "max_cost_usd", "value": 1}]}\n')
+                client = type("C", (), {"call": lambda self, req: {"text": "x", "cost_usd": c}})()
+                cfg = {"cases": str(p), "model_under_test": "m", "out_dir": str(Path(d) / "o")}
+                if rc == 2:
+                    with self.assertRaises(ev.ConfigError) as cm:
+                        ev.run_eval(cfg, client)
+                    self.assertLess(len(str(cm.exception)), 200)
+                else:
+                    ev.run_eval(cfg, client)
+
+
+class CalibrateSpendTests(unittest.TestCase):
+    """Fix round 4: calibrate reports its judge spend (it used to drop it), and a labelled file it cannot
+    use is refused before any judge call, so no call is made whose spend the report would not carry."""
+    CAND, RUBRIC, MISSING, Priced = CostAccounting.CAND, CostAccounting.RUBRIC, CostAccounting.MISSING, CostAccounting.Priced
+    setUp, tearDown = CostAccounting.setUp, CostAccounting.tearDown
+    CFG = {"model_under_test": "claude-sonnet-5-5", "judge": {"model": "claude-haiku-5-5", "k": 3,
+                                                               "rubric": CostAccounting.RUBRIC}}
+
+    def test_calibrate_reports_its_judge_spend(self):
+        lab = self.d / "l.jsonl"
+        lab.write_text(json.dumps({"id": "a", "output": self.CAND, "human": {"faithful": 1}}) + "\n")
+        rep = ev.calibrate(self.CFG, lab, self.Priced([], [1.0, 1.0, self.MISSING]))
+        self.assertEqual(rep["cost"], {"judge_usd": 2.0, "judge_calls": 3, "unpriced_calls": 1})
+
+    def test_calibrate_counts_a_malformed_judge_reply(self):
+        lab = self.d / "l.jsonl"
+        lab.write_text(json.dumps({"id": "a", "output": self.CAND, "human": {"faithful": 1}}) + "\n")
+        bad = json.dumps({"criteria": [{"id": "faithful", "score": None, "evidence": ""}]})
+        with mock.patch.dict(ev._SIB, {"structured_output": None}):
+            rep = ev.calibrate(self.CFG, lab, self.Priced([], [1.0] * 3, judge_text=bad))
+        self.assertEqual(rep["cost"], {"judge_usd": 3.0, "judge_calls": 3, "unpriced_calls": 0})
+
+    BAD_ROWS = {"not an object": "[1]", "a number": "5", "id unhashable": '{"id": [1], "output": "x", "human": {"faithful": 1}}',
+                "no id": '{"output": "x", "human": {"faithful": 1}}',
+                "no output": '{"id": "b", "human": {"faithful": 1}}',
+                "output not a string": '{"id": "b", "output": 5, "human": {"faithful": 1}}',
+                "human not an object": '{"id": "b", "output": "x", "human": [1]}',
+                "human label not a number": '{"id": "b", "output": "x", "human": {"faithful": "yes"}}',
+                "human label a bool": '{"id": "b", "output": "x", "human": {"faithful": true}}',
+                "human label NaN": '{"id": "b", "output": "x", "human": {"faithful": NaN}}'}
+
+    def test_a_malformed_labelled_row_is_exit_2_before_any_call(self):
+        good = json.dumps({"id": "a", "output": self.CAND, "human": {"faithful": 1}})
+        for name, row in self.BAD_ROWS.items():
+            with self.subTest(row=name):
+                lab = self.d / "l.jsonl"
+                lab.write_text(good + "\n" + row + "\n")
+                client = self.Priced([], [1.0] * 6)
+                with self.assertRaises(ev.ConfigError):
+                    ev.calibrate(self.CFG, lab, client)
+                self.assertEqual(client.calls["judge"], 0)
+
+    def test_no_matching_label_is_refused_before_any_call(self):
+        for text in ("", json.dumps({"id": "a", "output": self.CAND, "human": {"other": 1}}) + "\n"):
+            lab = self.d / "l.jsonl"
+            lab.write_text(text)
+            client = self.Priced([], [1.0] * 3)
+            with self.assertRaises(ev.ConfigError):
+                ev.calibrate(self.CFG, lab, client)
+            self.assertEqual(client.calls["judge"], 0)
+
+    def test_main_calibrate_exit_2_with_a_message(self):
+        cfg = self.d / "e.json"
+        cfg.write_text(json.dumps(self.CFG))
+        mock_path = self.d / "m.json"
+        mock_path.write_text("{}")
+        for name, row in self.BAD_ROWS.items():
+            with self.subTest(row=name):
+                lab = self.d / "l.jsonl"
+                lab.write_text(row + "\n")
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                    rc = ev.main(["calibrate", "--config", str(cfg), "--labelled", str(lab),
+                                  "--mock-responses", str(mock_path)])
+                self.assertEqual(rc, 2)
+                self.assertIn("error:", err.getvalue())
+
+
+class ErrorReplyTests(unittest.TestCase):
+    """Fix round 5, item 1: an error carried by a reply is never lost. A reply with an error is a failed
+    call on every path, counted once with its price. Round 4 rebuilt an Output without its error, so a
+    client returning Output(text="", error="upstream 500") passed an exact "" case."""
+
+    def run_one(self, reply, scorers=None):
+        class Client:
+            def call(self, req):
+                return reply
+
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "c.jsonl"
+            p.write_text(json.dumps({"id": "a", "input": "q", "scorers": scorers or ["exact"], "expected": ""}) + "\n")
+            out = ev.run_eval({"cases": str(p), "model_under_test": "m", "out_dir": str(Path(d) / "o"),
+                               "judge": {"model": "j"}}, Client())
+            files = {f: (Path(d) / "o" / f).read_text() for f in ("results.jsonl", "run.json", "EVAL.md")}
+        return out["manifest"]["cost"], out["results"][0], files
+
+    def test_an_output_with_an_error_fails_and_keeps_the_error_and_price(self):
+        cost, row, _ = self.run_one(ev.Output(text="", error="upstream 500", cost_usd=1.0))
+        self.assertFalse(row["pass"])
+        self.assertEqual(row["error"], "upstream 500")
+        self.assertEqual((cost["candidate_usd"], cost["unpriced_calls"]), (1.0, 0))
+
+    def test_an_error_in_a_mapping_or_an_attribute_fails_too(self):
+        for reply in ({"text": "", "error": "upstream 500", "cost_usd": 1.0},
+                      type("R", (), {"text": "", "error": "upstream 500", "cost_usd": 1.0})()):
+            with self.subTest(reply=type(reply).__name__):
+                cost, row, _ = self.run_one(reply)
+                self.assertEqual((row["pass"], row["error"]), (False, "upstream 500"))
+                self.assertEqual(cost["candidate_usd"], 1.0)
+
+    def test_an_error_that_is_not_a_string_is_recorded_without_its_value(self):
+        cost, row, files = self.run_one({"text": "", "error": {"detail": "kept for 30 days"}, "cost_usd": 1.0})
+        self.assertFalse(row["pass"])
+        self.assertTrue(row["error"])
+        for text in files.values():
+            self.assertNotIn("kept for 30 days", text)
+
+    def test_an_empty_error_is_no_error(self):
+        _, row, _ = self.run_one(ev.Output(text="", error="", cost_usd=1.0))
+        self.assertTrue(row["pass"])
+
+    def test_a_judge_reply_with_an_error_is_an_invalid_sample_and_counted(self):
+        good = json.dumps({"criteria": [{"id": "faithful", "score": 0.9, "evidence": "kept for 30 days"}]})
+
+        class Judge:
+            def call(self, req):
+                return {"text": good, "error": "upstream 500", "cost_usd": 1.0}
+
+        r = ev.run_judge(Judge(), "j", {"id": "c"}, CostAccounting.CAND, {"rubric": CostAccounting.RUBRIC, "k": 1}, "t")
+        self.assertFalse(r["pass"])
+        self.assertIn("1 invalid judge sample", r["detail"])
+        self.assertEqual((r["judge_calls"], r["judge_cost_usd"], r["judge_unpriced"]), (1, 1.0, 0))
+
+
+class JsonEdgeTests(unittest.TestCase):
+    """Fix round 5, item 2: every number written to run.json, results.jsonl, baseline.json or calibrate's
+    report passes one check at the JSON edge, whatever produced it: a non-finite value is refused with
+    exit 2 before any file of the run is written."""
+
+    def test_reviewer_case_candidate_and_judge_at_1_5e308_is_refused_and_writes_nothing(self):
+        """Each spend fits a float; their sum does not. Round 4 wrote "total_known_usd": Infinity."""
+        with tempfile.TemporaryDirectory() as d:
+            t = type("T", (), {"d": Path(d), "RUBRIC": CostAccounting.RUBRIC, "CAND": CostAccounting.CAND})()
+            with self.assertRaises(ev.ConfigError) as cm:
+                CostAccounting.run_cases(t, CostAccounting.Priced([1.5e308], [1.5e308]), k=1)
+            self.assertIn("float range", str(cm.exception))
+            self.assertEqual(list((Path(d) / "o").iterdir()), [])
+
+    def run_cfg(self, d):
+        p = Path(d) / "c.jsonl"
+        p.write_text('{"id": "a", "input": "q", "scorers": ["exact"], "expected": "x"}\n')
+        return {"cases": str(p), "model_under_test": "m", "out_dir": str(Path(d) / "o")}
+
+    def test_a_non_finite_row_value_is_refused_before_any_write(self):
+        for bad in (float("nan"), float("inf")):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(ev, "_cost_field", lambda c: bad):
+                with self.assertRaises(ev.ConfigError):
+                    ev.run_eval(self.run_cfg(d), ev.ScriptedClient({"a": "x"}))
+                self.assertEqual(list((Path(d) / "o").iterdir()), [])
+
+    def test_a_non_finite_manifest_value_is_refused_before_any_write(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(ev.Spend, "usd", lambda self: float("inf")):
+            with self.assertRaises(ev.ConfigError):
+                ev.run_eval(self.run_cfg(d), ev.ScriptedClient({"a": "x"}))
+            self.assertEqual(list((Path(d) / "o").iterdir()), [])
+
+    def test_calibrate_report_with_a_non_finite_value_is_exit_2(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            cfg, lab, m = d / "e.json", d / "l.jsonl", d / "m.json"
+            cfg.write_text(json.dumps(CalibrateSpendTests.CFG))
+            lab.write_text(json.dumps({"id": "a", "output": "x", "human": {"faithful": 1}}) + "\n")
+            m.write_text(json.dumps({"judge:a": [{"criteria": [{"id": "faithful", "score": 0.9, "evidence": "x"}]}]}))
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(ev, "_agree", lambda pairs: float("nan")), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = ev.main(["calibrate", "--config", str(cfg), "--labelled", str(lab), "--mock-responses", str(m)])
+            self.assertEqual(rc, 2, err.getvalue())
+            self.assertNotIn("NaN", out.getvalue())
+
+    def test_baseline_with_a_non_finite_value_is_exit_2_and_not_written(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            r, cfg = d / "r.jsonl", d / "e.json"
+            r.write_text('{"id": "a", "pass": true, "tags": []}\n')
+            cfg.write_text(json.dumps({"cases": "c.jsonl", "model_under_test": "m", "baseline": str(d / "b.json")}))
+            real = ev.make_baseline
+            with mock.patch.object(ev, "make_baseline", lambda *a: dict(real(*a), pass_rate=float("nan"))), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                rc = ev.main(["baseline", "--config", str(cfg), "--by", "x", "--results", str(r)])
+            self.assertEqual(rc, 2)
+            self.assertFalse((d / "b.json").exists())
+
+
+class Round5MinorTests(unittest.TestCase):
+    """Fix round 5, item 3."""
+
+    def test_a_huge_int_limit_is_a_config_error_with_a_short_message(self):
+        with self.assertRaises(ev.ConfigError) as cm:
+            score("max_cost_usd", O("x", cost_usd=0.0), value=10 ** 5000)
+        self.assertLess(len(str(cm.exception)), 200)
+        with self.assertRaises(ev.ConfigError) as cm:
+            score("max_cost_usd", O("x", cost_usd=0.0), value=[10 ** 5000])
+        self.assertLess(len(str(cm.exception)), 200)
+
+    def test_a_nonzero_value_that_underflows_a_float_is_not_a_figure(self):
+        """Chosen rule: a nonzero value float() turns into 0.0 is outside the accepted range, so EVAL.md
+        (exact) and run.json (float) can never disagree on it: unpriced as a cost, refused as a limit."""
+        import decimal
+        s = ev.Spend()
+        s.add(decimal.Decimal("1E-400"))
+        s.add(decimal.Decimal("1E-330"))
+        self.assertEqual((s.usd(), s.unpriced), (None, 2))
+        for lim in ("1e-330", decimal.Decimal("1E-400")):
+            with self.assertRaises(ev.ConfigError, msg=str(lim)):
+                score("max_cost_usd", O("x", cost_usd=0.0), value=lim)
+        self.assertTrue(score("max_cost_usd", O("x", cost_usd=5e-324), value="1e-323")["pass"])   # subnormal: a figure
+
+    def test_eval_md_and_run_json_agree_for_a_tiny_priced_decimal(self):
+        import decimal
+        cost, row, files = ErrorReplyTests.run_one(self, {"text": "", "cost_usd": decimal.Decimal("1E-300")})
+        self.assertEqual(json.loads(files["run.json"])["cost"]["candidate_usd"], 1e-300)
+        self.assertIn("candidate $1.000000E-300", files["EVAL.md"])
+
+    def test_one_bad_criterion_makes_the_whole_judge_sample_invalid(self):
+        """Pinned rule: a judge sample is one reply, read whole. Before Task 10 a sample that failed to
+        parse gave no vote to any criterion (and a bad score crashed the run), so a reply with one bad
+        criterion is treated like one that failed to parse: the valid criteria in it get no vote either."""
+        rubric = [{"id": "a", "criterion": "c"}, {"id": "b", "criterion": "c"}]
+        reply = json.dumps({"criteria": [{"id": "a", "score": 0.9, "evidence": "kept for 30 days"},
+                                         {"id": "b", "score": None, "evidence": ""}]})
+        client = JudgePathSpendTests.Replies([reply])
+        with mock.patch.dict(ev._SIB, {"structured_output": None}):
+            r = ev.run_judge(client, "j", {"id": "c"}, CostAccounting.CAND, {"rubric": rubric, "k": 1}, "t")
+        self.assertEqual(r["criteria"]["a"]["votes"], "0/1")
+        self.assertIn("1 invalid judge sample", r["detail"])
+        self.assertEqual(r["judge_cost_usd"], 1.0)
+
+
+class MalformedResultsRowsParked(unittest.TestCase):
+    """Pre-existing gaps, identical before Task 10, found by the Task 10 re-review and listed for the final
+    review (outside the task, not fixed). gate, diff and baseline read results.jsonl rows without checking
+    them: a malformed row crashes the command with a traceback (exit 1, the code of a gate failure), and
+    gate reports PASS from rows it cannot read. Wanted: exit 2 with a message, never a pass."""
+    ROWS = {
+        "row_not_an_object": ["[1]"],
+        "pass_a_string": ['{"id": "a", "pass": "false", "tags": []}'],
+        "tags_not_iterable": ['{"id": "a", "pass": true, "tags": 5}'],
+        "id_unhashable": ['{"id": [1], "pass": true, "tags": []}'],
+        "empty_file": [],
+        "pass_1": ['{"id": "a", "pass": 1, "tags": []}'],
+        "pass_nan": ['{"id": "a", "pass": NaN, "tags": []}'],
+        "no_id": ['{"pass": true, "tags": []}'],
+    }
+    BROKEN = {"gate": list(ROWS),
+              "diff": ["row_not_an_object", "tags_not_iterable", "id_unhashable", "empty_file"],
+              "baseline": ["row_not_an_object", "pass_a_string", "id_unhashable", "empty_file"]}
+
+    def run_cmd(self, cmd, lines):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            r, good, cfg = d / "r.jsonl", d / "g.jsonl", d / "e.json"
+            r.write_text("".join(l + "\n" for l in lines))
+            good.write_text('{"id": "a", "pass": true, "tags": []}\n')
+            cfg.write_text(json.dumps({"cases": "c.jsonl", "model_under_test": "m", "baseline": str(d / "b.json"),
+                                       "gate": {"require_baseline": False}}))
+            argv = {"gate": ["gate", "--config", str(cfg), "--results", str(r)],
+                    "diff": ["diff", "--a", str(good), "--b", str(r)],
+                    "baseline": ["baseline", "--config", str(cfg), "--by", "x", "--results", str(r)]}[cmd]
+            out, err = io.StringIO(), io.StringIO()
+            try:
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    rc = ev.main(argv)
+            except Exception as e:      # noqa: BLE001 - a traceback exits 1 from the command line
+                rc, err = 1, io.StringIO(f"traceback: {e.__class__.__name__}")
+            return rc, out.getvalue(), err.getvalue()
+
+
+def _parked_row_test(cmd, row):
+    @unittest.expectedFailure
+    def test(self):
+        rc, out, err = self.run_cmd(cmd, self.ROWS[row])
+        self.assertNotIn("GATE PASS", out)
+        self.assertEqual(rc, 2, err)
+        self.assertIn("error:", err)
+    what = ("exits 0 with nothing to compare" if (cmd, row) == ("baseline", "empty_file")
+            else "crashes with a traceback or passes")
+    test.__doc__ = (f"Gap (pre-existing, final review): {cmd} on a results file with {row.replace('_', ' ')} "
+                    f"{what}; wanted exit 2 with a message.")
+    return test
+
+
+for _cmd, _rows in MalformedResultsRowsParked.BROKEN.items():
+    for _row in _rows:
+        setattr(MalformedResultsRowsParked, f"test_{_cmd}_{_row}", _parked_row_test(_cmd, _row))
+
+
+class CostGapsLeftOpen(unittest.TestCase):
+    """Fix round 4 attack: a cost gap found and left open. The test asserts what a user would want."""
+
+    @unittest.expectedFailure
+    def test_a_rational_or_other_real_number_cost_is_a_price(self):
+        """Gap: a cost that is a number but neither a float, an integral type nor a Decimal (a
+        fractions.Fraction, numpy.float32) is counted as unpriced rather than added. It is never added
+        as 0, so no figure is wrong, but the spend is understated as unknown. No adapter in the repo
+        returns one; llm-client returns a float."""
+        import fractions
+        s = ev.Spend()
+        s.add(fractions.Fraction(1, 4))
+        self.assertEqual((s.usd(), s.unpriced), (0.25, 0))
+
+
+class ParkedAtTheRoundCapTask10(unittest.TestCase):
+    """Findings of the final adversary pass on Task 10 (01cd1f7) and one from the last re-review. The
+    fix-round cap was reached, so a controller ruling parked them; each is routed to the final review's
+    fix wave. The tests assert what a user would want."""
+
+    def run_in(self, d, case, client, **cfg):
+        p = Path(d) / "c.jsonl"
+        p.write_text(json.dumps(case) + "\n")
+        return ev.run_eval(dict(cfg, cases=str(p), model_under_test="m", out_dir=str(Path(d) / "o")), client)
+
+    @unittest.expectedFailure
+    def test_a_mapping_reply_with_cost_as_an_attribute_is_priced(self):
+        """Gap (01cd1f7 F1, loses spend): `_get` reads only keys from a reply that is a Mapping, so a
+        UserDict-style reply carrying `cost_usd` (and `text`) as attributes loses all four prices: one
+        candidate and three judge calls at $1 are recorded as 4 unpriced calls and a total of $0. At
+        af984da the candidate's $1 was read from the attribute. Parked at the round cap by a controller
+        ruling; routed to the final review's fix wave."""
+        from collections import UserDict
+
+        class Client:
+            def call(self, req):
+                text = "yes"
+                if req.metadata["purpose"] == "judge":
+                    text = json.dumps({"criteria": [{"id": "r", "score": 1, "evidence": "yes"}]})
+                reply = UserDict(text=text)
+                reply.text, reply.cost_usd = text, 1.0
+                return reply
+
+        judge = {"model": "j", "k": 3, "rubric": [{"id": "r", "criterion": "Says yes"}]}
+        with tempfile.TemporaryDirectory() as d:
+            m = self.run_in(d, {"id": "c", "input": "q", "scorers": ["judge"]}, Client(), judge=judge)["manifest"]
+        self.assertEqual(m["cost"], {"candidate_usd": 1.0, "judge_usd": 3.0, "total_known_usd": 4.0,
+                                     "unpriced_calls": 0})
+        self.assertEqual(m["cost_usd"], 4.0)
+
+    @unittest.expectedFailure
+    def test_a_fractional_latency_above_the_ceiling_fails(self):
+        """Gap (01cd1f7 F2, a verdict regression from round 4): `_to_output` truncates latency_ms with
+        int(), so a reply that took 100.9 ms passes a 100 ms max_latency_ms ceiling ("100ms vs 100.0ms").
+        Before round 4 an Output's latency was kept as given and the case failed. Parked at the round cap
+        by a controller ruling; routed to the final review's fix wave."""
+        client = type("C", (), {"call": lambda self, req: ev.Output(text="ok", latency_ms=100.9)})()
+        with tempfile.TemporaryDirectory() as d:
+            row = self.run_in(d, {"id": "c", "input": "q", "scorers": [{"type": "max_latency_ms", "value": 100}]},
+                              client)["results"][0]
+        self.assertFalse(row["pass"])
+
+    @unittest.expectedFailure
+    def test_a_numeric_string_judge_threshold_is_still_accepted(self):
+        """Gap (01cd1f7 F3, a regression from round 4): `_judge_plan` refuses a threshold given as a
+        numeric string ("0.75") with a ConfigError before any judge call, so a configuration that ran
+        before Task 10 (float() read it) now aborts. Parked at the round cap by a controller ruling;
+        routed to the final review's fix wave."""
+        c = ev.ScriptedClient({"judge:c": {"criteria": [{"id": "r", "score": 0.8, "evidence": "yes"}]}})
+        spec = {"k": 1, "rubric": [{"id": "r", "criterion": "Says yes", "threshold": "0.75"}]}
+        self.assertTrue(ev.run_judge(c, "j", {"id": "c"}, "yes", spec, "q")["pass"])
+
+    @unittest.expectedFailure
+    def test_baseline_refuses_a_results_file_with_nan_or_infinity_tokens(self):
+        """Gap (last re-review of Task 10): `baseline` reads results.jsonl with json.loads, which accepts
+        the non-JSON tokens NaN and Infinity, and copies the file into its snapshot, so a results file no
+        strict reader accepts becomes the pinned baseline. Wanted: exit 2 with a message, and no baseline
+        or snapshot written. Parked at the round cap by a controller ruling; routed to the final review's
+        fix wave."""
+        for token in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(token=token), tempfile.TemporaryDirectory() as d:
+                d = Path(d)
+                r, cfg = d / "r.jsonl", d / "e.json"
+                r.write_text('{"id": "a", "pass": true, "tags": [], "cost_usd": %s}\n' % token)
+                cfg.write_text(json.dumps({"cases": "c.jsonl", "model_under_test": "m", "baseline": str(d / "b.json")}))
+                err = io.StringIO()
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                    rc = ev.main(["baseline", "--config", str(cfg), "--by", "x", "--results", str(r)])
+                self.assertEqual(rc, 2)
+                self.assertIn("error:", err.getvalue())
+                self.assertEqual(sorted(p.name for p in d.iterdir()), ["e.json", "r.jsonl"])
+
+
+def _label(v) -> str:
+    """A subtest label for any value: str() of an int over the interpreter's digit limit raises."""
+    return f"int of {v.bit_length()} bits" if isinstance(v, int) and v.bit_length() > 64 else repr(v)[:24]
+
+
+def _ev_get(o, k):
+    return o.get(k) if isinstance(o, dict) else getattr(o, k, None)
 
 
 OP_DIR = resolve("outbound-privacy", start=MOD, optional=True, fallback="tests that need it are skipped")
