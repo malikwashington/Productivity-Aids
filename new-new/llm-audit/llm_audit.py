@@ -329,6 +329,21 @@ def records(path) -> List[dict]:
     return [r for _, _, r, _ in read_records(path) if r is not None]
 
 
+# The record kinds the report counts as calls: none (an llm-client call) and agent-loop's "model" and
+# "tool". Any other kind - agent-loop's "approval" and "dispatch" records, written just before a tool
+# runs, or a kind added later - stays in the chain and is verified, but is not a call: counting it would
+# count the same tool call twice. The report lists what it did not count.
+CALL_KINDS = (None, "model", "tool")
+
+
+def record_kind(r: dict):
+    """A record's kind: top level (agent-loop's fallback writer) or under extra (AuditLog), else None."""
+    if "kind" in r:
+        return r.get("kind")
+    extra = r.get("extra")
+    return extra.get("kind") if isinstance(extra, dict) else None
+
+
 def _agg(recs, key):
     out: Dict[str, dict] = {}
     for r in recs:
@@ -346,13 +361,19 @@ def _agg(recs, key):
 
 
 def report(path) -> str:
-    recs = records(path)
-    probs = verify(path) if recs else []
+    every = records(path)
+    probs = verify(path) if every else []
+    recs = [r for r in every if record_kind(r) in CALL_KINDS]
+    other: Dict[str, int] = {}
+    for r in every:
+        if record_kind(r) not in CALL_KINDS:
+            k = str(record_kind(r))
+            other[k] = other.get(k, 0) + 1
     lines = ["# LLM audit report", "",
-             f"- Log: `{Path(path).name}`  records: {len(recs)}",
+             f"- Log: `{Path(path).name}`  records: {len(every)}",
              f"- Chain: {'OK' if not probs else f'**{len(probs)} problem(s)** - run verify'}"]
-    if recs:
-        lines.append(f"- Period: {recs[0].get('ts')} .. {recs[-1].get('ts')}")
+    if every:
+        lines.append(f"- Period: {every[0].get('ts')} .. {every[-1].get('ts')}")
         total = sum(r["cost"] for r in recs if isinstance(r.get("cost"), (int, float)))
         lines.append(f"- Total cost: ${total:.4f} (priced calls only)")
     for key, title in (("actor", "By actor"), ("purpose", "By purpose"), ("model", "By model")):
@@ -369,12 +390,16 @@ def report(path) -> str:
         lines += [f"| {k} | {v} |" for k, v in sorted(tools.items(), key=lambda kv: -kv[1])]
     approvals = [r for r in recs if r.get("approval_ref")]
     lines += ["", f"Records with an approval_ref: {len(approvals)}", ""]
+    if other:
+        n = sum(other.values())
+        lines += [f"Not counted as calls: {n} record{'s' if n != 1 else ''} ("
+                  + ", ".join(f"{k} {v}" for k, v in sorted(other.items())) + ")", ""]
     return "\n".join(lines)
 
 
 CSV_COLS = ["seq", "ts", "actor", "purpose", "provider", "model", "input_tokens", "output_tokens",
             "cache_read", "cache_write", "cost", "tool_calls", "approval_ref", "redaction_profile",
-            "content_mode", "prompt_sha256", "response_sha256", "prev_sha256", "sha256"]
+            "content_mode", "prompt_sha256", "response_sha256", "prev_sha256", "sha256", "kind"]
 
 
 def export_csv(path, out) -> int:
@@ -386,6 +411,7 @@ def export_csv(path, out) -> int:
             t = r.get("tokens") or {}
             row = dict(r, **{k: t.get(k) for k in ("input_tokens", "output_tokens", "cache_read", "cache_write")})
             row["tool_calls"] = ";".join(str(x) for x in r.get("tool_calls") or [])
+            row["kind"] = record_kind(r)
             w.writerow(["" if row.get(c) is None else row.get(c) for c in CSV_COLS])
     return len(recs)
 

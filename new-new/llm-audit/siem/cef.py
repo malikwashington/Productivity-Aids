@@ -11,10 +11,13 @@ Usage:
 
 CEF header:  CEF:0|<vendor>|llm-audit|0.1.0|llm.call|LLM call|<severity>|<extensions>
 Severity:    3 normal; 6 when the record carries tool calls; 8 when it carries an approval_ref
-             (something irreversible was approved).
+             (something irreversible was approved). agent-loop's pre-dispatch records (kind approval
+             or dispatch, written just before a tool runs) are severity 5, event tool.cleared "Tool
+             cleared to run", so an approved call is one severity-8 event: its kind tool record.
 Extensions:  rt, suser (actor), act (purpose), cs1 provider, cs2 model, cs3 prompt_sha256,
              cs4 sha256, cn1 seq, cn2 input tokens, cn3 output tokens, cfp1 cost, cs5 tools,
-             cs6 approval_ref.
+             cs6 approval_ref, cat the record kind when it has one (agent-loop: model, approval,
+             dispatch, tool), so the record written before a tool runs is told from the one after.
 Exit codes: 0 ok, 2 bad input.
 """
 from __future__ import annotations
@@ -33,7 +36,12 @@ def esc_ext(v) -> str:
     return (str(v).replace("\\", "\\\\").replace("=", "\\=").replace("\r", "\\r").replace("\n", "\\n"))
 
 
+PRE_DISPATCH_KINDS = ("approval", "dispatch")
+
+
 def severity(rec: dict) -> int:
+    if record_kind(rec) in PRE_DISPATCH_KINDS:
+        return 5
     if rec.get("approval_ref"):
         return 8
     if rec.get("tool_calls"):
@@ -41,9 +49,17 @@ def severity(rec: dict) -> int:
     return 3
 
 
+def record_kind(rec: dict):
+    """Top level (agent-loop's fallback writer) or under extra (llm-audit's AuditLog), else None."""
+    if "kind" in rec:
+        return rec.get("kind")
+    extra = rec.get("extra")
+    return extra.get("kind") if isinstance(extra, dict) else None
+
+
 def format_cef(rec: dict, vendor: str = "<vendor>", product: str = "llm-audit", version: str = "0.1.0") -> str:
     t = rec.get("tokens") or {}
-    ext = [("rt", rec.get("ts")), ("suser", rec.get("actor")), ("act", rec.get("purpose")),
+    ext = [("rt", rec.get("ts")), ("cat", record_kind(rec)), ("suser", rec.get("actor")), ("act", rec.get("purpose")),
            ("cs1Label", "provider"), ("cs1", rec.get("provider")),
            ("cs2Label", "model"), ("cs2", rec.get("model")),
            ("cs3Label", "prompt_sha256"), ("cs3", rec.get("prompt_sha256")),
@@ -55,14 +71,17 @@ def format_cef(rec: dict, vendor: str = "<vendor>", product: str = "llm-audit", 
            ("cs5Label", "tools"), ("cs5", ",".join(str(x) for x in rec.get("tool_calls") or [])),
            ("cs6Label", "approval_ref"), ("cs6", rec.get("approval_ref"))]
     body = " ".join(f"{k}={esc_ext(v)}" for k, v in ext if v not in (None, ""))
+    event, name = (("tool.cleared", "Tool cleared to run") if record_kind(rec) in PRE_DISPATCH_KINDS
+                   else ("llm.call", "LLM call"))
     return "|".join(["CEF:0", esc_header(vendor), esc_header(product), esc_header(version),
-                     "llm.call", "LLM call", str(severity(rec)), body])
+                     event, name, str(severity(rec)), body])
 
 
 def format_syslog(rec: dict, host: str = "-", app: str = "llm-audit", **kw) -> str:
     """RFC 5424: <PRI>1 TIMESTAMP HOST APP PROCID MSGID SD MSG. Facility 13 (log audit)."""
-    pri = 13 * 8 + {3: 6, 6: 5, 8: 4}[severity(rec)]
-    return f"<{pri}>1 {rec.get('ts') or '-'} {host} {app} - llm.call - {format_cef(rec, **kw)}"
+    pri = 13 * 8 + {3: 6, 5: 5, 6: 5, 8: 4}[severity(rec)]
+    msgid = "tool.cleared" if record_kind(rec) in PRE_DISPATCH_KINDS else "llm.call"
+    return f"<{pri}>1 {rec.get('ts') or '-'} {host} {app} - {msgid} - {format_cef(rec, **kw)}"
 
 
 def main(argv=None) -> int:
