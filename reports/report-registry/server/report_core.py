@@ -67,6 +67,14 @@ class Result:
     basis: str = ''      # report_contract's label: certified, governed, or ad hoc: variant of <id>
 
 
+def _returned_type(column) -> str:
+    """The type the driver gave for a result column, upper-cased: type_name, else type_text, else "" (no
+    type returned, which the check accepts). A column object without either attribute is not an error."""
+    name = getattr(column, 'type_name', None)
+    name = getattr(name, 'value', name)
+    return str(name or getattr(column, 'type_text', None) or '').upper()
+
+
 class ReportRegistry:
     def __init__(self, settings: Settings | None = None, client=None):
         self.s = settings or Settings()
@@ -169,7 +177,7 @@ class ReportRegistry:
             msg = resp.status.error.message if resp.status and resp.status.error else str(resp.status.state)
             raise self._readable(Exception(msg))
         cols = [c.name for c in resp.manifest.schema.columns]
-        types = [str(getattr(c.type_name, 'value', c.type_name) or '').upper() for c in resp.manifest.schema.columns]
+        types = [_returned_type(c) for c in resp.manifest.schema.columns]
         rows = list(resp.result.data_array or []) if resp.result else []
         chunk = resp.result.next_chunk_index if resp.result else None
         while chunk is not None and len(rows) <= row_cap:

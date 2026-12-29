@@ -604,12 +604,9 @@ class LateFindingsTest(Case):
                 setattr(column, name, value)
         sx._resp = lambda: response
 
-    @unittest.expectedFailure
     def test_type_text_alone_is_checked_against_the_declared_type(self):
-        """Parked gap (F1): a driver that sends the type only as type_text (type_name null) leaves the column's
-        type unchecked, so a STRING can be labelled certified against an INT declaration. Wanted: a ReportError
-        naming STRING and INT. Parked at the round cap by a controller ruling; routed to the final review's fix
-        wave."""
+        """A driver that sends the type only as type_text (type_name null) has that type checked, so a STRING
+        is refused against an INT declaration with a ReportError naming both."""
         self.declare_with(columns=[{"name": "id", "type": "INT", "label": "ID"}], approved_filters=[])
         sx = FakeStatements([("id", None)], [["x"]])
         self.patched_column(sx, type_name=None, type_text="STRING")
@@ -627,15 +624,33 @@ class LateFindingsTest(Case):
         with self.assertRaises(rc.ReportError):
             self.service(FakeStatements([("id", "STRING")], [["x"]])).run_report("RPT-001", columns=["id"])
 
-    @unittest.expectedFailure
     def test_driver_column_without_type_attributes_still_runs(self):
-        """Parked gap (F3): a driver column with no type_name attribute raises AttributeError in _execute, so a
-        conforming run crashes; the types should be treated as not returned and the run accepted. Parked at the
-        round cap by a controller ruling."""
+        """A driver column with no type_name attribute (and no type_text) means "no type returned": the
+        conforming run is accepted, not crashed."""
         self.declare_with(columns=[{"name": "id", "type": "INT", "label": "ID"}], approved_filters=[])
         sx = FakeStatements([("id", None)], [["1"]])
         self.patched_column(sx, type_name=...)
         self.assertEqual(self.service(sx).run_report("RPT-001").rows, [["1"]])
+
+    def test_the_returned_type_is_read_from_type_name_else_type_text(self):
+        """Whichever field the driver gave is checked: type_name when it has a value, else type_text (also when
+        type_name is missing altogether). A matching type in either field is accepted."""
+        cases = [({"type_name": None, "type_text": "INT"}, True),
+                 ({"type_name": ..., "type_text": "STRING"}, False),
+                 ({"type_name": ..., "type_text": "INT"}, True),
+                 ({"type_name": "", "type_text": "STRING"}, False),
+                 ({"type_name": NS(value="STRING"), "type_text": "INT"}, False),
+                 ({"type_name": NS(value="INT"), "type_text": "STRING"}, True)]
+        for change, accepted in cases:
+            with self.subTest(change=change):
+                self.declare_with(columns=[{"name": "id", "type": "INT", "label": "ID"}], approved_filters=[])
+                sx = FakeStatements([("id", None)], [["1"]])
+                self.patched_column(sx, **change)
+                if accepted:
+                    self.assertEqual(self.service(sx).run_report("RPT-001").rows, [["1"]])
+                else:
+                    with self.assertRaisesRegex(rc.ReportError, "STRING.*INT"):
+                        self.service(sx).run_report("RPT-001")
 
 
 def fake_server_deps() -> dict:
