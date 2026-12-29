@@ -282,7 +282,15 @@ class Rebuild(unittest.TestCase):
             return "old"
         if n.startswith(".corpus-"):
             return "stage"
-        return {"rag.sqlite": "index", ".rag.sqlite.tmp": "tmp"}.get(n, "other")
+        if n.startswith(".rag.sqlite.tmp-"):  # the temporary index is named for its run
+            return "tmp"
+        return {"rag.sqlite": "index"}.get(n, "other")
+
+    def _tmp_index(self):
+        """The temporary index a run left in out/ (it is named for its run), or None."""
+        found = [p for p in self.out.iterdir() if self._kind(p) == "tmp"]
+        self.assertLessEqual(len(found), 1, found)
+        return found[0] if found else None
 
     def _run_failing(self, bi, fail_rename=(), fail_replace=None):
         """fail_rename: (source kind, target kind) pairs whose os.rename raises; fail_replace: exception."""
@@ -339,7 +347,7 @@ class Rebuild(unittest.TestCase):
         self.assertIn(f"inconsistent: previous corpus at {old}, new build at {stage}, index is old; "
                       "nothing was deleted; re-run after checking", err)
         self.assertEqual(hashlib.sha256(idx.read_bytes()).hexdigest(), state[0])
-        self.assertTrue((self.out / ".rag.sqlite.tmp").exists())
+        self.assertIsNotNone(self._tmp_index())
 
     def test_undoing_the_corpus_swap_failing_keeps_everything(self):
         bi, idx, corpus, state = self._publish_env()
@@ -351,7 +359,7 @@ class Rebuild(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in old.iterdir()), state[1])
         self.assertIn(f"inconsistent: previous corpus at {old}, new build at {corpus}, index is old; "
                       "nothing was deleted; re-run after checking", err)
-        self.assertTrue((self.out / ".rag.sqlite.tmp").exists())
+        self.assertIsNotNone(self._tmp_index())
 
     def test_working_replace_with_an_unused_rename_fault_publishes(self):
         # the helper's replace stub once called the patched os.replace and recursed
@@ -577,15 +585,13 @@ class Rebuild(unittest.TestCase):
         bi, idx, corpus, state = self._interrupt_env()
         rc, err = self._run_failing(bi, fail_rename=[("corpus", "stage")], fail_replace=PermissionError("injected"))
         self.assertIn("inconsistent:", err)
-        tmp = self.out / ".rag.sqlite.tmp"
+        tmp = self._tmp_index()
         self.assertEqual(self._disk(state).get("tmp"), "new")
         return bi, state, hashlib.sha256(tmp.read_bytes()).hexdigest()
 
-    @unittest.expectedFailure
     def test_rerun_keeps_a_leftover_tmp_index_until_verified(self):
-        """Open gap: build() unlinks .rag.sqlite.tmp at the start of every build, so after an "inconsistent"
-        report a re-run destroys what may be the only copy of the new index before verifying anything.
-        Wanted: the leftover survives until a state is verified (or the run refuses and names it)."""
+        """The temporary index is named for its run, so after an "inconsistent" report a re-run never
+        deletes the earlier run's temporary index, which may be the only copy of its new index."""
         bi, state, leftover = self._leave_new_index_in_tmp()
         (self.proj / "tools/rag-lite/rag-lite.json").write_text("{not json")  # the re-run fails after build starts
         self._main(bi)
@@ -714,7 +720,7 @@ class Rebuild(unittest.TestCase):
         real_unlink = Path.unlink
 
         def unlink(path, *a, **kw):
-            if path.name == ".rag.sqlite.tmp" and (self.out / "rag.sqlite").exists() \
+            if path.name.startswith(".rag.sqlite.tmp") and (self.out / "rag.sqlite").exists() \
                     and hashlib.sha256((self.out / "rag.sqlite").read_bytes()).hexdigest() != state[0]:
                 raise PermissionError("injected: cannot remove tmp index")
             return real_unlink(path, *a, **kw)
@@ -819,11 +825,9 @@ class Rebuild(unittest.TestCase):
         self.assertIsNone(raised, err)
         self._assert_build_stopped(rc, err, state, src)
 
-    @unittest.expectedFailure
     def test_directory_classification_error_stops_the_build(self):
-        """Open gap (adversary F1 at dc98159): a source folder whose type check fails is taken for a file name
-        and then dropped, so its documents are left out and the rebuild publishes without them. Wanted: the
-        build stops (or the folder is read). Parked at the round cap by a controller ruling; routed to the final review's fix wave."""
+        """A source folder whose type check fails is taken by os.walk for a file name; the walk then finds it
+        is a folder and stops the build, so its documents are never silently left out of a publication."""
         bi, idx, corpus, state = self._publish_env()
         sub = (self.proj / "docs/source/sub").resolve()
         sub.mkdir()
@@ -841,11 +845,9 @@ class Rebuild(unittest.TestCase):
         else:
             self.assertEqual(self._disk(state), self.UNCHANGED)
 
-    @unittest.expectedFailure
     def test_overlapping_failed_build_cannot_strip_the_first_publication(self):
-        """Open gap (adversary F2 at dc98159): a second build on the same out/ that fails removes the shared
-        .rag.sqlite.tmp; the first run then reads "no index before, no index now" as published and exits 0
-        with a corpus and no index. Wanted: both outputs published with exit 0, or neither. Parked at the round cap by a controller ruling; routed to the final review's fix wave."""
+        """A second build on the same out/ that fails cannot remove the first run's temporary index (each run
+        names its own), so the first run publishes both outputs with exit 0, or neither."""
         bi = self._load_script()
         other = Path(self.tmp.name) / "proj-b"
         shutil.copytree(str(self.proj), str(other))
@@ -862,11 +864,9 @@ class Rebuild(unittest.TestCase):
         published = {"corpus", "rag.sqlite"} & {p.name for p in self.out.iterdir()}
         self.assertEqual(published, {"corpus", "rag.sqlite"} if rc == 0 else set(), f"exit {rc}: {err}")
 
-    @unittest.expectedFailure
     def test_directory_symlink_in_sources_is_not_followed(self):
-        """Open gap, a regression from round 5 (adversary F3 at dc98159): the strict walk follows folder
-        symlinks, where rglob did not, so a linked archive brings withdrawn documents back into the corpus.
-        Wanted: a linked folder contributes nothing, as before. Parked at the round cap by a controller ruling; routed to the final review's fix wave."""
+        """The walk does not follow folder links, as rglob did not, so a linked archive cannot bring
+        withdrawn documents back into the corpus."""
         archive = Path(self.tmp.name) / "archive"
         archive.mkdir()
         (archive / "withdrawn.md").write_text("Withdrawn policy text.\n")
@@ -874,6 +874,51 @@ class Rebuild(unittest.TestCase):
         rc, out, err = self.build()
         self.assertEqual(rc, 0, out + err)
         self.assertFalse((self.out / "corpus/linked/withdrawn.md").exists(), "the linked folder was followed")
+
+    def test_no_linked_folder_in_sources_is_followed_but_a_linked_file_is_published(self):
+        """The class rule for links in sources: a link to a folder at any depth, including one back to an
+        ancestor (which would otherwise loop), contributes nothing; a link to a file is redacted and
+        published as before."""
+        archive = Path(self.tmp.name) / "archive"
+        archive.mkdir()
+        (archive / "withdrawn.md").write_text("Withdrawn policy text.\n")
+        (archive / "kept.md").write_text("Kept policy text.\n")
+        deep = self.proj / "docs/source/a/b"
+        deep.mkdir(parents=True)
+        os.symlink(str(archive), str(deep / "linked"))
+        os.symlink(str(self.proj / "docs/source"), str(deep / "loop"))
+        os.symlink(str(archive / "kept.md"), str(self.proj / "docs/source/kept.md"))
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        published = sorted(p.relative_to(self.out / "corpus").as_posix()
+                           for p in (self.out / "corpus").rglob("*") if p.is_file())
+        self.assertIn("kept.md", published)
+        self.assertFalse([p for p in published if "linked" in p or "loop" in p], published)
+
+    def test_each_run_names_its_own_temporary_index(self):
+        """No two runs on one out/ share a temporary index path, so no run's build, cleanup or failure can
+        remove another's."""
+        bi = self._load_script()
+        self.assertNotEqual(bi.Run(self.out).tmp_index, bi.Run(self.out).tmp_index)
+
+    def test_indexer_exiting_0_without_an_index_is_a_failed_build(self):
+        """A build whose indexer exits 0 but leaves no temporary index has nothing to publish: it is a failed
+        build (exit 1, previous outputs unchanged), never "no index before, none now" read as published."""
+        bi, idx, corpus, state = self._interrupt_env()
+        quiet = bi.subprocess.call
+
+        def call(argv, **kw):
+            rc = quiet(argv, **kw)
+            if "index" in argv and "--index" in argv:
+                Path(argv[argv.index("--index") + 1]).unlink()
+            return rc
+
+        rc, raised, err = self._main(bi, mock.patch.object(bi.subprocess, "call", call))
+        self.assertIsNone(raised, err)
+        self.assertEqual(rc, 1, err)
+        self.assertIn("left no index", err)
+        self.assertIn("previous outputs are unchanged (verified)", err)
+        self.assertEqual(self._disk(state), self.UNCHANGED)
 
     def test_unreadable_subfolder_at_depth_2_stops_the_build(self):
         deep = self.proj / "docs/source/a/b"

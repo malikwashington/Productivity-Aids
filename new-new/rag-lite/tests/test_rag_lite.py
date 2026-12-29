@@ -207,11 +207,9 @@ class SourceReadErrors(Base):
         opened.assert_not_called()
         self.assertFalse(idx.exists())
 
-    @unittest.expectedFailure
     def test_directory_classification_error_does_not_bypass_the_collision_check(self):
-        """Open gap (adversary F1 at dc98159): os.walk treats a folder whose type check fails as a file name,
-        the stat then finds a folder and drops it, so a colliding name inside it goes unseen and the build
-        succeeds. Wanted: the collision is refused or the build stops on the error. Parked at the round cap by a controller ruling; routed to the final review's fix wave."""
+        """os.walk takes a folder whose type check fails for a file name; the walk then finds it is a folder
+        and stops on it, so a colliding name inside it cannot go unseen and the build never succeeds."""
         a, b = self.tmp / "ra", self.tmp / "rb"
         for r in (a, b):
             (r / "sub").mkdir(parents=True)
@@ -230,17 +228,51 @@ class SourceReadErrors(Base):
                 return
         self.fail(f"the collision in sub/a.md went unseen and the build succeeded: {stats}")
 
-    @unittest.expectedFailure
     def test_directory_symlink_is_not_followed(self):
-        """Open gap, a regression from round 5 (adversary F3 at dc98159): the strict walk follows folder
-        symlinks (followlinks=True), where rglob did not, so a linked archive brings its documents in.
-        Wanted: a linked folder contributes nothing, as before. Parked at the round cap by a controller ruling; routed to the final review's fix wave."""
+        """The walk does not follow folder links, as rglob did not, so a linked archive contributes
+        nothing to the index."""
         archive = self.tmp / "archive"
         archive.mkdir()
         (archive / "old.md").write_text("# Old\n\nwithdrawn text\n")
         os.symlink(str(archive), str(self.docs / "linked"))
         self.build()
         self.assertNotIn("linked/old.md", self._sources(self.idx))
+
+    def test_no_linked_folder_is_followed_but_a_linked_file_is_read(self):
+        """The class rule for links: a link to a folder (anywhere, including one back to an ancestor, which
+        would otherwise loop) contributes nothing; a link to a file is read as before."""
+        archive = self.tmp / "archive"
+        archive.mkdir()
+        (archive / "old.md").write_text("# Old\n\nwithdrawn text\n")
+        (self.docs / "deep" / "er").mkdir(parents=True)
+        os.symlink(str(archive), str(self.docs / "deep" / "er" / "linked"))
+        os.symlink(str(self.docs), str(self.docs / "deep" / "loop"))
+        os.symlink(str(archive / "old.md"), str(self.docs / "kept.md"))
+        found = [p.relative_to(self.docs).as_posix() for p in rl.walk_files(self.docs)]
+        self.assertIn("kept.md", found)
+        self.assertFalse([f for f in found if f.startswith("deep/")], found)
+        self.build()
+        sources = self._sources(self.idx)
+        self.assertIn("kept.md", sources)
+        self.assertFalse([f for f in sources if "linked" in f or "loop" in f], sources)
+
+    def test_any_entry_the_walk_could_not_classify_stops_it(self):
+        """Not only in the collision check: in a single root, a folder whose type check failed (listed as a
+        file name) makes the walk raise OSError naming it, instead of dropping its documents."""
+        sub = self.docs / "sub"
+        sub.mkdir()
+        (sub / "inside.md").write_text("# In\n\nbody\n")
+        real, fault = os.DirEntry.is_dir, [str(sub)]
+
+        def is_dir(entry, *args, **kwargs):
+            if fault and entry.path == fault[0]:
+                raise OSError(5, "injected: transient I/O error", fault.pop())
+            return real(entry, *args, **kwargs)
+
+        with mock.patch.object(os.DirEntry, "is_dir", is_dir):
+            with self.assertRaises(OSError) as cm:
+                rl.walk_files(self.docs)
+        self.assertIn(str(sub), str(cm.exception))
 
     def test_unreadable_subfolder_at_depth_2_stops_the_build(self):
         deep = self.docs / "a" / "b"

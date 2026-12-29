@@ -66,6 +66,9 @@ def main(argv=None) -> int:
         rc, staged = build(src, run.stage, run.tmp_index, run.index)
         if rc == 0:
             run.index_new = _sha(run.tmp_index)
+            if run.index_new is None:  # nothing to publish: never read "no index before, none now" as done
+                print(f"build_index: the indexer exited 0 but left no index at {run.tmp_index}", file=sys.stderr)
+                rc = 1
     except BaseException as e:
         return finish(run, "build failed", e)
     if rc != 0:
@@ -112,15 +115,20 @@ def build(src: Path, stage: Path, tmp_index: Path, index: Path):
 def _files_under(folder: Path) -> list:
     """Every regular file under folder, sorted. A folder that cannot be listed or an entry that cannot be
     examined raises OSError naming the path, so it fails the build instead of looking empty (Path.rglob
-    and os.walk's default both skip such folders, and --prune would then drop their documents)."""
+    and os.walk's default both skip such folders, and --prune would then drop their documents). A linked
+    folder is not followed and contributes nothing; a link to a file is read. A name the walk listed as a
+    file that is a folder (its type check failed) raises: the walk could not classify it."""
     def fail(err):
         raise err
 
     found = []
-    for parent, _dirs, names in os.walk(str(folder), onerror=fail, followlinks=True):
+    for parent, _dirs, names in os.walk(str(folder), onerror=fail, followlinks=False):
         for name in names:
             p = Path(parent) / name
-            if stat.S_ISREG(os.stat(str(p)).st_mode):  # fifos, sockets and devices are not documents
+            mode = os.stat(str(p)).st_mode
+            if stat.S_ISDIR(mode):
+                raise OSError(f"cannot classify {p}: listed as a file, but it is a folder")
+            if stat.S_ISREG(mode):  # fifos, sockets and devices are not documents
                 found.append(p)
     return sorted(found)
 
@@ -135,8 +143,10 @@ class Run:
     """
 
     def __init__(self, out: Path):
-        self.corpus, self.index, self.tmp_index = out / "corpus", out / "rag.sqlite", out / ".rag.sqlite.tmp"
-        self.aside = out / f".corpus-old-{uuid.uuid4().hex}"  # made for this run, so no other folder is touched
+        self.corpus, self.index = out / "corpus", out / "rag.sqlite"
+        # named for this run, so no other run's build, cleanup or failure touches them
+        self.tmp_index = out / f".rag.sqlite.tmp-{uuid.uuid4().hex}"
+        self.aside = out / f".corpus-old-{uuid.uuid4().hex}"
         self.stage = None
         self.old_id = self.new_id = None  # identity of the previous corpus (None: there was none) and of the build
         self.index_before = self.index_new = None  # sha256 of the index before (None: none) and of the new one

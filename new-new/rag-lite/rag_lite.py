@@ -443,15 +443,20 @@ def _glob(rel: str, pat: str) -> bool:
 def walk_files(root: Path) -> list:
     """Every regular file under root, sorted. A folder that cannot be listed or an entry that cannot be
     examined (a dangling link, a file gone since the listing) raises OSError naming the path: it must not
-    look like a folder with nothing in it. Path.rglob and os.walk's default both skip such folders."""
+    look like a folder with nothing in it. Path.rglob and os.walk's default both skip such folders. A
+    linked folder is not followed and contributes nothing; a link to a file is read. A name the walk
+    listed as a file that is a folder (its type check failed) raises: the walk could not classify it."""
     def fail(err):
         raise err
 
     found = []
-    for folder, _dirs, names in os.walk(str(root), onerror=fail, followlinks=True):
+    for folder, _dirs, names in os.walk(str(root), onerror=fail, followlinks=False):
         for name in names:
             p = Path(folder) / name
-            if stat.S_ISREG(os.stat(str(p)).st_mode):  # fifos, sockets and devices are not documents
+            mode = os.stat(str(p)).st_mode
+            if stat.S_ISDIR(mode):
+                raise OSError(f"cannot classify {p}: listed as a file, but it is a folder")
+            if stat.S_ISREG(mode):  # fifos, sockets and devices are not documents
                 found.append(p)
     return sorted(found)
 
