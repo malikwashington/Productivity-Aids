@@ -58,6 +58,7 @@ import os
 import random
 import re
 import sys
+import threading
 import time
 import urllib.parse
 from dataclasses import asdict, dataclass, field
@@ -346,6 +347,7 @@ def _lib(name: str):
     return _LIBS[name]
 
 
+_FILE_LIBS_LOCK = threading.RLock()     # one execution of a file at a time: Clients built together share one Gate
 _FILE_LIBS: Dict[tuple, Any] = {}       # (resolved file, sha256 of its bytes) -> the module made from it
 
 
@@ -369,24 +371,25 @@ def _lib_file(name: str, export: str):
     except OSError as e:
         raise ConfigError(f"required module {name!r}: cannot read module file {path}: {e}")
     key = (real, hashlib.sha256(source).hexdigest())
-    if key not in _FILE_LIBS:
-        mod = _imported_from(export, *key)
-        if mod is None:
-            # Loaded under the registered path, so the loader sees its .py name even when it is a link.
-            alias = f"{export}_{hashlib.sha256(chr(0).join(key).encode('utf-8')).hexdigest()[:16]}"
-            spec = importlib.util.spec_from_file_location(alias, str(path),
-                                                          loader=SourceFileLoader(alias, str(path)))
-            mod = importlib.util.module_from_spec(spec)
-            sys.modules[alias] = mod    # its dataclasses look the module up by name
-            try:                        # the bytes read above, so the key names what was executed
-                exec(spec.loader.source_to_code(source, str(path)), mod.__dict__)
-            except BaseException as e:  # a SyntaxError, or anything the lib raises importing
-                sys.modules.pop(alias, None)        # no half-built module is left, whatever ended it
-                if not isinstance(e, Exception):
-                    raise                           # SystemExit, KeyboardInterrupt: not a config error
-                raise ConfigError(f"required module {name!r} in {path} could not be imported: "
-                                  f"{type(e).__name__}: {e}")
-        _FILE_LIBS[key] = mod
+    with _FILE_LIBS_LOCK:
+        if key not in _FILE_LIBS:
+            mod = _imported_from(export, *key)
+            if mod is None:
+                # Loaded under the registered path, so the loader sees its .py name even when it is a link.
+                alias = f"{export}_{hashlib.sha256(chr(0).join(key).encode('utf-8')).hexdigest()[:16]}"
+                spec = importlib.util.spec_from_file_location(alias, str(path),
+                                                              loader=SourceFileLoader(alias, str(path)))
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules[alias] = mod    # its dataclasses look the module up by name
+                try:                        # the bytes read above, so the key names what was executed
+                    exec(spec.loader.source_to_code(source, str(path)), mod.__dict__)
+                except BaseException as e:  # a SyntaxError, or anything the lib raises importing
+                    sys.modules.pop(alias, None)        # no half-built module is left, whatever ended it
+                    if not isinstance(e, Exception):
+                        raise                           # SystemExit, KeyboardInterrupt: not a config error
+                    raise ConfigError(f"required module {name!r} in {path} could not be imported: "
+                                      f"{type(e).__name__}: {e}")
+            _FILE_LIBS[key] = mod
     return _FILE_LIBS[key]
 
 
@@ -546,6 +549,8 @@ class Client:
         changes or reuses its dict changes nothing this Client, or a copy of it, decides."""
         cfg = json.loads(json.dumps(DEFAULTS))
         for k, v in _own_copy(config or {}).items():
+            if k == "audit":
+                v = config["audit"]         # a sink the caller handed in on purpose: events go to its list
             if isinstance(v, dict) and isinstance(cfg.get(k), dict):
                 cfg[k].update(v)
             else:
