@@ -253,10 +253,11 @@ def evaluate(cfg: dict, digest: str, to: str, approvers: list, who: str, version
     need = int(e.get("approvals_required", 0))
     who, committer = who.strip(), committer.strip()
     excluded = {identity_key(n) for n in (who, committer)} - {""}
+    excluded_raw = {who, committer} - {""}    # a name whose key is empty (a lone BOM) still matches itself
     distinct = {}                      # key -> the name as first given
     for a in approvers:
         a = a.strip()
-        if a and identity_key(a) not in excluded:
+        if a and a not in excluded_raw and identity_key(a) not in excluded:
             distinct.setdefault(identity_key(a), a)
     given = {identity_key(a) for a in approvers}
     self_note = "".join(" (%s %s not counted)" % (role, name)
@@ -447,6 +448,7 @@ def parse_iso(text: str):
     return None
 
 
+ISO_DATE_RE = re.compile(r"^\s*\d{4}-\d{2}-\d{2}T")   # a suffix that starts like a date-time is a time, never a name
 _TIME_CHARS = frozenset("0123456789TtZzW:+-. ")
 
 
@@ -456,8 +458,8 @@ def parse_approval(item: str) -> tuple:
     Look at the text after the last "@":
       - an ISO-8601 time with a timezone is the approval time, the name is what precedes it;
       - a time without a timezone is refused;
-      - an empty suffix, or one made only of characters a time can contain that does not parse, is a
-        mistyped time and is refused, so it never becomes part of a name;
+      - an empty suffix, one that starts YYYY-MM-DDT, or one made only of characters a time can contain
+        that does not parse, is a mistyped time and is refused, so it never becomes part of a name;
       - anything else leaves the "@" in the name, so an email address works.
     The name left after a time is removed may not itself end in "@" and a time: one time per approval.
     The time is stored in UTC as YYYY-MM-DDTHH:MM:SSZ, the form `deployed_at` uses, so readers that
@@ -468,7 +470,7 @@ def parse_approval(item: str) -> tuple:
     when = _strip_format(unicodedata.normalize("NFKC", when))   # look-alike digits and invisible characters
     ts = parse_iso(when)
     if ts is None:
-        if not when.strip() or set(when) <= _TIME_CHARS:
+        if not when.strip() or set(when) <= _TIME_CHARS or ISO_DATE_RE.match(when):
             raise ConfigError("--approved-by time is not ISO-8601: %r" % item)
         return item.strip(), None
     if ts.tzinfo is None:

@@ -826,9 +826,8 @@ class SuffixSpellingTest(unittest.TestCase):
         return rc in (1, 2) and dp.deploy_and_smoke.call_count == 0 and dp.append_ledger.call_count == 0
 
     # -- parked at the round cap: the committer still counts as an approver (found in re-review of 7ad7b18)
-    @unittest.expectedFailure
     def test_gap_arabic_indic_digits_in_the_time(self):
-        """Open, parked at the round cap by a controller ruling: NFKC does not map Arabic-Indic digits to
+        """Closed by refusing any suffix that starts YYYY-MM-DDT (was open): NFKC does not map Arabic-Indic digits to
         ASCII, so the suffix is neither a time nor only time characters and stays in the name; the committer
         approves. A fix would normalise the whole argument before splitting (NFKC, Unicode decimal digits to
         ASCII, Cc and Cf removed), or refuse any name with a time-shaped tail after an "@"."""
@@ -843,17 +842,15 @@ class SuffixSpellingTest(unittest.TestCase):
         for at in ("\uff20", "\ufe6b"):
             self.assertTrue(self.refused("dev-1" + at + "2026-12-28T12:00:00Z"), repr(at))
 
-    @unittest.expectedFailure
     def test_gap_control_character_after_the_time(self):
-        """Open, parked at the round cap by a controller ruling: the suffix normalisation removes Cf only, so
+        """Closed by refusing any suffix that starts YYYY-MM-DDT (was open): the suffix normalisation removes Cf only, so
         a control character (Cc) in or after the time leaves a suffix that is not a time. A fix would
         normalise the whole argument before splitting (NFKC, Unicode decimal digits to ASCII, Cc and Cf
         removed), or refuse any name with a time-shaped tail after an "@"."""
         self.assertTrue(self.refused("dev-1@2026-12-28T12:00:00Z\x01"))
 
-    @unittest.expectedFailure
     def test_gap_minus_sign_in_the_time_offset(self):
-        """Open (minor), parked at the round cap by a controller ruling: an offset written with U+2212 is not
+        """Closed by refusing any suffix that starts YYYY-MM-DDT (was open): an offset written with U+2212 is not
         mapped to "-", so the suffix is not a time. A fix would normalise the whole argument before splitting
         (NFKC, Unicode decimal digits to ASCII, Cc and Cf removed), or refuse any name with a time-shaped
         tail after an "@"."""
@@ -892,14 +889,71 @@ class SuffixSpellingTest(unittest.TestCase):
 
     # -- the same two on the 3.9 floor: found while writing the pins above, open, not fixed in this pass
     @unittest.skipUnless(sys.version_info < (3, 11), "only the 3.9 floor is affected")
-    @unittest.expectedFailure
     def test_gap_py39_comma_fraction_and_trailing_nul(self):
-        """Open on python 3.9 (found during the coverage pass; the module's floor): fromisoformat there accepts
+        """Closed by refusing any suffix that starts YYYY-MM-DDT (was open on 3.9): fromisoformat there accepts
         neither a comma fraction nor a trailing NUL, so those suffixes stay in the name and the committer
         approves. Same fix direction: normalise the whole argument (Cc and Cf removed, comma to dot) before
         splitting."""
         for tail in ("2026-12-28T12:00:00,5Z", "2026-12-28T12:00:00Z\x00"):
             self.assertTrue(self.refused("dev-1@" + tail), tail)
+
+
+class RecheckT11Test(unittest.TestCase):
+    """Findings of the recheck at 1152f21: two regressions undone, one pre-existing gap pinned."""
+
+    def test_f1_zoned_timestamp_with_region_name_is_refused(self):
+        """At 15a6e0f an approval suffix that starts YYYY-MM-DDT and does not parse exited 2; the zoned form
+        `...-05:00[America/New_York]` must not become part of the name, or the committer counts as approver."""
+        for item in ("dev-1@2026-12-28T12:00:00-05:00[America/New_York]", "dev-1@2026-12-28Tgarbage"):
+            with self.assertRaises(dp.ConfigError, msg=item):
+                dp.parse_approval(item)
+
+    def test_f3_bom_only_identity_cannot_approve_itself(self):
+        """At 15a6e0f an approver exactly equal to the deployer did not count; a lone BOM has an empty
+        identity key, which must not let it count."""
+        gates = dp.evaluate({"envs": [{"name": "prod", "approvals_required": 1}], "_ledger": Path("none.jsonl")},
+                            GOOD, "prod", ["\ufeff"], "\ufeff", "", "")
+        ok, detail = dict((g, (ok, d)) for g, ok, d in gates)["approvals"]
+        self.assertFalse(ok, detail)
+        self.assertIn("0 of 1", detail)
+        gates = dp.evaluate({"envs": [{"name": "prod", "approvals_required": 1}], "_ledger": Path("none.jsonl")},
+                            GOOD, "prod", ["\ufeff"], "ops", "", "\ufeff")
+        self.assertFalse(dict((g, ok) for g, ok, d in gates)["approvals"])
+
+    @unittest.expectedFailure
+    def test_f2_unterminated_ledger_is_not_certified_as_recorded(self):
+        """Pre-existing (deploy-evidence appends after an unterminated last line; promote then reports
+        `evidence: recorded` for a ledger the verifier rejects). Wanted: exit 0 with a readable ledger, or
+        exit 3 with `evidence: incomplete`."""
+        import subprocess
+        root = MODULE.parents[1]
+        evidence = root / "new-new/deploy-evidence/deploy_evidence.py"
+        golden = evidence.parent / "tests/golden_ledger.jsonl"
+        window = root / "new-new/change-window/change-window.example.json"
+
+        def call(script, *args):
+            return subprocess.run([sys.executable, "-B", str(script)] + [str(a) for a in args],
+                                  capture_output=True, text=True, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+
+        with tempfile.TemporaryDirectory() as folder:
+            d = Path(folder)
+            ledger = d / "evidence.jsonl"
+            ledger.write_bytes(golden.read_bytes().splitlines()[0])
+            self.assertEqual(call(evidence, "verify", "--ledger", ledger).returncode, 0)
+            noop = [sys.executable, "-B", "-c", "pass"]
+            config = d / "promote.json"
+            config.write_text(json.dumps({"envs": [{"name": "dev", "approvals_required": 0}], "deploy": noop,
+                                          "smoke": noop, "evidence_ledger": str(ledger),
+                                          "hooks": {"change_window_args": ["--config", str(window)]}}),
+                              encoding="utf-8")
+            result = call(MODULE / "deploy_promote.py", "apply", "--config", config, "--artifact", "b" * 64,
+                          "--to", "dev", "--who", "ops", "--apply")
+            after = call(evidence, "verify", "--ledger", ledger)
+            if result.returncode == 0:
+                self.assertEqual(after.returncode, 0, "certified an unreadable ledger")
+            else:
+                self.assertEqual(result.returncode, 3)
+                self.assertIn("evidence: incomplete", result.stdout)
 
 
 if __name__ == "__main__":
