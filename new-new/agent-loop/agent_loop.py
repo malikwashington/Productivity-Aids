@@ -40,7 +40,6 @@ Exit codes: 0 completed, 1 stopped early (budget, loop, refusal) - partial repor
 from __future__ import annotations
 
 import argparse
-import copy
 import datetime as dt
 import decimal
 import hashlib
@@ -830,9 +829,9 @@ class Agent:
         return d, None
 
     @staticmethod
-    def _changed(tool: Tool, effect: Any, handler: Callable, args: Any, args_sha256: str,
-                 config: dict, config_sig: Optional[str]) -> Optional[str]:
-        """What changed since run_tool read it, or None. Run just before the handler is called."""
+    def _changed(tool: Tool, effect: Any, handler: Callable, args: Any, args_sha256: str) -> Optional[str]:
+        """What changed since run_tool read it, or None. Run just before the handler is called. The
+        tool's config is not compared: the approver never sees it, and a handler may keep state there."""
         try:
             now_effect = tool.effect
             if not (now_effect is effect or (type(now_effect) is str and type(effect) is str and now_effect == effect)):
@@ -841,8 +840,6 @@ class Agent:
                 return "the tool's handler"
             if sha256_text(canonical(args)) != args_sha256:
                 return "the call's arguments"
-            if config_sig is not None and canonical(config) != config_sig:
-                return "the tool's config"
         except Exception as e:      # noqa: BLE001
             return f"the call could not be checked again ({_failure(e)})"
         return None
@@ -858,11 +855,9 @@ class Agent:
         # the dispatch all use these values, and _changed() checks them again just before the handler.
         audit = self.audit
         try:
+            # the handler gets dict(tool.config): nested values are shared, so state a handler keeps
+            # there (a duplicate-send list, a rate limiter, a client) carries to the next call
             effect, handler, config = tool.effect, tool.handler, dict(tool.config)
-            try:        # the handler gets a deep copy; a value that cannot be copied is compared instead
-                config, config_sig = copy.deepcopy(config), None
-            except Exception:       # noqa: BLE001
-                config_sig = canonical(config)
         except Exception as e:      # noqa: BLE001
             entry.update(decision="deny", is_error=True, policy_error=f"the tool could not be read: {_failure(e)}")
             return f"The action {name!r} was denied by policy. Do not retry it.", True, entry
@@ -910,7 +905,7 @@ class Agent:
                     entry["policy_error"] = f"the dispatch could not be audited, so the tool did not run: {_failure(e)}"
                     decision = "deny"
         if decision in ("allow", "approved"):
-            changed = self._changed(tool, effect, handler, args, entry["args_sha256"], config, config_sig)
+            changed = self._changed(tool, effect, handler, args, entry["args_sha256"])
             if changed:
                 entry["policy_error"] = f"{changed} changed between the decision and the dispatch, so the tool did not run"
                 if decision == "approved":      # not honoured: paired with its approval record, not counted

@@ -1928,34 +1928,6 @@ class ApproverRound5(unittest.TestCase):
                                                                 setattr(a, "decide", lambda tool: "allow")))
         self.assertEqual(ran, [["model", "dispatch"]])
 
-    # ---- (b) the config the handler gets is the one read at the start
-    def test_a_nested_config_value_changed_during_the_approval_does_not_reach_the_handler(self):
-        seen = []
-        tool = echo_tool("t", "irreversible", lambda a, c: seen.append(c["limits"]["max"]) or "done")
-        tool.config = {"limits": {"max": 1}}
-
-        def appr(r):
-            tool.config["limits"]["max"] = 999
-            return True, "CHG-7"
-        rep = self.agent({"t": tool}, [turn(("t", {"x": "1"})), turn(text="ok")], approver=appr).run("t")
-        self.assertEqual((rep["tool_log"][0]["decision"], seen), ("approved", [1]))
-
-    def test_a_non_copyable_config_changed_during_the_approval_is_denied(self):
-        seen = []
-        tool = echo_tool("t", "irreversible", lambda a, c: seen.append(c["limits"]["max"]) or "done")
-        tool.config = {"limits": {"max": 1}, "lock": threading.Lock()}
-
-        def appr(r):
-            tool.config["limits"]["max"] = 999
-            return True, "CHG-7"
-        rep = self.agent({"t": tool}, [turn(("t", {"x": "1"})), turn(text="ok")], approver=appr).run("t")
-        entry = rep["tool_log"][0]
-        self.assertEqual((entry["decision"], seen), ("deny", []))
-        self.assertIn("config", entry["policy_error"])
-        rep = self.agent({"t": tool}, [turn(("t", {"x": "2"})), turn(text="ok")],
-                         approver=lambda r: (True, "CHG-8")).run("t")
-        self.assertEqual((rep["tool_log"][0]["decision"], seen), ("approved", [999]))   # unchanged: it runs
-
     # ---- (c) an approval superseded by the re-check is paired, not counted
     def test_a_superseded_approval_is_named_in_the_tool_record(self):
         sink = Sink()
@@ -2187,11 +2159,9 @@ class ParkedAtRoundCap(unittest.TestCase):
                                          (True, "CHG-7"))
 
     # ---- 3. a non-copyable config's comparison uses str()
-    @unittest.expectedFailure
     def test_a_lock_taken_during_the_approval_does_not_deny_the_call(self):
-        """Wanted: the tool runs. Parked at task 14's round cap: a config that cannot be deep-copied is
-        compared by canonical JSON, which shows a lock by str(), and str() of a lock includes whether it
-        is held, so a shared lock that another thread takes during the approval wait denies the call."""
+        """The tool runs: the config is not compared before dispatch, so a shared lock that the
+        application takes during the approval wait (which changes the lock's str()) denies nothing."""
         lock, ran = threading.Lock(), []
         tool = al.Tool("w", "", {"type": "object"}, "write", lambda a, c: ran.append(True) or "ok", config={"l": lock})
 
@@ -2227,13 +2197,10 @@ class FinalAdversaryParked(unittest.TestCase):
         self.d = self._d.name
         self.addCleanup(self._d.cleanup)
 
-    @unittest.expectedFailure
     def test_a_handler_keeping_state_in_its_config_sees_it_on_the_next_call(self):
-        """Gap (849b4ad F1): the handler gets a deep copy of tool.config, so state a handler keeps in a nested
-        config value (here a duplicate-send list) is lost after every call, and the same message is sent
-        twice. At ad9c76d the handler got dict(tool.config), which shared nested values across calls.
-        A regression from round 5 (minor b). Parked at the round cap by a controller ruling; routed to the
-        final review's fix wave."""
+        """The handler gets dict(tool.config), which shares nested values across calls, so state a handler
+        keeps in a nested config value (here a duplicate-send list) is seen on the next call and the same
+        message is sent once."""
         sent = []
 
         def send(args, ctx):
@@ -2247,6 +2214,43 @@ class FinalAdversaryParked(unittest.TestCase):
                          request_cls=al._Req, policy={"write": "allow"})
         report = agent.run("send")
         self.assertEqual((report["status"], sent), ("completed", [7]))
+
+    def test_every_nested_config_value_reaches_the_handler_as_the_same_object(self):
+        """The class rule behind the test above: whatever a nested config value is (a list, a dict, a
+        lock, a client-like object that cannot be copied), the handler gets that object itself on every
+        call, never a copy, and a config holding it is never compared or denied."""
+        class Client:
+            def __deepcopy__(self, memo):
+                raise TypeError("not copyable")
+
+        values = {"list": [], "dict": {}, "lock": threading.Lock(), "client": Client()}
+        seen = []
+        tool = al.Tool("w", "", {"type": "object"}, "write", lambda a, c: seen.append(c) or "ok", dict(values))
+        calls = [{"id": k, "name": "w", "input": {"n": k}} for k in ("a", "b")]
+        agent = al.Agent(al.MockClient([{"tool_calls": calls}, {"text": "done"}]), {"w": tool}, model="m",
+                         request_cls=al._Req, policy={"write": "allow"})
+        report = agent.run("go")
+        self.assertEqual([e["decision"] for e in report["tool_log"]], ["allow", "allow"])
+        self.assertEqual(len(seen), 2)
+        for got in seen:
+            for key, value in values.items():
+                self.assertIs(got[key], value, key)
+
+    def test_a_config_changed_during_the_approval_does_not_deny_the_call(self):
+        """The approver never sees the config, so a nested config value changed while the approval is
+        pending (by the application, or by a handler on another thread) does not deny an approved
+        call; the handler sees the value as it is when it runs."""
+        seen = []
+        tool = al.Tool("w", "", {"type": "object"}, "irreversible",
+                       lambda a, c: seen.append(c["limits"]["max"]) or "ok", {"limits": {"max": 1}})
+
+        def appr(r):
+            tool.config["limits"]["max"] = 999
+            return True, "CHG-7"
+        agent = al.Agent(None, {"w": tool}, model="m", request_cls=al._Req, approver=appr)
+        entry = agent.run_tool({"name": "w", "input": {}}, 1)[2]
+        self.assertEqual((entry["decision"], seen), ("approved", [999]))
+        self.assertNotIn("policy_error", entry)
 
     @unittest.expectedFailure
     def test_one_slow_read_does_not_stop_the_polls(self):
