@@ -82,6 +82,8 @@ These are prioritized by the consequence of relying on the result. Reproductions
 
 [`reports/report-registry/server/report_contract.py:406–425`](reports/report-registry/server/report_contract.py#L406) · [`reports/report-registry/server/report_core.py:283–284,319–350`](reports/report-registry/server/report_core.py#L283)
 
+*Fixed in part in 3fb88dd, 3f11da8, 0ddbecd (reliability plan Task 1). Still open: a driver that returns fewer types than columns leaves the rest unchecked; SHORT, BYTE and DEC cannot be declared as types; wrong-typed definition or caller values raise raw errors; each has an expected-failure test in reports/report-registry/tests.*
+
 **A display limit changes report sign-off.** A keyed CSV test had two changed names and only the first difference classified. Changing only `--max-diffs` gave these outcomes.
 
 | Limit | Reported outcome | Exit |
@@ -94,17 +96,25 @@ The warning about truncation does not prevent automation from accepting the resu
 
 [`reports/reference-compare/reference_compare.py:245–259,281–314`](reports/reference-compare/reference_compare.py#L245)
 
+*Fixed in part in 7b67d34, 35d24a8 (reliability plan Task 2). Still open: a negative `--max-diffs` is accepted; memory grows with the number of differences, not the limit; a diffs file written before `key_format` and read by the other tool can tag a different difference; each has an expected-failure test in reports/reference-compare/tests and new-new/recon/tests.*
+
 **Spreadsheet parity can succeed without evidence.** An empty link list passed under default coverage. In another fixture an unlinked formula fell out of coverage when its cached value disappeared. Require at least one comparison and distinguish a missing cache from a formula known to return an empty string. Report incomplete coverage separately.
 
 [`xlkit/parity.py:56–58,143–145,160–191`](xlkit/parity.py#L56)
+
+*Fixed in part in a0dd39f (reliability plan Task 3). Still open: absolute (`$B$1`) and lower-case references read blank; cells without an `r` attribute collide and duplicate addresses are not errors; a broken package raises KeyError or ParseError instead of exit 2; each has an expected-failure test in xlkit/tests.*
 
 **A withdrawn document can remain searchable.** In a fresh generated RAG project, three sample documents were indexed. After moving retention.md outside the source tree and rebuilding, the script reported two documents, the index reported three unchanged files, and retention.md ranked first. The script reuses a redacted staging directory. Pruning sees the obsolete copy as a current source. Build a fresh staging directory and atomically publish a verified replacement. Test removal, rename and failed rebuilds. A second probe showed two roots with the same relative filename can overwrite each other. Add a root identifier or reject collisions.
 
 [`new-new/project-forge/templates/rag-app/scripts/build_index.py:33–45`](new-new/project-forge/templates/rag-app/scripts/build_index.py#L33) · [`new-new/rag-lite/rag_lite.py:442–452,492–535`](new-new/rag-lite/rag_lite.py#L442)
 
+*Fixed in part in 1c2804d, c8bcf0e (reliability plan Task 4). Still open: the indexer's exit 2 is reported as 1; an interrupt at four points escapes without the state report; an output or staging folder that cannot be made ends in a traceback; each has an expected-failure test in new-new/rag-lite/tests and the rag-app template tests.*
+
 **Privacy decisions are uneven across callers.** The central model client requires a policy or explicit opt-out with an approval reference. Independent embedding adapters and the Claude CLI runner lack the same mandatory step. Evaluation results store a 300-character output preview. A known data-quality sampling issue can also leave a value visible when the classification belongs to another object. Apply one policy at outbound calls and retained outputs, then test with recognizable synthetic values. Default to withholding ambiguous samples.
 
 [`new-new/llm-client/llm_client.py:519–549`](new-new/llm-client/llm_client.py#L519) · [`llmkit/embed.py:222–250`](llmkit/embed.py#L222) · [`llmkit/runners.py:42–57`](llmkit/runners.py#L42) · [`new-new/llm-eval/llm_eval.py:544`](new-new/llm-eval/llm_eval.py#L544) · [`new-new/dq-assert/dq_assert.py:378–388`](new-new/dq-assert/dq_assert.py#L378)
+
+*Fixed in part in ac6cec2, 1ffd12b, 72903af, with 62c3569 and 4ed1197 (reliability plan Tasks 5, 6, 7). Still open: an email split across two text blocks goes out on the Anthropic adapter; the llm-client and llmkit loaders give separate `Gate` classes; a card cut short by an overlapping detection shows twelve digits in a preview; each has an expected-failure test in new-new/llm-client/tests, llmkit/tests, new-new/llm-eval/tests and new-new/dq-assert/tests.*
 
 ### Before automating paid calls or writes
 
@@ -112,21 +122,30 @@ The warning about truncation does not prevent automation from accepting the resu
 
 [`new-new/workflow-runner/workflow_runner.py:655–707,725–747`](new-new/workflow-runner/workflow_runner.py#L655)
 
+*Fixed in part in 1eaba75, 3239c97 (reliability plan Task 8). Still open: a write step that provably never ran (missing module, bad arguments, missing binary) still goes to review; an exception message with a lone surrogate leaves the run `running`; a killed process on Windows looks like an ordinary exit; each has an expected-failure test in new-new/workflow-runner/tests.*
+
 **An agent can overshoot its stated budget.** A simulated response consumed 10 tokens and $2 against limits of five tokens and $1. The loop returned completed. A variant also dispatched a tool before the next budget check. Reserve projected spend with the client where possible, cap the request and check actual usage before completion or tool dispatch.
 
 [`new-new/agent-loop/agent_loop.py:438–498`](new-new/agent-loop/agent_loop.py#L438)
+
+*Fixed in part in 5818825, 843a10e (reliability plan Task 9). Still open: a non-numeric `max_cost_usd` raises instead of exiting 2; a call that ran can be logged `budget_stopped`; with both 5-minute and 1-hour cache writes and no aggregate, one is dropped; each has an expected-failure test in new-new/agent-loop/tests. A usage key the loop does not know now stops the run.*
 
 **Evaluation totals omit judge costs.** One simulated candidate and three judge calls at $1 each produced a $1 run manifest. Report separate candidate and judge usage, total known spend, and the number of unpriced calls. The generated RAG example also tests scripted prompt cases independently of its runtime retrieval and answer path. Add one evaluation that replays the actual serving path and checks evidence for each required claim.
 
 [`new-new/llm-eval/llm_eval.py:398,525–554`](new-new/llm-eval/llm_eval.py#L398) · `new-new/project-forge/templates/rag-app/ci.json:17–22` · [`new-new/rag-lite/rag_lite.py:755–787`](new-new/rag-lite/rag_lite.py#L755)
 
+*Fixed in part in 2164854, a79e594 (reliability plan Task 10). Still open: a reply that is a mapping and carries its cost as an attribute, or a `Fraction` cost, is counted unpriced; `gate`, `diff`, `baseline` and `calibrate` crash or pass on hand-edited malformed result rows; each has an expected-failure test in new-new/llm-eval/tests.*
+
 **A successful deployment can still have an approval or evidence problem.** In the shipped integration test, a committer approves their own change, simulated promotion succeeds and subsequent checks flag it. A failed evidence hook can produce a warning while promotion exits successfully. If independent approval is required, check the verified identities before deployment. Record release health and evidence completeness as distinct results, and require both for sign-off.
 
 [`new-new/_integration/tests/test_seam_promote_evidence_sod.py:74–83`](new-new/_integration/tests/test_seam_promote_evidence_sod.py#L74) · [`new-new/deploy-promote/deploy_promote.py:334–348,477–479`](new-new/deploy-promote/deploy_promote.py#L334)
 
+*Fixed in part in 695be6f (reliability plan Task 11). Still open: look-alike spellings of the `@time` suffix (Arabic-Indic digits, full-width `@`, minus sign) leave the time in the name, so a committer who writes them is counted as independent; who and committer are stored unstripped; each has an expected-failure test in new-new/deploy-promote/tests.*
+
 ## What to change in the engineering workflow
 
 - **Align every gate with the shared rules.** `libs/ground-rules` distinguishes invalid, inconclusive and failing inputs. Extend that discipline to the older CLIs. A synthetic empty test stage in `new-new/ci-entrypoint/ci.py` succeeded. In [`new-v3/capabilities/freshness_window.py:165–181`](new-v3/capabilities/freshness_window.py#L165), a future timestamp still qualified as ready. Test absence, truncation, unexpected input and stale data at the public entry points.
+  *Fixed in part in b9e6eca, cac11bd (reliability plan Task 12): the empty `ci.py` stage is now exit 2. Still open: `--preset` with a missing `--config` runs the preset alone; a config value nested 600 deep exits 1; each has an expected-failure test in new-new/ci-entrypoint/tests. The `freshness_window.py` future-timestamp case was not in the plan.*
 - **Make deployment instructions executable.** Forty registry entries declare required dependencies. Copying only llmkit and importing llmkit.llm failed because the registry was absent. Its five direct dependencies expand to eight required modules. Generate a self-contained export with a minimal registry and test it outside the original checkout. Preserve copy-only instructions for genuinely independent tools.
 - **Reconcile the root README with the registry.** Put six recipes and three complete workflows up front. Mark the maturity of each integration and the command that last proved it. The 68 Forge manifests all say 0.1.0, so version alone conveys little readiness. Keep design history in the plans and current status in one generated inventory.
 - **Run a meaningful CI matrix.** Check the minimum and current Python, add a job with optional SQL, workbook and AI dependencies, and exercise Windows and PowerShell separately. Include the Node report suites and evidence self-tests. Require coverage of each expected suite in at least one job. Record explicit reasons for legitimate platform skips.
@@ -206,3 +225,5 @@ python3 -B new-new/project-forge/forge.py new --recipe rag-app --name review-rag
   python3 -B tools/rag-lite/rag_lite.py query --index out/rag.sqlite --q 'how long are request records retained' -k 1 --json
 )
 ```
+
+*Note, 2026-12-28.* Phase 1 of the roadmap was executed on branch `fix/reliability` by the reliability plan (docs/superpowers/plans/2026-12-28-reliability.md). Each task was checked, reviewed and attacked by a second model; no task passed the adversarial seat cleanly. The remaining gaps are recorded as expected-failure tests: 115 `expectedFailure` lines in the tree, against 0 at 15a6e0f, so 115 added by this plan. Task 14 (agent-loop: a partial or unreadable approval file is not an approval) was added during the run and has no finding above. The whole-repo gate, the ledger check and the six demo recipes pass on Python 3.14 and 3.9.
