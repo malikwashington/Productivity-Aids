@@ -24,3 +24,26 @@ Rule on each conflict it surfaces — the spec is the binding authority, the
 plan is its argument — record the ruling beside its row, and dispatch
 Task 1. The review loop remains the net for conflicts that only emerge from
 implementation.
+
+## The trust boundary
+
+Before dispatching Task 1, write `<workspace>/threat-model.md`. The adversary
+package cannot be built without it. It is two lists, each line naming a
+concrete input of this plan's code:
+
+```
+## Untrusted: an attack may use these
+- <files the tools read: which ones, in what format>
+- <command-line arguments and environment variables>
+- <data from outside the process: a provider's JSON reply, a database row>
+
+## Trusted: a failure that needs one of these is not a finding
+- <objects the caller's own in-process code builds and passes in: adapters,
+  handlers, config objects, subclasses of built-in types>
+- <files only the repository's own maintainers write: which ones>
+- <anyone who can already do the thing the code guards>
+```
+
+Take each line from the spec where it speaks. Where it is silent, decide,
+and ledger each decision as a `Ruling:`. Hand the file's path to every
+implementer and every fix round. It grows only by ledgered rulings.

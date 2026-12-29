@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# adversary-package - the adversarial verifier's only input: the task brief and the
-# task's full diff, BASE..HEAD, with no commit messages, no implementer report, no
-# review and no earlier findings. The adversary must judge the code, not the
-# account of it.
+# adversary-package - the adversarial verifier's only input: the plan's trust
+# boundary, the task brief and the task's full diff, BASE..HEAD, with no commit
+# messages, no implementer report, no review and no earlier findings. The adversary
+# must judge the code, not the account of it, and the change, not the product.
+#
+# The trust boundary is <workspace>/threat-model.md, written by the pre-flight scan.
+# Without it the adversary has no way to tell an attack from an input nobody can
+# send, so there is no package without it.
 #
 # Usage: adversary-package PLAN_FILE N BASE HEAD
 # Writes <workspace>/task-<N>-adversary-<head7>.md and prints its path.
@@ -18,10 +22,20 @@ here=$(cd "$(dirname "$0")" && pwd)
 dir=$("${BASH:-bash}" "$here/sdd-workspace" "$plan")
 brief="$dir/task-$n-brief.md"
 [ -f "$brief" ] || "${BASH:-bash}" "$here/task-brief" "$plan" "$n" "$brief" >/dev/null
+model="$dir/threat-model.md"
+if [ ! -s "$model" ]; then
+  echo "adversary-package: no trust boundary at $model" >&2
+  echo "  write it first (references/preflight.md, 'The trust boundary')" >&2
+  exit 2
+fi
 h7=$(git rev-parse --short=7 "$head")
 out="$dir/task-$n-adversary-$h7.md"
 
 {
+  echo "# The trust boundary"
+  echo
+  cat "$model"
+  echo
   echo "# Task $n: what was required"
   echo
   cat "$brief"

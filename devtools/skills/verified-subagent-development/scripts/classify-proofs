@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# classify-proofs - say what each adversary proof is a finding ABOUT, by running it at
+# the commits that bound the work: the task's HEAD, the task's BASE and, on a fix
+# round, the head the previous round left. A proof that fails the same way before the
+# task started is about the product, not about the work done.
+#
+# Usage: classify-proofs PROOFS_FILE OUTFILE BASE [PREV_HEAD]
+#   Run from the worktree, at the task's HEAD with a clean tree.
+#   PROOFS_FILE  as for run-checks --proofs: "[F1] PROOFS=<abs dir> <command>"
+#   BASE         the commit the task started from
+#   PREV_HEAD    on a fix round: the head the previous adversary pass judged
+#
+# Per proof, one line:
+#   FIX_REGRESSION  fails at HEAD, held at PREV_HEAD: the last fix round broke it
+#   REGRESSION      fails at HEAD, held at BASE: the task broke it
+#   NEW_CODE        fails at HEAD, cannot run at BASE: it tests code the task added
+#   SAME_AT_BASE    fails at HEAD and at BASE in the same way: the task did not cause
+#                   it; it counts only if the task text required the behaviour
+#   UNPROVED        does not fail at HEAD, or the proof itself is broken
+# Exit 1 if any proof is FIX_REGRESSION, REGRESSION or NEW_CODE; 3 if the only
+# candidates are SAME_AT_BASE (the controller checks each against the brief); else 0.
+#
+# OUTFILE gets the three runs' full output; OUTFILE.head/.base/.prev hold each run.
+set -u
+
+if [ $# -lt 3 ] || [ $# -gt 4 ]; then
+  echo "usage: classify-proofs PROOFS_FILE OUTFILE BASE [PREV_HEAD]" >&2
+  exit 2
+fi
+list=$1 out=$2 base=$3 prev=${4:-}
+here=$(cd "$(dirname "$0")" && pwd)
+[ -f "$list" ] || { echo "classify-proofs: no such file: $list" >&2; exit 2; }
+list=$(cd "$(dirname "$list")" && pwd)/$(basename "$list")
+git rev-parse --verify -q "$base^{commit}" >/dev/null || { echo "classify-proofs: not a commit: $base" >&2; exit 2; }
+if [ -n "$prev" ]; then
+  git rev-parse --verify -q "$prev^{commit}" >/dev/null || { echo "classify-proofs: not a commit: $prev" >&2; exit 2; }
+fi
+
+# One status word per proof, in file order.
+statuses() { grep -E '^(REPRODUCED|NOT_REPRODUCED|BROKEN) ' "$1" | awk '{print $1}'; }
+
+# Run the proofs in a throwaway checkout of COMMIT; summary lines go to SUMMARY.
+run_at() {
+  local commit=$1 log=$2 summary=$3 wt
+  wt=$(mktemp -d)
+  rmdir "$wt"
+  if ! git worktree add --detach -q "$wt" "$commit" >/dev/null 2>&1; then
+    echo "classify-proofs: cannot check out $commit" >&2
+    return 2
+  fi
+  (cd "$wt" && "${BASH:-bash}" "$here/run-checks" --proofs "$list" "$log") >"$summary" 2>&1
+  git worktree remove --force "$wt" >/dev/null 2>&1 || rm -rf "$wt"
+  git worktree prune >/dev/null 2>&1
+  return 0
+}
+
+sum_head=$(mktemp) sum_base=$(mktemp) sum_prev=$(mktemp)
+trap 'rm -f "$sum_head" "$sum_base" "$sum_prev"' EXIT
+
+"${BASH:-bash}" "$here/run-checks" --proofs "$list" "$out.head" >"$sum_head" 2>&1
+run_at "$base" "$out.base" "$sum_base" || exit 2
+if [ -n "$prev" ]; then run_at "$prev" "$out.prev" "$sum_prev" || exit 2; fi
+
+h7=$(git rev-parse --short=7 HEAD)
+b7=$(git rev-parse --short=7 "$base")
+p7=""
+[ -n "$prev" ] && p7=$(git rev-parse --short=7 "$prev")
+{
+  echo "# classify-proofs: HEAD $h7, BASE $b7${p7:+, PREV $p7}"
+  for f in "$out.head" "$out.base" ${prev:+"$out.prev"}; do
+    echo
+    echo "#### $f"
+    cat "$f" 2>/dev/null
+  done
+} >"$out"
+
+ids=$(grep -Ev '^[[:space:]]*(#|$)' "$list" | awk '{ if (match($0, /^\[[^]]+\]/)) print substr($0, RSTART, RLENGTH); else print "[" NR "]" }')
+n=$(printf '%s\n' "$ids" | grep -c .)
+at_head=$(statuses "$sum_head")
+at_base=$(statuses "$sum_base")
+at_prev=""
+[ -n "$prev" ] && at_prev=$(statuses "$sum_prev")
+
+if [ "$(printf '%s\n' "$at_head" | grep -c .)" -ne "$n" ] || [ "$(printf '%s\n' "$at_base" | grep -c .)" -ne "$n" ]; then
+  echo "classify-proofs: a run did not report every proof; see $out" >&2
+  exit 2
+fi
+
+block=0 same=0 i=0
+while [ "$i" -lt "$n" ]; do
+  i=$((i + 1))
+  id=$(printf '%s\n' "$ids" | sed -n "${i}p")
+  sh=$(printf '%s\n' "$at_head" | sed -n "${i}p")
+  sb=$(printf '%s\n' "$at_base" | sed -n "${i}p")
+  sp=""
+  [ -n "$prev" ] && sp=$(printf '%s\n' "$at_prev" | sed -n "${i}p")
+  if [ "$sh" != REPRODUCED ]; then
+    c=UNPROVED; why="at $h7: $sh"
+  elif [ "$sp" = NOT_REPRODUCED ]; then
+    c=FIX_REGRESSION; why="held at $p7, fails at $h7"; block=$((block + 1))
+  elif [ "$sb" = NOT_REPRODUCED ]; then
+    c=REGRESSION; why="held at $b7, fails at $h7"; block=$((block + 1))
+  elif [ "$sb" = BROKEN ]; then
+    c=NEW_CODE; why="cannot run at $b7, fails at $h7"; block=$((block + 1))
+  else
+    c=SAME_AT_BASE; why="fails at $b7 and at $h7"; same=$((same + 1))
+  fi
+  printf '%s %s (%s)\n' "$c" "$id" "$why"
+done
+
+echo "CLASSIFIED: $block caused by the work, $same the same at base, of $n at $h7; full output in $out"
+[ "$block" -gt 0 ] && exit 1
+[ "$same" -gt 0 ] && exit 3
+exit 0

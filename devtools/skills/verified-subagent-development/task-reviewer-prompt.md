@@ -91,6 +91,19 @@ Subagent (general-purpose):
     Re-running the suite to regenerate what you failed to read is not
     verification; illegibility of the evidence is not invalidation of it.
 
+    ## Scope: The Work Done
+
+    You are reviewing what this diff changed, against what the task asked
+    for. You are not reviewing the product the change lands in. A defect in
+    code this diff did not add or change, which the task did not ask to
+    change, is not a finding against the task: list it in one line under
+    "Pre-existing (not this task)" at the end of your report. It carries no
+    severity and does not affect either verdict.
+
+    The trust boundary is [THREAT_MODEL_FILE]. Missing handling for an input
+    it lists as trusted is not a finding. Handling the diff ADDS for such an
+    input is an Extra under Part 1.
+
     ## Part 1: Spec Compliance
 
     Compare the diff against What Was Requested:
@@ -175,6 +188,9 @@ Subagent (general-purpose):
 
     #### Critical (Must Fix)
     #### Important (Should Fix)
+    #### Pre-existing (not this task)
+    [One line each: defects in code the diff did not change. "None" if none.]
+
     #### Minor (Nice to Have)
 
     For each issue: file:line, what's wrong, why it matters, how to fix

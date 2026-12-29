@@ -15,6 +15,15 @@ Subagent (general-purpose):
     Read your task brief first: [BRIEF_FILE]
     It contains the full task text from the plan.
 
+    Then read the trust boundary: [THREAT_MODEL_FILE]
+    It lists which inputs an attacker can supply and which only trusted
+    code can. Validate what it lists as untrusted. Add no handling for what
+    it lists as trusted.
+
+    Your scope is the task. A defect you find in code the task does not ask
+    you to change goes in your report under "Pre-existing"; you do not fix
+    it.
+
     ## Context
 
     [Scene-setting: where this fits, dependencies, architectural context]

@@ -81,8 +81,8 @@ digraph process {
         "Checks PASS?" [shape=diamond];
         "Generate review package, dispatch task reviewer (./task-reviewer-prompt.md)" [shape=box];
         "Spec ✅ and quality approved?" [shape=diamond];
-        "Blind adversary on the whole task (./adversary-prompt.md); run its proofs" [shape=box];
-        "Any proof REPRODUCED?" [shape=diamond];
+        "Blind adversary on the task's diff (./adversary-prompt.md); classify its proofs" [shape=box];
+        "Any finding blocks?" [shape=diamond];
         "Fix loop: read references/fix-loop.md before every round" [shape=box];
         "Append completion to ledger, mark todo complete" [shape=box];
     }
@@ -103,11 +103,11 @@ digraph process {
     "Checks PASS?" -> "Generate review package, dispatch task reviewer (./task-reviewer-prompt.md)" [label="PASS"];
     "Checks PASS?" -> "Fix loop: read references/fix-loop.md before every round" [label="FAIL, or UNEVALUATED you cannot fix"];
     "Generate review package, dispatch task reviewer (./task-reviewer-prompt.md)" -> "Spec ✅ and quality approved?";
-    "Spec ✅ and quality approved?" -> "Blind adversary on the whole task (./adversary-prompt.md); run its proofs" [label="yes"];
+    "Spec ✅ and quality approved?" -> "Blind adversary on the task's diff (./adversary-prompt.md); classify its proofs" [label="yes"];
     "Spec ✅ and quality approved?" -> "Fix loop: read references/fix-loop.md before every round" [label="no"];
-    "Blind adversary on the whole task (./adversary-prompt.md); run its proofs" -> "Any proof REPRODUCED?";
-    "Any proof REPRODUCED?" -> "Append completion to ledger, mark todo complete" [label="no: green"];
-    "Any proof REPRODUCED?" -> "Fix loop: read references/fix-loop.md before every round" [label="yes"];
+    "Blind adversary on the task's diff (./adversary-prompt.md); classify its proofs" -> "Any finding blocks?";
+    "Any finding blocks?" -> "Append completion to ledger, mark todo complete" [label="no: green"];
+    "Any finding blocks?" -> "Fix loop: read references/fix-loop.md before every round" [label="yes"];
     "Fix loop: read references/fix-loop.md before every round" -> "Run checks (scripts/run-checks)" [label="new commit: all three seats again"];
     "Fix loop: read references/fix-loop.md before every round" -> "Append completion to ledger, mark todo complete" [label="parked at the cap: NOT green"];
     "Append completion to ledger, mark todo complete" -> "More tasks remain?";
@@ -154,8 +154,10 @@ against it. A plan with no reachable spec gets a ledger note saying so —
 rulings made without one are provisional.
 
 Before dispatching Task 1, read [references/preflight.md](references/preflight.md)
-and run the conflict scan it describes. Its table and rulings go in the
-ledger.
+and do both things it describes: the conflict scan, whose table and rulings
+go in the ledger, and the trust boundary, `<workspace>/threat-model.md`,
+which says which inputs an attack may use. Every implementer dispatch and
+every fix message carries that file's path.
 
 ## Model Selection
 
@@ -286,11 +288,18 @@ are the ones you run yourself. The task review is below. The adversary comes
 last: [adversary-prompt.md](adversary-prompt.md).
 
 The adversary's only input is the file `scripts/adversary-package` writes:
-the brief and the whole task's diff. It never gets the implementer's report,
+the trust boundary, the brief and the whole task's diff. It never gets the implementer's report,
 the review, the check logs, its own or another adversary's earlier findings,
 or your suspicions. You run its proofs with `scripts/run-checks --proofs`,
-and only a REPRODUCED proof counts as a finding. Its own claim that something
-fails is not evidence.
+and you sort its proofs with `scripts/classify-proofs`. A finding blocks only
+when the task's work caused it, its input comes from the untrusted side of
+the trust boundary, and ordinary use reaches it (the severity floor); the table is "What blocks" in verification.md. The
+adversary's own claim that something fails is not evidence.
+
+**Every seat judges the work done, not the product.** The task's diff is the
+subject of the checks, the review and the adversary; the branch's diff is
+the subject of the final review. A defect that was there before the task
+started is a ledger line and a test, for a later plan.
 
 Per-task reviews are task-scoped gates. The broad review happens once, at the
 final whole-branch review. Never skip the task review, and never accept a
@@ -308,9 +317,10 @@ needed.
   call. Use the BASE you recorded before dispatching the implementer —
   never `HEAD~1`, which silently truncates multi-commit tasks. Never
   dispatch a task reviewer without a diff file.
-- **Reviewer inputs:** the task reviewer gets three paths — the same brief
-  file, the report file, and the review package — plus the global
-  constraints that bind the task.
+- **Reviewer inputs:** the task reviewer gets four paths — the same brief
+  file, the report file, the review package and the trust boundary
+  (`<workspace>/threat-model.md`) — plus the global constraints that bind
+  the task.
 - The global-constraints block you hand the reviewer is its attention
   lens. Copy the binding requirements verbatim from the plan's Global
   Constraints section or the spec: exact values, exact formats, and the
@@ -339,9 +349,9 @@ Template: [task-reviewer-prompt.md](task-reviewer-prompt.md)
 The loop triggers when:
 - the checks FAIL;
 - the review reports spec ❌, a Critical or Important finding, or a ⚠️ item you confirmed as a real gap;
-- an adversary proof REPRODUCES.
+- an adversary finding blocks (verification.md, "What blocks").
 
-Hand the implementer the failing check lines and log path, or the reproduced
+Hand the implementer the failing check lines and log path, or the blocking
 finding with its proof file and command. A fix round's new commit goes back
 through all three seats.
 
@@ -356,7 +366,7 @@ When one commit has passed the checks, the review and the adversary — or
 every open finding is parked with a ruling at the cap — append the completion
 line to the ledger in the same message as your other bookkeeping:
 
-- `Task <N>: complete, green at <head7> (commits <base7>..<head7>; checks PASS, review clean, adversary 0 reproduced)`
+- `Task <N>: complete, green at <head7> (commits <base7>..<head7>; checks PASS, review clean, adversary 0 blocking)`
 - `Task <N>: complete, NOT green (commits <base7>..<head7>, <K> parked; <seat> never passed)` after a
   tripped breaker
 
@@ -384,7 +394,13 @@ covers the whole-branch review, its single fix wave, and how you finish.
 | "Ledger bookkeeping is overhead" | The ledger is what survives compaction. Controllers without one have re-dispatched entire completed task sequences. |
 | "The implementer's report shows the tests passing" | A report is a claim. Seat 1 is your own run of the checks, at the commit, with skips counted as UNEVALUATED. |
 | "Give the adversary the report and the earlier finding so it can check the fix" | That makes it a reviewer of the account, not an attacker of the code. It gets the adversary package only. Old proofs re-run as checks in seat 1. |
-| "The adversary says REPRODUCED, so it's a finding" | Run the proof yourself with `run-checks --proofs`. A proof that did not reproduce or that errored is unproved: log it, don't block on it. |
+| "The adversary says REPRODUCED, so it's a finding" | Run the proofs yourself with `classify-proofs`. A proof that did not reproduce or that errored is unproved: log it, don't block on it. |
+| "It reproduces, and it's a real bug, so it blocks" | Real is not the test. Did this task's work cause it, and can an untrusted input reach it? Same at BASE and not in the brief: `pre-existing`, with a test. Needs a trusted object: `out of model`. Neither blocks. |
+| "While we're in here, fix the old bug the adversary found too" | That is the product, not the work. It widens the diff, and the next adversary pass attacks the wider diff. Ledger it and test it. |
+| "The fix broke something small, one more patch closes it" | `FIX_REGRESSION` means revert and park. A patch on a patch is how rounds 4 and 5 leave the code worse than round 3 did. |
+| "It fails open, so it blocks, however odd the input" | The floor is about the input. A limit of 10^17 dollars or a value nested 600 deep is `below the floor`: a ledger line and a test. A plausible input that fails open always blocks. |
+| "Guard it anyway, defense in depth costs nothing" | Every guard is new code for the next pass to break. A fix adds nothing for inputs the trust boundary lists as trusted. |
+| "The spec doesn't say what's trusted, so everything is an attack" | Then you rule on it in pre-flight and write threat-model.md. No package is built without it. |
 | "Only the fix changed, so verify just the fix diff" | A verdict belongs to one commit. The new commit gets the full checks and a fresh adversary over the whole task. |
 | "Run the verifier and the adversary in parallel to save time" | The seats are ordered. An adversary on code that fails its checks is wasted, and its findings get tangled with the check failures. |
 | "Codex isn't available, so skip the adversary" | Use a same-family adversary and mark it. A seat that did not run is never a pass. |

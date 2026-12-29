@@ -2,10 +2,43 @@
 
 Part of verified-subagent-development. One of the three seats failed: the
 checks FAILed, the task review reported spec ❌, a Critical or Important
-finding, or a ⚠️ item you confirmed as a real gap, or an adversary proof
-REPRODUCED. A reproduced finding enters the loop as Important at least. Its
-proof file and proof command go to the implementer verbatim, and the
-implementer adds the proof to the task's tests.
+finding, or a ⚠️ item you confirmed as a real gap, or an adversary finding
+blocks (verification.md, "What blocks"). A blocking finding enters the loop
+as Important at least. Its proof file and proof command go to the
+implementer verbatim, and the implementer adds the proof to the task's tests.
+Findings that do not block — pre-existing, out of model, below the floor,
+unproved — never enter the loop: they are ledger lines and tests.
+
+## A fix is the smallest change that closes its finding
+
+Every fix message carries these three lines, with the path filled in:
+
+- Close each finding with the smallest change that makes its proof pass.
+- Change no behavior the findings do not name, and fix nothing that was
+  already wrong before this task: that is outside the work.
+- Read [THREAT_MODEL_FILE]. Add no handling for an input it lists as
+  trusted.
+
+Each line of a fix is new work the next adversary pass attacks. A fix that
+guards against more than its finding is how a round produces the next
+round's findings.
+
+## A fix that breaks something is reverted, not patched
+
+When `classify-proofs` prints `FIX_REGRESSION`, the last round's fix broke
+something that held before it. The next round is a revert:
+
+1. Dispatch the implementer to revert the change that served the finding
+   whose fix caused the regression: `git revert` when the commit holds only
+   that fix, else the smallest edit that restores the previous head's
+   behavior. The regression's proof goes into the task's checks.
+2. Park the finding that fix was for:
+   `Task <N>: parked — <finding> — Ruling: real; its fix broke <what>; reverted at <head7>`,
+   with an expected-failure test that states the wanted behavior.
+3. The revert is a round. It goes through all three seats like any other.
+
+A second fix on top of a fix that regressed is not allowed. The finding had
+its attempt; it goes to the final review with both sides on record.
 
 Before the loop starts, two routes leave it immediately:
 
@@ -56,7 +89,9 @@ minors — they never extend the loop.
 **After the re-review says ADDRESSED,** the new HEAD is a new version. Run
 seats 1 and 3 again in full, as [verification.md](verification.md) says
 under "After any fix": checks at the new HEAD, then a fresh, blind adversary
-over the whole task. Anything that fails there opens the next round.
+over the whole task, classified against BASE and the previous head. A
+finding that blocks there opens the next round; one that does not block is a
+ledger line and a test, and the task is green.
 
 **After each round,** append to the ledger:
 `Task <N>: fix round <R>/5 (<X> addressed, <Y> open — <finding one-liners>; commits <a7>..<b7>)`

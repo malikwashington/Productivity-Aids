@@ -15,6 +15,16 @@ through that skill's base directory. Point the reviewer at the ledger's
 deferred-minor, parked, `adversary unproved` and `NOT green` lines, so it can
 triage which must be fixed before merge.
 
+The final review has the same scope as every other seat: the work the branch
+did, MERGE_BASE to HEAD. Put these two sentences in its dispatch, with the
+paths filled in: "You are reviewing what this branch changed, not the
+product it changed. A defect that is the same at [MERGE_BASE] goes under
+'Pre-existing' and is never a must-fix; the trust boundary is
+[THREAT_MODEL_FILE], and a failure that needs a trusted input goes under
+'Out of model'." The ledger's `pre-existing`, `out of model` and `below the floor` lines are
+for a later plan: list them in the final message, and do not send them to
+the fix wave.
+
 If the final whole-branch review returns findings, dispatch ONE fix subagent
 with the complete findings list — not one fixer per finding.
 Per-finding fixers each rebuild context and re-run suites; a real
