@@ -108,10 +108,21 @@ def render_parts(parts, redact) -> tuple[str, list]:
     if isinstance(parts, (str, bytes)) or not isinstance(parts, (list, tuple)):
         raise TypeError("parts must be a list or tuple of str, Json and FencedJson parts")
     out, values = [], []
-    for part in parts:
+    parts = list(parts)
+    i = 0
+    while i < len(parts):
+        part = parts[i]
         if isinstance(part, str):
-            out.append(redact(part))
-        elif isinstance(part, Json):
+            # Adjacent text parts are one text: a value split across them (an address in two
+            # chunks) is only recognisable once they are joined, so redact the joined run.
+            j = i
+            while j < len(parts) and isinstance(parts[j], str):
+                j += 1
+            out.append(redact("".join(parts[i:j])))
+            i = j
+            continue
+        i += 1
+        if isinstance(part, Json):
             indent = part.indent
             if indent is not None and (type(indent) is not int or not 0 <= indent <= 8):
                 raise ValueError(f"Json indent must be None or an int from 0 to 8, got {indent!r}")
@@ -196,6 +207,7 @@ _MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]*")
 # to carry no prompt text, JSON or file reference.
 _EXTRA_FLAGS = {
     "--bare": None,
+    "--no-session-persistence": None,
     "--verbose": None,
     "--max-turns": re.compile(r"[0-9]+"),
     "--fallback-model": _NAME,

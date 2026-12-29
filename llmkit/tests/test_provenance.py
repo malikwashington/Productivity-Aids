@@ -303,6 +303,12 @@ class CliTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             judge.judge_items(items, impostor, attempts=1, log=lambda *_: None)
 
+    def test_build_prompt_returns_an_encodable_string(self):
+        """Regression: the public build_prompt returned a string holding the fenced sources
+        at the base; the parts the judge sends come from build_parts."""
+        prompt = judge.build_prompt(["Sales rose 5%."], [{"id": "item-0001", "text": "Sales rose."}])
+        self.assertIn(b"Sales rose 5%.", prompt.encode("utf-8"))
+
     def test_a_duplicate_or_non_string_id_raises_outside_the_retry_loop(self):
         """Pins current behaviour: build_prompt raises ValueError for a repeated or non-string
         statement id before any attempt, so judge_items raises instead of reporting a failed
