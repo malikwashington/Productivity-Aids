@@ -826,9 +826,8 @@ class SuffixSpellingTest(unittest.TestCase):
         return rc in (1, 2) and dp.deploy_and_smoke.call_count == 0 and dp.append_ledger.call_count == 0
 
     # -- parked at the round cap: the committer still counts as an approver (found in re-review of 7ad7b18)
-    @unittest.expectedFailure
     def test_gap_arabic_indic_digits_in_the_time(self):
-        """Open, parked at the round cap by a controller ruling: NFKC does not map Arabic-Indic digits to
+        """Closed by refusing any suffix that starts YYYY-MM-DDT (was open): NFKC does not map Arabic-Indic digits to
         ASCII, so the suffix is neither a time nor only time characters and stays in the name; the committer
         approves. A fix would normalise the whole argument before splitting (NFKC, Unicode decimal digits to
         ASCII, Cc and Cf removed), or refuse any name with a time-shaped tail after an "@"."""
@@ -843,17 +842,15 @@ class SuffixSpellingTest(unittest.TestCase):
         for at in ("\uff20", "\ufe6b"):
             self.assertTrue(self.refused("dev-1" + at + "2026-12-28T12:00:00Z"), repr(at))
 
-    @unittest.expectedFailure
     def test_gap_control_character_after_the_time(self):
-        """Open, parked at the round cap by a controller ruling: the suffix normalisation removes Cf only, so
+        """Closed by refusing any suffix that starts YYYY-MM-DDT (was open): the suffix normalisation removes Cf only, so
         a control character (Cc) in or after the time leaves a suffix that is not a time. A fix would
         normalise the whole argument before splitting (NFKC, Unicode decimal digits to ASCII, Cc and Cf
         removed), or refuse any name with a time-shaped tail after an "@"."""
         self.assertTrue(self.refused("dev-1@2026-12-28T12:00:00Z\x01"))
 
-    @unittest.expectedFailure
     def test_gap_minus_sign_in_the_time_offset(self):
-        """Open (minor), parked at the round cap by a controller ruling: an offset written with U+2212 is not
+        """Closed by refusing any suffix that starts YYYY-MM-DDT (was open): an offset written with U+2212 is not
         mapped to "-", so the suffix is not a time. A fix would normalise the whole argument before splitting
         (NFKC, Unicode decimal digits to ASCII, Cc and Cf removed), or refuse any name with a time-shaped
         tail after an "@"."""
@@ -892,9 +889,8 @@ class SuffixSpellingTest(unittest.TestCase):
 
     # -- the same two on the 3.9 floor: found while writing the pins above, open, not fixed in this pass
     @unittest.skipUnless(sys.version_info < (3, 11), "only the 3.9 floor is affected")
-    @unittest.expectedFailure
     def test_gap_py39_comma_fraction_and_trailing_nul(self):
-        """Open on python 3.9 (found during the coverage pass; the module's floor): fromisoformat there accepts
+        """Closed by refusing any suffix that starts YYYY-MM-DDT (was open on 3.9): fromisoformat there accepts
         neither a comma fraction nor a trailing NUL, so those suffixes stay in the name and the committer
         approves. Same fix direction: normalise the whole argument (Cc and Cf removed, comma to dot) before
         splitting."""
