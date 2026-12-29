@@ -407,5 +407,22 @@ class RecordKinds(unittest.TestCase):
         self.assertNotIn("cat=", cef.format_cef({"seq": 1}))             # an llm-client record has no kind
 
 
+class PreDispatchSeverity(unittest.TestCase):
+    """An approved call is one severity-8 event (the tool record); the record written before the tool
+    runs is a severity-5 'tool cleared to run' event."""
+
+    def test_an_approved_call_is_one_severity_8_event(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = la.AuditLog(Path(d) / "a.jsonl")
+            base = {"actor": "agent-loop", "purpose": "p", "model": "m", "tool_calls": ["t"]}
+            log.append(dict(base, kind="approval", approval_ref="CHG-7"))
+            log.append(dict(base, kind="dispatch"))
+            log.append(dict(base, kind="tool", approval_ref="CHG-7"))
+            lines = [cef.format_cef(r) for r in la.records(Path(d) / "a.jsonl")]
+        self.assertEqual([l.split("|")[6] for l in lines], ["5", "5", "8"])
+        self.assertEqual([l.split("|")[4] for l in lines], ["tool.cleared", "tool.cleared", "llm.call"])
+        self.assertTrue(cef.format_syslog({"kind": "approval", "ts": "t"}).startswith("<109>1 "))   # notice
+
+
 if __name__ == "__main__":
     unittest.main()

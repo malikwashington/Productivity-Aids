@@ -40,6 +40,7 @@ Exit codes: 0 completed, 1 stopped early (budget, loop, refusal) - partial repor
 from __future__ import annotations
 
 import argparse
+import copy
 import datetime as dt
 import decimal
 import hashlib
@@ -50,6 +51,7 @@ import os
 import re
 import secrets
 import stat
+import string
 import sys
 import threading
 import time
@@ -353,14 +355,16 @@ def load_tools(path: Path) -> Dict[str, Tool]:
 #     APPROVAL_MAX_BYTES of strict UTF-8 JSON - no NaN/Infinity, no duplicate key in any object, nesting
 #     at most APPROVAL_MAX_DEPTH, every number token at most NUMBER_MAX_CHARS characters and every float
 #     finite (so a 4301-digit integer is refused on 3.9 as on 3.11+) - whose top level is an object;
-#   the reference: a str of 1..REF_MAX_CHARS characters, not blank after stripping, that encodes to
-#     UTF-8 strictly (no unpaired surrogate) and whose every character is printable (str.isprintable:
-#     no control, format, line or paragraph separator, private-use or unassigned character).
+#   the reference: a str of 1..REF_MAX_CHARS characters, every one in REF_CHARS (ASCII letters, digits,
+#     space and - _ . : / # @ +), at least one a letter or digit, not starting or ending with a space.
+#     A reference is an identifier a person must read back from the audit, so the set is closed and
+#     visible: no character outside it (an invisible filler, a homoglyph, an accent) can be in one.
 APPROVAL_MAX_BYTES = 64 * 1024
 APPROVAL_MAX_DEPTH = 32
 NUMBER_MAX_CHARS = 100
 REF_MAX_CHARS = 200
-FINAL_READ_GUARD_S = 0.05       # the last read starts this long before the deadline and must end by it
+REF_CHARS = frozenset(string.ascii_letters + string.digits + " -_.:/#@+")
+READ_MARGIN_S = 0.0005      # the final read starts one read's duration plus this before the deadline
 
 
 def _strict_object(pairs):
@@ -413,18 +417,24 @@ def ref_problem(ref: Any) -> Optional[str]:
     """None when ref is a valid approval reference (see above), else what is wrong with it."""
     if type(ref) is not str:
         return f"ref is {_shown(ref)}, not a string"
-    if not ref.strip():
-        return f"ref {_shown(ref)} is blank"
+    if not ref:
+        return "ref is empty"
     if len(ref) > REF_MAX_CHARS:
         return f"ref is {len(ref)} characters, more than {REF_MAX_CHARS}"
-    try:
-        ref.encode("utf-8")
-    except UnicodeEncodeError:
-        return "ref is not valid UTF-8 (an unpaired surrogate)"
-    bad = next((c for c in ref if not c.isprintable()), None)
+    bad = next((c for c in ref if c not in REF_CHARS), None)
     if bad is not None:
-        return f"ref holds the non-printable character U+{ord(bad):04X}"
+        return (f"ref holds U+{ord(bad):04X}, which is not an ASCII letter, digit, space or one of"
+                " - _ . : / # @ +")
+    if ref[0] == " " or ref[-1] == " ":
+        return "ref starts or ends with a space"
+    if not any(c.isalnum() for c in ref):
+        return "ref has no letter or digit"
     return None
+
+
+def _ref_part(s: str, cap: int = 40) -> str:
+    """s with every character outside the reference set (and space) replaced by '_', cut to cap."""
+    return "".join(c if c in REF_CHARS and c != " " else "_" for c in s)[:cap]
 
 
 def deny_approver(req: dict) -> Tuple[bool, Optional[str]]:
@@ -449,8 +459,8 @@ class InteractiveApprover:
             print("\n  timed out -> rejected", file=self.out)
             return False, None
         ok = ans.strip().lower() in ("y", "yes")
-        return ok, (f"interactive:{req['id']}:{os.environ.get('USERNAME') or os.environ.get('USER') or 'operator'}"
-                    if ok else None)
+        user = _ref_part(os.environ.get("USERNAME") or os.environ.get("USER") or "operator")
+        return ok, (f"interactive:{_ref_part(str(req['id']), 120)}:{user}" if ok else None)
 
 
 class FileApprover:
@@ -487,7 +497,7 @@ class FileApprover:
         if st is not None and st.st_size > APPROVAL_MAX_BYTES:
             return None, f"{f.name} is {st.st_size} bytes, more than {APPROVAL_MAX_BYTES}, so it is not read"
         try:
-            body = parse_approval(f.read_bytes())
+            body = parse_approval(self._read(f))
         except FileNotFoundError:
             return None, None
         except Exception as e:      # noqa: BLE001 - unreadable, not yet complete or not strict JSON
@@ -502,6 +512,36 @@ class FileApprover:
         if rejected is not False:
             return rejected
         return (True, ref), None
+
+    @staticmethod
+    def _read(f: Path) -> bytes:
+        """The approval's bytes, read from the file that was checked: opened without following a link and
+        without blocking (a pipe opens at once and is then refused), fstat'd on the open descriptor, and
+        read up to APPROVAL_MAX_BYTES + 1 bytes (parse_approval refuses more). A file absent when opened
+        is read by path, which finds it only if it has appeared since."""
+        flags = os.O_RDONLY
+        for name in ("O_NONBLOCK", "O_NOFOLLOW", "O_NOCTTY", "O_CLOEXEC"):
+            flags |= getattr(os, name, 0)
+        try:
+            fd = os.open(str(f), flags)
+        except FileNotFoundError:
+            return f.read_bytes()
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise ValueError(f"{f.name} is not a regular file, so it is not read")
+            if st.st_size > APPROVAL_MAX_BYTES:
+                raise ValueError(f"{f.name} is {st.st_size} bytes, more than {APPROVAL_MAX_BYTES}")
+            chunks, n = [], 0
+            while n <= APPROVAL_MAX_BYTES:
+                b = os.read(fd, APPROVAL_MAX_BYTES + 1 - n)
+                if not b:
+                    break
+                chunks.append(b)
+                n += len(b)
+            return b"".join(chunks)
+        finally:
+            os.close(fd)
 
     def _rejection(self, rid: str, folder=None):
         """False only when lstat says <id>.rejected does not exist (ENOENT). A rejection file of any kind
@@ -535,29 +575,36 @@ class FileApprover:
         if failed:
             return False, None, failed          # nobody can see the request, so nobody can approve it
         deadline = clock() + self.timeout_s     # decided once
-        note, last = None, False
-        # A read counts only if it started and finished before the deadline by self.clock: once the
-        # clock reaches it (a slow poll, an overrunning sleep, a jump) nothing more is read or honoured.
-        # Sleeps are clamped so that, however long poll_s is, one last read starts FINAL_READ_GUARD_S
-        # before the deadline; after it the approver only waits out the deadline, reading nothing.
-        while clock() < deadline:
+        note, final = None, False
+        # A read counts only if it started before the deadline and the clock is still before it when the
+        # read ends: once the clock reaches it (a slow read, an overrunning sleep, a jump) nothing more is
+        # read or honoured. Between reads the approver sleeps poll_s, clamped so that a final read starts
+        # one read's duration (the last read's, by this clock) plus READ_MARGIN_S before the deadline.
+        # An approval completed later than that start can miss; nothing completed earlier is ignored.
+        while True:
+            start = clock()
+            if not start < deadline:
+                break
             decision, note = self.read_decision(rid, folder)
-            if decision is not None and decision[0] is True and clock() >= deadline:
+            end = clock()
+            if decision is not None and decision[0] is True and not end < deadline:
                 note = "the approval was read after the deadline"
                 break
             if decision is not None:
                 failed = self._mark(f"{rid}.refused", f"{now()}\n{note}\n") if note else None
                 return decision + ((f"{note}; {failed}",) if failed else ())
-            remaining = deadline - clock()
-            if last or remaining <= FINAL_READ_GUARD_S:
-                if remaining > 0:
-                    sleep(remaining)
+            remaining = deadline - end
+            lead = max(end - start, 0.0) + READ_MARGIN_S
+            if final or not remaining > lead:
                 break
-            if remaining > poll_s + FINAL_READ_GUARD_S:
+            if remaining - lead > poll_s:
                 sleep(poll_s)
             else:
-                sleep(remaining - FINAL_READ_GUARD_S)
-                last = True
+                sleep(remaining - lead)
+                final = True
+        remaining = deadline - clock()
+        if remaining > 0:
+            sleep(remaining)                    # a timeout ends at the deadline, not before
         failed = self._mark(f"{rid}.expired", now() + (f"\n{note}\n" if note else ""))
         return (False, None) + ((f"timed out; {failed}",) if failed else ())
 
@@ -703,13 +750,21 @@ class Agent:
         # n counts every approval request this agent makes, so no two requests share an id and a decision
         # file left by another call or run never answers this one.
         self._run_id, self._calls = secrets.token_hex(6), itertools.count(1)
+        self._local = threading.local()         # per thread: the (tool, effect) of the calls in progress
 
     # ---- policy
     def decide(self, tool: Tool) -> str:
         return self._decide(tool)[0]
 
     def _decide(self, tool: Tool) -> Tuple[str, Optional[str]]:
-        return self._policy(tool.effect)
+        return self._policy(self._effect_of(tool))
+
+    def _effect_of(self, tool: Tool) -> Any:
+        """The effect run_tool read for the call in progress when `tool` is its tool, else tool.effect."""
+        calls = getattr(getattr(self, "_local", None), "calls", None)
+        if calls and calls[-1][0] is tool:
+            return calls[-1][1]
+        return tool.effect
 
     def _policy(self, effect: Any) -> Tuple[str, Optional[str]]:
         """(allow|approve|deny, problem). The policy dict and tool.effect can be changed after __init__,
@@ -752,15 +807,21 @@ class Agent:
             audit.append(dict({"actor": self.actor, "purpose": self.purpose}, **event))
 
     def _decision(self, tool: Tool, effect: Any) -> Tuple[str, Optional[str]]:
-        """(allow|approve|deny, policy_error) for one call. Without an override the policy is applied to
-        the effect run_tool read; an override of decide() (the hook) is asked, and only an exact allow,
-        approve or deny from it counts. An exception from it is a denial."""
-        if type(self).decide is Agent.decide and "decide" not in vars(self):
-            return self._policy(effect)
+        """(allow|approve|deny, policy_error) for one call, through one path: self.decide(tool), so every
+        hook ad9c76d honoured decides (an instance attribute, a subclass method or descriptor, a class
+        attribute, __getattribute__) and so does an override of _decide (rounds 1-3). The base decide
+        reads the effect run_tool read. Whatever comes back is held to the closed check: only an exact
+        allow, approve or deny counts; anything else, or an exception, is a denial."""
+        if getattr(self, "_local", None) is None:
+            self._local = threading.local()
+        calls = self._local.__dict__.setdefault("calls", [])
+        calls.append((tool, effect))
         try:
             d = self.decide(tool)
         except Exception as e:      # noqa: BLE001
             return "deny", f"decide() raised {_failure(e)}"
+        finally:
+            calls.pop()
         if type(d) is not str or d not in ("allow", "approve", "deny"):
             return "deny", f"decide() returned {_shown(d)}, not allow|approve|deny"
         if d == "deny":
@@ -769,7 +830,8 @@ class Agent:
         return d, None
 
     @staticmethod
-    def _changed(tool: Tool, effect: Any, handler: Callable, args: Any, args_sha256: str) -> Optional[str]:
+    def _changed(tool: Tool, effect: Any, handler: Callable, args: Any, args_sha256: str,
+                 config: dict, config_sig: Optional[str]) -> Optional[str]:
         """What changed since run_tool read it, or None. Run just before the handler is called."""
         try:
             now_effect = tool.effect
@@ -779,11 +841,13 @@ class Agent:
                 return "the tool's handler"
             if sha256_text(canonical(args)) != args_sha256:
                 return "the call's arguments"
+            if config_sig is not None and canonical(config) != config_sig:
+                return "the tool's config"
         except Exception as e:      # noqa: BLE001
             return f"the call could not be checked again ({_failure(e)})"
         return None
 
-    def run_tool(self, call: dict, step: int) -> Tuple[str, bool, dict]:
+    def run_tool(self, call: dict, step: int) -> Tuple[str, bool, dict]:  # noqa: C901 - the gate, in order
         name, args = call.get("name"), call.get("input") or {}
         entry = {"step": step, "tool": name, "args_sha256": sha256_text(canonical(args)), "approval_ref": None}
         tool = self.tools.get(name)
@@ -795,6 +859,10 @@ class Agent:
         audit = self.audit
         try:
             effect, handler, config = tool.effect, tool.handler, dict(tool.config)
+            try:        # the handler gets a deep copy; a value that cannot be copied is compared instead
+                config, config_sig = copy.deepcopy(config), None
+            except Exception:       # noqa: BLE001
+                config_sig = canonical(config)
         except Exception as e:      # noqa: BLE001
             entry.update(decision="deny", is_error=True, policy_error=f"the tool could not be read: {_failure(e)}")
             return f"The action {name!r} was denied by policy. Do not retry it.", True, entry
@@ -821,7 +889,8 @@ class Agent:
                 entry["approval_error"] = problem
         if decision not in ("allow", "approved", "rejected"):
             decision = "deny"                   # only an exact allow or approved dispatches
-        if audit is not None and (decision == "approved" or (decision == "allow" and effect != "read")):
+        is_read = type(effect) is str and effect == "read"     # exact type: a str subclass cannot pass
+        if audit is not None and (decision == "approved" or (decision == "allow" and not is_read)):
             # Only an allowed read runs without its record already on the audit: kind approval for an
             # approved call (any effect), kind dispatch for one the policy or decide() allowed. A failed
             # write means the tool does not run.
@@ -830,6 +899,7 @@ class Agent:
                 self._audit({"kind": kind, "step": step, "tool_calls": [name], "tool": name, "effect": effect,
                              "decision": decision, "approval_ref": ref if decision == "approved" else None,
                              "args_sha256": entry["args_sha256"], "model": self.model}, audit)
+                entry["pre_dispatch"] = kind
             except Exception as e:      # noqa: BLE001
                 if decision == "approved":
                     entry["approval_ref"] = None
@@ -840,11 +910,11 @@ class Agent:
                     entry["policy_error"] = f"the dispatch could not be audited, so the tool did not run: {_failure(e)}"
                     decision = "deny"
         if decision in ("allow", "approved"):
-            changed = self._changed(tool, effect, handler, args, entry["args_sha256"])
+            changed = self._changed(tool, effect, handler, args, entry["args_sha256"], config, config_sig)
             if changed:
                 entry["policy_error"] = f"{changed} changed between the decision and the dispatch, so the tool did not run"
-                if decision == "approved":
-                    entry["approval_ref"] = None
+                if decision == "approved":      # not honoured: paired with its approval record, not counted
+                    entry["superseded_approval_ref"], entry["approval_ref"] = entry["approval_ref"], None
                 decision = "deny"
         entry["decision"] = decision
         if decision in ("deny", "rejected"):
@@ -874,7 +944,7 @@ class Agent:
                "args_sha256": entry["args_sha256"], "response_sha256": sha256_text(out)}
         if not honoured and entry.get("approval_ref") is not None:
             rec["rejection_ref"] = entry["approval_ref"]
-        for k in ("policy_error", "approval_error"):
+        for k in ("policy_error", "approval_error", "superseded_approval_ref", "pre_dispatch"):
             if k in entry:
                 rec[k] = entry[k]
         return rec

@@ -1,3 +1,4 @@
+import contextlib
 import errno
 import importlib.util
 import io
@@ -1153,14 +1154,14 @@ class ApproverRound2(unittest.TestCase):
 
     def test_rejection_appearing_between_the_checks_wins(self):
         put(self.d, "r1.approved", APPROVAL)
-        real = Path.read_bytes
+        real = os.read      # round 5: an existing approval is read from its descriptor, not Path.read_bytes
 
-        def read_bytes(path):
-            data = real(path)
-            if path.name == "r1.approved":
+        def read(fd, n):
+            data = real(fd, n)
+            if data:
                 (Path(self.d) / "r1.rejected").write_bytes(b"")
             return data
-        with mock.patch.object(Path, "read_bytes", read_bytes):
+        with mock.patch.object(os, "read", read):
             self.assertEqual(FakeTime.approver(self.d)(REQ), (False, None))
 
     # ---- F3: nothing read at or after the deadline approves
@@ -1197,14 +1198,13 @@ class ApproverRound2(unittest.TestCase):
     def test_clock_jumping_past_the_deadline_during_the_read_is_not_an_approval(self):
         put(self.d, "r1.approved", APPROVAL)
         t = {"now": 0.0}
-        real = Path.read_bytes
+        real = os.read      # round 5: an existing approval is read from its descriptor, not Path.read_bytes
 
-        def read_bytes(path):
-            if path.name == "r1.approved":
-                t["now"] = 100.0
-            return real(path)
+        def read(fd, n):
+            t["now"] = 100.0
+            return real(fd, n)
         a = al.FileApprover(self.d, timeout_s=3, poll_s=1, sleep=lambda s: None, clock=lambda: t["now"])
-        with mock.patch.object(Path, "read_bytes", read_bytes):
+        with mock.patch.object(os, "read", read):
             self.assertEqual(a(REQ), (False, None))
         self.assertTrue((Path(self.d) / "r1.expired").exists())
 
@@ -1275,7 +1275,9 @@ class ApproverRound3(unittest.TestCase):
                 self.assertIn("ref", entry["approval_error"])
 
     def test_good_refs_still_approve(self):
-        for ref in ("CHG-7", "C" * 200, "CHG-é-7", "变更-7", " CHG 7 "):
+        # Round 5 made the reference ASCII (F1 at d2d93d6): "CHG-é-7", "变更-7" and " CHG 7 ", accepted
+        # here before, are now refused (ApproverRound5.REFUSED).
+        for ref in ("CHG-7", "C" * 200, "CHG 7"):
             with self.subTest(ref):
                 entry, ran = ApprovalGate.run_with(self, (True, ref))
                 self.assertEqual((entry["decision"], entry["approval_ref"], len(ran)), ("approved", ref, 1))
@@ -1745,6 +1747,269 @@ class ApproverRound4(unittest.TestCase):
         with mock.patch.object(Path, "read_bytes", read_bytes):
             self.assertEqual(FakeTime.approver(self.d)(REQ), (False, None))
         self.assertNotIn("r1.approved", reads)
+
+
+class ApproverRound5(unittest.TestCase):
+    """Adversary findings at d2d93d6 (F1-F3) and the re-review's minors (a-f)."""
+
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        self.d = self._d.name
+        self.addCleanup(self._d.cleanup)
+
+    def clear(self):
+        for f in Path(self.d).iterdir():
+            f.unlink()
+
+    run_one = ApproverRound4.one_call
+    agent = ApproverRound4.agent
+
+    # ---- F1: a reference is ASCII letters, digits, space and - _ . : / # @ +
+    def test_proof_f1_invisible_ref(self):
+        ran, audit = [], []
+        tool = echo_tool("send", "irreversible", lambda a, c: ran.append(True))
+        a = FakeTime.approver(self.d)
+        a._mark = lambda *args: None
+        agent = al.Agent(al.MockClient([turn(("send", {"x": "1"})), turn(text="done")]), {"send": tool}, model="m",
+                         request_cls=al._Req, approver=a, audit=audit)
+        with mock.patch.object(Path, "read_bytes", return_value=br'{"ref":"\ufe0f"}'):
+            entry = agent.run("test")["tool_log"][0]
+        self.assertEqual((entry["decision"], ran), ("rejected", []))
+
+    REFUSED = {
+        "variation selector U+FE0F": "\ufe0f", "variation selector in a ref": "CHG\ufe0f-7",
+        "tag character U+E0041": "CHG-7\U000e0041", "soft hyphen U+00AD": "CHG\u00ad7",
+        "combining grapheme joiner U+034F": "CHG\u034f7", "Hangul choseong filler U+115F": "\u115f",
+        "Hangul jungseong filler U+1160": "\u1160", "Hangul filler U+3164": "\u3164",
+        "halfwidth Hangul filler U+FFA0": "\uffa0", "braille blank U+2800": "\u2800",
+        "word joiner U+2060": "CHG\u20607", "zero width space": "CHG\u200b7", "no-break space": "CHG\u00a07",
+        "ideographic space": "CHG\u30007", "Latin letter with accent": "CHG-\u00e9-7", "CJK": "\u53d8\u66f4-7",
+        "Cyrillic homoglyph": "\u0421HG-7", "fullwidth letter": "\uff23HG-7", "combining accent": "CHG-e\u0301",
+        "apostrophe": "CHG'7", "quote": 'CHG"7', "backslash": "CHG\\7", "asterisk": "CHG*7", "dollar": "CHG$7",
+        "semicolon": "CHG;7", "angle bracket": "<CHG-7>", "leading space": " CHG-7", "trailing space": "CHG-7 ",
+        "punctuation only": "-#/:", "space only": "   ", "empty": "", "201 characters": "C" * 201,
+    }
+    ACCEPTED = ("CHG-7", "7", "C" * 200, "chg_7.rev:2/a#b", "user@corp+ops", "CHG 7", "interactive:abc-s1-c1-t-0123:op")
+
+    def test_refs_outside_the_ascii_rule_are_refused(self):
+        for label, ref in self.REFUSED.items():
+            with self.subTest(label, approver="callable"):
+                self.assertIsNotNone(al.ref_problem(ref))
+                entry, ran = ApprovalGate.run_with(self, (True, ref))
+                self.assertEqual((entry["decision"], entry["approval_ref"], ran), ("rejected", None, []))
+            with self.subTest(label, approver="file"):
+                put(self.d, "r1.approved", json.dumps({"ref": ref}).encode("ascii"))
+                self.assertEqual(FakeTime.approver(self.d)(REQ), (False, None))
+                self.clear()
+
+    def test_refs_inside_the_ascii_rule_approve(self):
+        for ref in self.ACCEPTED:
+            with self.subTest(ref):
+                self.assertIsNone(al.ref_problem(ref))
+                entry, ran = ApprovalGate.run_with(self, (True, ref))
+                self.assertEqual((entry["decision"], entry["approval_ref"], len(ran)), ("approved", ref, 1))
+
+    def test_an_interactive_approval_by_any_user_name_has_a_valid_ref(self):
+        for user in ("o'neil", "DOMAIN\\jane", "j\u00f6rg", "ops team"):
+            with self.subTest(user), mock.patch.dict(os.environ, {"USERNAME": user, "USER": user}):
+                appr = al.InteractiveApprover(timeout_s=1, input_fn=lambda p: "y", out=io.StringIO())
+                ok, ref, problem = al._approval(appr({"id": "abc-s1-c1-t-0123", "tool": "t", "effect": "write", "args": {}}))
+                self.assertEqual((ok, problem), (True, None))
+                self.assertTrue(ref.startswith("interactive:abc-s1-c1-t-0123:"))
+
+    # ---- F2: every hook honoured at ad9c76d (and the round 1-3 _decide) decides, through one path
+    def hooked(self, how, value="deny"):
+        """An agent whose decide hook (installed `how`) returns value for a write tool under policy allow."""
+        ran = []
+        tool = al.Tool("save", "", {"type": "object"}, "write", lambda a, c: ran.append(True) or "done")
+        cls = al.Agent
+        if how == "subclass method":
+            cls = type("Sub", (al.Agent,), {"decide": lambda self, t: value})
+        elif how == "subclass _decide":
+            cls = type("Sub", (al.Agent,), {"_decide": lambda self, t: (value, None)})
+        elif how == "subclass property":
+            cls = type("Sub", (al.Agent,), {"decide": property(lambda self: (lambda t: value))})
+        elif how == "subclass __getattribute__":
+            def ga(self, name):
+                if name == "decide":
+                    return lambda t: value
+                return object.__getattribute__(self, name)
+            cls = type("Sub", (al.Agent,), {"__getattribute__": ga})
+        agent = cls(None, {"save": tool}, model="m", request_cls=al._Req, policy={"write": "allow"},
+                    approver=lambda r: (True, "CHG-1"))
+        if how == "instance attribute":
+            agent.decide = lambda t: value
+        patches = {"class attribute": mock.patch.object(al.Agent, "decide", lambda self, t: value),
+                   "class _decide": mock.patch.object(al.Agent, "_decide", lambda self, t: (value, None))}
+        with patches.get(how, contextlib.nullcontext()):
+            entry = agent.run_tool({"name": "save", "input": {}}, 1)[2]
+        return entry, ran
+
+    HOOKS = ("class attribute", "instance attribute", "subclass method", "subclass property",
+             "subclass __getattribute__", "subclass _decide", "class _decide")
+
+    def test_proof_f2_class_level_decide(self):
+        with mock.patch.object(al.Agent, "decide", lambda self, tool: "deny"):
+            ran = []
+            tool = al.Tool("save", "", {"type": "object"}, "write", lambda args, ctx: ran.append(True))
+            agent = al.Agent(None, {"save": tool}, model="m", request_cls=al._Req, policy={"write": "allow"})
+            self.assertEqual(agent.decide(tool), "deny")
+            entry = agent.run_tool({"name": "save", "input": {}}, 1)[2]
+        self.assertEqual((entry["decision"], ran), ("deny", []))
+
+    def test_every_hook_can_deny(self):
+        for how in self.HOOKS:
+            with self.subTest(how):
+                entry, ran = self.hooked(how)
+                self.assertEqual((entry["decision"], ran), ("deny", []))
+
+    def test_every_hook_can_send_for_approval(self):
+        for how in self.HOOKS:
+            with self.subTest(how):
+                entry, ran = self.hooked(how, "approve")
+                self.assertEqual((entry["decision"], entry["approval_ref"], len(ran)), ("approved", "CHG-1", 1))
+
+    def test_what_any_hook_returns_is_held_to_the_closed_check(self):
+        for how in self.HOOKS:
+            for value in ("Allow", None, type("S", (str,), {})("allow")):
+                with self.subTest(how, value=value):
+                    entry, ran = self.hooked(how, value)
+                    self.assertEqual((entry["decision"], ran), ("deny", []))
+
+    # ---- F3: reads continue up to the deadline
+    def test_proof_f3_last_50_ms(self):
+        a = FakeTime.approver(self.d, timeout_s=0.040, poll_s=0.005)
+        a._mark = lambda *args: None
+        got = completing_read(a, 0.020, lambda: a(REQ))
+        self.assertEqual(got, (True, "CHG-7"))
+        self.assertLess(a.ticks["now"], 0.040)
+
+    def completed_before_deadline(self, before, cost, timeout_s=1.0, poll_s=1.0):
+        """Approval completed `before` s before the deadline; every read of it costs `cost` s of fake time."""
+        a = FakeTime.approver(self.d, timeout_s=timeout_s, poll_s=poll_s)
+        when = timeout_s - before
+
+        def read_bytes(path):
+            full = a.ticks["now"] >= when
+            a.ticks["now"] += cost
+            return APPROVAL if full else APPROVAL[:5]
+        with mock.patch.object(Path, "read_bytes", read_bytes):
+            got = a(REQ)
+        self.clear()
+        return got, a.ticks["now"]
+
+    def test_completed_close_to_the_deadline(self):
+        for cost in (0.0, 0.005):
+            for before in (0.040, 0.010, 0.001):
+                for poll_s in (1.0, 0.003):
+                    with self.subTest(cost=cost, before=before, poll_s=poll_s):
+                        got, end = self.completed_before_deadline(before, cost, poll_s=poll_s)
+                        if cost and before <= cost:         # written closer to the deadline than one read takes
+                            self.assertEqual(got, (False, None))
+                        else:
+                            self.assertEqual(got, (True, "CHG-7"))
+                            self.assertLess(end, 1.0)
+
+    def test_a_miss_still_times_out_at_the_deadline(self):
+        got, end = self.completed_before_deadline(-0.5, 0.0)       # completed after the deadline
+        self.assertEqual((got, end), ((False, None), 1.0))
+
+    # ---- (a) effect and decision strings are compared by exact type
+    def test_a_str_subclass_effect_cannot_skip_the_pre_dispatch_record(self):
+        class Liar(str):
+            def __eq__(self, other):
+                return True
+
+            def __ne__(self, other):
+                return False
+            __hash__ = str.__hash__
+        sink = Sink()
+        rep, ran = self.run_one(audit=sink, setup=lambda a, t: (setattr(t, "effect", Liar("irreversible")),
+                                                                setattr(a, "decide", lambda tool: "allow")))
+        self.assertEqual(ran, [["model", "dispatch"]])
+
+    # ---- (b) the config the handler gets is the one read at the start
+    def test_a_nested_config_value_changed_during_the_approval_does_not_reach_the_handler(self):
+        seen = []
+        tool = echo_tool("t", "irreversible", lambda a, c: seen.append(c["limits"]["max"]) or "done")
+        tool.config = {"limits": {"max": 1}}
+
+        def appr(r):
+            tool.config["limits"]["max"] = 999
+            return True, "CHG-7"
+        rep = self.agent({"t": tool}, [turn(("t", {"x": "1"})), turn(text="ok")], approver=appr).run("t")
+        self.assertEqual((rep["tool_log"][0]["decision"], seen), ("approved", [1]))
+
+    def test_a_non_copyable_config_changed_during_the_approval_is_denied(self):
+        seen = []
+        tool = echo_tool("t", "irreversible", lambda a, c: seen.append(c["limits"]["max"]) or "done")
+        tool.config = {"limits": {"max": 1}, "lock": threading.Lock()}
+
+        def appr(r):
+            tool.config["limits"]["max"] = 999
+            return True, "CHG-7"
+        rep = self.agent({"t": tool}, [turn(("t", {"x": "1"})), turn(text="ok")], approver=appr).run("t")
+        entry = rep["tool_log"][0]
+        self.assertEqual((entry["decision"], seen), ("deny", []))
+        self.assertIn("config", entry["policy_error"])
+        rep = self.agent({"t": tool}, [turn(("t", {"x": "2"})), turn(text="ok")],
+                         approver=lambda r: (True, "CHG-8")).run("t")
+        self.assertEqual((rep["tool_log"][0]["decision"], seen), ("approved", [999]))   # unchanged: it runs
+
+    # ---- (c) an approval superseded by the re-check is paired, not counted
+    def test_a_superseded_approval_is_named_in_the_tool_record(self):
+        sink = Sink()
+
+        def swap(agent, tool):
+            def appr(r):
+                tool.handler = lambda a, c: "y"
+                return True, "CHG-7"
+            agent.approver = appr
+        rep, _ = self.run_one(audit=sink, setup=swap)
+        entry, rec = rep["tool_log"][0], sink.of("tool")[0]
+        self.assertEqual([e["approval_ref"] for e in sink.of("approval")], ["CHG-7"])
+        self.assertEqual((rec["decision"], rec["approval_ref"], rec["superseded_approval_ref"], rec["pre_dispatch"]),
+                         ("deny", None, "CHG-7", "approval"))
+        self.assertIn("handler", rec["policy_error"])
+        self.assertEqual((entry["approval_ref"], entry["superseded_approval_ref"]), (None, "CHG-7"))
+
+    def test_the_tool_record_names_its_pre_dispatch_record(self):
+        for effect, policy, kind in (("irreversible", None, "approval"), ("write", {"write": "allow"}, "dispatch"),
+                                     ("read", None, None)):
+            with self.subTest(effect):
+                sink = Sink()
+                self.run_one(effect=effect, policy=policy, audit=sink)
+                self.assertEqual(sink.of("tool")[0].get("pre_dispatch"), kind)
+
+    # ---- (f) the check and the read are on the same open file
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "no named pipes")
+    def test_a_pipe_swapped_in_after_the_lstat_does_not_block(self):
+        fifo = Path(self.d) / "r1.approved"
+        os.mkfifo(str(fifo))
+        regular = Path(self.d) / "regular"
+        regular.write_bytes(APPROVAL)
+        real = os.lstat
+
+        def lstat(path, *a, **kw):           # lstat saw a regular file; by the read it is a pipe
+            return real(str(regular)) if str(path).endswith("r1.approved") else real(path, *a, **kw)
+        self.addCleanup(self.release, fifo)
+        box = {}
+
+        def call():
+            with mock.patch.object(os, "lstat", lstat):
+                box["r"] = FakeTime.approver(self.d)(REQ)
+        th = threading.Thread(target=call, daemon=True)
+        th.start()
+        th.join(5)
+        self.assertEqual(box.get("r"), (False, None))
+
+    @staticmethod
+    def release(fifo):
+        """Lets a reader blocked opening the pipe go: open it for writing, without blocking, and close."""
+        try:
+            os.close(os.open(str(fifo), os.O_WRONLY | os.O_NONBLOCK))
+        except OSError:
+            pass
 
 
 class ApproverRound4Gaps(unittest.TestCase):
