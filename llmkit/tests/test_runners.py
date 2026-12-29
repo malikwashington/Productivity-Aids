@@ -5,7 +5,7 @@ from pathlib import Path
 import json
 
 from llmkit import untrusted
-from llmkit.runners import FencedJson, Json, RunnerError, claude_cli, gated
+from llmkit.runners import FencedJson, Json, RunnerError, claude_cli, gated, redact_json
 
 POLICY = str(Path(__file__).resolve().parent / "fixtures" / "llm-policy.json")
 OPT_OUT = {"policy": None, "approval_ref": "test"}
@@ -371,14 +371,41 @@ class CoverageTest(unittest.TestCase):
         runner(SECRET)
         self.assertNotIn(SECRET, seen[0])
 
-    @unittest.expectedFailure
     def test_a_number_in_a_json_part_is_redacted(self):
-        """Gap (regression, parked for the final review's fix wave): redact_json passes int
-        and float through, so a card number held as a number goes out as digits."""
+        """A card number held as a number in a Json part goes through the gate as its JSON
+        text and is sent as the redacted string, not as digits."""
         fake = FakeRun()
         runner = claude_cli(cwd=".", run=fake, privacy=GATED)
         runner.send_parts([Json({"card": 4111111111111111})])
         self.assertNotIn("4111111111111111", fake.calls[0][1]["input"])
+
+    def test_no_number_leaf_is_exempt_from_the_gate(self):
+        """Every int and float leaf, at any depth and in a list or an object, is redacted when
+        the gate changes its JSON text; a number the gate leaves alone stays a number, and
+        booleans and None are kept."""
+        inner, seen = recording()
+        runner = gated(inner, privacy=GATED, who="x")
+        _, values = runner.send_parts([FencedJson({"cards": [4111111111111111,
+                                                             {"f": 4111111111111111.0}],
+                                                   "n": 12345, "x": 1.5, "ok": True,
+                                                   "none": None})])
+        self.assertNotIn("4111111111111111", seen[0])
+        self.assertEqual(values[0], {"cards": ["[CARD]", {"f": "[CARD].0"}], "n": 12345,
+                                     "x": 1.5, "ok": True, "none": None})
+        self.assertIs(type(values[0]["n"]), int)
+
+    def test_redact_json_runs_every_number_through_the_given_gate(self):
+        """redact_json applies the gate to a number's JSON text for int and float alike, and
+        never to a bool (True is not the int 1 here)."""
+        seen = []
+
+        def gate(text):
+            seen.append(text)
+            return text.replace("7", "[N]")
+
+        self.assertEqual(redact_json([7, 70.5, 8, True, False], gate),
+                         ["[N]", "[N]0.5", 8, True, False])
+        self.assertEqual(seen, ["7", "70.5", "8"])
 
     def test_serialized_json_sent_as_text_is_redacted_as_text(self):
         """Pins a documented limit: JSON already serialized and passed as plain text (to

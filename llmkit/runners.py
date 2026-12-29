@@ -16,8 +16,8 @@ be too. The raw builders are private.
 A gated runner has two entry points, and nothing else it exposes sends. `runner(prompt)` is
 for plain text: the gate redacts the whole string. `runner.send_parts(parts, label=...)` is
 for prompts that carry values in JSON: `parts` are `str` (text, redacted as text), `Json`
-and `FencedJson` (any JSON-compatible value; the gate redacts every string leaf and object
-key, then serializes it, and for `FencedJson` puts the serialized text in llmkit.untrusted's
+and `FencedJson` (any JSON-compatible value; the gate redacts every string and number leaf
+and every object key, then serializes it, and for `FencedJson` puts the serialized text in llmkit.untrusted's
 data fence). The gate does the serializing because a serialized form must never be
 redacted: inside an escape such as `\\n` the detectors' boundaries shift, so a value slips
 through or a replacement cuts the escape in half and leaves the document invalid. No entry
@@ -70,13 +70,20 @@ class FencedJson(Json):
 
 def redact_json(value, redact):
     """A copy of JSON-compatible `value` with `redact` applied to every string and every
-    object key, at any depth, before anything is serialized. Numbers, booleans and None
-    are kept. Two keys of one object that redact to the same text raise ValueError rather
-    than one silently replacing the other; a value JSON cannot hold raises ValueError."""
+    object key, at any depth, before anything is serialized. No leaf type is exempt: a
+    number (int or float, not bool) goes through the gate as its JSON text, and if the gate
+    changes that text the leaf becomes the redacted string; otherwise the number is kept.
+    Booleans and None are kept. Two keys of one object that redact to the same text raise
+    ValueError rather than one silently replacing the other; a value JSON cannot hold
+    raises ValueError."""
     if isinstance(value, str):
         return redact(value)
-    if value is None or isinstance(value, (bool, int, float)):
+    if value is None or isinstance(value, bool):
         return value
+    if isinstance(value, (int, float)):
+        text = json.dumps(value)
+        new = redact(text)
+        return value if new == text else new
     if isinstance(value, (list, tuple)):
         return [redact_json(v, redact) for v in value]
     if isinstance(value, dict):
@@ -125,8 +132,9 @@ def render_parts(parts, redact) -> tuple[str, list]:
 
 
 class _GatedRunner:
-    """What `gated` returns. Read-only: no attribute can be set or deleted, and none holds
-    the inner runner, the gate or a list the subprocess runs."""
+    """What `gated` returns. Read-only: no attribute can be set or deleted. No attribute
+    holds the inner runner or a list the subprocess runs; `redact` is the gate's redaction
+    function, exposed so a caller can redact text the same way the runner does."""
     __slots__ = ("_call", "_send_parts", "redact", "argv", "approval_ref", "privacy_profile")
 
     def __init__(self, call, send_parts, redact, argv, approval_ref, privacy_profile):

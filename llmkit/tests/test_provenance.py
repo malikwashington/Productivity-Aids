@@ -280,11 +280,9 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn(SECRET, run.calls[0][1]["input"])
 
-    @unittest.expectedFailure
     def test_a_numeric_source_is_redacted(self):
-        """Gap (regression from 80c3c00, parked for the final review's fix wave): a source
-        held as a number is no longer str()-ed, and redact_json passes numbers through, so a
-        card number goes out as digits (80c3c00 sent [CARD])."""
+        """A source held as a number passes the gate like any other leaf: a card number
+        given as a number is sent as [CARD], never as digits."""
         from llmkit.runners import claude_cli
         from llmkit.tests.test_runners import FakeRun, POLICY
         run = FakeRun(stdout="{}")
