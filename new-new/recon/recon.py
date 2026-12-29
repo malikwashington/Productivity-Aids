@@ -526,9 +526,10 @@ def run(cfg: dict, conns: dict, out: Path, classified) -> int:
         for n in capped:
             drilled[n] = drilled[n][:cap]
         diffs += compare_rows(drilled["source"], drilled["target"], cfg)
-        for n in capped:
+        if capped:  # one row, whichever sides are capped: every row written has an identity unique in the file
+            names = " and ".join("reference" if n == "source" else "actual" for n in capped)
             diffs.append({"kind": "drill_capped", "key": ",".join(bad[:20]), "note":
-                          f"{'reference' if n == 'source' else 'actual'} side has more than {cap} rows in the "
+                          f"{names} side{'s have' if len(capped) > 1 else ' has'} more than {cap} rows in the "
                           f"mismatched buckets; row-level diffs are partial. Narrow with where, or more buckets."})
     seen = len(set(r["bucket"] for r in rows["source"]) | set(r["bucket"] for r in rows["target"]))
     return finish(diffs, out, classified, total(rows["source"]), total(rows["target"]), seen)

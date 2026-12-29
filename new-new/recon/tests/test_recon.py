@@ -489,18 +489,66 @@ class ParkedReconGapTest(OldReconFileTest):
             w.writerows(dict(r, classification="timing", note="checked") for r in rows)
         return path
 
-    @unittest.expectedFailure
     def test_fully_classified_file_with_both_sides_drill_capped_exits_0(self):
-        """Open (since ddb66a1): with both sides over drill_cap recon writes two drill_capped rows with one
-        identity (only the note differs), so the uniqueness rule gives the tag to neither and a fully classified
-        file can never exit 0. It fails safe (exit 1, nothing wrongly approved); routed to the final review's
-        fix wave."""
+        """With both sides over drill_cap recon writes one drill_capped row whose note names both sides, so
+        every row has an identity unique in the file and a fully classified file exits 0. (This test once
+        counted two drill_capped rows; that count was incidental, from the old output: the requirement is
+        that a fully classified file exits 0, and two rows with one identity made that impossible.)"""
         data = [(str(i), "Gamma", "Alpha") for i in range(10)]
         code, rows, _ = self.run_recon(["id"], data, drill_cap=2)
         self.assertEqual(code, 1)
-        self.assertEqual(sum(r["kind"] == "drill_capped" for r in rows), 2)
+        self.assertEqual(sum(r["kind"] == "drill_capped" for r in rows), 1)
         code, _, err = self.run_recon(["id"], data, self.tag_all(rows), drill_cap=2)
         self.assertEqual((code, err), (0, ""))
+
+    def test_the_drill_capped_row_names_each_capped_side(self):
+        """One drill_capped row at most: its note names both sides when both are capped, else the one."""
+        both = [(str(i), "Gamma", "Alpha") for i in range(10)]
+        _, rows, _ = self.run_recon(["id"], both, drill_cap=2)
+        notes = [r["note"] for r in rows if r["kind"] == "drill_capped"]
+        self.assertEqual(len(notes), 1)
+        self.assertIn("reference and actual sides have more than 2 rows", notes[0])
+
+    def two_capped_rows_file(self, tags, key_format):
+        """A diffs file as recon wrote it before the one-row rule: both sides capped gave two drill_capped rows
+        with one identity (only the note differed). tags: the classification of each of the two rows."""
+        data = [(str(i), "Gamma", "Alpha") for i in range(10)]
+        code, rows, _ = self.run_recon(["id"], data, drill_cap=2)
+        capped = next(r for r in rows if r["kind"] == "drill_capped")
+        others = [dict(r, classification="timing", note="checked") for r in rows if r["kind"] != "drill_capped"]
+        two = [dict(capped, note=f"{side} side has more than 2 rows", classification=tag)
+               for side, tag in zip(("reference", "actual"), tags)]
+        path = self.tmp / "old.csv"
+        with path.open("w", encoding="utf-8-sig", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=list(rows[0]))
+            w.writeheader()
+            w.writerows(dict(r, key_format=key_format) if key_format == "" else r for r in others + two)
+        return data, path
+
+    def test_an_old_file_with_both_capped_rows_tagged_alike_still_exits_0(self):
+        for key_format in ("2", ""):
+            with self.subTest(key_format=key_format):
+                data, path = self.two_capped_rows_file(("timing", "timing"), key_format)
+                code, rows, _ = self.run_recon(["id"], data, path, drill_cap=2)
+                self.assertEqual(code, 0)
+                self.assertEqual([r["classification"] for r in rows if r["kind"] == "drill_capped"], ["timing"])
+
+    def test_an_old_file_with_both_capped_rows_tagged_differently_does_not_exit_0(self):
+        for key_format in ("2", ""):
+            with self.subTest(key_format=key_format):
+                data, path = self.two_capped_rows_file(("timing", "logic"), key_format)
+                code, rows, err = self.run_recon(["id"], data, path, drill_cap=2)
+                self.assertNotEqual(code, 0)
+                self.assertEqual([r["classification"] for r in rows if r["kind"] == "drill_capped"], [""])
+
+    def test_an_old_file_with_only_one_capped_row_tagged_does_not_exit_0(self):
+        for key_format in ("2", ""):
+            for tags in (("timing", ""), ("", "timing")):
+                with self.subTest(key_format=key_format, tags=tags):
+                    data, path = self.two_capped_rows_file(tags, key_format)
+                    code, rows, err = self.run_recon(["id"], data, path, drill_cap=2)
+                    self.assertNotEqual(code, 0)
+                    self.assertEqual([r["classification"] for r in rows if r["kind"] == "drill_capped"], [""])
 
     @unittest.expectedFailure
     def test_old_reference_compare_file_never_tags_a_different_difference(self):

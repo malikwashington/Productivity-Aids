@@ -207,10 +207,14 @@ def read_classified(path: Path) -> dict:
 
 
 def read_classified_split(path: Path) -> tuple:
-    """(format 2 tags, legacy tags) from an earlier diffs CSV, each keyed on the difference and both values."""
+    """(format 2 tags, legacy tags) from an earlier diffs CSV, each keyed on the difference and both values.
+    An identity held by more than one row of the file is taken only when every one of those rows carries the
+    same classification: rows tagged differently, or tagged and untagged, leave it untaken, so it is never
+    read as the tag of the one row that was meant (an older recon wrote two drill_capped rows of one identity)."""
     if not path.is_file():
         raise InputError(f"--classified file not found: {path}")
     tags, legacy, bad = {}, {}, []
+    labels_of = {}   # (format 2 or legacy, identity) -> the set of classifications its rows carry ("" = untagged)
     csv.field_size_limit(2 ** 27)   # a hand-edited note must not make the file unreadable
     try:
         with path.open(encoding="utf-8-sig", newline="") as f:
@@ -219,12 +223,13 @@ def read_classified_split(path: Path) -> tuple:
                 raise InputError(f"{path} has no kind / classification columns; pass a diffs CSV written by this script")
             for line, r in enumerate(reader, start=2):
                 label = (r.get("classification") or "").strip().lower()
+                key = tuple(r.get(f) or "" for f in ("kind", "key", "column", "actual", "reference"))
+                labels_of.setdefault((bool((r.get("key_format") or "").strip()), key), set()).add(label)
                 if not label:
                     continue
                 if label not in CLASSES:
                     bad.append(f"line {line}: '{r['classification']}'")
                     continue
-                key = tuple(r.get(f) or "" for f in ("kind", "key", "column", "actual", "reference"))
                 fmt = (r.get("key_format") or "").strip()
                 if fmt not in ("", KEY_FORMAT):
                     raise InputError(f"{path} line {line}: unknown key_format '{fmt}'; re-run to write a fresh diffs CSV")
@@ -235,6 +240,9 @@ def read_classified_split(path: Path) -> tuple:
         raise InputError(f"unknown classification in {path} ({'; '.join(bad[:10])}"
                          + (f"; {len(bad) - 10} more" if len(bad) > 10 else "")
                          + f"); use {' | '.join(CLASSES)}")
+    for (is_fmt2, key), labels in labels_of.items():
+        if len(labels) > 1:
+            (tags if is_fmt2 else legacy).pop(key, None)
     return tags, legacy
 
 

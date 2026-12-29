@@ -349,6 +349,27 @@ class KeyFormatTest(Case):
 class SharedIdentityTest(Case):
     """One classification approves one difference, never two (596144b F1)."""
 
+    def test_an_identity_on_several_rows_is_taken_only_when_all_carry_one_tag(self):
+        """An earlier file whose rows share an identity gives that identity a tag only when every such row
+        has the same classification; differing tags, or a tagged row beside an untagged one, give none. Both
+        key formats."""
+        cases = {("timing", "timing"): "timing", ("timing", "logic"): None, ("timing", ""): None,
+                 ("", "data"): None}
+        for fmt in ("2", ""):
+            for labels, want in cases.items():
+                with self.subTest(fmt=fmt, labels=labels):
+                    path = self.dir / "earlier.csv"
+                    with path.open("w", encoding="utf-8-sig", newline="") as fh:
+                        w = csv.DictWriter(fh, fieldnames=rc.FIELDS)
+                        w.writeheader()
+                        for n, label in enumerate(labels):
+                            w.writerow({"kind": "value", "key": "1", "column": "name", "actual": "A",
+                                        "reference": "B", "classification": label, "note": f"n{n}",
+                                        "key_format": fmt})
+                    tags, legacy = rc.read_classified_split(path)
+                    got = (tags if fmt else legacy).get(("value", "1", "name", "A", "B"))
+                    self.assertEqual(got[0] if got else None, want)
+
     def run_out(self, *args):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
