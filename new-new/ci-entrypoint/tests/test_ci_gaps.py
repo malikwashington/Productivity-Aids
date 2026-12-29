@@ -238,11 +238,9 @@ class GapTests(unittest.TestCase):
                 self.assertIn("'deploy'", err)
                 self.assertNotIn("synthetic-marker", out + err)
 
-    @unittest.expectedFailure
     def test_a_bad_env_key_shaped_like_name_equals_value_prints_no_value(self):
-        """Open gap (re-review O6, minor, parked): a bad env KEY is printed with repr in the config error, so
-        a key shaped like `TOKEN=value` (the very shape the no-'=' rule exists to catch) prints its value.
-        Wanted: no part of the text after the first '=' in a bad key appears in the output."""
+        """Recheck 1152f21 F1 (was O6): a bad env KEY shaped `TOKEN=value` printed its value. Wanted: no part
+        of the text after the first '=' in a bad key appears in the output."""
         cfg = {"stages": {"test": {"steps": [[PY, "--version"]]},
                           "deploy": {"steps": [["publish"]], "env": {"TOKEN=synthetic-marker": "1"}}}}
         code, out, err = run(["--config", self.write(cfg), "--stage", "test", "--dry-run"])
@@ -255,6 +253,35 @@ class GapTests(unittest.TestCase):
                    "a ci-entrypoint test cannot reach that module")
     def test_agent_loop_approval_file_flake(self):
         pass
+
+
+    def test_f1_env_allowlist_mapping_and_env_key_print_no_value(self):
+        """Recheck 1152f21 F1: a validation error for a stage that was not selected must not print the
+        environment value, whether it sits in a mapping given as env_allowlist or in an env key `NAME=value`."""
+        for field in ({"env_allowlist": {"DEPLOY_TOKEN": "marker123"}}, {"env": {"DEPLOY_TOKEN=marker123": ""}}):
+            with self.subTest(field=field):
+                cfg = {"stages": {"test": {"steps": [["ok"]]}, "deploy": dict({"steps": [["publish"]]}, **field)}}
+                with self.assertRaises(ci.ConfigError) as cm:
+                    ci.validate(cfg)
+                self.assertNotIn("marker123", str(cm.exception))
+
+    def test_f2_empty_cwd_is_the_config_folder(self):
+        """Recheck 1152f21 F2: at 15a6e0f a stage with cwd "" validated and ran in the config folder."""
+        ci.validate({"stages": {"test": {"cwd": "", "steps": [[PY, "--version"]]}}})
+        code, out, err = run(["--config", self.write({"stages": {"test": {"cwd": "", "steps": [[PY, "--version"]]}}}),
+                              "--stage", "test", "--dry-run"])
+        self.assertEqual(code, 0, err)
+
+    def test_f3_empty_reports_dir_falls_back(self):
+        """Recheck 1152f21 F3: at 15a6e0f an empty --reports-dir fell back to the configured or default dir."""
+        here = os.getcwd()
+        os.chdir(str(self.tmp))
+        try:
+            code, out, err = run(["--preset", "python", "--stage", "test", "--reports-dir", "", "--dry-run"])
+        finally:
+            os.chdir(here)
+        self.assertEqual(code, 0, err)
+        self.assertIn("plan: setup -> test", out)
 
 
 if __name__ == "__main__":

@@ -255,7 +255,6 @@ class CiTests(unittest.TestCase):
         cfg = self.write(self.base())
         for argv in (["--config=", "--preset", "python", "--list"],
                      ["--config", cfg, "--preset=", "--list"],
-                     ["--config", cfg, "--stage", "lint", "--reports-dir=", "--dry-run"],
                      ["--config", cfg, "--stage", "lint", "--event", "  ", "--dry-run"]):
             code, out, err = run(argv)
             self.assertEqual(code, 2, (argv, out, err))
@@ -303,7 +302,7 @@ class CiTests(unittest.TestCase):
             (dict(stage(), default_timeout=float("inf")), "default_timeout"),
             (dict(stage(), default_timeout=10 ** 400), "default_timeout"),
             (stage(cwd=5), "'test': cwd"),
-            (stage(cwd=""), "'test': cwd"),
+            (stage(cwd="  "), "'test': cwd"),
             (stage(timeout="x"), "'test': timeout"),
             (stage(timeout="0"), "'test': timeout"),
             (stage(timeout="-5"), "'test': timeout"),

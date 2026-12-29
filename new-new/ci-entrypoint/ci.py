@@ -188,12 +188,12 @@ ENV_RULE = "an object of NAME: value (string, number or boolean; no '=' in names
 
 
 def _env_problem(x) -> str:
-    """What is wrong with an env value, naming the key but never printing a value (values can be secrets)."""
+    """What is wrong with an env value, never printing a key or a value (a key can be `NAME=secret`)."""
     if not isinstance(x, dict):
         return f"a {type(x).__name__}"
     for k, v in x.items():
         if not (_is_name(k) and "=" not in k):
-            return f"a mapping with the name {k!r}" if isinstance(k, str) else f"a mapping with a {type(k).__name__} name"
+            return "a mapping with an invalid name" if isinstance(k, str) else f"a mapping with a {type(k).__name__} name"
         if not (isinstance(v, (int, float, bool)) or (isinstance(v, str) and "\0" not in v)):
             return f"a mapping whose {k!r} value is {'a string holding NUL' if isinstance(v, str) else 'a ' + type(v).__name__}"
     return "a mapping"
@@ -235,7 +235,7 @@ def check_stage_values(name: str, where: str, d: dict) -> None:
     if "needs" in d and not (isinstance(d["needs"], list) and all(isinstance(n, str) for n in d["needs"])):
         raise ConfigError(f"stage {name!r}: {where}needs must be a list of stage names")
     rules = {
-        "cwd": (_is_name, "a non-empty path"),
+        "cwd": (lambda v: isinstance(v, str) and "\0" not in v and (v == "" or v.strip() != ""), "a path"),  # "" is the config folder
         "timeout": (lambda v: _seconds(v) is not None, "a positive number of seconds"),
         "env": (_is_env, ENV_RULE),
         "env_allowlist": (_is_names, "a list of variable names or globs"),
@@ -244,7 +244,9 @@ def check_stage_values(name: str, where: str, d: dict) -> None:
     }
     for key, (ok, rule) in rules.items():
         if key in d and not ok(d[key]):
-            shown = _env_problem(d[key]) if key == "env" else repr(d[key])   # env values are never printed
+            # env and env_allowlist can hold secrets (as values, or as keys and entries shaped NAME=secret): never print them
+            shown = _env_problem(d[key]) if key == "env" else (
+                f"a {type(d[key]).__name__}" if key == "env_allowlist" else repr(d[key]))
             raise ConfigError(f"stage {name!r}: {where}{key} must be {rule}, not {shown}")
 
 
@@ -649,7 +651,7 @@ def main(argv=None) -> int:
         # a value the user typed is never treated as "not given", even an empty one
         for flag, value in (("--config", args.config), ("--preset", args.preset), ("--event", args.event),
                             ("--reports-dir", args.reports_dir)):
-            if value is not None and not value.strip():
+            if value is not None and not value.strip() and not (flag == "--reports-dir" and value == ""):
                 raise ConfigError(f"{flag} must not be empty")
             if value is not None and "\0" in value:
                 raise ConfigError(f"{flag} must not contain a NUL character")
@@ -679,7 +681,7 @@ def main(argv=None) -> int:
             raise ConfigError("nothing to run: pass --stage, --event or --list")
         order = resolve_order(cfg, wanted, with_deps=not args.no_deps)
         require_steps(cfg, order)
-        reports = Path(args.reports_dir if args.reports_dir is not None else cfg.get("reports_dir", "ci-reports"))
+        reports = Path(args.reports_dir or cfg.get("reports_dir", "ci-reports"))
         reports = reports if reports.is_absolute() else root / reports
         print(f"ci: {os_key()} plan: {' -> '.join(order)}" + ("  (dry run)" if args.dry_run else ""))
         if not args.dry_run:
