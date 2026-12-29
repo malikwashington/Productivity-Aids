@@ -148,6 +148,58 @@ class Rebuild(unittest.TestCase):
         self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
         self.assertEqual((keep / "a.md").read_text(), "original\n")
 
+    def test_source_given_in_another_letter_case_is_refused_and_untouched(self):
+        """Adversary F1 at 1152f21: on a case-insensitive filesystem, --source docs/corpus/raw spelled
+        Docs/corpus/raw slipped past the containment check, and the publish step deleted the originals.
+        The base copied redacted files and never deleted the source folder."""
+        raw = self.proj / "docs/corpus/raw"
+        raw.mkdir(parents=True)
+        (raw / "records.md").write_bytes(b"Contact records-desk@example.com for details.\n")
+        alias = self.proj / "Docs/corpus/raw"
+        if not alias.exists() or not alias.samefile(raw):
+            self.skipTest("needs a case-insensitive filesystem")
+        p = subprocess.run([sys.executable, "scripts/build_index.py", "--source", "Docs/corpus/raw", "--out", "docs"],
+                           cwd=str(self.proj), capture_output=True, text=True)
+        self.assertIn(p.returncode, (0, 2), p.stdout + p.stderr)
+        self.assertEqual((raw / "records.md").read_bytes(), b"Contact records-desk@example.com for details.\n")
+
+    @unittest.expectedFailure
+    def test_withdrawn_document_not_retrievable_with_a_live_wal(self):
+        """Adversary F2 at 1152f21, same at 15a6e0f: only the main database file is copied and replaced, so
+        a write-ahead log left beside the published index still holds the previous pages and a fresh query
+        returns the withdrawn retention.md."""
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        index = self.out / "rag.sqlite"
+        with closing(sqlite3.connect(str(index))) as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
+            db.execute("PRAGMA wal_autocheckpoint=0")
+            db.execute("VACUUM")
+            self.assertGreater(Path(str(index) + "-wal").stat().st_size, 32)
+            (self.proj / "docs/source/retention.md").rename(Path(self.tmp.name) / "retention.md")
+            rc, out, err = self.build()
+            self.assertEqual(rc, 0, out + err)
+            p = subprocess.run([sys.executable, "tools/rag-lite/rag_lite.py", "query", "--index", str(index),
+                                "--q", "how long are request records retained", "-k", "3", "--json"],
+                               cwd=str(self.proj), capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertTrue(all(h["source"] != "retention.md" for h in json.loads(p.stdout)), p.stdout)
+
+    @unittest.expectedFailure
+    def test_empty_source_with_invalid_redact_config_keeps_old_index(self):
+        """Adversary F3 at 1152f21, same at 15a6e0f: the redaction config is only read inside the per-file
+        loop, so an empty source folder skips it and an empty index replaces the populated one. Wanted: exit 1
+        and the previous index byte for byte."""
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        idx = self.out / "rag.sqlite"
+        before = hashlib.sha256(idx.read_bytes()).hexdigest()
+        for p in (self.proj / "docs/source").iterdir():
+            p.unlink()
+        (self.proj / "tools/redact/redact.json").write_text("{invalid")
+        rc, out, err = self.build()
+        self.assertEqual((rc, hashlib.sha256(idx.read_bytes()).hexdigest()), (1, before), out + err)
+
     def test_unrelated_dotdir_in_out_survives_a_rebuild(self):
         """Adversary F1 at 1c2804d, second half: the set-aside name was fixed, so any folder there was deleted."""
         rc, out, err = self.build()
