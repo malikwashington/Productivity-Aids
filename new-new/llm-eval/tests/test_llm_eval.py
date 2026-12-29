@@ -129,7 +129,6 @@ class Scorers(unittest.TestCase):
                     self.assertNotIn(secret, r["detail"])
 
     @unittest.skipUnless(HAS_SO, "structured-output sibling missing")
-    @unittest.skipUnless(HAS_SO, "structured-output sibling missing")
     def test_json_schema_type_failure_under_an_empty_property_name_reports_the_value_types(self):
         """Regression (1152f21, task 10 F3): the validator writes the root and a property named "" both as
         "/", and the diagnostic read "/" as the root, so a string under "" was reported as `expected
