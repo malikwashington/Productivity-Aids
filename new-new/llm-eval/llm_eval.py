@@ -534,10 +534,21 @@ def _pointer(path: str) -> List[str]:
     return [raw.replace("~1", "/").replace("~0", "~") for raw in path.split("/")[1:]]
 
 
-def _schema_path(path: str, value, names: set) -> str:
+def _error_keys(err: dict, value) -> List[str]:
+    """The keys an error's path walks. The validator writes the root and a property named "" both as
+    "/", so when the root holds a "" key and the message is a type error that names that value's type
+    and not the root's, the error is about the "" property."""
+    got = re.search(r", got (\w+)$", err["message"])
+    if (err["path"] == "/" and isinstance(value, dict) and "" in value and got
+            and got.group(1) == _type_name(value[""]) != _type_name(value)):
+        return [""]
+    return _pointer(err["path"])
+
+
+def _schema_path(keys: List[str], value, names: set) -> str:
     """The JSON pointer with each key the model chose (one the schema does not declare) withheld."""
     shown, node = [], value
-    for key in _pointer(path):
+    for key in keys:
         if isinstance(node, list) and re.fullmatch(r"\d+", key) and int(key) < len(node):
             shown.append(key)
             node = node[int(key)]
@@ -550,7 +561,7 @@ def _schema_path(path: str, value, names: set) -> str:
     return "/" + "/".join(shown)
 
 
-def _schemas_at(so, path: str, value, schema):
+def _schemas_at(so, keys: List[str], value, schema):
     """(the schemas that apply at `path` directly, the value there). Directly means through $ref and
     allOf, not anyOf/oneOf, whose failures are reported as the composite's. (None, None) when the
     path leaves the value."""
@@ -569,7 +580,7 @@ def _schemas_at(so, path: str, value, schema):
             out += expand(more, depth + 1)
         return out
     nodes, here = expand([schema]), value
-    for key in _pointer(path):
+    for key in keys:
         nxt = []
         if isinstance(here, list) and re.fullmatch(r"\d+", key) and int(key) < len(here):
             nxt = [n["items"] for n in nodes if isinstance(n.get("items"), dict)]
@@ -600,7 +611,8 @@ def _type_name(v) -> str:
 
 
 def _schema_failure(so, err: dict, value, schema, names: set) -> str:
-    where = _schema_path(err["path"], value, names)
+    keys = _error_keys(err, value)
+    where = _schema_path(keys, value, names)
     keyword = next((k for k, rx in SCHEMA_KEYWORDS if rx.fullmatch(err["message"])), None)
     if keyword is None or keyword in COMPOSITE:
         return f"{where}: failed: {WITHHELD}"
@@ -610,7 +622,7 @@ def _schema_failure(so, err: dict, value, schema, names: set) -> str:
         return f"{where}: additional property is not allowed"
     if keyword == "uniqueItems":
         return f"{where}: array items are not unique"
-    nodes, here = _schemas_at(so, err["path"], value, schema)
+    nodes, here = _schemas_at(so, keys, value, schema)
     if keyword == "required":
         declared = [k for n in nodes or [] for k in n.get("required") or [] if isinstance(k, str)]
         name = next((k for k in declared if err["message"] == f"missing required property {k!r}"), None)
@@ -1279,10 +1291,20 @@ def diff_results(a: List[dict], b: List[dict]) -> str:
 
 
 # --------------------------------------------------------------------------------------- calibrate
+def _label_number(h) -> bool:
+    """Whether calibrate can read `h` as a human label: whatever float() turns into a finite number, which
+    is what it did before labels were checked (a JSON boolean, a number, or a numeric string from a
+    spreadsheet export)."""
+    try:
+        return math.isfinite(float(h))
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 def _labelled_rows(cfg: dict, labelled_path: Path) -> List[tuple]:
     """The labelled file, checked whole before any judge call: [(case, output, input, spec, labels)].
     A row that is not an object, an id that is not a string or int, an output that is not a string, a
-    human map that is not an object or a label that is not a finite number, or a file whose labels name
+    human map that is not an object or a label float() cannot turn into a finite number, or a file whose labels name
     no rubric criterion is a config error."""
     judge_cfg = cfg.get("judge") or {}
     name = Path(labelled_path).name
@@ -1312,7 +1334,7 @@ def _labelled_rows(cfg: dict, labelled_path: Path) -> List[tuple]:
         if not isinstance(human, dict):
             raise ConfigError(f"{name}:{n}: labelled row {rid!r}: human must be an object of labels")
         for cid, h in human.items():
-            if isinstance(h, bool) or not isinstance(h, (int, float)) or not math.isfinite(h):
+            if not _label_number(h):
                 raise ConfigError(f"{name}:{n}: labelled row {rid!r}: label {cid!r} must be a finite number")
         rubric = row.get("rubric") or judge_cfg.get("rubric")
         if not rubric:

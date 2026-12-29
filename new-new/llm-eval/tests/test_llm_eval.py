@@ -129,6 +129,16 @@ class Scorers(unittest.TestCase):
                     self.assertNotIn(secret, r["detail"])
 
     @unittest.skipUnless(HAS_SO, "structured-output sibling missing")
+    def test_json_schema_type_failure_under_an_empty_property_name_reports_the_value_types(self):
+        """Regression (1152f21, task 10 F3): the validator writes the root and a property named "" both as
+        "/", and the diagnostic read "/" as the root, so a string under "" was reported as `expected
+        object, got object`. At 15a6e0f it said `expected integer, got string`."""
+        schema = {"type": "object", "additionalProperties": {"type": "integer"}}
+        r = score("json_schema", '{"open": 5, "": "unknown"}', schema=schema)
+        self.assertFalse(r["pass"])
+        self.assertIn("expected integer, got string", r["detail"])
+
+    @unittest.skipUnless(HAS_SO, "structured-output sibling missing")
     def test_json_schema_unrecognised_message_is_withheld(self):
         so = ev.sibling("structured_output")
         real = so.validate
@@ -1647,8 +1657,9 @@ class CalibrateSpendTests(unittest.TestCase):
                 "output not a string": '{"id": "b", "output": 5, "human": {"faithful": 1}}',
                 "human not an object": '{"id": "b", "output": "x", "human": [1]}',
                 "human label not a number": '{"id": "b", "output": "x", "human": {"faithful": "yes"}}',
-                "human label a bool": '{"id": "b", "output": "x", "human": {"faithful": true}}',
-                "human label NaN": '{"id": "b", "output": "x", "human": {"faithful": NaN}}'}
+                "human label NaN": '{"id": "b", "output": "x", "human": {"faithful": NaN}}',
+                "human label a numeric string that is not finite": '{"id": "b", "output": "x", "human": {"faithful": "nan"}}',
+                "human label null": '{"id": "b", "output": "x", "human": {"faithful": null}}'}
 
     def test_a_malformed_labelled_row_is_exit_2_before_any_call(self):
         good = json.dumps({"id": "a", "output": self.CAND, "human": {"faithful": 1}})
@@ -1660,6 +1671,18 @@ class CalibrateSpendTests(unittest.TestCase):
                 with self.assertRaises(ev.ConfigError):
                     ev.calibrate(self.CFG, lab, client)
                 self.assertEqual(client.calls["judge"], 0)
+
+    def test_boolean_and_numeric_string_labels_are_read_as_before(self):
+        """Regression (1152f21, task 7 F3 and task 10 F2): calibrate read a label with float(), so a JSON
+        boolean (an annotation tool's checkbox) and a numeric string (a spreadsheet export) were
+        judgements; the label check refused both with exit 2. At 15a6e0f both gave agreement 1.0."""
+        for label in (True, "1", 1):
+            with self.subTest(label=label):
+                lab = self.d / "l.jsonl"
+                lab.write_text(json.dumps({"id": "a", "output": self.CAND, "human": {"faithful": label}}) + "\n")
+                rep = ev.calibrate(self.CFG, lab, self.Priced([], [1.0] * 3))
+                self.assertEqual(rep["n"], 1)
+                self.assertEqual(rep["agreement"], 1.0)
 
     def test_no_matching_label_is_refused_before_any_call(self):
         for text in ("", json.dumps({"id": "a", "output": self.CAND, "human": {"other": 1}}) + "\n"):
@@ -2070,6 +2093,20 @@ class ParkedAtTheRoundCap(unittest.TestCase):
         got = ev.retained(gate, text, 300)
         self.assertNotIn("4111", got)
         self.assertNotIn("1111", got)
+
+    @unittest.expectedFailure
+    def test_an_iban_cut_by_an_overlapping_phone_detection_is_redacted_whole(self):
+        """Gap (1152f21 task 7 F1): the preview is `out.text[:300]` passed through the gate, and the gate
+        gives `IBAN: [IBAN]`. `retained` finds spans on the whole text, where a phone detection that
+        overlaps the grouped IBAN replaces its middle, so the IBAN is no longer recognised and its first
+        and last digits are kept (`IBAN: ES91 2100 [PHONE] 1332`)."""
+        gate = ev.preview_gate({"retain_output_preview": True, "privacy": {
+            "policy": str(OP_DIR / "tests" / "fixtures" / "policy.json"), "approval_ref": "D1"}}, None)
+        reply = ("Payment reconciliation for the December invoices\n\nTwo transfers have cleared and one still "
+                 "needs a second signature. The payment is for the warehouse maintenance contract. The invoice "
+                 "reference matches the purchase order and the beneficiary details are unchanged.\n\n"
+                 "IBAN: ES91 2100 0418 4502 0005 1332 EUR 1250.00")
+        self.assertEqual(ev.retained(gate, reply, 300), gate.redact_text(reply[:300]))
 
     @unittest.expectedFailure
     def test_a_gate_with_a_blank_approval_ref_is_not_a_privacy_decision(self):

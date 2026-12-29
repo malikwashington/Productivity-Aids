@@ -356,12 +356,21 @@ def tag(value) -> str:
     return "sha256:" + hashlib.sha256(str(value).encode("utf-8")).hexdigest()[:16]
 
 
+_NAME_PART = re.compile(r'"[^"]*"|\[[^\]]*\]|`[^`]*`|[^."\[`]+')
+
+
+def _name_parts(name) -> list:
+    """The parts of a dotted object name with a quoted part kept whole and its quotes dropped, so
+    `"sales.eu".orders` and `[sales.eu].orders` are both (sales.eu, orders)."""
+    return [p[1:-1] if p[:1] in '"[`' and len(p) > 1 else p for p in _NAME_PART.findall(str(name))]
+
+
 def _same_object(cc, row_object, obj) -> bool:
     """Whether a classification row names the check's own object. rows_for matches on the last dotted
     part only; clearing a column is stricter. When either name is qualified the full dotted names
     (folded like column-classify folds them) must be equal, so `archive.orders_view` does not clear
     `main.orders_view`. Two bare names compare as the one part they have."""
-    full = lambda o: tuple(cc.fold(p) for p in str(o).split("."))  # noqa: E731
+    full = lambda o: tuple(cc.fold(p) for p in _name_parts(o))  # noqa: E731
     return full(row_object) == full(obj)
 
 
