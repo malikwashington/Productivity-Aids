@@ -516,6 +516,22 @@ def _now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _own_copy(value: Any) -> Any:
+    """A copy of a config value that shares no dict or list with the caller's, at any depth.
+    Other objects (a hook or audit callable, a sink with .append) are live objects, not
+    settings, and are kept as given."""
+    if isinstance(value, dict):
+        return {k: _own_copy(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_own_copy(v) for v in value]
+    return value
+
+
+def _check_mode(mode: Any) -> None:
+    if mode not in ("live", "mock", "record", "replay"):
+        raise ConfigError(f"mode must be live|mock|record|replay, got {mode!r}")
+
+
 class Client:
     def __init__(self, config: Optional[dict] = None, *, base_dir: Optional[Path] = None,
                  transport: Optional[Callable] = None, mock_responder: Optional[Callable] = None,
@@ -524,9 +540,12 @@ class Client:
                  rng: Optional[random.Random] = None, write_guard: Optional[Callable[[str], object]] = None):
         """`write_guard`, when given, is called with each path llm-client is about to write (ledger,
         cassettes, exact cache, a runner's cache ledger) and raises to refuse it; llmkit passes
-        `fsio.assert_write_allowed`."""
+        `fsio.assert_write_allowed`.
+
+        The Client keeps its own copy of `config` (see `_own_copy`), so a caller who later
+        changes or reuses its dict changes nothing this Client, or a copy of it, decides."""
         cfg = json.loads(json.dumps(DEFAULTS))
-        for k, v in (config or {}).items():
+        for k, v in _own_copy(config or {}).items():
             if isinstance(v, dict) and isinstance(cfg.get(k), dict):
                 cfg[k].update(v)
             else:
@@ -534,8 +553,7 @@ class Client:
         self.cfg = cfg
         self.base = Path(base_dir) if base_dir else HERE
         self.mode = cfg["mode"]
-        if self.mode not in ("live", "mock", "record", "replay"):
-            raise ConfigError(f"mode must be live|mock|record|replay, got {self.mode!r}")
+        _check_mode(self.mode)
         self.provider = cfg["provider"]
         if self.provider not in PROVIDERS:
             raise ConfigError(f"unknown provider {self.provider!r}")
@@ -562,9 +580,13 @@ class Client:
         return state
 
     def __setstate__(self, state):
-        """The privacy decision is made again where the Client is unpickled, by the checks a new
-        Client makes there: a kit that is broken in that process refuses as a first construction does."""
+        """The privacy decision is made again where the Client is unpickled (or copied), by the
+        checks a new Client makes there: the restored config becomes this Client's own copy, the
+        mode is checked as the constructor checks it, and only then is privacy loaded. A kit
+        that is broken in that process refuses as a first construction does."""
         self.__dict__.update(state)
+        self.cfg = _own_copy(self.cfg)
+        _check_mode(self.mode)
         self.privacy = self._load_privacy(self.cfg.get("privacy"))
 
     @classmethod

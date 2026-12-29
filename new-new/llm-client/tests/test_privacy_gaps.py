@@ -260,13 +260,10 @@ class ParkedAtTheRoundCap(Isolated):
         SENT.clear()
         self.addCleanup(SENT.clear)
 
-    @unittest.expectedFailure
     def test_a_shallow_copy_keeps_the_privacy_decision(self):
-        """Open, fails open (final adversary pass F1): `copy.copy(client)` goes through `__setstate__`,
-        which loads privacy again from `client.cfg`; that holds the caller's own "privacy" dict, so a
-        caller who later sets its policy to None gets a copy that sends unredacted. At 15a6e0f the
-        copy kept the loaded decision. Parked at the round cap by a controller ruling and routed to
-        the final review's fix wave."""
+        """A Client owns its own copy of its config, so a caller who later sets the policy in its
+        own "privacy" dict to None changes nothing: `copy.copy(client)` makes the decision again
+        from the Client's copy and still redacts."""
         spec = {"policy": str(POLICY), "approval_ref": "D-1"}
         client = lc.Client({"mode": "live", "provider": "ollama", "privacy": spec}, transport=capturing_transport)
         spec["policy"] = None
@@ -297,13 +294,10 @@ class ParkedAtTheRoundCap(Isolated):
         self.assertIsInstance(a, type(b))
         self.assertEqual(a, b)
 
-    @unittest.expectedFailure
     def test_pickled_state_with_an_unknown_mode_and_no_privacy_does_not_send(self):
-        """Open, fails open (last re-review): `__setstate__` loads privacy but does not check the mode
-        again. State edited to `mode="Live"` with no "privacy" gives privacy None (only "live" and
-        "record" count as sending), and `call` treats any mode but mock and replay as live, so the
-        prompt goes out unredacted; a construction refuses that mode. Parked at the round cap by a
-        controller ruling and routed to the final review's fix wave."""
+        """`__setstate__` runs the constructor's mode check before it loads privacy, so state edited
+        to `mode="Live"` with no "privacy" is refused when it is unpickled, as a construction
+        refuses that mode, and nothing is sent."""
         with mock.patch.dict(os.environ, {"LLM_TEST_KEY": "synthetic-key"}):
             client = lc.Client({"mode": "live", "provider": "anthropic", "api_key_env": "LLM_TEST_KEY",
                                 "privacy": {"policy": str(POLICY), "approval_ref": "D-1"}},
@@ -318,6 +312,61 @@ class ParkedAtTheRoundCap(Isolated):
             except lc.ConfigError:
                 return                                          # refused: what a user would want
         self.assertNotIn(EMAIL, json.dumps(SENT), "the edited state sent the prompt unredacted")
+
+
+class EveryRebuildTrustsOnlyTheClientsOwnConfig(Isolated):
+    """The class rule behind the two tests above: every path that builds or rebuilds a Client (the
+    constructor, `copy.copy`, `copy.deepcopy`, pickle) decides from the Client's own config and
+    checks the mode as the constructor does."""
+
+    def setUp(self):
+        super().setUp()
+        SENT.clear()
+        self.addCleanup(SENT.clear)
+
+    def rebuilds(self, client):
+        return {"copy": copy.copy(client), "deepcopy": copy.deepcopy(client),
+                "pickle": pickle.loads(pickle.dumps(client))}
+
+    def test_a_change_to_the_callers_dict_reaches_no_rebuild(self):
+        config = {"mode": "live", "provider": "ollama",
+                  "privacy": {"policy": str(POLICY), "approval_ref": "D-1"}}
+        client = lc.Client(config, transport=capturing_transport)
+        config["privacy"]["policy"] = None
+        config["privacy"] = {"policy": None, "approval_ref": "D-2"}
+        self.assertEqual(client.cfg["privacy"], {"policy": str(POLICY), "approval_ref": "D-1"})
+        for how, each in self.rebuilds(client).items():
+            with self.subTest(how=how):
+                SENT.clear()
+                each.call(lc.Request("m", [{"role": "user", "content": EMAIL}]))
+                self.assertEqual(SENT[0]["messages"][0]["content"], "[EMAIL]")
+
+    def test_the_client_shares_no_dict_or_list_with_the_callers_config(self):
+        config = {"mode": "mock", "privacy": {"policy": None, "approval_ref": "D-1"},
+                  "extra": {"nested": [{"k": 1}]}}
+        client = lc.Client(config)
+        config["extra"]["nested"][0]["k"] = 2
+        config["extra"]["nested"].append("x")
+        self.assertEqual(client.cfg["extra"], {"nested": [{"k": 1}]})
+
+    def test_a_live_object_in_the_config_is_kept_as_given(self):
+        events = []
+        client = lc.Client({"mode": "mock", "privacy": {"policy": None, "approval_ref": "D-1"},
+                            "audit": events.append})
+        self.assertEqual(client.audit, events.append)
+
+    def test_every_rebuild_refuses_a_mode_the_constructor_refuses(self):
+        client = lc.Client({"mode": "live", "provider": "ollama",
+                            "privacy": {"policy": str(POLICY), "approval_ref": "D-1"}},
+                           transport=capturing_transport)
+        for mode in ("Live", "", None, "LIVE "):
+            client.__dict__["mode"] = mode
+            for how, rebuild in (("copy", copy.copy), ("deepcopy", copy.deepcopy),
+                                 ("pickle", lambda c: pickle.loads(pickle.dumps(c)))):
+                with self.subTest(mode=mode, how=how):
+                    with self.assertRaisesRegex(lc.ConfigError, "mode must be"):
+                        rebuild(client)
+        self.assertEqual(SENT, [])
 
 
 class SlottedClient(lc.Client):
