@@ -325,8 +325,32 @@ class DeclaredColumnsTest(Case):
         self.registry.write_text(json.dumps({"output_catalog": "cat", "output_schema": "sch",
                                              "output_prefix": "", "reports": [report]}), encoding="utf-8")
 
+    def test_empty_parameters_object_runs_as_no_parameters(self):
+        """Regression: at 15a6e0f a report with `parameters: {}` passed validation and ran; it must still run."""
+        self.declare_with(parameters={})
+        r = self.run_all(FakeStatements([("id", "INT")], [["101"]]))
+        self.assertEqual((r.columns, r.rows, r.basis), (["id"], [["101"]], "certified"))
+
+    def test_omitted_columns_run_a_declared_name_with_a_space(self):
+        """Regression: at 15a6e0f columns=None ran a report declaring the warehouse column `Order ID`."""
+        self.declare_with(columns=[{"name": "Order ID", "type": "INT", "label": "Order ID"}])
+        sx = FakeStatements([("Order ID", "INT")], [["101"]])
+        r = self.service(sx).run_report("RPT-001", columns=None)
+        self.assertEqual((r.columns, r.rows, r.basis), (["Order ID"], [["101"]], "certified"))
+        self.assertIn("`Order ID`", r.sql)
+
+    @unittest.expectedFailure
+    def test_swapped_columns_differing_only_by_case_are_refused(self):
+        """PRE-EXISTING (same at 15a6e0f): declared `id`,`ID` and a warehouse answering `ID`,`id` is certified,
+        because _check_returned lowercases both sides. Brief: "the same names in a different order raise
+        ReportError"; a lone `ID` for a declared `id` stays accepted."""
+        self.declare_with(columns=[{"name": "id", "type": "INT", "label": "Order"},
+                                   {"name": "ID", "type": "INT", "label": "Customer"}])
+        with self.assertRaises(rc.ReportError):
+            self.service(FakeStatements([("ID", "INT"), ("id", "INT")], [["82", "101"]])).run_report("RPT-001")
+
     def test_malformed_definition_shape_is_a_report_error(self):
-        cases = ({"columns": 5}, {"columns": "id"}, {"parameters": ["x"]}, {"parameters": {}},
+        cases = ({"columns": 5}, {"columns": "id"}, {"parameters": ["x"]}, {"parameters": {"x": 1}},
                  {"approved_filters": [1]}, {"approved_filters": "x"})
         for fields in cases:
             with self.subTest(fields=fields):

@@ -204,6 +204,11 @@ class ReportRegistry:
             raise ReportError(f"Invalid column name '{c}': use the column names returned by describe_report.")
         return f'`{c}`'
 
+    @staticmethod
+    def _declared_col(c: str) -> str:
+        """A column the contract declares, quoted for the projection: a declared warehouse name may hold spaces."""
+        return '`' + c.replace('`', '``') + '`'
+
     def _where(self, filters: dict[str, Any] | None) -> tuple[str, list[tuple[str, Any]]]:
         """{'col': value | [values] | {'from': a, 'to': b} | {'contains': text} | None (= IS NULL)} -> SQL + params."""
         parts, params = [], []
@@ -304,6 +309,8 @@ class ReportRegistry:
             value = r.get(field_)
             if value is None and field_ != 'columns':
                 continue
+            if field_ == 'parameters' and value == {}:      # an empty collection of named parameters: nothing to bind
+                continue
             if not isinstance(value, list):
                 problem = problem or f"Report {r['id']}: {field_} is not a list"
                 clean[field_] = []
@@ -334,7 +341,7 @@ class ReportRegistry:
             raise ReportError(f"Report {r['id']}: template {r['template']} could not be read ({e.strerror or e}).")
 
     def _select(self, r: dict, filters, columns, binding) -> tuple[str, list]:
-        cols = ', '.join(self._col(c) for c in columns)
+        cols = ', '.join(self._declared_col(c) for c in columns)
         where, params = self._where(filters)
         conds = []
         if r.get('template'):
