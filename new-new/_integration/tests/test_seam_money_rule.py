@@ -1,0 +1,66 @@
+"""Seam: the money rule exists twice, as agent-loop's and llm-eval's `_exact_cost`, and both must read
+one reported cost the same way: the same exact Decimal, or both unpriced (None).
+
+The two copies agree on every input class a provider adapter returns today (llm-client returns a float).
+The final review of the reliability branch (C1) found four classes on which they disagree; each is an
+expected failure below, until the two copies become one module.
+"""
+import decimal
+import importlib.util
+import sys
+import unittest
+from fractions import Fraction
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from _kitpath import resolve  # noqa: E402
+
+
+def load(path: Path, name: str):
+    spec = importlib.util.spec_from_file_location(name, str(path))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+AL = load(resolve("agent-loop", start=HERE) / "agent_loop.py", "seam_money_agent_loop")
+EV = load(resolve("llm-eval", start=HERE) / "llm_eval.py", "seam_money_llm_eval")
+
+
+class MoneyRuleSeam(unittest.TestCase):
+    def assert_agree(self, cost):
+        a, e = AL._exact_cost(cost), EV._exact_cost(cost)
+        self.assertEqual((a is None, a), (e is None, e), f"agent-loop {a!r}, llm-eval {e!r} for {cost!r}")
+
+    def test_the_two_copies_agree_on_every_ordinary_cost(self):
+        for cost in (None, True, False, 0, 1, 7, 10 ** 6, 0.0, 0.1, 0.1 + 0.2, 1e-9, 2.5, 1e300,
+                     float("nan"), float("inf"), float("-inf"), -1, -0.5, "0.1", "", Fraction(1, 10), [0.1]):
+            with self.subTest(cost=cost):
+                self.assert_agree(cost)
+
+    @unittest.expectedFailure
+    def test_a_decimal_cost(self):
+        """Disagreement (C1): agent-loop reads a Decimal as unpriced (an error stop when a cost limit is
+        set); llm-eval prices it."""
+        self.assert_agree(decimal.Decimal("0.1"))
+
+    @unittest.expectedFailure
+    def test_an_int_cost_of_401_digits(self):
+        """Disagreement (C1): agent-loop prices 10**400 exactly; llm-eval holds it beyond range."""
+        self.assert_agree(10 ** 400)
+
+    @unittest.expectedFailure
+    def test_an_int_cost_of_5001_digits(self):
+        """Disagreement (C1): agent-loop prices 10**5000 exactly; llm-eval holds it beyond range."""
+        self.assert_agree(10 ** 5000)
+
+    @unittest.expectedFailure
+    def test_a_decimal_cost_beyond_float_range(self):
+        """Disagreement (C1): agent-loop reads Decimal('1E+500') as unpriced; llm-eval as beyond range."""
+        self.assert_agree(decimal.Decimal("1E+500"))
+
+
+if __name__ == "__main__":
+    unittest.main()
