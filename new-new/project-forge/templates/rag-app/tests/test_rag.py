@@ -880,9 +880,10 @@ class Rebuild(unittest.TestCase):
         self.assertIn("previous outputs are unchanged (verified)", err)
         self.assertEqual(self._disk(state), self.UNCHANGED)
 
-    def test_unlistable_source_folder_publishes_as_at_base(self):
-        """Was test_unlistable_source_folder_keeps_the_outputs (exit 1). The base's rglob skipped a folder it
-        could not list and the build exited 0; it does again, publishing what it could read (nothing)."""
+    def test_unlistable_source_folder_is_skipped_and_publishes_an_empty_build(self):
+        """Was test_unlistable_source_folder_keeps_the_outputs (exit 1). Same as the base: the folder that
+        cannot be listed is skipped and the exit is 0. Differs from the base: the base kept its stale copies
+        in out/corpus and the index over them; this build publishes what it could read, here nothing."""
         bi, idx, corpus, state = self._publish_env()
         src = self.proj / "docs/source"
         self._unreadable(src)
@@ -890,9 +891,10 @@ class Rebuild(unittest.TestCase):
         self.assertEqual(rc, 0, out + err)
         self.assertIn("0 document(s)", out)
 
-    def test_failed_source_listing_publishes_as_at_base(self):
-        """Was test_failed_source_listing_keeps_the_outputs (exit 1): listing the source folder raises, and
-        the build carries on as the base's rglob did."""
+    def test_failed_source_listing_is_skipped_and_the_build_exits_0(self):
+        """Was test_failed_source_listing_keeps_the_outputs (exit 1). Same as the base: listing the source
+        folder raises, rglob skips it and the exit is 0. Differs from the base: the published corpus and index
+        are this build's (without the folder), not the base's stale copies."""
         bi, idx, corpus, state = self._publish_env()
         src, real = (self.proj / "docs/source").resolve(), os.scandir
 
@@ -925,6 +927,32 @@ class Rebuild(unittest.TestCase):
         if rc != 0:
             self.assertEqual(rc, 1, err)
             self.assertEqual(self._disk(state), self.UNCHANGED)
+
+    @unittest.expectedFailure
+    def test_withdrawn_document_not_retrievable_after_two_overlapping_builds(self):
+        """Open gap, parked (adversary F2 at db1d321, audit CONFLICT row 14): a build paused just before it
+        replaces the index; a second build withdraws retention.md and publishes both outputs; the first then
+        puts its older index over the second's. Wanted: after both, retention.md is not retrievable."""
+        bi, idx, corpus, state = self._publish_env()
+        real_replace, second = os.replace, []
+
+        def replace(src, dst, *args, **kwargs):
+            if not second and Path(dst) == idx.resolve():
+                (self.proj / "docs/source/retention.md").rename(Path(self.tmp.name) / "retention.md")
+                second.append(subprocess.run([sys.executable, "scripts/build_index.py", "--out", str(self.out)],
+                                             cwd=str(self.proj), capture_output=True, text=True))
+            return real_replace(src, dst, *args, **kwargs)
+
+        rc, raised, err = self._main(bi, mock.patch.object(os, "replace", replace))
+        self.assertIsNone(raised, err)
+        self.assertTrue(second, "the first build never reached its index replace")
+        self.assertEqual(second[0].returncode, 0, second[0].stdout + second[0].stderr)
+        self.assertFalse((self.out / "corpus/retention.md").exists())
+        p = subprocess.run([sys.executable, "tools/rag-lite/rag_lite.py", "query", "--index", str(idx),
+                            "--q", "how long are request records retained", "-k", "3", "--json"],
+                           cwd=str(self.proj), capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("retention.md", p.stdout)
 
     def test_overlapping_failed_build_cannot_strip_the_first_publication(self):
         """A second build on the same out/ that fails cannot remove the first run's temporary index (each run
@@ -1001,8 +1029,10 @@ class Rebuild(unittest.TestCase):
         self.assertIn("previous outputs are unchanged (verified)", err)
         self.assertEqual(self._disk(state), self.UNCHANGED)
 
-    def test_unreadable_subfolder_at_depth_2_is_skipped_as_at_base(self):
-        """Was test_unreadable_subfolder_at_depth_2_stops_the_build (exit 1): the base skipped it, exit 0."""
+    def test_unreadable_subfolder_at_depth_2_is_skipped_and_its_documents_drop_out(self):
+        """Was test_unreadable_subfolder_at_depth_2_stops_the_build (exit 1). Same as the base: the folder is
+        skipped and the exit is 0. Differs from the base: the base kept its stale copy of deep.md in
+        out/corpus and the index; this build publishes without it."""
         deep = self.proj / "docs/source/a/b"
         deep.mkdir(parents=True)
         (deep / "deep.md").write_text("Deep policy text.\n")
