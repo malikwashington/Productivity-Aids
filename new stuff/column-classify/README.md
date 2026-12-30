@@ -87,7 +87,7 @@ This module owns the file and is its only reader. Load the module through `_kitp
 
 ## Copied files
 
-`_kitpath.py` is a copy of `guardrails/registry/_kitpath.py` (drift group `kitpath`), the registry
+`_kitpath.py` is a copy of `kit/registry/_kitpath.py` (drift group `kitpath`), the registry
 bootstrap that finds `data-classes` and `column-actions` by name.
 
 `matched_on` records *why* a column was classified (`name:mail_stop`, `definition:email address`),

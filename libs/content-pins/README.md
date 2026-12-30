@@ -17,5 +17,5 @@ A digest that binds an approval, lock or record to its content. Package `content
 
 Copied files:
 
-- `_kitpath.py` is a copy of `guardrails/registry/_kitpath.py` (drift group `kitpath`), the registry bootstrap that finds `ground-rules` by name.
+- `_kitpath.py` is a copy of `kit/registry/_kitpath.py` (drift group `kitpath`), the registry bootstrap that finds `ground-rules` by name.
 - `tests/_libpath.py` is a copy of `libs/ground-rules/tests/_libpath.py` (drift group `libpath`), the registry bootstrap for the tests.

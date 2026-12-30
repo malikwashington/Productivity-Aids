@@ -89,7 +89,7 @@ Exit codes: 0 clean, 1 findings (the commit or push is blocked), 2 bad config or
   policy: `types`, `max_subject`, `require_scope`, `scope_pattern` (a regex the scope must fully match,
   default `[a-z0-9._/-]+`, so `feat(Foo Bar): x` fails) and `allow_prefixes`. HEADER's type group is letters
   only, so a configured type such as `feat-x` can never match.
-- `_kitpath.py` is a copy of `guardrails/registry/_kitpath.py` (drift group `kitpath`). It is the registry bootstrap that finds
+- `_kitpath.py` is a copy of `kit/registry/_kitpath.py` (drift group `kitpath`). It is the registry bootstrap that finds
   secrets-scan and release-version, so it cannot be loaded by name itself.
 - Hooks are a convenience for the developer, not the control. The control is the CI job that runs
   `--all-files`, together with a branch rule that requires that job (see `repo-bootstrap`).

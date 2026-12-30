@@ -141,4 +141,4 @@ A mode that sends prompts to a provider (`live`, `record`) refuses to start with
 
 Copied files:
 
-- `_kitpath.py` is a copy of `guardrails/registry/_kitpath.py` (drift group `kitpath`), the registry bootstrap that finds the libs, `llm-audit` and `redact` by name.
+- `_kitpath.py` is a copy of `kit/registry/_kitpath.py` (drift group `kitpath`), the registry bootstrap that finds the libs, `llm-audit` and `redact` by name.

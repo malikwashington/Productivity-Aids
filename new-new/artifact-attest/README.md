@@ -88,7 +88,7 @@ Exit codes: 0 ok, 1 mismatch / not reproducible / bad signature, 2 bad input.
   lockfile that module reads, limited to the files that are packaged (`--exclude` applies). An unpinned
   requirement appears as a component without a version. A missing supply-chain-check, or a lockfile it
   cannot parse, is exit 2. There is no fallback copy.
-- `_kitpath.py` is a copy of `guardrails/registry/_kitpath.py` (drift group `kitpath`). It is the registry bootstrap that finds
+- `_kitpath.py` is a copy of `kit/registry/_kitpath.py` (drift group `kitpath`). It is the registry bootstrap that finds
   supply-chain-check, so it cannot be loaded by name itself.
 - `provenance.json` holds `argv` and builder details, so it differs between runs. Only the archive bytes are
   covered by the reproducibility claim.

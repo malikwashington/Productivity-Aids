@@ -18,5 +18,5 @@ The ledger format is the one llm-client writes: canonical JSON lines, `kind: res
 
 Copied files:
 
-- `_kitpath.py` is a copy of `guardrails/registry/_kitpath.py` (drift group `kitpath`), the registry bootstrap that finds the dependencies by name.
+- `_kitpath.py` is a copy of `kit/registry/_kitpath.py` (drift group `kitpath`), the registry bootstrap that finds the dependencies by name.
 - `tests/_libpath.py` is a copy of `libs/ground-rules/tests/_libpath.py` (drift group `libpath`), the registry bootstrap for the tests.

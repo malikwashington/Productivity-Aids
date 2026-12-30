@@ -119,4 +119,4 @@ Exit codes: `flags.py eval` exits 0 when the flag is on, 1 when off, 2 on bad co
 - Changing the bucket rule reshuffles every rollout. Change it in both `flags.py` and `js/flags.js`, or in neither.
 - **Lifecycle rules.** `flags_lint.py` judges owner, expiry, overdue, expiring and undefined flags through `temporary_lifecycle` in `temporaries` (found by name through `_kitpath`, loaded on first use). The lint keeps its own lines, kinds and order, and adds `invalid` and `unreferenced` itself. A missing `temporaries` exits 2.
 - An empty flags file with nothing referenced still exits 0 with the same summary line. The lib reads that as inconclusive, so the lint also prints a note on stderr.
-- `_kitpath.py` is a copy of `guardrails/registry/_kitpath.py` (drift group `kitpath`), the registry bootstrap that finds `temporaries`.
+- `_kitpath.py` is a copy of `kit/registry/_kitpath.py` (drift group `kitpath`), the registry bootstrap that finds `temporaries`.

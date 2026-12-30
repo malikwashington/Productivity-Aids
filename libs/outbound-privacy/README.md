@@ -25,5 +25,5 @@ Users: llm-client (`Client.privacy` is a `Gate`).
 
 Copied files:
 
-- `_kitpath.py` is a copy of `guardrails/registry/_kitpath.py` (drift group `kitpath`), the registry bootstrap that finds `redact` by name.
+- `_kitpath.py` is a copy of `kit/registry/_kitpath.py` (drift group `kitpath`), the registry bootstrap that finds `redact` by name.
 - `tests/_libpath.py` is a copy of `libs/ground-rules/tests/_libpath.py` (drift group `libpath`), the registry bootstrap for the tests.

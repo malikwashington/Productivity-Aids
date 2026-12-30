@@ -98,5 +98,5 @@ Exit codes:
 
 ## Copied files
 
-`_kitpath.py` is a copy of `guardrails/registry/_kitpath.py` (drift group `kitpath`), the registry
+`_kitpath.py` is a copy of `kit/registry/_kitpath.py` (drift group `kitpath`), the registry
 bootstrap that finds `sql-text`, `column-classify` and the optional `sql-and-write-gates` by name.

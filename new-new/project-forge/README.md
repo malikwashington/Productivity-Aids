@@ -139,7 +139,7 @@ Rendering is under half a second; the rest is the generated repo proving itself.
     patterns), and `.githooks/secrets-baseline.json`, which lists `(path, kind)` = `tools/redact/redact.py`,
     `url-credentials` with a reason. A secret of another kind, or in another file, blocks as usual.
   - The post-run secrets scan for a project without git-hooks loads secrets-scan's `scan_text` by name
-    (`depends_on`; `_kitpath.py` is a copy of `guardrails/registry/_kitpath.py`, drift group `kitpath`). When
+    (`depends_on`; `_kitpath.py` is a copy of `kit/registry/_kitpath.py`, drift group `kitpath`). When
     secrets-scan is missing, the run exits 2.
   - git-hooks depends on secrets-scan and release-version, so every recipe that ships git-hooks lists the
     two files it resolves: `secrets_scan.py` into `.githooks/` and `release.py` into `tools/release-version/`.

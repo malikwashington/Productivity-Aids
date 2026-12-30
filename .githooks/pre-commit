@@ -4,6 +4,6 @@
 set -e
 root=$(git rev-parse --show-toplevel)
 cd "$root"
-python3 -B guardrails/registry/build_registry.py --write
+python3 -B kit/registry/build_registry.py --write
 git add registry.json
-python3 -B guardrails/registry/path_lint.py
+python3 -B kit/registry/path_lint.py

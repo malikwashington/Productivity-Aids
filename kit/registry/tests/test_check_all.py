@@ -74,7 +74,7 @@ class CheckAllTests(unittest.TestCase):
     def listed(self, body, line="alpha  # reason"):
         self.module("alpha", "alpha", body)
         self.write_registry({"alpha": self.entry("alpha")})
-        f = self.root / "guardrails" / "registry"
+        f = self.root / "kit" / "registry"
         f.mkdir(parents=True)
         (f / "known-resource-leaks.txt").write_text(line + "\n", encoding="utf-8")
 
@@ -424,7 +424,7 @@ class ProfileTests(unittest.TestCase):
 
     def test_files_default_to_the_registry_module_folder(self):
         self.module("a", self.PASS_AND_SKIP % "not here")
-        folder = self.root / "guardrails" / "registry"
+        folder = self.root / "kit" / "registry"
         folder.mkdir(parents=True)
         (folder / "ci-profiles.json").write_text(json.dumps({"profiles": {"p": profile()}, "commands": {}}),
                                                  encoding="utf-8")
@@ -567,7 +567,7 @@ class ProfileTests(unittest.TestCase):
         (root / "example" / "export.test.js").write_text(
             "const test = require('node:test');\ntest('status', () => {});\n"
             "test('live export', {skip: 'needs API token'}, () => {});\n", encoding="utf-8")
-        subprocess.run([sys.executable, "-B", str(REPO_ROOT / "guardrails" / "registry" / "build_registry.py"),
+        subprocess.run([sys.executable, "-B", str(REPO_ROOT / "kit" / "registry" / "build_registry.py"),
                         "--root", str(root), "--write"], check=True, capture_output=True)
         (root / "registry" / "ci-profiles.json").write_text(json.dumps({"profiles": {"p": dict(
             profile(steps=["integration"]))}, "commands": {}}), encoding="utf-8")
@@ -599,7 +599,7 @@ class ProfileTests(unittest.TestCase):
 
     def test_known_leak_rerun_does_not_count_skips_twice(self):
         self.module("a", self.PASS_AND_SKIP % "not here" + "    def test_leaks(self):\n        self.f = open(__file__)\n")
-        folder = self.root / "guardrails" / "registry"
+        folder = self.root / "kit" / "registry"
         folder.mkdir(parents=True)
         (folder / "known-resource-leaks.txt").write_text("a  # reason\n", encoding="utf-8")
         with mock.patch.object(check_all, "STRICT_LEAKS", True):

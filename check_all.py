@@ -259,7 +259,7 @@ def links_step(root: Path, timeout: float = DEFAULT_TIMEOUT) -> Result:
 
 def registry_folder(registry: dict) -> str:
     """The registry module's folder, relative to the root: where its data files live."""
-    return registry["registry"]["path"] if "registry" in registry else "guardrails/registry"
+    return registry["registry"]["path"] if "registry" in registry else "kit/registry"
 
 
 def read_known_leaks(root: Path, registry: dict) -> Optional[dict]:

@@ -93,5 +93,5 @@ Exit codes: 0 clean, 1 drift found (`diff`), 2 bad input.
 
 ## Copied files
 
-`_kitpath.py` is a copy of `guardrails/registry/_kitpath.py` (drift group `kitpath`), the registry
+`_kitpath.py` is a copy of `kit/registry/_kitpath.py` (drift group `kitpath`), the registry
 bootstrap that finds `column-actions`, `data-classes` and `column-classify` by name.

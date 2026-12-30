@@ -667,7 +667,7 @@
         "ci_matrix": "ci_matrix.py"
       },
       "optional_depends_on": [],
-      "path": "guardrails/registry"
+      "path": "kit/registry"
     },
     "release-version": {
       "depends_on": [],
