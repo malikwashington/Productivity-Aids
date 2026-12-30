@@ -114,7 +114,7 @@ This section names modules by their registry name. To find a module's folder, lo
 
 ### How to start
 
-- `project-forge` stands up a new project from a recipe, using each module's `module.json`. Run its `forge.py` script: `forge.py list` shows the modules, `forge.py plan --recipe api-python --name <project-name>` previews the files, and `forge.py new --recipe api-python --name <project-name> --out <new-project-folder> --apply --run-post` writes them and runs the post steps (the generated project's own checks).
+- `project-forge` stands up a new project from a recipe, using each module's `module.json`. Run its `forge.py` script: `forge.py list` shows the modules, `forge.py plan --recipe api-python --name <project-name>` previews the files, and `forge.py new --recipe api-python --name <project-name> --out <new-project-folder> --apply --run-post` writes them and runs the post steps: git init, the recipe's own post steps, a secrets scan, and the generated project's checks (for `api-python`, its `ci.py`).
 - `python3 -B check_all.py --only integration` checks that the kit still works as one system. It runs the `integration` module's `run_all.py`, which runs the tests of the 67 modules and `project-forge`, the cross-module seam tests, the kit-wide scans and the copied-helper drift check. Run `run_all.py` directly, with no arguments, to also write the results table to `out/RESULTS.md` in the `integration` module's folder (git-ignored).
 - The kit's `CONVENTIONS.md` is the contract the kit modules are written to, and the integration tests check parts of it: layout, exit codes, secrets handling, the `module.json` manifest and its `contributes` rules.
 
@@ -246,23 +246,23 @@ The purposes below are the `purpose` lines of each module's `module.json`, and t
 
 ### Segregation, sanitation and quality
 
-These modules work as one chain. Each layer assumes the layer beneath it could fail, so the controls overlap on purpose.
+This part is a summary: each module's own README gives its exact rules and exceptions, and `registry.json` gives its folder. These modules work as one chain. Each layer assumes the layer beneath it could fail, so the controls overlap on purpose.
 
 **Data layer: what the data is, and whether it is fit to move.**
-- `data-profile` measures a CSV or table. With `--sensitive` it suppresses values for classified columns, and `synth-data` can build fake data from the profile alone.
+- `data-profile` measures a CSV or table. With `--sensitive` it suppresses the values of classified columns, except a column whose action under the policy is `keep`, and `synth-data` can build fake data from the profile alone.
 - `dq-assert`, `recon`, `schema-contract`, `catalog-diff` and `sql-lint` decide whether the data and the SQL can be trusted.
 - `sanitize` cleans files using rules, with quarantine and a hashed audit.
-- `redact` is the kit's PII engine. It scans, masks, applies per-column actions and writes a redaction manifest.
+- `redact` is the kit's PII engine. It scans and masks text, and its `columns` command applies per-column actions to a CSV and writes a redaction manifest.
 - `safe-extract` makes a query result fit to share, or refuses.
 
 **Data layer: who may see which rows.**
 - `tenant-isolation` generates the row policies, column masks and per-tenant roles for five engines.
 - `access-policy-test` runs queries as each role and fails when one returns a cross-tenant row or an unmasked value.
-- `mask-clone` makes a masked, tenant-subset copy for a lower environment, then checks a sample of classified values against the source.
+- `mask-clone` makes a masked copy for a lower environment, optionally limited to approved tenants, then checks a sample of masked values against the source.
 
 **Query layer: what a single query may do.**
-- `sql_scope_guard.py`, in the `sql-and-write-gates` module of the claude-hooks kit, is a parse-tree gate, usable as an agent hook or in CI. A read query must name its columns, narrow its rows, and pin every tenant-governed table to one tenant.
-- `sql-lint` flags a missing tenant predicate.
+- `sql_scope_guard.py`, in the `sql-and-write-gates` module of the claude-hooks kit, is a parse-tree gate, usable as an agent hook or in CI. By default, a read query must name its columns, a query that returns rows must narrow them, and every read of a table configured as tenant-governed must be pinned to one tenant.
+- `sql-lint` flags a missing tenant predicate on the tables configured as governed.
 
 **Infrastructure layer: where data and people can reach.**
 - `segregation-check` checks tenant and environment isolation against a declared model, covering accounts, networks, IAM, replication and sharing, with negative probes. It also checks data movement and separation of duties.
@@ -270,9 +270,9 @@ These modules work as one chain. Each layer assumes the layer beneath it could f
 
 **End to end.** A lower environment needs realistic data from production.
 1. `column-classify`, a registered module outside the kit, labels the sensitive columns.
-2. `data-profile --sensitive` shows the data's shape without the values of classified columns.
-3. `mask-clone plan` maps every classified column to a masking action. A class with no rule fails the plan.
-4. `mask-clone run` copies one tenant's subset, and `mask-clone verify` checks that no sampled classified value equals its source. For files, `redact columns` does the same job and writes a redaction manifest. `sanitize --classes` cleans the file and keeps classified values out of its quarantine and flags files, but does not mask them.
+2. `data-profile --sensitive` shows the data's shape without the values of classified columns (unless the policy keeps a column's values).
+3. `mask-clone plan` gives each classified column its action: the column's own approved override if it has one, otherwise its classes' rule. A class with no rule fails the plan unless an override covers the column.
+4. `mask-clone run` copies the data, with `--tenant-filter` to keep only approved tenants, and `mask-clone verify` checks that no sampled masked value equals its source (columns the plan keeps are not checked). For a single CSV, `redact columns` applies the per-column actions and writes a redaction manifest; it does not select tenants, so give it a file that holds only the tenants you mean to copy. `sanitize --classes` cleans the file and keeps the values of classified columns out of its quarantine and flags files (unless the policy keeps them), but does not mask them.
 5. `segregation-check` accepts the prod-to-lower flow when it declares redaction. When the flow names that manifest, or the model sets `require_redaction_manifest`, the manifest must verify. A copy that declares no redaction is a violation.
 6. In the lower environment, `tenant-isolation` policies keep tenants apart and `access-policy-test` tests that they do. `sql_scope_guard.py` refuses a read of a governed table that is not pinned to one tenant.
 7. The deploy that ships the change goes through `deploy-promote`, which records to `deploy-evidence`. `segregation-check` then checks that the person who approved it is not the person who deployed it.
@@ -287,5 +287,5 @@ The kit was built and tested on one workstation with no network and no cloud cre
 - **.NET and Java.** The C# and Java sources (service-skeleton, log-kit, config-contract loaders) were not compiled.
 - **Vendor CLIs and SDKs.** No `aws`, `az`, `gcloud`, `gh`, `kubectl`, `databricks` or `psql` call was made. Vendor paths were tested only through injected fake runners and recorded fixtures. Exported JSON fixtures stand in for real accounts.
 - **CI platforms.** The pipeline files the kit ships or generates, for GitHub Actions, Azure DevOps, GitLab and Jenkins, have not run on any of those platforms. They were checked with `pipeline-lint`, and `project-forge`'s post steps run a generated project's `ci.py` locally. An integration test checks that every `actions/checkout` pin in the kit is the same SHA with its tag comment. Each pipeline file still needs a first run on the real platform.
-- **Live LLM providers.** Model and embedding calls in the tests use llm-client's mock or replay modes, or a fake server on 127.0.0.1. No provider endpoint was called.
+- **Live LLM providers.** In the tests every model and embedding call is answered by a fake: llm-client's mock or replay modes, an injected fake transport or model object, or a fake server on 127.0.0.1. No provider endpoint was called.
 - **Databases.** SQL for Postgres, Snowflake, Databricks, Redshift and SQL Server was generated and linted. Only SQLite was executed.
