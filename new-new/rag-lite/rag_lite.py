@@ -389,18 +389,22 @@ def open_index(path, create: bool = False) -> sqlite3.Connection:
     if not create and not p.exists():
         raise ConfigError(f"index not found: {p}")
     con = sqlite3.connect(str(p))
-    if create:
-        con.executescript(SCHEMA)
-        if get_meta(con, "version") is None:
-            fts = 1
-            try:
-                con.execute("CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(chunk_id UNINDEXED, text)")
-            except sqlite3.OperationalError:
-                fts = 0
-            set_meta(con, "version", VERSION)
-            set_meta(con, "fts5", str(fts))
-            set_meta(con, "created_at", now())
-            con.commit()
+    try:
+        if create:
+            con.executescript(SCHEMA)
+            if get_meta(con, "version") is None:
+                fts = 1
+                try:
+                    con.execute("CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(chunk_id UNINDEXED, text)")
+                except sqlite3.OperationalError:
+                    fts = 0
+                set_meta(con, "version", VERSION)
+                set_meta(con, "fts5", str(fts))
+                set_meta(con, "created_at", now())
+                con.commit()
+    except BaseException:
+        con.close()
+        raise
     return con
 
 
@@ -491,91 +495,94 @@ def build_index(index_path, roots: list, cfg: dict, mode: str = "auto", prune: b
             first_root.setdefault(rel, where)
             listed.append((path, rel))
     con = open_index(index_path, create=True)
-    ch = cfg["chunking"]
-    chunk_sig = hashlib.sha256(json.dumps([VERSION, ch, mode, cfg["tags"]], sort_keys=True).encode()).hexdigest()
-    embed_cfg = cfg.get("embedder")
-    embed_sig = json.dumps(embed_cfg, sort_keys=True) if embed_cfg else ""
-    embedder = make_embedder(embed_cfg)
-    force = get_meta(con, "chunk_sig") != chunk_sig
-    stats = {"files_indexed": 0, "files_unchanged": 0, "files_removed": 0, "chunks_added": 0,
-             "chunks_removed": 0, "vectors_written": 0}
-    seen, new_ids = set(), []
-    for path, rel in listed:
-        try:
-            data = path.read_bytes()
-        except OSError:
-            con.close()  # nothing of this run is committed
-            raise
-        if b"\x00" in data[:4096]:
-            log(f"skip binary {rel}")
-            continue
-        seen.add(rel)
-        sha = hashlib.sha256(data).hexdigest()
-        row = con.execute("SELECT sha256 FROM files WHERE source=?", (rel,)).fetchone()
-        if row and row[0] == sha and not force:
-            stats["files_unchanged"] += 1
-            continue
-        fmode = detect_mode(path) if mode == "auto" else mode
-        pieces = chunk_document(data.decode("utf-8", errors="replace"), fmode, ch, path.stem)
-        con.execute("DELETE FROM refs WHERE source=?", (rel,))
-        base_meta = {"source": rel, "mode": fmode, "ext": path.suffix.lower()}
-        base_meta.update(tags_for(rel, cfg))
-        for ordinal, pc in enumerate(pieces):
-            cid = chunk_id_for(pc["text"])
-            if con.execute("SELECT 1 FROM chunks WHERE chunk_id=?", (cid,)).fetchone() is None:
-                toks = tokenize(pc["text"])
-                con.execute("INSERT INTO chunks VALUES(?,?,?,?)", (cid, content_sha(pc["text"]), pc["text"], len(toks)))
-                con.executemany("INSERT INTO postings VALUES(?,?,?)", [(t, cid, n) for t, n in Counter(toks).items()])
-                if has_fts(con):
-                    con.execute("INSERT INTO fts(chunk_id, text) VALUES(?,?)", (cid, pc["text"]))
-                new_ids.append(cid)
-                stats["chunks_added"] += 1
-            meta = dict(base_meta, heading=pc["heading"], **pc["extra"])
-            con.execute("INSERT INTO refs VALUES(?,?,?,?,?,?,?,?)",
-                        (rel, ordinal, cid, fmode, pc["heading"], pc["start_line"], pc["end_line"],
-                         json.dumps(meta, sort_keys=True)))
-        con.execute("INSERT OR REPLACE INTO files VALUES(?,?,?,?,?)", (rel, sha, fmode, len(pieces), now()))
-        stats["files_indexed"] += 1
-        log(f"indexed {rel}: {len(pieces)} chunks ({fmode})")
-    if prune:
-        for (src,) in con.execute("SELECT source FROM files").fetchall():
-            if src not in seen:
-                con.execute("DELETE FROM refs WHERE source=?", (src,))
-                con.execute("DELETE FROM files WHERE source=?", (src,))
-                stats["files_removed"] += 1
-                log(f"pruned {src}")
-    orphans = [r[0] for r in con.execute("SELECT chunk_id FROM chunks WHERE chunk_id NOT IN (SELECT chunk_id FROM refs)")]
-    _drop_chunks(con, orphans)
-    stats["chunks_removed"] = len(orphans)
-    # embeddings: all chunks if the embedder changed, otherwise only chunks without a vector
-    if get_meta(con, "embed_sig", "") != embed_sig:
-        con.execute("DELETE FROM vectors")
-    if embedder is not None:
-        todo = [r[0] for r in con.execute("SELECT chunk_id FROM chunks WHERE chunk_id NOT IN (SELECT chunk_id FROM vectors) ORDER BY chunk_id")]
-        batch = int((embed_cfg or {}).get("batch_size", 32))
-        for i in range(0, len(todo), batch):
-            ids = todo[i:i + batch]
-            texts = [con.execute("SELECT text FROM chunks WHERE chunk_id=?", (c,)).fetchone()[0] for c in ids]
-            vecs = embedder.embed(texts)
-            if len(vecs) != len(ids):
-                raise ConfigError(f"embedder returned {len(vecs)} vectors for {len(ids)} texts")
-            for cid, v in zip(ids, vecs):
-                v = unit([float(x) for x in v])
-                con.execute("INSERT OR REPLACE INTO vectors VALUES(?,?,?)", (cid, len(v), pack_vec(v)))
-                stats["vectors_written"] += 1
-        dims = {r[0] for r in con.execute("SELECT DISTINCT dim FROM vectors")}
-        if len(dims) > 1:
-            raise ConfigError(f"mixed embedding dimensions in index: {sorted(dims)}")
-        set_meta(con, "embed_dim", str(dims.pop()) if dims else "")
-    else:
-        set_meta(con, "embed_dim", "")
-    set_meta(con, "embed_sig", embed_sig)
-    set_meta(con, "embedder_json", json.dumps(embed_cfg) if embed_cfg else "")
-    set_meta(con, "chunk_sig", chunk_sig)
-    finalize_stats(con)
-    con.commit()
-    con.close()
-    return stats
+    try:
+        ch = cfg["chunking"]
+        chunk_sig = hashlib.sha256(json.dumps([VERSION, ch, mode, cfg["tags"]], sort_keys=True).encode()).hexdigest()
+        embed_cfg = cfg.get("embedder")
+        embed_sig = json.dumps(embed_cfg, sort_keys=True) if embed_cfg else ""
+        embedder = make_embedder(embed_cfg)
+        force = get_meta(con, "chunk_sig") != chunk_sig
+        stats = {"files_indexed": 0, "files_unchanged": 0, "files_removed": 0, "chunks_added": 0,
+                 "chunks_removed": 0, "vectors_written": 0}
+        seen, new_ids = set(), []
+        for path, rel in listed:
+            try:
+                data = path.read_bytes()
+            except OSError:
+                con.close()  # nothing of this run is committed
+                raise
+            if b"\x00" in data[:4096]:
+                log(f"skip binary {rel}")
+                continue
+            seen.add(rel)
+            sha = hashlib.sha256(data).hexdigest()
+            row = con.execute("SELECT sha256 FROM files WHERE source=?", (rel,)).fetchone()
+            if row and row[0] == sha and not force:
+                stats["files_unchanged"] += 1
+                continue
+            fmode = detect_mode(path) if mode == "auto" else mode
+            pieces = chunk_document(data.decode("utf-8", errors="replace"), fmode, ch, path.stem)
+            con.execute("DELETE FROM refs WHERE source=?", (rel,))
+            base_meta = {"source": rel, "mode": fmode, "ext": path.suffix.lower()}
+            base_meta.update(tags_for(rel, cfg))
+            for ordinal, pc in enumerate(pieces):
+                cid = chunk_id_for(pc["text"])
+                if con.execute("SELECT 1 FROM chunks WHERE chunk_id=?", (cid,)).fetchone() is None:
+                    toks = tokenize(pc["text"])
+                    con.execute("INSERT INTO chunks VALUES(?,?,?,?)", (cid, content_sha(pc["text"]), pc["text"], len(toks)))
+                    con.executemany("INSERT INTO postings VALUES(?,?,?)", [(t, cid, n) for t, n in Counter(toks).items()])
+                    if has_fts(con):
+                        con.execute("INSERT INTO fts(chunk_id, text) VALUES(?,?)", (cid, pc["text"]))
+                    new_ids.append(cid)
+                    stats["chunks_added"] += 1
+                meta = dict(base_meta, heading=pc["heading"], **pc["extra"])
+                con.execute("INSERT INTO refs VALUES(?,?,?,?,?,?,?,?)",
+                            (rel, ordinal, cid, fmode, pc["heading"], pc["start_line"], pc["end_line"],
+                             json.dumps(meta, sort_keys=True)))
+            con.execute("INSERT OR REPLACE INTO files VALUES(?,?,?,?,?)", (rel, sha, fmode, len(pieces), now()))
+            stats["files_indexed"] += 1
+            log(f"indexed {rel}: {len(pieces)} chunks ({fmode})")
+        if prune:
+            for (src,) in con.execute("SELECT source FROM files").fetchall():
+                if src not in seen:
+                    con.execute("DELETE FROM refs WHERE source=?", (src,))
+                    con.execute("DELETE FROM files WHERE source=?", (src,))
+                    stats["files_removed"] += 1
+                    log(f"pruned {src}")
+        orphans = [r[0] for r in con.execute("SELECT chunk_id FROM chunks WHERE chunk_id NOT IN (SELECT chunk_id FROM refs)")]
+        _drop_chunks(con, orphans)
+        stats["chunks_removed"] = len(orphans)
+        # embeddings: all chunks if the embedder changed, otherwise only chunks without a vector
+        if get_meta(con, "embed_sig", "") != embed_sig:
+            con.execute("DELETE FROM vectors")
+        if embedder is not None:
+            todo = [r[0] for r in con.execute("SELECT chunk_id FROM chunks WHERE chunk_id NOT IN (SELECT chunk_id FROM vectors) ORDER BY chunk_id")]
+            batch = int((embed_cfg or {}).get("batch_size", 32))
+            for i in range(0, len(todo), batch):
+                ids = todo[i:i + batch]
+                texts = [con.execute("SELECT text FROM chunks WHERE chunk_id=?", (c,)).fetchone()[0] for c in ids]
+                vecs = embedder.embed(texts)
+                if len(vecs) != len(ids):
+                    raise ConfigError(f"embedder returned {len(vecs)} vectors for {len(ids)} texts")
+                for cid, v in zip(ids, vecs):
+                    v = unit([float(x) for x in v])
+                    con.execute("INSERT OR REPLACE INTO vectors VALUES(?,?,?)", (cid, len(v), pack_vec(v)))
+                    stats["vectors_written"] += 1
+            dims = {r[0] for r in con.execute("SELECT DISTINCT dim FROM vectors")}
+            if len(dims) > 1:
+                raise ConfigError(f"mixed embedding dimensions in index: {sorted(dims)}")
+            set_meta(con, "embed_dim", str(dims.pop()) if dims else "")
+        else:
+            set_meta(con, "embed_dim", "")
+        set_meta(con, "embed_sig", embed_sig)
+        set_meta(con, "embedder_json", json.dumps(embed_cfg) if embed_cfg else "")
+        set_meta(con, "chunk_sig", chunk_sig)
+        finalize_stats(con)
+        con.commit()
+        con.close()
+        return stats
+    finally:
+        con.close()
 
 
 def finalize_stats(con):

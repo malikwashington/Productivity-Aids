@@ -45,21 +45,24 @@ def export(index, out_dir, os_index="rag-chunks") -> dict:
     if not INDEX_NAME.match(os_index):
         raise rag_lite.ConfigError("OpenSearch index name must be lower-case [a-z0-9_-]")
     con = rag_lite.open_index(index)
-    dim = rag_lite.get_meta(con, "embed_dim", "")
-    out = Path(out_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "mapping.json").write_text(json.dumps(mapping(dim), indent=2) + "\n", encoding="utf-8")
-    n = 0
-    with open(out / "bulk.ndjson", "w", encoding="utf-8", newline="\n") as fh:
-        for r in rag_lite.iter_export_rows(con):
-            doc = {"chunk_id": r["chunk_id"], "sha256": r["sha256"], "source": r["source"], "heading": r["heading"],
-                   "start_line": r["start_line"], "end_line": r["end_line"], "meta": r["meta"], "content": r["text"]}
-            if dim and r["embedding"]:
-                doc["embedding"] = [round(x, 7) for x in r["embedding"]]
-            fh.write(json.dumps({"index": {"_index": os_index, "_id": r["chunk_id"]}}) + "\n")
-            fh.write(json.dumps(doc, sort_keys=True) + "\n")
-            n += 1
-    return {"docs": n, "dim": int(dim) if dim else None, "os_index": os_index, "out_dir": str(out)}
+    try:
+        dim = rag_lite.get_meta(con, "embed_dim", "")
+        out = Path(out_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "mapping.json").write_text(json.dumps(mapping(dim), indent=2) + "\n", encoding="utf-8")
+        n = 0
+        with open(out / "bulk.ndjson", "w", encoding="utf-8", newline="\n") as fh:
+            for r in rag_lite.iter_export_rows(con):
+                doc = {"chunk_id": r["chunk_id"], "sha256": r["sha256"], "source": r["source"], "heading": r["heading"],
+                       "start_line": r["start_line"], "end_line": r["end_line"], "meta": r["meta"], "content": r["text"]}
+                if dim and r["embedding"]:
+                    doc["embedding"] = [round(x, 7) for x in r["embedding"]]
+                fh.write(json.dumps({"index": {"_index": os_index, "_id": r["chunk_id"]}}) + "\n")
+                fh.write(json.dumps(doc, sort_keys=True) + "\n")
+                n += 1
+        return {"docs": n, "dim": int(dim) if dim else None, "os_index": os_index, "out_dir": str(out)}
+    finally:
+        con.close()
 
 
 def main(argv=None) -> int:

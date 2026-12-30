@@ -1,5 +1,6 @@
 """Offline tests for rag-lite. Network use is limited to a local 127.0.0.1 server for the adapters."""
 import contextlib
+import gc
 import importlib.util
 import io
 import json
@@ -12,6 +13,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import warnings
 from unittest import mock
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -831,6 +833,55 @@ class ExportTests(Base):
         self.assertEqual(len(lines), 2 * res["docs"])
         action, doc = json.loads(lines[0]), json.loads(lines[1])
         self.assertEqual(action["index"]["_id"], doc["chunk_id"])
+
+
+class ConnectionClosedTests(Base):
+    """A connection opened on an error path is closed, with the same exception as before."""
+
+    def leaks(self, fn, exc=None):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            if exc is None:
+                fn()
+            else:
+                try:
+                    fn()
+                except exc:
+                    pass
+                else:
+                    self.fail(f"{exc.__name__} not raised")
+            gc.collect()
+        return [str(w.message) for w in caught if issubclass(w.category, ResourceWarning)
+                and "unclosed database" in str(w.message)]
+
+    def not_an_index(self):
+        f = self.tmp / "labels.jsonl"
+        f.write_text('{"query": "x"}\n', encoding="utf-8")
+        return f
+
+    def test_exporters_close_the_connection_when_reading_metadata_fails(self):
+        bad = self.not_an_index()
+        for name, rel in (("t_pg", "pgvector/export_pgvector.py"), ("t_os", "opensearch/export_opensearch.py")):
+            m = load(HERE / rel, name)
+            with self.subTest(exporter=name):
+                self.assertEqual(self.leaks(lambda: m.export(str(bad), str(self.tmp / name)),
+                                            sqlite3.DatabaseError), [])
+
+    def test_exporters_close_the_connection_on_success(self):
+        self.build()
+        for name, rel in (("t_pg", "pgvector/export_pgvector.py"), ("t_os", "opensearch/export_opensearch.py")):
+            m = load(HERE / rel, name)
+            with self.subTest(exporter=name):
+                self.assertEqual(self.leaks(lambda: m.export(self.idx, str(self.tmp / name))), [])
+
+    def test_build_index_closes_the_connection_on_a_bad_embedder_config(self):
+        cfg = dict(self.cfg, embedder={"type": "hashing", "dim": 4})
+        self.assertEqual(self.leaks(lambda: rl.build_index(":memory:", [str(self.docs)], cfg,
+                                                           log=lambda *_: None), rl.ConfigError), [])
+
+    def test_open_index_closes_the_connection_when_schema_setup_fails(self):
+        bad = self.not_an_index()
+        self.assertEqual(self.leaks(lambda: rl.open_index(bad, create=True), sqlite3.DatabaseError), [])
 
 
 class CliTests(Base):
