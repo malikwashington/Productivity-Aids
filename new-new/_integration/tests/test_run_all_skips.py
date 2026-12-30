@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -174,6 +175,73 @@ class SkipsCountLineTest(unittest.TestCase):
         # each counted Node skip has a SKIP line; the output above shows no reason, so none was read
         self.assertEqual([l for l in lines if l.startswith("SKIP ") and "\t(node)" in l],
                          ["SKIP m\t(node)\tnode: reason not read"] * 2)
+
+
+class KitLabelFollowsRegistryTest(unittest.TestCase):
+    """The report's <kit> label and the byte-code cleanup follow registry.json, not the runner's parent folder."""
+
+    RUNNER_FILES = ("run_all.py", "_kitpath.py")
+
+    def make_tree(self, with_registry=True, runner_parts=("tools", "runner")):
+        tmp = tempfile.TemporaryDirectory(prefix="p12tree_")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        runner = root.joinpath(*runner_parts)
+        runner.mkdir(parents=True)
+        src = Path(__file__).resolve().parents[1]
+        for name in self.RUNNER_FILES:
+            (runner / name).write_bytes((src / name).read_bytes())
+        return root, runner
+
+    def add_failing_module(self, root):
+        mod = root / "mods" / "broken"
+        (mod / "tests").mkdir(parents=True)
+        (mod / "module.json").write_text(json.dumps(
+            {"name": "broken", "category": "fixture", "forge": True,
+             "tests": "python -m unittest discover -s tests"}), encoding="utf-8")
+        (mod / "tests" / "test_fail.py").write_text(
+            "import unittest\n\nclass T(unittest.TestCase):\n"
+            "    def test_fails(self):\n        self.fail('fixture failure')\n\n"
+            "if __name__ == '__main__':\n    unittest.main()\n", encoding="utf-8")
+        (root / "registry.json").write_text(json.dumps(
+            {"modules": {"broken": {"path": "mods/broken"}}, "aliases": {}}), encoding="utf-8")
+        return mod
+
+    def run_runner(self, root, runner):
+        return subprocess.run(
+            [sys.executable, "-B", str(runner / "run_all.py"), "--no-node", "--no-integration", "--no-drift"],
+            cwd=str(root), capture_output=True, text=True, timeout=120,
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+
+    def test_report_shows_kit_in_front_of_a_module_outside_the_runners_parent(self):
+        root, runner = self.make_tree()
+        self.add_failing_module(root)
+        done = self.run_runner(root, runner)
+        results = (runner / "out" / "RESULTS.md").read_text(encoding="utf-8")
+        self.assertIn("fixture failure", results, done.stdout + done.stderr)
+        self.assertIn("<kit>/mods/broken", results.replace("\\", "/"))
+        self.assertNotIn(root.name, results)
+
+    def test_module_pycache_is_removed_and_an_unregistered_folders_survives(self):
+        root, runner = self.make_tree()
+        mod = self.add_failing_module(root)
+        ours = mod / "tests" / "__pycache__"
+        ours.mkdir()
+        (ours / "x.pyc").write_bytes(b"")
+        theirs = root / ".venv" / "lib" / "__pycache__"
+        theirs.mkdir(parents=True)
+        (theirs / "y.pyc").write_bytes(b"")
+        self.run_runner(root, runner)
+        self.assertFalse(ours.exists(), "the module's __pycache__ should be cleaned")
+        self.assertTrue((theirs / "y.pyc").is_file(), "an unregistered folder's __pycache__ must be left alone")
+
+    def test_without_a_registry_scrub_replaces_the_runners_parent_folder(self):
+        root, runner = self.make_tree()
+        code = ("import sys; sys.path.insert(0, %r); import run_all; "
+                "print(run_all.scrub(%r + '/x/y'))" % (str(runner), root.joinpath("tools").as_posix()))
+        done = subprocess.run([sys.executable, "-B", "-c", code], cwd=str(root), capture_output=True,
+                              text=True, timeout=60)
+        self.assertEqual(done.stdout.strip(), "<kit>/x/y", done.stdout + done.stderr)
 
 
 class NodeSkipLinesTest(unittest.TestCase):
