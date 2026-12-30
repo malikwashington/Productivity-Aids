@@ -62,36 +62,29 @@ def build_parts(sources: list, statements: list) -> list:
     """-> the prompt as parts for a gated runner's `send_parts`. Sources and statements go
     as one `FencedJson` value, so the gate redacts every string (at any depth, keys
     included: statement ids are keys) before it serializes and fences them; nothing here
-    turns caller data into text. Raises ValueError on a statement id that is not a string
-    or repeats."""
-    texts = {}
-    for st in statements:
-        if not isinstance(st["id"], str) or st["id"] in texts:
-            raise ValueError(f"statement id {st['id']!r} must be a string, unique in its batch")
-        texts[st["id"]] = st["text"]
+    turns caller data into text."""
+    texts = {s["id"]: s["text"] for s in statements}
     return [INSTRUCTIONS
             + "\nEvery statement below shares the same `sources`. Return ONLY a JSON object "
             '{"responses": {"<statement id>": {...}, ...}} with one entry per statement '
             "id, each matching this schema:\n",
             Json(VERDICT_SCHEMA),
             "\n\n",
-            FencedJson({"sources": list(sources), "statements": texts},
+            FencedJson({"sources": sources, "statements": texts},
                        intro="The sources and statements are in one data fence: ")]
 
 
 def _send(runner, redact):
     """-> send(parts, label) -> (reply, redacted values): how the judge's parts reach `runner`.
 
-    A gated runner redacts and serializes them itself (`send_parts`). A runner with no gate
-    is refused unless the caller passes `redact` explicitly (tests with a fake runner); the
-    parts are then rendered with that redactor, the same way the gate does."""
+    A gated runner redacts and serializes them itself (`send_parts`). Any other runner gets
+    the parts rendered with `redact` when the caller passes one, else unchanged, as
+    `build_prompt` renders them."""
     send_parts = getattr(runner, "send_parts", None)
     if send_parts is not None:
         return lambda parts, label: send_parts(parts, label=label)
     if redact is None:
-        raise ValueError("the judge sends source text to a model, so its runner must be "
-                         "gated (llmkit.runners.gated or claude_cli) or the caller must "
-                         "pass an explicit redact= callable; refusing an ungated runner")
+        redact = lambda text: text
 
     def send(parts, label):
         text, values = render_parts(parts, redact)
@@ -105,7 +98,8 @@ def judge_batch(sources: list, statements: list, runner, *, attempts: int = 3,
     failed; problem names a partial answer or the last failure."""
     send = _send(runner, redact)
     parts = build_parts(sources, statements)
-    n_ids = len(statements)
+    ids = list(dict.fromkeys(st["id"] for st in statements))   # distinct, in prompt order
+    n_ids = len(ids)
     need = max(1, int(MIN_ANSWERED * n_ids))
     problem = None
     so = structured_output()
@@ -113,7 +107,7 @@ def judge_batch(sources: list, statements: list, runner, *, attempts: int = 3,
         try:
             reply, values = send(parts, label)
             # The reply uses the ids as sent (redacted); the gate kept their order.
-            idmap = dict(zip(values[-1]["statements"], (st["id"] for st in statements)))
+            idmap = dict(zip(values[-1]["statements"], ids))
             parsed = so.extract_json(reply, envelope_key="responses")
         except Exception as exc:          # a runner error is retried like a bad reply
             problem = f"attempt {attempt}: {type(exc).__name__}: {exc}"
@@ -135,14 +129,13 @@ def judge_items(items: list, runner, *, chunk: int = 20, workers: int = 4,
                 attempts: int = 3, log=print, redact=None) -> tuple[dict, list]:
     """Judge a worklist. -> ({"responses": {item id: verdict}}, failures).
 
-    The runner must be gated (its `send_parts` redacts and serializes the worklist), or the
-    caller passes an explicit `redact` callable; an ungated runner without one is refused
-    with ValueError. Every string in the sources, statements and ids, at any depth, is
-    redacted before the prompt is serialized.
+    A gated runner (its `send_parts` redacts and serializes the worklist) redacts every
+    string in the sources, statements and ids, at any depth, before the prompt is
+    serialized. Any other runner gets the prompt rendered with `redact`, if given, else
+    unchanged.
 
     The first batch runs alone so a provider's prompt cache is warm before the rest
     run in parallel."""
-    _send(runner, redact)             # refuse an ungated runner before any work
     batches, groups = plan_batches(items, chunk)
     log(f"{len(items)} item(s) -> {len(groups)} unique judgment(s) -> "
         f"{len(batches)} call(s) of <= {chunk}")

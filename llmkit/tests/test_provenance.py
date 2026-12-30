@@ -231,11 +231,16 @@ class CliTest(unittest.TestCase):
                          {"claim": "Reach us", "contact": {"[EMAIL]": ["Call:\n[PHONE]"]}})
         self.assertEqual(body["sources"], [[{"bank": "Bank:\n[IBAN]"}], 7])
 
-    def test_values_that_are_not_json_are_refused_at_emit(self):
-        with self.assertRaises(ValueError):
-            core.build_worklist([{"text": "t", "sources": [{"a": {1, 2}}]}], {})
-        with self.assertRaises(ValueError):
-            core.build_worklist([{"text": {1: "x"}.keys(), "sources": ["s"]}], {})
+    def test_sources_that_are_not_json_are_kept_as_text_at_emit(self):
+        """Audit row 22: the base str()-ed every source; what JSON cannot hold becomes its
+        str() again instead of being refused. A text JSON cannot hold is still refused (the
+        base took only a str text; row 29)."""
+        items = core.build_worklist([{"text": "t", "sources": [{"a": {1, 2}}]}], {})[0]
+        self.assertEqual(items[0]["sources"], [{"a": "{1, 2}"}])
+        for text in ({1: "x"}.keys(), float("nan")):
+            with self.subTest(text=text):
+                with self.assertRaises(ValueError):
+                    core.build_worklist([{"text": text, "sources": ["s"]}], {})
 
     def test_cache_key_of_string_statements_is_unchanged(self):
         # Keeping values structured must not invalidate caches built from plain strings.
@@ -292,34 +297,22 @@ class CliTest(unittest.TestCase):
         judge.judge_items(items, runner, attempts=1, log=lambda *_: None)
         self.assertNotIn("4111111111111111", run.calls[0][1]["input"])
 
-    @unittest.expectedFailure
-    def test_an_object_with_send_parts_is_not_taken_for_a_gated_runner(self):
-        """Gap (parked at the round cap): the judge treats any object with a `send_parts`
-        attribute (a Mock, a caller's own class) as gated and needs no `redact=`; it should
-        be refused unless it is a runner returned by llmkit.runners.gated."""
-        from unittest import mock
-        items = core.build_worklist([{"ref": "a", "text": "t", "sources": ["s"]}], {})[0]
-        impostor = mock.Mock()
-        with self.assertRaises(ValueError):
-            judge.judge_items(items, impostor, attempts=1, log=lambda *_: None)
-
     def test_build_prompt_returns_an_encodable_string(self):
         """Regression: the public build_prompt returned a string holding the fenced sources
         at the base; the parts the judge sends come from build_parts."""
         prompt = judge.build_prompt(["Sales rose 5%."], [{"id": "item-0001", "text": "Sales rose."}])
         self.assertIn(b"Sales rose 5%.", prompt.encode("utf-8"))
 
-    def test_a_duplicate_or_non_string_id_raises_outside_the_retry_loop(self):
-        """Pins current behaviour: build_prompt raises ValueError for a repeated or non-string
-        statement id before any attempt, so judge_items raises instead of reporting a failed
-        batch. That is what a user wants for a malformed worklist (build_worklist never makes
-        one); retrying could not fix it, and a crash names the bad id."""
+    def test_a_duplicate_or_non_string_id_is_judged(self):
+        """Audit row 20: the base build_prompt took a repeated id (the last text wins) and an
+        int id (json writes it as a string); the judge maps the verdict back to the id."""
         for ids in (["item-1", "item-1"], [7]):
             items = [{"id": i, "text": f"t{n}", "sources": ["s"]} for n, i in enumerate(ids)]
             with self.subTest(ids=ids):
-                with self.assertRaises(ValueError):
-                    judge.judge_items(items, fake_judge, redact=IDENTITY, attempts=1,
-                                      log=lambda *_: None)
+                out, failures = judge.judge_items(items, fake_judge, attempts=1,
+                                                  log=lambda *_: None)
+                self.assertEqual(failures, [])
+                self.assertEqual(set(out["responses"]), set(ids))
 
     def test_instructions_pass_through_text_redaction(self):
         """Pins current behaviour: the judge's instruction text is a text part, so the gate
@@ -334,19 +327,40 @@ class CliTest(unittest.TestCase):
         self.assertTrue(seen[0].startswith(core.INSTRUCTIONS))
         self.assertEqual(runner.redact(core.INSTRUCTIONS), core.INSTRUCTIONS)
 
-    def test_ungated_runner_without_redact_is_refused(self):
+    def test_ungated_runner_without_redact_is_accepted(self):
+        """Audit row 21: as at the base, any runner callable is accepted."""
         items = core.build_worklist([{"ref": "a", "text": "t", "sources": ["s"]}], {})[0]
-        with self.assertRaises(ValueError):
-            judge.judge_items(items, fake_judge, log=lambda *_: None)
+        out, failures = judge.judge_items(items, fake_judge, log=lambda *_: None)
+        self.assertEqual((list(out["responses"]), failures), (["item-0001"], []))
 
-    def test_serialized_prompt_is_not_redacted_a_second_time(self):
+    def test_serialized_prompt_is_redacted_as_a_whole_too(self):
+        """Fix round 2 (db1d321 F1): the assembled prompt passes the gate after the values,
+        as the brief says, so text that only the whole-prompt pass changes is changed."""
         from llmkit.runners import gated
         from llmkit.tests.test_runners import POLICY
         items = core.build_worklist([{"ref": "a", "text": "Contact us",
                                       "sources": ["Suffix:\n@example.test"]}], {})[0]
-        runner = gated(fake_judge, privacy={"policy": POLICY, "approval_ref": "D"}, who="x")
-        _, failures = judge.judge_items(items, runner, attempts=1, log=lambda *_: None)
-        self.assertEqual(failures, [])
+        seen = []
+        runner = gated(lambda p, *, label="": seen.append(p) or "{}",
+                       privacy={"policy": POLICY, "approval_ref": "D"}, who="x")
+        judge.judge_items(items, runner, attempts=1, log=lambda *_: None)
+        self.assertNotIn("@example.test", seen[0])
+        self.assertIn('"Suffix:\\[EMAIL]"', seen[0])
+
+    def test_a_date_of_birth_under_its_key_is_redacted(self):
+        """Fix round 2, proof db1d321 F1: a DOB detector needs the key; the whole-prompt
+        pass sees it, so the date is not sent."""
+        from llmkit.runners import claude_cli
+        from llmkit.tests.test_runners import FakeRun, POLICY
+        records = json.loads('[{"text":"The applicant is an adult.",'
+                             '"sources":[{"DOB":"1990-04-17"}]}]')
+        items, _, _ = core.build_worklist(records, {})
+        capture = FakeRun(stdout='{"responses":{"item-0001":{"verdict":"supported","claims":[]}}}')
+        runner = claude_cli(cwd=".", run=capture, privacy={"policy": POLICY, "approval_ref": "D-1"})
+        judge.judge_items(items, runner, attempts=1, log=lambda *_: None)
+        sent = capture.calls[0][1]["input"]
+        self.assertNotIn("1990-04-17", sent)
+        self.assertIn('"DOB": "[DOB]"', sent)
 
     def test_judge_without_flags_prints_the_outbound_privacy_message(self):
         err = io.StringIO()
@@ -379,6 +393,90 @@ class CliTest(unittest.TestCase):
                                "--blind-terms", terms)
         self.assertEqual(code, 1)
         self.assertFalse(os.path.exists(os.path.join(out_dir, "requests.json")))
+
+
+class AuditRegressionTest(unittest.TestCase):
+    """Audit of d844713: inputs the base accepted that the branch had started to refuse.
+    Each test names its inventory row (audit-d844713/inventory-t6.md)."""
+
+    def test_empty_model_still_gives_the_privacy_message(self):
+        """Row 4, from proof db1d321 F3: `--model ""` no longer fails model validation
+        first, so the missing decision is what is reported."""
+        err = io.StringIO()
+        with redirect_stderr(err), redirect_stdout(io.StringIO()):
+            code = cli.main(["judge", "--out-dir", ".", "--model", ""])
+        self.assertEqual(code, 2)
+        self.assertIn('"privacy" is not set', err.getvalue())
+
+    def test_repeated_and_int_ids_are_accepted_again(self):
+        """Row 20: build_prompt returns a prompt for ids the base took."""
+        prompt = judge.build_prompt(["s"], [{"id": "a", "text": "t1"}, {"id": "a", "text": "t2"},
+                                            {"id": 7, "text": "t3"}])
+        body = json.loads(untrusted.unfence(prompt[prompt.rindex("\n<<<U:") + 1:].strip()))
+        self.assertEqual(body["statements"], {"a": "t2", "7": "t3"})
+        verdicts, problem = judge.judge_batch(["s"], [{"id": "a", "text": "x"},
+                                                      {"id": "b", "text": "y"},
+                                                      {"id": "a", "text": "x"}],
+                                              fake_judge, attempts=1)
+        self.assertEqual((set(verdicts), problem), ({"a", "b"}, None))
+
+    def test_an_ungated_runner_is_accepted_again(self):
+        """Row 21: the base judge_items took any runner callable and sent the prompt as
+        build_prompt renders it."""
+        sent = []
+        items = core.build_worklist([{"ref": "a", "text": "t", "sources": ["s"]}], {})[0]
+
+        def runner(prompt, *, label=""):
+            sent.append(prompt)
+            return fake_judge(prompt)
+        out, failures = judge.judge_items(items, runner, attempts=1, log=lambda *_: None)
+        self.assertEqual(failures, [])
+        self.assertEqual(sent, [judge.build_prompt(["s"], items)])
+
+    def test_nan_source_is_accepted_again(self):
+        """Rows 14 and 22: a statements file with NaN parses; the base took it."""
+        records = json.loads('[{"text": "Rate unknown.", "sources": [NaN, {"rate": Infinity}]}]')
+        items, _, _ = core.build_worklist(records, {})
+        self.assertEqual(len(items), 1)
+        prompt = judge.build_prompt(items[0]["sources"], items)
+        self.assertIn("NaN", prompt)
+        out, failures = judge.judge_items(items, fake_judge, attempts=1, log=lambda *_: None)
+        self.assertEqual(failures, [])
+
+    def test_sources_that_are_not_a_list_are_sent_as_given(self):
+        """Row 30: an item's sources come from requests.json; the base build_prompt
+        serialized them as given (a string, a dict, a number, null)."""
+        for src in ("see the report", {"k": "v"}, 5, None):
+            with self.subTest(src=src):
+                prompt = judge.build_prompt(src, [{"id": "item-0001", "text": "t"}])
+                body = json.loads(untrusted.unfence(prompt[prompt.rindex("\n<<<U:") + 1:].strip()))
+                self.assertEqual(body["sources"], src)
+                verdicts, problem = judge.judge_batch(src, [{"id": "item-0001", "text": "t"}],
+                                                      fake_judge, attempts=1)
+                self.assertEqual((list(verdicts), problem), (["item-0001"], None))
+
+    def test_a_string_source_is_redacted_as_a_whole(self):
+        """Row 30: a string source passes the gate as one string, so an email in it is
+        redacted (split into characters it went out in clear)."""
+        from llmkit.runners import claude_cli
+        from llmkit.tests.test_runners import FakeRun, POLICY, SECRET
+        run = FakeRun(stdout="{}")
+        runner = claude_cli(cwd=".", run=run, privacy={"policy": POLICY, "approval_ref": "D"})
+        judge.judge_batch(f"see {SECRET}", [{"id": "item-0001", "text": "t"}], runner, attempts=1)
+        sent = run.calls[0][1]["input"]
+        self.assertNotIn(SECRET, sent)
+        body = json.loads(untrusted.unfence(sent[sent.rindex("\n<<<U:") + 1:].strip()))
+        self.assertEqual(body["sources"], "see [EMAIL]")
+
+    def test_non_json_sources_are_accepted_again(self):
+        """Row 22: the base str()-ed any source; what JSON cannot copy becomes str(source)."""
+        from decimal import Decimal
+        from pathlib import PurePosixPath
+        loop = []
+        loop.append(loop)
+        sources = [Decimal("1.5"), PurePosixPath("a/b"), {(1, 2): "x"}, loop]
+        items, _, _ = core.build_worklist([{"text": "t", "sources": sources}], {})
+        self.assertEqual(items[0]["sources"], ["1.5", "a/b", "{(1, 2): 'x'}", "[[...]]"])
 
 
 if __name__ == "__main__":
