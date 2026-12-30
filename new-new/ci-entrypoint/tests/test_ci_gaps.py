@@ -43,15 +43,14 @@ class GapTests(unittest.TestCase):
         return str(p)
 
     def test_78427d3_proofs_with_the_ruled_messages(self):
-        """Adversary 78427d3 F1 and F2, ported. F1: an empty --event selects the config's "" event, so its
-        empty-on-this-OS stage is refused (audit t12 row 35; the event name itself is valid config, as at
-        15a6e0f). F2: an event mapped to null is refused for what is invalid in it."""
+        """Adversary 78427d3 F1 and F2, ported. F1: an empty --event is "not given", as at 15a6e0f, so the
+        "" event's stages are not selected (audit t12 row 35, fix round 1 reverses the earlier ruling).
+        F2: an event mapped to null is refused for what is invalid in it."""
         host = ci.os_key()
         f1 = {"stages": {"test": {"steps": [["x"]], "os": {host: {"steps": []}}}, "build": {"steps": [["x"]]}},
               "events": {"": ["test"]}}
         code, _, err = run(["--config", self.write(f1), "--stage", "build", "--event=", "--dry-run"])
-        self.assertEqual(code, 2, err)
-        self.assertIn(f"stage 'test' has no steps on {host}", err)
+        self.assertEqual(code, 0, err)
         f2 = {"stages": {"test": {"steps": [["x"]], "os": {host: {"steps": []}}}}, "events": {"unused": None}}
         code, _, err = run(["--config", self.write(f2), "--stage", "test", "--dry-run"])
         self.assertEqual(code, 2, err)
@@ -398,6 +397,21 @@ class AuditT12Tests(unittest.TestCase):
             cfg = {"stages": {"test": {"steps": step, "os": {osname: {"needs": ["build"]}}},
                               "build": {"steps": step, "needs": ["test"]}}}
             ci.validate(cfg)
+
+    def test_another_os_override_needs_are_not_checked_as_before(self):
+        """Row 28 (fix round 1): only this host's override needs feed the planner, so only they must name
+        stages; another OS's override needs (unknown, or null) validate and run as at 15a6e0f."""
+        ok = [[PY, "-c", "pass"]]
+        other = next(o for o in OSES if o != ci.os_key())
+        for needs in (["nope"], None):
+            with self.subTest(needs=needs):
+                cfg = {"stages": {"test": {"steps": ok, "os": {other: {"needs": needs}}}}}
+                ci.validate(copy.deepcopy(cfg))
+                code, _, err = run(["--config", self.write(cfg), "--stage", "test", "--quiet"])
+                self.assertEqual(code, 0, err)
+        # this host's override still must name a stage (the planner reads it)
+        with self.assertRaises(ci.ConfigError):
+            ci.validate({"stages": {"test": {"steps": ok, "os": {ci.os_key(): {"needs": ["nope"]}}}}})
 
     def test_blank_reports_dir_flag_is_a_folder_as_before(self):
         """Row 33: `--reports-dir "  "` made a folder named by the spaces under the config folder."""

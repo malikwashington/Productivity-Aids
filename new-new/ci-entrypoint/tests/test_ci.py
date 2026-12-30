@@ -239,15 +239,15 @@ class CiTests(unittest.TestCase):
         self.assertEqual(code, 2, err)
         self.assertIn("dependency cycle: ", err)
 
-    def test_explicit_empty_event_is_not_ignored(self):
-        # adversary 78427d3 F1: `--event ""` was dropped by `if args.event:`, so the stages mapped to
-        # the "" event were never selected and their empty-on-this-OS check never ran (exit 0).
+    def test_explicit_empty_event_is_not_given(self):
+        # audit t12 row 35 (fix round 1, reverses the 78427d3 F1 ruling): an empty --event is "not given",
+        # as `if args.event:` read it at 15a6e0f, even where the config names an event "".
         host = ci.os_key()
         cfg = {"stages": {"test": {"steps": [["x"]], "os": {host: {"steps": []}}}, "build": {"steps": [["x"]]}},
                "events": {"": ["test"]}}
-        code, _, err = run(["--config", self.write(cfg), "--stage", "build", "--event=", "--dry-run"])
-        self.assertEqual(code, 2, err)
-        self.assertIn(f"stage 'test' has no steps on {host}", err)
+        code, out, err = run(["--config", self.write(cfg), "--stage", "build", "--event=", "--dry-run"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("plan: build", out)
         # audit t12 row 35: an event named "" is valid config, as at 15a6e0f
         code, _, err = run(["--config", self.write(cfg), "--stage", "build", "--dry-run"])
         self.assertEqual(code, 0, err)

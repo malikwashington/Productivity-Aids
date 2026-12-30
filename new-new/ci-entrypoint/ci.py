@@ -159,8 +159,9 @@ def validate(cfg: dict) -> None:
         if not isinstance(steps, list) or not all(isinstance(st, list) and st and all(isinstance(a, str) for a in st)
                                                   for st in steps):
             raise ConfigError(f"stage {name!r}: steps must be a list of argv lists (no shell strings)")
-        # the planner reads each OS's needs, so an override's needs must name stages too
-        for d in [s] + [v for v in oses.values() if isinstance(v, dict)]:
+        # the planner reads this host's needs, so this host's override must name stages too
+        here = oses.get(os_key())
+        for d in [s] + ([here] if isinstance(here, dict) else []):
             for dep in d.get("needs", []):
                 if dep not in stages and dep != "doctor":
                     raise ConfigError(f"stage {name!r} needs unknown stage {dep!r}")
@@ -538,8 +539,8 @@ def main(argv=None) -> int:
                 print(f"  {ev:<22} {', '.join(names)}")
             return 0
         wanted = list(args.stage)
-        events = cfg.get("events") or {}
-        if args.event or (args.event == "" and "" in events):  # an empty --event is "not given", unless "" is an event
+        if args.event:
+            events = cfg.get("events") or {}
             if args.event not in events:
                 raise ConfigError(f"unknown event {args.event!r}; known: {', '.join(events) or '(none)'}")
             wanted += events[args.event]
