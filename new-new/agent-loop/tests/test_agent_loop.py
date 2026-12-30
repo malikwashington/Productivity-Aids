@@ -1675,9 +1675,10 @@ class ApproverRound4(unittest.TestCase):
         approved with a file whose ref is 0 is either refused (no approval) or leaves a tool record that the
         SIEM exporter rates 8, the severity of a record that carries an approval_ref. Now: the 0 is accepted as
         the ref, the audit keeps it, and cef.format_cef treats it as no ref and rates the record 6."""
-        cef_path = MOD.parent / "llm-audit" / "siem" / "cef.py"
-        if not cef_path.is_file():
-            self.skipTest("llm-audit's cef.py is not beside agent-loop")
+        sib = resolve("llm-audit", start=MOD, optional=True, fallback="skipping the SIEM severity check")
+        cef_path = sib / "siem" / "cef.py" if sib is not None else None
+        if cef_path is None or not cef_path.is_file():
+            self.skipTest("llm-audit's cef.py is not in the registry")
         spec = importlib.util.spec_from_file_location("t_cef", str(cef_path))
         cef = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cef)
