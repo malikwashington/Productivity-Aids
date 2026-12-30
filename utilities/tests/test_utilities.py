@@ -7,7 +7,6 @@ import importlib.util
 import io
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -302,7 +301,6 @@ class StandaloneCopyTest(unittest.TestCase):
     """The suite, run from a copy of utilities/ taken on its own."""
 
     GUARD = 'UTILITIES_STANDALONE_COPY'
-    OWN_SKIPS = 3  # the three tests of this class, skipped in the inner run
 
     def setUp(self):
         if os.environ.get(self.GUARD):
@@ -316,7 +314,7 @@ class StandaloneCopyTest(unittest.TestCase):
             change(copy)
         tests = str(copy / 'tests')
         return subprocess.run(
-            [sys.executable, '-B', '-m', 'unittest', 'discover', '-s', tests, '-t', tests],
+            [sys.executable, '-B', '-m', 'unittest', 'discover', '-v', '-s', tests, '-t', tests],
             cwd=tmp, env={**os.environ, self.GUARD: '1'},
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             universal_newlines=True, timeout=300)
@@ -324,20 +322,24 @@ class StandaloneCopyTest(unittest.TestCase):
     def _assert_clean(self, result):
         out = result.stdout
         self.assertEqual(result.returncode, 0, out)
-        bad = [ln for ln in out.splitlines() if ln.startswith(('ERROR:', 'FAIL:'))]
+        bad = [ln for ln in out.splitlines()
+               if ln.startswith(('ERROR:', 'FAIL:')) or ln.endswith(('... ERROR', '... FAIL'))]
         self.assertEqual(bad, [], out)
+        self.assertRegex(out, r'(?m)^OK')
 
-    def _assert_skips_beyond_own(self, result):
-        match = re.search(r'^OK \(.*skipped=(\d+)', result.stdout, re.M)
-        self.assertIsNotNone(match, result.stdout)
-        self.assertGreater(int(match.group(1)), self.OWN_SKIPS, result.stdout)
+    def _assert_skipped_for(self, result, module):
+        self.assertIn(f'{module} is not in this copy of utilities/', result.stdout)
+
+    def _without(self, module):
+        def remove(copy):
+            shutil.rmtree(copy / module, ignore_errors=True)
+        return remove
 
     def test_a_copy_lacking_a_module_folder_skips_its_tests(self):
         with tempfile.TemporaryDirectory() as tmp:
-            result = self._run_copy(
-                tmp, lambda copy: shutil.rmtree(copy / 'markdown-checks', ignore_errors=True))
+            result = self._run_copy(tmp, self._without('markdown-checks'))
         self._assert_clean(result)
-        self._assert_skips_beyond_own(result)
+        self._assert_skipped_for(result, 'markdown-checks')
 
     def test_a_leftover_folder_holding_only_a_pyc_does_not_count_as_the_module(self):
         def leave_a_pyc(copy):
@@ -349,13 +351,18 @@ class StandaloneCopyTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             result = self._run_copy(tmp, leave_a_pyc)
         self._assert_clean(result)
-        self._assert_skips_beyond_own(result)
+        self._assert_skipped_for(result, 'markdown-checks')
+
+    def test_a_copy_lacking_glue_job_scaffold_skips_its_tests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self._run_copy(tmp, self._without('glue-job-scaffold'))
+        self._assert_clean(result)
+        self._assert_skipped_for(result, 'glue-job-scaffold')
 
     def test_an_unchanged_copy_runs_ok(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = self._run_copy(tmp)
         self._assert_clean(result)
-        self.assertRegex(result.stdout, r'(?m)^OK')
 
 
 if __name__ == '__main__':
