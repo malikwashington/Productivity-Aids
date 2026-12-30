@@ -17,7 +17,8 @@ the same values.
 The diffs CSV is reference-compare's format, written and read by reference-compare's code: kind, key,
 column, actual, reference, classification, note, then key_format, with target = actual and
 source = reference. Pass the filled-in file back with --classified and its tags carry over to the
-same differences, as in reference-compare; a file from either tool works with the other.
+same differences, as in reference-compare; a file from either tool works with the other, except on a key with
+an empty or NULL part.
 
 Usage:
     python recon.py run     --config recon.json [--sqlite <db> | --source-sqlite <db> --target-sqlite <db>
@@ -489,11 +490,7 @@ def read_bucket_csv(path: Path) -> list:
 
 
 def finish(diffs: list, out: Path, classified, n_src: int, n_tgt: int, n_buckets: int) -> int:
-    for d in diffs:
-        if "_parts" not in d:   # a bucket, or the bucket list of drill_capped: one key part, written as is before
-            d["_legacy"] = d.pop("key", "")
-            d["_parts"] = (d["_legacy"],)
-    carry_tags(diffs, classified)
+    carry_tags(diffs, classified)   # a bucket, or the bucket list of drill_capped, keeps its key as written
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("w", encoding="utf-8-sig", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=FIELDS, extrasaction="ignore")
