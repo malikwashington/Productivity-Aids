@@ -502,7 +502,7 @@
       "depends_on": [],
       "exports": {},
       "optional_depends_on": [],
-      "path": "kit/markdown-checks"
+      "path": "utilities/markdown-checks"
     },
     "mask-clone": {
       "depends_on": [
