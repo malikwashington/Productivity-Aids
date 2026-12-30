@@ -42,6 +42,6 @@ python tools/llm-eval/llm_eval.py run --config evals/llm-eval.json --mode mock -
   gate. Record real responses with `--mode record` once a model is approved, then gate on `replay`.
 - `scripts/build_index.py` publishes by setting the old corpus aside, moving the new corpus in and
   replacing the index last (the one step it cannot undo), so for a moment between the last two steps the
-  new corpus is visible with the old index. A source folder or file that cannot be read stops the build
-  before anything is published.
+  new corpus is visible with the old index. A source file that cannot be read stops the build before
+  anything is published; a source folder that cannot be listed is skipped.
 - `.forge/manifest.json` records the sha256 of every generated file (`forge.py verify --project .`).

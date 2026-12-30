@@ -24,7 +24,6 @@ import contextlib
 import hashlib
 import os
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -48,8 +47,9 @@ def main(argv=None) -> int:
     if not src_is_dir:
         print(f"build_index: no source folder {src}", file=sys.stderr)
         return 2
-    if _inside(src, out) or _inside(out, src):
-        print(f"build_index: --source {src} and --out {out} must not contain one another", file=sys.stderr)
+    # publishing sets <out>/corpus aside and deletes it, so it must not hold or lie inside the originals
+    if _inside(src, out / "corpus") or _inside(out / "corpus", src):
+        print(f"build_index: --source {src} and {out / 'corpus'} must not contain one another", file=sys.stderr)
         return 2
     out.mkdir(parents=True, exist_ok=True)
     run = Run(out)
@@ -102,7 +102,7 @@ def _inside(folder: Path, other: Path) -> bool:
 
 def build(src: Path, stage: Path, tmp_index: Path, index: Path):
     """Redact src into stage and index stage into tmp_index. Returns (exit code, files staged)."""
-    files = _files_under(src)
+    files = sorted(p for p in src.rglob("*") if p.is_file())
     for f in files:
         dest = stage / f.relative_to(src)
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -121,28 +121,7 @@ def build(src: Path, stage: Path, tmp_index: Path, index: Path):
     if rc != 0:
         print(f"build_index: indexing failed (exit {rc})", file=sys.stderr)
         return 1, 0
-    return 0, len(_files_under(stage))
-
-
-def _files_under(folder: Path) -> list:
-    """Every regular file under folder, sorted. A folder that cannot be listed or an entry that cannot be
-    examined raises OSError naming the path, so it fails the build instead of looking empty (Path.rglob
-    and os.walk's default both skip such folders, and --prune would then drop their documents). A linked
-    folder is not followed and contributes nothing; a link to a file is read. A name the walk listed as a
-    file that is a folder (its type check failed) raises: the walk could not classify it."""
-    def fail(err):
-        raise err
-
-    found = []
-    for parent, _dirs, names in os.walk(str(folder), onerror=fail, followlinks=False):
-        for name in names:
-            p = Path(parent) / name
-            mode = os.stat(str(p)).st_mode
-            if stat.S_ISDIR(mode):
-                raise OSError(f"cannot classify {p}: listed as a file, but it is a folder")
-            if stat.S_ISREG(mode):  # fifos, sockets and devices are not documents
-                found.append(p)
-    return sorted(found)
+    return 0, sum(1 for p in stage.rglob("*") if p.is_file())
 
 
 PUBLISHED, UNCHANGED, INCONSISTENT = "published", "unchanged", "inconsistent"

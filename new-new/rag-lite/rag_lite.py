@@ -52,7 +52,6 @@ import math
 import os
 import re
 import sqlite3
-import stat
 import sys
 import time
 import unicodedata
@@ -440,27 +439,6 @@ def _glob(rel: str, pat: str) -> bool:
     return fnmatch.fnmatchcase(rel, pat) or (pat.startswith("**/") and fnmatch.fnmatchcase(rel, pat[3:]))
 
 
-def walk_files(root: Path) -> list:
-    """Every regular file under root, sorted. A folder that cannot be listed or an entry that cannot be
-    examined (a dangling link, a file gone since the listing) raises OSError naming the path: it must not
-    look like a folder with nothing in it. Path.rglob and os.walk's default both skip such folders. A
-    linked folder is not followed and contributes nothing; a link to a file is read. A name the walk
-    listed as a file that is a folder (its type check failed) raises: the walk could not classify it."""
-    def fail(err):
-        raise err
-
-    found = []
-    for folder, _dirs, names in os.walk(str(root), onerror=fail, followlinks=False):
-        for name in names:
-            p = Path(folder) / name
-            mode = os.stat(str(p)).st_mode
-            if stat.S_ISDIR(mode):
-                raise OSError(f"cannot classify {p}: listed as a file, but it is a folder")
-            if stat.S_ISREG(mode):  # fifos, sockets and devices are not documents
-                found.append(p)
-    return sorted(found)
-
-
 def iter_files(root: Path, cfg: dict):
     if root.is_file():
         yield root, root.name
@@ -468,7 +446,9 @@ def iter_files(root: Path, cfg: dict):
     if not root.is_dir():
         raise ConfigError(f"path not found: {root}")
     known = MD_EXT | CSV_EXT | CODE_EXT | TEXT_EXT
-    for p in walk_files(root):
+    for p in sorted(root.rglob("*")):
+        if not p.is_file():
+            continue
         rel = p.relative_to(root).as_posix()
         if any(_glob(rel, x) for x in cfg["exclude"]):
             continue
