@@ -22,12 +22,15 @@ def main():
         sys.exit(__doc__)
     path = sys.argv[1]
     here = os.path.dirname(os.path.abspath(path))
-    cfg = json.load(open(path, encoding="utf-8"))
+    with open(path, encoding="utf-8") as fh:
+        cfg = json.load(fh)
     if not cfg.get("jobs"):
         sys.exit(f"{path} lists no jobs")
     notes = cfg.get("notes", {})
-    params = {j["name"]: json.load(open(os.path.join(here, j["params"]), encoding="utf-8"))
-              for j in cfg["jobs"]}
+    params = {}
+    for j in cfg["jobs"]:
+        with open(os.path.join(here, j["params"]), encoding="utf-8") as fh:
+            params[j["name"]] = json.load(fh)
 
     def keep(k):
         return not k.startswith(SKIP)

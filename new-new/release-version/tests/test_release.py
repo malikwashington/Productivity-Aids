@@ -16,6 +16,11 @@ import release  # noqa: E402
 FIX = os.path.join(HERE, "fixtures", "commits.json")
 
 
+def read_file(path, **kw):
+    with open(path, **kw) as fh:
+        return fh.read()
+
+
 def run(argv):
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -101,7 +106,7 @@ class TestCheckAndChangelog(unittest.TestCase):
         code, _, _ = run(["changelog", "--version", "2.0.0", "--file", cl, "--date", "2026-12-18",
                           "--commits-file", f])
         self.assertEqual(code, 0)
-        text = open(cl, encoding="utf-8").read()
+        text = read_file(cl, encoding="utf-8")
         self.assertTrue(text.startswith("# Changelog\n\nIntro.\n\n## [2.0.0] - 2026-12-18"))
         self.assertLess(text.index("## [2.0.0]"), text.index("## [1.4.2]"))
         self.assertIn("### Breaking Changes\n\n- y is gone", text)
@@ -115,7 +120,7 @@ class TestCheckAndChangelog(unittest.TestCase):
         self.assertFalse(os.path.exists(cl))
         self.assertIn("### Bug Fixes", out)
         run(["changelog", "--version", "1.0.1", "--file", cl, "--commits-file", commits_file(self.tmp, [("fix: a", "")])])
-        self.assertTrue(open(cl).read().startswith("# Changelog"))
+        self.assertTrue(read_file(cl).startswith("# Changelog"))
 
 
 class TestBumpFiles(unittest.TestCase):
@@ -141,17 +146,17 @@ class TestBumpFiles(unittest.TestCase):
         code, out, _ = run(["bump", "--version", "1.1.0", "--version-file", py, "--version-file", pj,
                             "--version-file", vf, "--version-file", init])
         self.assertEqual(code, 0, out)
-        self.assertIn('version = "1.1.0"', open(py).read())
-        self.assertIn('version = "9.9.9"', open(py).read())
-        self.assertIn('"version": "1.1.0"', open(pj).read())
-        self.assertIn('"version": "3.0.0"', open(pj).read())
-        self.assertEqual(open(vf).read(), "1.1.0\n")
-        self.assertIn('__version__ = "1.1.0"', open(init).read())
+        self.assertIn('version = "1.1.0"', read_file(py))
+        self.assertIn('version = "9.9.9"', read_file(py))
+        self.assertIn('"version": "1.1.0"', read_file(pj))
+        self.assertIn('"version": "3.0.0"', read_file(pj))
+        self.assertEqual(read_file(vf), "1.1.0\n")
+        self.assertIn('__version__ = "1.1.0"', read_file(init))
 
     def test_dry_run_and_errors(self):
         vf = self.write("VERSION", "1.0.0\n")
         run(["bump", "--version", "2.0.0", "--version-file", vf, "--dry-run"])
-        self.assertEqual(open(vf).read(), "1.0.0\n")
+        self.assertEqual(read_file(vf), "1.0.0\n")
         self.assertEqual(run(["bump", "--version", "not-semver", "--version-file", vf])[0], 2)
         bad = self.write("setup.cfg", "[metadata]\n")
         self.assertEqual(run(["bump", "--version", "2.0.0", "--version-file", bad])[0], 2)

@@ -554,6 +554,10 @@ class AllowlistApiTests(unittest.TestCase):
             f.write_text("{}", encoding="utf-8")
             check_all.load_profiles(f)
 
+    def test_the_committed_leak_list_is_empty(self):
+        registry = json.loads((REPO_ROOT / "registry.json").read_text(encoding="utf-8"))["modules"]
+        self.assertEqual(check_all.read_known_leaks(REPO_ROOT, registry), {})
+
     def test_read_allowed_skips_returns_none_on_unknown_suite(self):
         a = self.dir / "a.txt"
         a.write_text("p | b | x | why\n", encoding="utf-8")

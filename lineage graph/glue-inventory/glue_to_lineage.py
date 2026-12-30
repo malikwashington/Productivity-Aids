@@ -40,7 +40,8 @@ def main(argv=None):
             e['evidence'].append(ev)
 
     for path in a.dag:
-        dag = json.load(open(path, encoding='utf-8'))
+        with open(path, encoding='utf-8') as fh:
+            dag = json.load(fh)
         env = (dag.get('environment') or '').lower()
         # workflow_list leaves out the standalone-jobs folder; a DAG without the key is read as before
         workflows = dag.get('workflow_list')

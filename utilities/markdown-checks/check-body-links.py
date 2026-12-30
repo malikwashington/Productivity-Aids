@@ -88,7 +88,8 @@ def main() -> int:
                 fp = os.path.join(dirpath, n)
                 parts = fp.replace("\\", "/").split("/")
                 warn_only = any(w in parts[:-1] for w in args.warn_only_dir)
-                text = without_fenced_code(open(fp, encoding="utf-8", errors="ignore").read())
+                with open(fp, encoding="utf-8", errors="ignore") as fh:
+                    text = without_fenced_code(fh.read())
 
                 if not warn_only:
                     for i, line in enumerate(text.split("\n"), 1):

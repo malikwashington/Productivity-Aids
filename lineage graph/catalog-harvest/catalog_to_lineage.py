@@ -64,7 +64,10 @@ def main(argv=None):
             e['evidence'].append(ev)
 
     for folder in a.catalog:
-        summ = json.load(open(os.path.join(folder, 'summary.json'), encoding='utf-8')) if os.path.exists(os.path.join(folder, 'summary.json')) else {}
+        summ = {}
+        if os.path.exists(os.path.join(folder, 'summary.json')):
+            with open(os.path.join(folder, 'summary.json'), encoding='utf-8') as fh:
+                summ = json.load(fh)
         src = f"{summ.get('kind', 'catalog')}:{summ.get('database', '')}:{summ.get('env', os.path.basename(folder))}"
         for r in read(folder, 'tables.csv'):
             typ = 'view' if 'VIEW' in (r.get('table_type') or '').upper() else 'table'
