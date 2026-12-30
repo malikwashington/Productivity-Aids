@@ -735,5 +735,34 @@ class AllowlistApiTests(unittest.TestCase):
             self.assertIsNotNone(check_all.read_allowed_skips(a, {"p": profile(suites=["a"])}, reg))
 
 
+class TestCommandTopTests(unittest.TestCase):
+    """The value after `-t` in the command test_command builds."""
+
+    def top(self, folder_rel, folder_is_package, tests_is_package):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        module_dir = root / folder_rel
+        (module_dir / "tests").mkdir(parents=True)
+        if folder_is_package:
+            (module_dir / "__init__.py").write_text("", encoding="utf-8")
+        if tests_is_package:
+            (module_dir / "tests" / "__init__.py").write_text("", encoding="utf-8")
+        cmd = check_all.test_command(root, "m", module_dir, root / "audit")
+        return root, module_dir, cmd[cmd.index("-t") + 1]
+
+    def test_package_suite_in_a_package_folder_two_levels_down_runs_from_the_folders_parent(self):
+        root, module_dir, top = self.top("group/pkg", True, True)
+        self.assertEqual(top, str(module_dir.parent))
+
+    def test_package_suite_in_a_lib_runs_from_the_repository_root(self):
+        root, module_dir, top = self.top("libs/lib", False, True)
+        self.assertEqual(top, str(root))
+
+    def test_suite_that_is_not_a_package_runs_from_its_tests_folder(self):
+        root, module_dir, top = self.top("group/pkg", True, False)
+        self.assertEqual(top, str(module_dir / "tests"))
+
+
 if __name__ == "__main__":
     unittest.main()
