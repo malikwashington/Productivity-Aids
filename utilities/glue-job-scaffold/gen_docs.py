@@ -16,7 +16,7 @@ import sys
 
 def _mdtable_dir():
     """The mdtable folder: through the nearest registry.json above this script, else ../mdtable."""
-    here = os.path.dirname(os.path.realpath(__file__))
+    here = os.path.dirname(os.path.abspath(__file__))
     try:
         folder = here
         while True:
