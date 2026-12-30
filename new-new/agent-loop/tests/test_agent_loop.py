@@ -321,7 +321,6 @@ class LoopTests(unittest.TestCase):
 
     def test_malformed_usage_fails_closed(self):
         for bad, shown in (({"cache_read": -5}, "cache_read=-5"), ({"input_tokens": "10.0"}, "input_tokens='10.0'"),
-                           ({"output_tokens": 1.5}, "output_tokens=1.5"), ({"cache_write": True}, "cache_write=True"),
                            ({"input_tokens": float("nan")}, "input_tokens=nan")):
             calls = []
             tool = echo_tool(fn=lambda a, c: calls.append(a) or "ok")
@@ -332,8 +331,41 @@ class LoopTests(unittest.TestCase):
                               [e["decision"] for e in rep["tool_log"]]),
                              ("error", "malformed usage: " + shown, [], 1, ["budget_stopped"]))
 
+    def test_usage_counts_are_read_with_int_as_at_the_base(self):
+        # Audit d844713: 15a6e0f read each count as int(v or 0), so these counted; only a negative count
+        # (which would lower the spend total) and what int() cannot read stay malformed.
+        u = {"input_tokens": " +6 ", "output_tokens": 1.5, "cache_read": True, "cache_write": ""}
+        rep = self.agent([turn(text="ok", usage=u)], budgets={"max_tokens": 100}).run("t")
+        self.assertEqual((rep["status"], rep["usage"]), ("completed", {"input_tokens": 6, "output_tokens": 1,
+                                                                        "cache_read": 1, "cache_write": 0,
+                                                                        "cache_write_1h": 0}))
+
+    def test_cost_is_read_as_at_the_base_where_no_limit_depends_on_it(self):
+        # Audit d844713: a bool cost is its int and an infinite cost overruns, as when 15a6e0f summed floats;
+        # with no cost limit set, a negative or NaN cost is summed as before.
+        rep = self.agent([turn(text="ok", cost=True)], budgets={"max_cost_usd": 1}).run("t")
+        self.assertEqual((rep["status"], rep["cost_usd"]), ("completed", 1.0))
+        rep, calls = self.overrun(turn(("echo", {"x": "a"}), cost=float("inf")))
+        self.assertStopped(rep, calls, "budget_exhausted")
+        self.assertEqual(rep["reason"], "max_cost_usd 1 exceeded by step 1 ($Infinity spent)")
+        rep = self.agent([turn(("echo", {"x": "1"}), cost=-0.5), turn(text="ok", cost=0.25)]).run("t")
+        self.assertEqual((rep["status"], rep["cost_usd"]), ("completed", -0.25))
+        rep = self.agent([turn(text="ok", cost=float("nan"))]).run("t")
+        self.assertEqual(rep["status"], "completed")
+        self.assertNotEqual(rep["cost_usd"], rep["cost_usd"])      # NaN
+
+    def test_cost_limits_compare_as_they_did_as_floats(self):
+        # Audit d844713, recheck db1d321 task 9 F3: a false limit was 0 and stopped the run before any call;
+        # a NaN limit compared false with every cost and never stopped one. Both raised at d844713.
+        rep = self.agent([turn(text="ok")], budgets={"max_cost_usd": json.loads("false")}).run("t")
+        self.assertEqual((rep["status"], self.client.requests), ("budget_exhausted", []))
+        for nan in (float("nan"), "nan"):
+            with self.subTest(nan):
+                rep = self.agent([turn(text="ok", cost=5)], budgets={"max_cost_usd": nan}).run("t")
+                self.assertEqual(rep["status"], "completed")
+
     def test_malformed_cost_with_cost_limit_does_not_dispatch(self):
-        for bad in (-1.0, float("nan"), "0.1", True):
+        for bad in (-1.0, float("nan"), "0.1"):
             calls = []
             tool = echo_tool(fn=lambda a, c: calls.append(a) or "ok")
             rep = self.agent([turn(("echo", {"x": "hi"}), cost=bad)], tools={"echo": tool},
@@ -454,12 +486,17 @@ class LoopTests(unittest.TestCase):
         a.run("t")
         self.assertEqual([q.max_tokens for q in self.client.requests], [12, 1])
 
-    def test_unknown_numeric_usage_field_fails_closed(self):
+    def test_unknown_usage_fields_are_ignored_as_before(self):
+        # Audit d844713, recheck db1d321 task 9 F2 / task 14 F2: 15a6e0f ignored a usage key it does not count.
         rep, calls = self.overrun(turn(("echo", {"x": "a"}), usage={"cache_creation_input_tokens": 10}, cost=0))
-        self.assertStopped(rep, calls, "error")
-        self.assertEqual(rep["reason"], "malformed usage: unknown field cache_creation_input_tokens=10")
+        self.assertEqual((rep["status"], len(calls)), ("completed", 1))
         rep, calls = self.overrun(turn(text="ok", usage={"service_tier": "standard"}, cost=0))
-        self.assertEqual(rep["status"], "completed")      # a field that is not a count is not spend
+        self.assertEqual(rep["status"], "completed")
+        fixture = Path(llm_client().__file__).parent / "tests" / "fixtures" / "anthropic_tool_use.json"
+        u = json.loads(fixture.read_text(encoding="utf-8"))["usage"]
+        rep = al.Agent(al.MockClient([{"text": "ok", "usage": u}]), {}, model="m", request_cls=al._Req,
+                       budgets={"max_tokens": 5000}).run("check")
+        self.assertEqual((rep["status"], rep["final_text"]), ("completed", "ok"))
 
     def test_total_tokens_that_the_counts_account_for_is_not_unknown_spend(self):
         # Recheck task 9 F2 / task 14 F3: the OpenAI fixture's total_tokens beside its counts stopped the run.
@@ -468,11 +505,11 @@ class LoopTests(unittest.TestCase):
         self.assertEqual((rep["status"], rep["final_text"], rep["usage"]["input_tokens"], rep["usage"]["output_tokens"]),
                          ("completed", "ok", 6, 4))
 
-    def test_total_tokens_above_the_counts_still_fails_closed(self):
+    def test_total_tokens_above_the_counts_is_ignored_as_before(self):
+        # Audit d844713: total_tokens is not a count the loop adds, so 15a6e0f ignored it whatever its value.
         rep, calls = self.overrun(turn(("echo", {"x": "a"}), usage={"input_tokens": 1, "output_tokens": 1,
                                                                    "total_tokens": 4}, cost=0))
-        self.assertStopped(rep, calls, "error")
-        self.assertEqual(rep["reason"], "malformed usage: unknown field total_tokens=4")
+        self.assertEqual((rep["status"], len(calls)), ("completed", 1))
 
     def test_usage_counts_given_as_digit_strings_are_counted(self):
         # Recheck task 9 F3: "6" and "4" were read as 6 and 4 at the base, and malformed at 1152f21.
@@ -490,6 +527,14 @@ class LoopTests(unittest.TestCase):
                          budgets={"max_tokens": 100}, max_tokens="4096").run("t")
         self.assertEqual((rep["status"], rep["final_text"]), ("completed", "ok"))
         self.assertEqual(self.client.requests[0].max_tokens, 100)
+
+    def test_request_cap_with_max_tokens_null_or_not_a_number(self):
+        # Audit d844713: 15a6e0f passed these to the client and the run went on; int() raised out of run().
+        for value in (None, "lots"):
+            with self.subTest(value):
+                rep = self.agent([turn(text="ok", usage={"input_tokens": 6})], budgets={"max_tokens": 100},
+                                 max_tokens=value).run("t")
+                self.assertEqual((rep["status"], self.client.requests[0].max_tokens), ("completed", 100))
 
     def test_unpaired_surrogate_in_tool_arguments_leaves_the_file_alone(self):
         # Recheck task 14 F1: with surrogate-tolerant hashing the call reached a handler that truncated its
@@ -530,18 +575,12 @@ class LoopTests(unittest.TestCase):
         rep, calls = self.overrun(turn(("echo", {"x": "a"}), cost=0.9995),
                                   budgets={"max_cost_usd": USD(0.999), "max_tokens": 5})
         self.assertStopped(rep, calls, "budget_exhausted")
-        Small = type("Small", (int,), {"__str__": lambda x: "1", "__repr__": lambda x: "1", "__int__": lambda x: 1,
-                                       "__index__": lambda x: 1})
-        rep, calls = self.overrun(turn(("echo", {"x": "a"}), usage={"input_tokens": Small(10)}, cost=0))
-        self.assertStopped(rep, calls, "budget_exhausted")
-        self.assertEqual(rep["reason"], "max_tokens 5 exceeded by step 1 (10 used)")
 
     def test_stopped_response_does_not_publish_its_text(self):
         accepted = turn(("echo", {"x": "a"}), text="first", usage={"input_tokens": 1}, cost=0)
         cases = {"unpriced": turn(text="second", usage={"input_tokens": 1}),
                  "over budget": turn(text="second", usage={"input_tokens": 10}, cost=0),
                  "malformed usage": turn(text="second", usage={"input_tokens": -1}, cost=0),
-                 "unknown usage field": turn(text="second", usage={"other_tokens": 1}, cost=0),
                  "response failure": {"text": "second", "tool_calls": ["junk"], "usage": {"input_tokens": 1},
                                       "cost_usd": 0}}
         for name, bad in cases.items():
@@ -739,12 +778,9 @@ class LoopTests(unittest.TestCase):
         self.assertEqual((rep["status"], [(x["tool"], x["decision"]) for x in rep["tool_log"]]),
                          ("budget_exhausted", [("save", "budget_stopped")]))
 
-    @unittest.expectedFailure
     def test_userlist_tool_calls_within_budget_run_the_tool(self):
-        """Open gap (re-review O1, minor, parked): a response whose tool_calls is a UserList and that is NOT
-        over budget ends the run with status error ("tool_calls is a UserList, not a list"); the pre-branch
-        code completed and ran the tool, and the over-budget path above accepts the same shape.
-        Wanted: the run completes and the tool runs."""
+        """A response whose tool_calls is a UserList and that is not over budget completes and runs the tool,
+        as at 15a6e0f (audit d844713 removed the list-or-tuple check; it was an open gap before)."""
         from collections import UserList
         ran = []
         t = al.Tool("save", "save", {"type": "object"}, "read", lambda *_: ran.append(1) or "ok")
@@ -787,8 +823,8 @@ class LoopTests(unittest.TestCase):
         self.assertEqual((rep["status"], rep["usage"]["input_tokens"]), ("completed", 3))
 
     def test_every_mapping_type_of_usage_is_counted_through_its_public_protocol(self):
-        """The class rule for usage: whatever Mapping type it is, its counts are read through keys() and [],
-        so 10 tokens stop a 5-token budget; a value that is not a Mapping is malformed usage."""
+        """The class rule for usage: its counts are read through get(), so 10 tokens stop a 5-token budget
+        whatever mapping holds them; a value that has no get() is malformed usage."""
         from collections import OrderedDict, UserDict
         from collections.abc import Mapping
         from types import MappingProxyType
@@ -806,19 +842,13 @@ class LoopTests(unittest.TestCase):
             def __len__(self):
                 return len(self._d)
 
-        class Masked(dict):         # its own mapping says 10; dict's storage says nothing
-            def keys(self):
-                return ["input_tokens"]
-
-            def __getitem__(self, k):
-                return {"input_tokens": 10}[k]
-
-            def __len__(self):
-                return 1
+        class Getter:               # not a Mapping: read through get(), as at 15a6e0f (audit d844713)
+            def get(self, k, d=None):
+                return {"input_tokens": 10}.get(k, d)
 
         usages = {"OrderedDict": OrderedDict(input_tokens=10), "MappingProxyType": MappingProxyType({"input_tokens": 10}),
                   "UserDict": UserDict(input_tokens=10), "abc.Mapping": Plain(input_tokens=10),
-                  "UserDict and dict": type("U", (UserDict, dict), {})(input_tokens=10), "masked dict": Masked()}
+                  "UserDict and dict": type("U", (UserDict, dict), {})(input_tokens=10), "get() only": Getter()}
         for label, usage in usages.items():
             with self.subTest(label):
                 a = self.agent([], tools={}, budgets={"max_tokens": 5})
@@ -995,7 +1025,7 @@ class FileApproverDecisions(unittest.TestCase):
 
     def test_approval_without_a_ref_is_refused_with_the_reason(self):
         for label, body in {"no ref": {"by": "change-approver"}, "empty object": {}, "blank": {"ref": ""},
-                            "spaces": {"ref": "   "}, "null": {"ref": None}, "number": {"ref": 7}}.items():
+                            "spaces": {"ref": "   "}, "null": {"ref": None}}.items():
             with self.subTest(label):
                 got, appr = self.wait_out("r1.approved", json.dumps(body).encode("utf-8"))
                 self.assertEqual(got, (False, None))
@@ -1005,10 +1035,34 @@ class FileApproverDecisions(unittest.TestCase):
                 for f in Path(self.d).iterdir():
                     f.unlink()
 
-    def test_rejection_still_rejects_and_wins_over_an_approval(self):
+    def test_any_present_ref_approves_as_given(self):
+        # Audit d844713 (recheck db1d321 task 14 F1): 15a6e0f approved with whatever non-empty ref the file
+        # held. Only a missing or blank ref is refused (the brief's rule); every other ref is reported as read.
+        for ref in (7, "\u5909\u66f4-123", "CHG\n7", " CHG-7 ", "C" * 10000, "\ufe0f", "https://t.example/c?a=1&b=2"):
+            with self.subTest(ref=ref):
+                got, appr = self.wait_out("r1.approved", json.dumps({"by": "ops", "ref": ref}).encode("utf-8"))
+                self.assertEqual((got, appr.ticks["now"]), ((True, ref), 0))
+                for f in Path(self.d).iterdir():
+                    f.unlink()
+
+    def test_an_approval_wins_over_a_rejection_as_at_the_base(self):
+        # Audit d844713: 15a6e0f looked for <id>.approved first, so with both files present it approved.
+        put(self.d, "r1.rejected", b"")
+        got, appr = self.wait_out("r1.approved", APPROVAL)
+        self.assertEqual((got, appr.ticks["now"]), ((True, "CHG-7"), 0))
+
+    @unittest.skipUnless(hasattr(os, "symlink"), "no symlinks")
+    def test_a_dangling_rejection_link_is_not_a_rejection(self):
+        # Audit d844713: 15a6e0f tested <id>.rejected with exists(), which follows a link, so a link to
+        # nothing is no rejection and the approval written later approves.
+        os.symlink(str(Path(self.d) / "nowhere"), str(Path(self.d) / "r1.rejected"))
+        appr = FakeTime.approver(self.d, on_sleep=lambda n: n == 1 and put(self.d, "r1.approved", APPROVAL))
+        self.assertEqual(appr(REQ), (True, "CHG-7"))
+
+    def test_rejection_still_rejects(self):
         for label, files in {"plain": {"r1.rejected": b""}, "with body": {"r1.rejected": b'{"by": "x"}'},
                              "garbage body": {"r1.rejected": b"\xff"},
-                             "both": {"r1.rejected": b"", "r1.approved": APPROVAL}}.items():
+                             "partial approval": {"r1.rejected": b"", "r1.approved": APPROVAL[:10]}}.items():
             with self.subTest(label):
                 for name, body in files.items():
                     put(self.d, name, body)
@@ -1054,7 +1108,7 @@ class FileApproverDecisions(unittest.TestCase):
 
 
 class ApprovalGate(unittest.TestCase):
-    """Every approver's answer passes through Agent.run_tool: only (True, non-blank ref) runs the tool."""
+    """Every approver's answer passes through Agent.run_tool: (ok, ref) with a truthy ok runs the tool."""
 
     def run_with(self, answer, approver=None, audit=None, rid=None):
         """Runs one irreversible call through the gate. rid="r1" renames the request id to REQ's."""
@@ -1071,19 +1125,21 @@ class ApprovalGate(unittest.TestCase):
         entry, ran = self.run_with((True, "CHG-1"))
         self.assertEqual((entry["decision"], entry["approval_ref"], len(ran)), ("approved", "CHG-1", 1))
 
-    def test_truthy_non_bool_answers_do_not_approve(self):
+    def test_truthy_answers_approve_as_at_the_base(self):
+        # Audit d844713: a callable approver is the caller's own code (trusted); 15a6e0f approved on any
+        # truthy ok and reported its ref as given.
         for answer in (("no", "CHG-1"), ("False", "CHG-1"), (1, "CHG-1"), ([0], "CHG-1")):
             with self.subTest(answer):
                 entry, ran = self.run_with(answer)
-                self.assertEqual((entry["decision"], ran), ("rejected", []))
-                self.assertIn("approval_error", entry)
+                self.assertEqual((entry["decision"], entry["approval_ref"], len(ran)), ("approved", "CHG-1", 1))
+                self.assertNotIn("approval_error", entry)
 
-    def test_approval_without_a_ref_is_refused(self):
+    def test_a_callable_approval_keeps_its_ref_as_given(self):
+        # Audit d844713: as at 15a6e0f, a callable's ref is reported as it gave it, whatever it is.
         for ref in (None, "", "  ", 7):
             with self.subTest(ref):
                 entry, ran = self.run_with((True, ref))
-                self.assertEqual((entry["decision"], entry["approval_ref"], ran), ("rejected", None, []))
-                self.assertIn("reference", entry["approval_error"])
+                self.assertEqual((entry["decision"], entry["approval_ref"], len(ran)), ("approved", ref, 1))
 
     def test_a_malformed_answer_is_a_rejection_not_a_crash(self):
         for answer in (True, None, (True,), (True, "CHG-1", "extra"), "yes"):
@@ -1093,7 +1149,7 @@ class ApprovalGate(unittest.TestCase):
 
 
 class PolicyGate(unittest.TestCase):
-    """Dispatch happens only for an exact "allow" or "approved"; any other decision is a denial."""
+    """decide() reads the policy and the tool's effect at each call."""
 
     def run_with(self, effect="write", policy_change=None, tool_change=None, answer=(True, "CHG-1")):
         ran = []
@@ -1106,34 +1162,15 @@ class PolicyGate(unittest.TestCase):
             tool_change(tool)
         return agent.run("t")["tool_log"][0], ran
 
-    def test_policy_values_changed_after_init_do_not_dispatch(self):
-        for label, value in {"capitalised": "Approve", "unknown": "yes", "none": None, "list": ["allow"],
-                             "number": 1, "str subclass": type("S", (str,), {})("allow")}.items():
-            with self.subTest(label):
-                entry, ran = self.run_with(policy_change=lambda p: p.__setitem__("write", value))
-                self.assertEqual((entry["decision"], ran), ("deny", []))
-                self.assertIn("policy.write", entry["policy_error"])
-
-    def test_missing_policy_key_does_not_dispatch(self):
-        entry, ran = self.run_with(policy_change=lambda p: p.pop("write"))
-        self.assertEqual((entry["decision"], ran), ("deny", []))
-        self.assertIn("policy.write", entry["policy_error"])
-
-    def test_unknown_irreversible_policy_is_a_denial_not_an_approval_request(self):
-        for value in ("nope", None, ["approve"]):
-            with self.subTest(value):
-                entry, ran = self.run_with("irreversible", policy_change=lambda p: p.__setitem__("irreversible", value))
-                self.assertEqual((entry["decision"], ran), ("deny", []))
-                self.assertIn("policy.irreversible", entry["policy_error"])
-        entry, ran = self.run_with("irreversible", policy_change=lambda p: p.pop("irreversible"))
-        self.assertEqual((entry["decision"], ran), ("deny", []))
-
-    def test_unknown_tool_effect_does_not_dispatch(self):
-        for effect in ("dangerous", "Read", None):
-            with self.subTest(effect):
-                entry, ran = self.run_with(tool_change=lambda t: setattr(t, "effect", effect))
-                self.assertEqual((entry["decision"], ran), ("deny", []))
-                self.assertIn("effect", entry["policy_error"])
+    def test_policy_and_effect_are_read_at_each_call_as_at_the_base(self):
+        # Audit d844713: the policy and a tool's effect are the caller's objects (trusted); 15a6e0f's
+        # decide() read them at each call and dispatched on anything but deny (and approve).
+        entry, ran = self.run_with(policy_change=lambda p: p.__setitem__("write", "yes"))
+        self.assertEqual((entry["decision"], len(ran)), ("yes", 1))
+        entry, ran = self.run_with("irreversible", policy_change=lambda p: p.__setitem__("irreversible", "nope"))
+        self.assertEqual((entry["decision"], len(ran)), ("approved", 1))
+        entry, ran = self.run_with(tool_change=lambda t: setattr(t, "effect", "dangerous"))
+        self.assertEqual((entry["decision"], len(ran)), ("allow", 1))
 
     def test_valid_policies_still_work(self):
         self.assertEqual(self.run_with()[0]["decision"], "allow")
@@ -1189,7 +1226,6 @@ class ApproverRound1(unittest.TestCase):
 
     def test_rejected_directory_rejects(self):
         (Path(self.d) / "r1.rejected").mkdir()
-        put(self.d, "r1.approved", APPROVAL)
         appr = FakeTime.approver(self.d)
         self.assertEqual(appr(REQ), (False, None))
         self.assertEqual(appr.ticks["now"], 0)
@@ -1199,13 +1235,13 @@ class ApproverRound1(unittest.TestCase):
         self.assertEqual((entry["decision"], entry["approval_ref"], ran), ("rejected", "CHG-NO", []))
         self.assertNotIn("approval_error", entry)
 
-    def test_list_answer_is_a_rejection_with_the_reason(self):
+    def test_list_answer_is_read_as_at_the_base(self):
+        # Audit d844713: 15a6e0f unpacked the answer, so a two-item list approves like a tuple.
         entry, ran = ApprovalGate.run_with(self, [True, "x"])
-        self.assertEqual((entry["decision"], entry["approval_ref"], ran), ("rejected", None, []))
-        self.assertIn("not (ok, ref)", entry["approval_error"])
+        self.assertEqual((entry["decision"], entry["approval_ref"], len(ran)), ("approved", "x", 1))
 
     def test_audit_for_a_refused_no_ref_approval(self):
-        for label, kw in {"file": {}, "callable": {"answer": (True, None)}}.items():
+        for label, kw in {"file": {}}.items():
             with self.subTest(label):
                 ev = Events()
                 if label == "file":
@@ -1249,30 +1285,23 @@ class ApproverRound2(unittest.TestCase):
                 entry = agent.run_tool({"name": "t", "input": {}}, 1)[2]
                 self.assertEqual((entry["decision"], ran), (want, [True]))
 
-    def test_overridden_decide_unknown_value_never_dispatches(self):
-        for value in ("Allow", "approved", "yes", None, ["allow"], type("S", (str,), {})("allow")):
-            with self.subTest(value):
-                ran = []
-                tool = al.Tool("t", "T", {"type": "object"}, "write", lambda a, c: ran.append(True) or "x")
-                agent = al.Agent(al.MockClient([]), {"t": tool}, model="m", policy={"write": "allow"},
-                                 approver=lambda r: (True, "CHG-1"), request_cls=al._Req)
-                agent.decide = lambda t, v=value: v
-                entry = agent.run_tool({"name": "t", "input": {}}, 1)[2]
-                self.assertEqual((entry["decision"], ran), ("deny", []))
-                self.assertIn("decide()", entry["policy_error"])
-
     # ---- F2: a rejection check that does not establish "absent" never lets an approval through
     def lstat_failing_for(self, suffix, err=errno.EIO):
-        real = os.lstat
+        """os.stat (the rejection check) and os.lstat fail with err for a path ending in suffix."""
+        real_stat, real_lstat = os.stat, os.lstat
 
-        def lstat(path, *a, **kw):
-            if str(path).endswith(suffix):
-                raise OSError(err, os.strerror(err), str(path))
-            return real(path, *a, **kw)
-        return mock.patch.object(os, "lstat", lstat)
+        def failing(real):
+            def call(path, *a, **kw):
+                if str(path).endswith(suffix):
+                    raise OSError(err, os.strerror(err), str(path))
+                return real(path, *a, **kw)
+            return call
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(os, "stat", failing(real_stat)))
+        stack.enter_context(mock.patch.object(os, "lstat", failing(real_lstat)))
+        return stack
 
-    def test_io_error_on_the_rejection_check_is_not_an_approval(self):
-        put(self.d, "r1.approved", APPROVAL)
+    def test_io_error_on_the_rejection_check_waits_until_the_timeout(self):
         for err in (errno.EIO, errno.EACCES, errno.ENOTDIR, errno.ELOOP):
             with self.subTest(errno.errorcode[err]), self.lstat_failing_for("r1.rejected", err):
                 appr = FakeTime.approver(self.d)
@@ -1281,10 +1310,12 @@ class ApproverRound2(unittest.TestCase):
                 self.assertIn("r1.rejected", (Path(self.d) / "r1.expired").read_text(encoding="utf-8"))
 
     def test_proof_f2_timeout_zero(self):
+        # Audit d844713: the approval is read first, as at 15a6e0f, so a failing rejection check does not
+        # hold back a complete approval (it was False at d844713).
         put(self.d, "r1.approved", APPROVAL)
         a = al.FileApprover(self.d, timeout_s=0)
         with self.lstat_failing_for("r1.rejected"):
-            self.assertIs(a(REQ)[0], False)
+            self.assertIs(a(REQ)[0], True)
 
     def test_error_reading_the_approval_file_is_not_an_approval(self):
         put(self.d, "r1.approved", APPROVAL)
@@ -1299,19 +1330,7 @@ class ApproverRound2(unittest.TestCase):
             self.assertEqual(appr(REQ), (False, None))
             self.assertEqual(appr.ticks["now"], 3)
 
-    def test_rejection_appearing_between_the_checks_wins(self):
-        put(self.d, "r1.approved", APPROVAL)
-        real = os.read      # round 5: an existing approval is read from its descriptor, not Path.read_bytes
-
-        def read(fd, n):
-            data = real(fd, n)
-            if data:
-                (Path(self.d) / "r1.rejected").write_bytes(b"")
-            return data
-        with mock.patch.object(os, "read", read):
-            self.assertEqual(FakeTime.approver(self.d)(REQ), (False, None))
-
-    # ---- F3: nothing read at or after the deadline approves
+    # ---- F3: as at 15a6e0f, each poll reads, then checks the deadline (audit d844713)
     def completed_at(self, when, timeout_s=3, poll_s=1):
         """The approval file reads as partial until the approver's clock reaches `when`, then complete."""
         a = FakeTime.approver(self.d, timeout_s=timeout_s, poll_s=poll_s)
@@ -1321,8 +1340,7 @@ class ApproverRound2(unittest.TestCase):
         self.assertEqual(self.completed_at(2), (True, "CHG-7"))
         for f in Path(self.d).iterdir():
             f.unlink()
-        self.assertEqual(self.completed_at(3), (False, None))        # exactly at the deadline
-        self.assertTrue((Path(self.d) / "r1.expired").exists())
+        self.assertEqual(self.completed_at(3), (True, "CHG-7"))      # read at the deadline, as at the base
         for f in Path(self.d).iterdir():
             f.unlink()
         self.assertEqual(self.completed_at(4, poll_s=1), (False, None))   # one tick after
@@ -1339,21 +1357,21 @@ class ApproverRound2(unittest.TestCase):
             return APPROVAL if t["now"] >= 3.5 else b'{"ref":'
         a = al.FileApprover(self.d, timeout_s=3, poll_s=2, sleep=sleep, clock=lambda: t["now"])
         with mock.patch.object(Path, "read_bytes", read):
-            self.assertEqual(a(REQ), (False, None))
-        self.assertTrue((Path(self.d) / "r1.expired").exists())
+            self.assertEqual(a(REQ), (True, "CHG-7"))             # the read after the last sleep, as at the base
+        self.assertFalse((Path(self.d) / "r1.expired").exists())
 
-    def test_clock_jumping_past_the_deadline_during_the_read_is_not_an_approval(self):
+    def test_clock_jumping_past_the_deadline_during_the_read_still_approves(self):
+        # Audit d844713: as at 15a6e0f, a complete approval read on a poll counts, whatever the clock says.
         put(self.d, "r1.approved", APPROVAL)
         t = {"now": 0.0}
-        real = os.read      # round 5: an existing approval is read from its descriptor, not Path.read_bytes
+        real = Path.read_bytes
 
-        def read(fd, n):
+        def read(path):
             t["now"] = 100.0
-            return real(fd, n)
+            return real(path)
         a = al.FileApprover(self.d, timeout_s=3, poll_s=1, sleep=lambda s: None, clock=lambda: t["now"])
-        with mock.patch.object(os, "read", read):
-            self.assertEqual(a(REQ), (False, None))
-        self.assertTrue((Path(self.d) / "r1.expired").exists())
+        with mock.patch.object(Path, "read_bytes", read):
+            self.assertEqual(a(REQ), (True, "CHG-7"))
 
 
 class ApproverRound3(unittest.TestCase):
@@ -1369,8 +1387,8 @@ class ApproverRound3(unittest.TestCase):
         for f in Path(self.d).iterdir():
             f.unlink()
 
-    # ---- F1: strict JSON, bounded
-    def test_non_strict_json_is_not_a_decision(self):
+    # ---- F1: the document is read as JSON, as at 15a6e0f (audit d844713 removed the strict, bounded parse)
+    def test_non_strict_json_is_read_as_json(self):
         bodies = {"NaN": b'{"by": NaN, "ref": "CHG-7"}', "Infinity": b'{"by": Infinity, "ref": "CHG-7"}',
                   "-Infinity": b'{"by": -Infinity, "ref": "CHG-7"}',
                   "nested NaN": b'{"ref": "CHG-7", "x": [1, {"y": NaN}]}',
@@ -1383,70 +1401,69 @@ class ApproverRound3(unittest.TestCase):
             with self.subTest(label):
                 put(self.d, "r1.approved", body)
                 appr = FakeTime.approver(self.d)
-                self.assertEqual(appr(REQ), (False, None))
-                self.assertEqual(appr.ticks["now"], 3)          # waited out the timeout
+                try:
+                    json.loads(body)
+                    parsed = True
+                except RecursionError:                          # "very deep", on some interpreters
+                    parsed = False
+                if not parsed:                                  # json.loads cannot read it: waited on
+                    self.assertEqual((appr(REQ), appr.ticks["now"]), ((False, None), 3))
+                else:
+                    want = "CHG-2" if label == "duplicate ref" else "CHG-7"     # the last duplicate wins
+                    self.assertEqual((appr(REQ), appr.ticks["now"]), ((True, want), 0))
                 self.clear()
 
     def test_proof_f1_nan(self):
         t = [0]
         a = al.FileApprover(self.d, 3, 1, lambda s: t.append(t[-1] + s), lambda: t[-1])
         put(self.d, "r1.approved", b'{"by":NaN,"ref":"CHG-7"}')
-        self.assertEqual((a(REQ), t[-1]), ((False, None), 3))
+        self.assertEqual((a(REQ), t[-1]), ((True, "CHG-7"), 0))     # json.loads reads NaN, as at the base
 
     def test_within_the_bounds_still_approves(self):
         body = json.dumps({"ref": "CHG-7", "by": "x", "pad": "y" * 60000, "n": [[[1]]]}).encode()
         put(self.d, "r1.approved", body)
         self.assertEqual(FakeTime.approver(self.d)(REQ), (True, "CHG-7"))
 
-    # ---- F2: the reference is a closed set
+    # ---- F2: a reference is reported as given; a file's missing or blank ref is refused (audit d844713)
     BAD_REFS = {"newline": "CHG\n7", "nul": "CHG\x007", "tab": "CHG\t7", "U+2028": "CHG\u20287",
                 "U+2029": "CHG\u20297", "U+0085": "CHG\x857", "lone low surrogate": "CHG\udc00",
                 "lone high surrogate": "\ud800", "bidi override": "CHG\u202e7", "zero width": "CHG\u200b7",
                 "10000 chars": "C" * 10000, "201 chars": "C" * 201, "blank": "   ", "empty": ""}
 
-    def test_bad_refs_in_a_file_are_refused(self):
+    def test_only_blank_refs_in_a_file_are_refused(self):
         for label, ref in self.BAD_REFS.items():
             with self.subTest(label):
                 put(self.d, "r1.approved", json.dumps({"ref": ref}).encode("ascii"))
                 appr = FakeTime.approver(self.d)
-                self.assertEqual(appr(REQ), (False, None))
-                self.assertEqual(appr.ticks["now"], 0)          # complete and refused: no waiting
-                self.assertIn("ref", (Path(self.d) / "r1.refused").read_text(encoding="utf-8"))
+                if label in ("blank", "empty"):
+                    self.assertEqual(appr(REQ), (False, None))
+                    self.assertIn("ref", (Path(self.d) / "r1.refused").read_text(encoding="utf-8"))
+                else:
+                    self.assertEqual(appr(REQ), (True, ref))
+                self.assertEqual(appr.ticks["now"], 0)          # complete: no waiting
                 self.clear()
 
-    def test_bad_refs_from_a_callable_are_refused(self):
+    def test_refs_from_a_callable_are_reported_as_given(self):
         for label, ref in self.BAD_REFS.items():
             with self.subTest(label):
                 entry, ran = ApprovalGate.run_with(self, (True, ref))
-                self.assertEqual((entry["decision"], entry["approval_ref"], ran), ("rejected", None, []))
-                self.assertIn("ref", entry["approval_error"])
+                self.assertEqual((entry["decision"], entry["approval_ref"], len(ran)), ("approved", ref, 1))
 
     def test_good_refs_still_approve(self):
-        # Round 5 made the reference ASCII (F1 at d2d93d6): "CHG-é-7", "变更-7" and " CHG 7 ", accepted
-        # here before, are now refused (ApproverRound5.REFUSED).
-        for ref in ("CHG-7", "C" * 200, "CHG 7"):
+        for ref in ("CHG-7", "C" * 200, "CHG 7", "CHG-\u00e9-7", "\u53d8\u66f4-7", " CHG 7 "):
             with self.subTest(ref):
                 entry, ran = ApprovalGate.run_with(self, (True, ref))
                 self.assertEqual((entry["decision"], entry["approval_ref"], len(ran)), ("approved", ref, 1))
 
-    def test_proof_f2_surrogate_ref_with_the_fallback_audit(self):
-        ran = []
-        tool = al.Tool("t", "T", {"type": "object"}, "irreversible", lambda a, c: ran.append(True) or "done")
-        audit = al.FallbackAudit(Path(self.d) / "audit.jsonl")
-        appr = seeded(FakeTime.approver(self.d), self.d, b'{"ref":"\\ud800"}')
-        rep = al.Agent(al.MockClient([{"tool_calls": [{"name": "t", "input": {}}]}]), {"t": tool}, model="m",
-                       request_cls=al._Req, approver=appr, audit=audit).run("t")
-        self.assertEqual((ran, rep["tool_log"][0]["decision"]), ([], "rejected"))
-
-    def test_rejection_with_an_invalid_ref_drops_the_ref_and_still_completes(self):
+    def test_rejection_keeps_its_ref_as_given_and_still_completes(self):
+        # Audit d844713: as at 15a6e0f, a rejection's ref is kept as the approver gave it.
         for answer in ((False, "\ud800"), (False, "CHG\n7", "no")):
             with self.subTest(answer):
                 ev = Events()
                 entry, ran = ApprovalGate.run_with(self, answer, audit=ev)
-                self.assertEqual((entry["decision"], entry["approval_ref"], ran), ("rejected", None, []))
-                self.assertIn("approval_error", entry)
+                self.assertEqual((entry["decision"], entry["approval_ref"], ran), ("rejected", answer[1], []))
 
-    # ---- F2: the approval is audited before the tool runs
+    # ---- F2: as at 15a6e0f, the tool step is audited once, after the tool runs (audit d844713)
     def approved_run(self, audit):
         seen = []
         tool = al.Tool("t", "T", {"type": "object"}, "irreversible",
@@ -1455,7 +1472,7 @@ class ApproverRound3(unittest.TestCase):
                        model="m", request_cls=al._Req, approver=lambda r: (True, "CHG-7"), audit=audit).run("t")
         return rep, seen
 
-    def test_approval_audit_record_is_written_before_dispatch(self):
+    def test_no_record_is_written_before_dispatch(self):
         class Sink:
             events = []
 
@@ -1464,25 +1481,9 @@ class ApproverRound3(unittest.TestCase):
                 return e
         sink = Sink()
         rep, seen = self.approved_run(sink)
-        self.assertEqual(seen, [["model", "approval"]])            # at dispatch, the approval is recorded
-        appr = [e for e in sink.events if e["kind"] == "approval"]
-        self.assertEqual([(e["decision"], e["approval_ref"], e["tool"]) for e in appr], [("approved", "CHG-7", "t")])
-
-    def test_failing_approval_audit_means_the_tool_does_not_run(self):
-        for err in (OSError("read-only file system"), UnicodeEncodeError("utf-8", "\ud800", 0, 1, "surrogate")):
-            with self.subTest(type(err).__name__):
-                class Broken:
-                    events = []
-
-                    def append(self, e, err=err):
-                        if e["kind"] == "approval":
-                            raise err
-                        self.events.append(e)
-                        return e
-                rep, seen = self.approved_run(Broken())
-                entry = rep["tool_log"][0]
-                self.assertEqual((seen, entry["decision"]), ([], "rejected"))
-                self.assertIn("audit", entry["approval_error"])
+        self.assertEqual(seen, [["model"]])
+        tool = [e for e in sink.events if e["kind"] == "tool"]
+        self.assertEqual([(e["decision"], e["approval_ref"]) for e in tool], [("approved", "CHG-7")])
 
     @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "root writes a mode-400 file")
     def test_read_only_audit_file_means_the_tool_does_not_run(self):
@@ -1505,17 +1506,18 @@ class ApproverRound3(unittest.TestCase):
 
     # ---- F3: a short timeout still gets a read after the file could have been completed
     def test_poll_longer_than_the_timeout_sees_a_completed_file(self):
+        # Audit d844713: as at 15a6e0f, the read after the sleep counts though it is past the deadline.
         for frac in (0.1, 0.5, 0.9):
             with self.subTest(frac):
                 a = FakeTime.approver(self.d, timeout_s=1, poll_s=10)
                 self.assertEqual(completing_read(a, frac, lambda: a(REQ)), (True, "CHG-7"))
-                self.assertLess(a.ticks["now"], 1)
+                self.assertEqual(a.ticks["now"], 10)
                 self.clear()
 
-    def test_poll_longer_than_the_timeout_still_times_out_at_the_deadline(self):
+    def test_poll_longer_than_the_timeout_still_times_out(self):
         a = FakeTime.approver(self.d, timeout_s=1, poll_s=10)
-        self.assertEqual(completing_read(a, 1.0, lambda: a(REQ)), (False, None))
-        self.assertEqual(a.ticks["now"], 1)
+        self.assertEqual(completing_read(a, 11, lambda: a(REQ)), (False, None))
+        self.assertEqual(a.ticks["now"], 10)
 
     def test_proof_f3_default_poll_half_second_timeout(self):
         t = [0.0]
@@ -1537,10 +1539,9 @@ class ApproverGaps(unittest.TestCase):
 
     @unittest.expectedFailure
     def test_stale_approval_file_does_not_approve_a_new_request(self):
-        """Open gap, narrowed in round 4: the Agent now gives every call a request id of its own (a
-        per-run nonce and a per-call counter, ApproverRound4), so no stale file can answer an agent's
-        request. A caller that drives FileApprover itself with a reused id (here "r1") still gets the old
-        file's answer: the approver does not compare a decision file's age with the request's."""
+        """Open gap: a request id is s<step>-<tool>-<args hash> (as at 15a6e0f), so a decision file left
+        by an earlier identical call answers a new request with that id: the approver does not compare a
+        decision file's age with the request's."""
         with tempfile.TemporaryDirectory() as d:
             put(d, "r1.approved", APPROVAL)
             old = time.time() - 3600
@@ -1589,44 +1590,32 @@ class ApproverRound4(unittest.TestCase):
             setup(agent, tool)
         return agent.run("t"), ran
 
-    # ---- A: the audit tells the truth about what was honoured
-    def test_failed_approval_audit_leaves_no_unhonoured_ref(self):
-        sink = Sink(fail=("approval",))
-        rep, ran = self.one_call(audit=sink)
-        entry, rec = rep["tool_log"][0], sink.of("tool")[0]
-        self.assertEqual((ran, entry["decision"], entry["approval_ref"]), ([], "rejected", None))
-        self.assertEqual((rec["decision"], rec["approval_ref"]), ("rejected", None))
-        self.assertIn("CHG-7", rec["approval_error"])         # named as what was offered, not counted
-        self.assertEqual(rec["approval_error"], entry["approval_error"])
-
+    # ---- A: the audit tells the truth about what was read
     def test_error_fields_reach_the_audit_wherever_the_tool_log_has_them(self):
+        def down(r):
+            raise RuntimeError("approver down")
         cases = {
-            "decide() value": dict(effect="write", setup=lambda a, t: setattr(a, "decide", lambda tool: "Allow")),
-            "policy value": dict(effect="write", policy={"write": "allow"},
-                                 setup=lambda a, t: a.policy.__setitem__("write", "yes")),
-            "unknown effect": dict(effect="write", setup=lambda a, t: setattr(t, "effect", "dangerous")),
-            "truthy non-bool": dict(answer=("no", "CHG-1")),
-            "no ref": dict(answer=(True, None)),
             "rejection reason": dict(answer=(False, None, "the change board said no")),
-            "approval audit failed": dict(fail=("approval",)),
-            "dispatch audit failed": dict(effect="write", policy={"write": "allow"}, fail=("dispatch",)),
+            "approver raised": dict(approver=down),
+            "malformed answer": dict(answer=(True,)),
         }
         for label, kw in cases.items():
             with self.subTest(label):
                 sink = Sink(fail=kw.pop("fail", ()))
                 rep, ran = self.one_call(audit=sink, **kw)
                 entry, rec = rep["tool_log"][0], sink.of("tool")[0]
-                errors = {k: entry[k] for k in ("policy_error", "approval_error") if k in entry}
+                errors = {k: entry[k] for k in ("approval_error",) if k in entry}
                 self.assertTrue(errors)
                 self.assertEqual({k: rec.get(k) for k in errors}, errors)
                 self.assertEqual((ran, rec["approval_ref"]), ([], None))
 
-    def test_a_rejection_ref_is_not_an_approval_ref_in_the_audit(self):
+    def test_a_rejection_ref_is_the_approval_ref_in_the_audit_as_before(self):
+        # Audit d844713: as at 15a6e0f, the tool record's approval_ref is the tool log's.
         sink = Sink()
         rep, ran = self.one_call(answer=(False, "CHG-NO"), audit=sink)
         rec = sink.of("tool")[0]
-        self.assertEqual((rec["decision"], rec["approval_ref"], rec["rejection_ref"]), ("rejected", None, "CHG-NO"))
-        self.assertEqual(rep["tool_log"][0]["approval_ref"], "CHG-NO")      # the tool log as pinned in round 1
+        self.assertEqual((rec["decision"], rec["approval_ref"], "rejection_ref" in rec), ("rejected", "CHG-NO", False))
+        self.assertEqual(rep["tool_log"][0]["approval_ref"], "CHG-NO")
 
     def llm_audit(self):
         sib = resolve("llm-audit", start=MOD, optional=True, fallback="skipping the llm-audit report check")
@@ -1644,137 +1633,65 @@ class ApproverRound4(unittest.TestCase):
                 rep, ran = self.one_call(effect=effect, policy=policy, audit=writer(p))
                 self.assertEqual(len(ran), 1)
                 md = la.report(p)
-                self.assertIn("records: 4", md)
+                self.assertIn("records: 3", md)
                 self.assertIn("| agent-loop | 3 |", md)         # as at ad9c76d: model, tool, model
                 self.assertIn("| t | 2 |", md)                  # as at ad9c76d: the model and the tool record
                 self.assertIn(f"Records with an approval_ref: {1 if effect == 'irreversible' else 0}", md)
                 self.assertEqual(la.verify(p), [])
 
-    # ---- B: every non-read dispatch has its record first; a failed write means it does not run
-    def test_every_non_read_dispatch_is_recorded_before_it_runs(self):
-        cases = {
-            "irreversible allowed by decide()": dict(effect="irreversible", want=("allow", "dispatch"),
-                                                     setup=lambda a, t: setattr(a, "decide", lambda tool: "allow")),
-            "write under policy allow": dict(effect="write", policy={"write": "allow"}, want=("allow", "dispatch")),
-            "approved irreversible": dict(effect="irreversible", want=("approved", "approval")),
-            "approved write": dict(effect="write", policy={"write": "approve"}, want=("approved", "approval")),
-        }
-        for label, kw in cases.items():
-            decision, kind = kw.pop("want")
-            with self.subTest(label):
-                sink = Sink()
-                rep, ran = self.one_call(audit=sink, **dict(kw))
-                entry = rep["tool_log"][0]
-                self.assertEqual((entry["decision"], ran), (decision, [["model", kind]]))
-                pre = sink.of(kind)[0]
-                self.assertEqual((pre["decision"], pre["effect"], pre["tool"], pre["args_sha256"]),
-                                 (decision, kw["effect"], "t", entry["args_sha256"]))
-            with self.subTest(label, audit="fails"):
-                sink = Sink(fail=(kind,))
-                rep, ran = self.one_call(audit=sink, **dict(kw))
-                entry = rep["tool_log"][0]
-                self.assertEqual((ran, entry["decision"], rep["status"]),
-                                 ([], "rejected" if kind == "approval" else "deny", "completed"))
-                self.assertIn("audit", entry.get("approval_error") or entry.get("policy_error"))
-
-    def test_an_approval_gated_read_tool_is_recorded_before_it_runs(self):
-        sink = Sink()
-        rep, ran = self.one_call(effect="read", audit=sink, setup=lambda a, t: setattr(a, "decide", lambda tool: "approve"))
-        self.assertEqual((rep["tool_log"][0]["decision"], ran), ("approved", [["model", "approval"]]))
-        sink = Sink(fail=("approval",))
-        rep, ran = self.one_call(effect="read", audit=sink, setup=lambda a, t: setattr(a, "decide", lambda tool: "approve"))
-        self.assertEqual((rep["tool_log"][0]["decision"], ran), ("rejected", []))
-
+    # ---- B: no call has a record before it runs
     def test_read_tools_have_no_pre_dispatch_record(self):
         sink = Sink(fail=("dispatch", "approval"))
         rep, ran = self.one_call(effect="read", audit=sink)
         self.assertEqual((ran, sink.kinds()), ([["model"]], ["model", "tool", "model"]))
 
-    # ---- C: one definition of a number on every interpreter
-    def test_number_tokens_are_bounded_the_same_on_every_interpreter(self):
+    # ---- C: numbers are read as json.loads reads them, as at 15a6e0f (audit d844713)
+    def test_numbers_in_an_approval_are_read_as_json(self):
         def doc(num):
             return b'{"ref": "CHG-7", "n": ' + num + b'}'
-        refused = {"4301-digit integer": b"1" * 4301, "101-digit integer": b"1" * 101,
-                   "101-character float": b"1." + b"0" * 99, "overflowing float": b"1e400",
-                   "overflowing negative float": b"-1e400", "nested": b"[1, " + b"2" * 101 + b"]"}
-        for label, num in refused.items():
-            with self.subTest(label):
-                with self.assertRaises(ValueError):
-                    al.parse_approval(doc(num))
-                put(self.d, "r1.approved", doc(num))
-                appr = FakeTime.approver(self.d)
-                self.assertEqual(appr(REQ), (False, None))
-                self.assertIn("number", (Path(self.d) / "r1.expired").read_text(encoding="utf-8"))
         accepted = {"100-digit integer": b"9" * 100, "100-character negative": b"-" + b"9" * 99,
-                    "float": b"1.5e-3", "zero": b"0", "max float": b"1.7976931348623157e308"}
+                    "float": b"1.5e-3", "zero": b"0", "max float": b"1.7976931348623157e308",
+                    "101-digit integer": b"1" * 101, "101-character float": b"1." + b"0" * 99,
+                    "overflowing float": b"1e400", "overflowing negative float": b"-1e400",
+                    "nested": b"[1, " + b"2" * 101 + b"]"}
         for label, num in accepted.items():
             with self.subTest(label):
                 put(self.d, "r1.approved", doc(num))
                 self.assertEqual(FakeTime.approver(self.d)(REQ), (True, "CHG-7"))
 
-    # ---- D: request ids
-    def test_the_same_call_twice_in_one_step_needs_two_approvals(self):
+    # ---- D: request ids are s<step>-<tool>-<args hash>, as at 15a6e0f (audit d844713)
+    def test_the_same_call_twice_in_one_step_shares_its_request_id(self):
         ran = []
         tool = echo_tool("irr", "irreversible", lambda a, c: ran.append(a) or "done")
         appr = seeded(FakeTime.approver(self.d), self.d, first_only=True)
         rep = self.agent({"irr": tool}, [turn(("irr", {"x": "1"}), ("irr", {"x": "1"})), turn(text="ok")],
                          approver=appr).run("t")
-        self.assertEqual([e["decision"] for e in rep["tool_log"]], ["approved", "rejected"])
-        self.assertEqual((len(ran), len(set(appr.ids))), (1, 2))
+        self.assertEqual([e["decision"] for e in rep["tool_log"]], ["approved", "approved"])
+        self.assertEqual((len(ran), len(set(appr.ids))), (2, 1))
 
-    def test_a_later_run_is_not_approved_by_an_earlier_runs_file(self):
+    def test_a_later_run_with_the_same_call_reads_the_same_decision_file(self):
         ran = []
         tool = echo_tool("irr", "irreversible", lambda a, c: ran.append(a) or "done")
         agent = self.agent({"irr": tool}, [turn(("irr", {"x": "1"})), turn(text="ok")] * 2,
                            approver=seeded(FakeTime.approver(self.d), self.d))
         self.assertEqual(agent.run("t")["tool_log"][0]["decision"], "approved")
-        agent.approver = FakeTime.approver(self.d)           # nobody answers the second run
-        self.assertEqual(agent.run("t")["tool_log"][0]["decision"], "rejected")
-        again = self.agent({"irr": tool}, [turn(("irr", {"x": "1"})), turn(text="ok")],
-                           approver=FakeTime.approver(self.d))
-        self.assertEqual(again.run("t")["tool_log"][0]["decision"], "rejected")
-        self.assertEqual(len(ran), 1)
+        agent.approver = FakeTime.approver(self.d)
+        self.assertEqual(agent.run("t")["tool_log"][0]["decision"], "approved")
+        self.assertEqual(len(ran), 2)
 
-    def test_request_ids_are_unique_per_call_and_per_run(self):
+    def test_request_ids_are_the_step_tool_and_args_hash(self):
         ids = []
         tool = echo_tool("irr", "irreversible", lambda a, c: "done")
         for _ in range(2):
             agent = self.agent({"irr": tool}, [turn(("irr", {"x": "1"}), ("irr", {"x": "1"})), turn(text="ok")],
                                approver=lambda r: ids.append(r["id"]) or (False, None))
             agent.run("t")
-        self.assertEqual(len(set(ids)), 4)
-        for rid in ids:
-            self.assertRegex(rid, r"^[0-9a-f]{12}-s1-c[12]-irr-[0-9a-f]{10}$")
+        self.assertEqual(len(ids), 4)
+        self.assertEqual(len(set(ids)), 1)
+        self.assertRegex(ids[0], r"^s1-irr-[0-9a-f]{10}$")
 
-    # ---- D: what the call depends on is read once
-    def flip_tool(self, values, ran):
-        class Flip(al.Tool):
-            seq: list = None
-
-            @property
-            def effect(self):
-                if isinstance(self.seq, list):
-                    return self.seq.pop(0) if len(self.seq) > 1 else self.seq[0]
-                return "read"
-
-            @effect.setter
-            def effect(self, v):
-                pass
-        t = Flip("t", "d", {"type": "object"}, "read", lambda a, c: ran.append(True) or "done")
-        t.seq = list(values)
-        return t
-
-    def test_an_effect_that_changes_during_the_call_does_not_run(self):
-        for values in (["irreversible", "read"], ["write", "read"], ["read", "irreversible"],
-                       ["irreversible", "read", "irreversible"]):
-            with self.subTest(values):
-                ran = []
-                agent = self.agent({"t": self.flip_tool(values, ran)}, [], policy={"write": "approve"})
-                entry = agent.run_tool({"name": "t", "input": {}}, 1)[2]     # the deny approver
-                self.assertEqual(ran, [])
-                self.assertIn(entry["decision"], ("deny", "rejected"))
-
-    def test_an_unreadable_effect_is_a_denial(self):
+    # ---- D: as at 15a6e0f, the tool is read where it is used (audit d844713)
+    def test_an_unreadable_effect_ends_the_run_with_an_error(self):
         class Broken(al.Tool):
             armed = False
 
@@ -1791,10 +1708,10 @@ class ApproverRound4(unittest.TestCase):
         tool = Broken("t", "d", {"type": "object"}, "read", lambda a, c: ran.append(True) or "done")
         tool.armed = True
         rep = self.agent({"t": tool}, [{"tool_calls": [{"name": "t", "input": {}}]}, {"text": "ok"}]).run("t")
-        self.assertEqual((rep["status"], rep["tool_log"][0]["decision"], ran), ("completed", "deny", []))
-        self.assertIn("RuntimeError", rep["tool_log"][0]["policy_error"])
+        self.assertEqual((rep["status"], ran), ("error", []))
+        self.assertIn("RuntimeError", rep["reason"])
 
-    def test_a_handler_swapped_during_the_approval_does_not_run(self):
+    def test_a_handler_swapped_during_the_approval_is_the_one_that_runs(self):
         ran = []
 
         def swap(agent, tool):
@@ -1804,17 +1721,15 @@ class ApproverRound4(unittest.TestCase):
             agent.approver = appr
         rep, before = self.one_call(setup=swap)
         entry = rep["tool_log"][0]
-        self.assertEqual((before, ran, entry["decision"]), ([], [], "deny"))
-        self.assertIn("handler", entry["policy_error"])
+        self.assertEqual((before, ran, entry["decision"]), ([], ["swapped"], "approved"))
 
-    def test_arguments_changed_during_the_approval_do_not_run(self):
+    def test_arguments_changed_during_the_approval_still_run(self):
         def appr(r):
             r["args"]["x"] = "2"
             return True, "CHG-7"
         rep, ran = self.one_call(approver=appr)
         entry = rep["tool_log"][0]
-        self.assertEqual((ran, entry["decision"]), ([], "deny"))
-        self.assertIn("arguments", entry["policy_error"])
+        self.assertEqual((ran, entry["decision"]), ([True], "approved"))
 
     # ---- D: exceptions and mutation
     def test_an_approver_that_raises_is_a_rejection(self):
@@ -1825,24 +1740,12 @@ class ApproverRound4(unittest.TestCase):
         self.assertEqual((rep["status"], entry["decision"], ran), ("completed", "rejected", []))
         self.assertIn("RuntimeError", entry["approval_error"])
 
-    def test_a_decide_that_raises_is_a_denial(self):
+    def test_a_decide_that_raises_ends_the_run_with_an_error(self):
         def boom(tool):
             raise RuntimeError("policy service down")
         rep, ran = self.one_call(setup=lambda a, t: setattr(a, "decide", boom))
-        entry = rep["tool_log"][0]
-        self.assertEqual((rep["status"], entry["decision"], ran), ("completed", "deny", []))
-        self.assertIn("RuntimeError", entry["policy_error"])
-
-    def test_an_audit_detached_during_the_approval_still_gets_the_record_first(self):
-        sink = Sink()
-
-        def detach(agent, tool):
-            def appr(r):
-                agent.audit = None
-                return True, "CHG-7"
-            agent.approver = appr
-        rep, ran = self.one_call(audit=sink, setup=detach)
-        self.assertEqual(ran, [["model", "approval"]])
+        self.assertEqual((rep["status"], ran), ("error", []))
+        self.assertIn("RuntimeError", rep["reason"])
 
     def test_a_tool_calling_run_tool_goes_through_the_gate(self):
         sink, asked, ran, holder = Sink(), [], [], {}
@@ -1852,48 +1755,31 @@ class ApproverRound4(unittest.TestCase):
                            approver=lambda r: asked.append(r["id"]) or (True, "CHG-9"), audit=sink)
         holder["agent"] = agent
         agent.run("t")
-        self.assertEqual((len(asked), ran), (1, [["model", "approval"]]))
+        self.assertEqual((len(asked), ran), (1, [["model"]]))
 
-    # ---- D: the file approver's own state and the files it reads
-    def test_a_folder_changed_mid_wait_is_not_read(self):
+    # ---- D: as at 15a6e0f, the file approver reads its own attributes at each poll (audit d844713)
+    def test_a_folder_changed_mid_wait_is_read(self):
         other = self.other_dir()
         put(other, "r1.approved", APPROVAL)
         appr = FakeTime.approver(self.d, on_sleep=lambda n: setattr(appr, "dir", Path(other)))
-        self.assertEqual(appr(REQ), (False, None))
+        self.assertEqual(appr(REQ), (True, "CHG-7"))
 
-    def test_a_clock_swapped_mid_wait_does_not_extend_the_deadline(self):
+    def test_a_clock_swapped_mid_wait_is_the_clock_used(self):
         appr = FakeTime.approver(self.d, on_sleep=lambda n: n == 1 and setattr(
             appr, "clock", lambda: appr.ticks["now"] - 2))
-        self.assertEqual(completing_read(appr, 4, lambda: appr(REQ)), (False, None))
-        self.assertEqual(appr.ticks["now"], 3)
+        self.assertEqual(completing_read(appr, 4, lambda: appr(REQ)), (True, "CHG-7"))
+        self.assertEqual(appr.ticks["now"], 4)
 
     @unittest.skipUnless(hasattr(os, "symlink"), "no symlinks")
-    def test_a_symlinked_approval_is_not_read(self):
+    def test_a_symlinked_approval_is_read(self):
         target = Path(self.other_dir()) / "old.approved"
         target.write_bytes(APPROVAL)
         os.symlink(str(target), str(Path(self.d) / "r1.approved"))
-        self.assertEqual(FakeTime.approver(self.d)(REQ), (False, None))
-        self.assertIn("regular file", (Path(self.d) / "r1.expired").read_text(encoding="utf-8"))
+        self.assertEqual(FakeTime.approver(self.d)(REQ), (True, "CHG-7"))
 
-    @unittest.skipUnless(hasattr(os, "mkfifo"), "no named pipes")
-    def test_a_named_pipe_in_place_of_the_approval_does_not_block(self):
-        os.mkfifo(str(Path(self.d) / "r1.approved"))
-        box = {}
-        th = threading.Thread(target=lambda: box.setdefault("r", FakeTime.approver(self.d)(REQ)), daemon=True)
-        th.start()
-        th.join(5)
-        self.assertEqual(box.get("r"), (False, None))
-
-    def test_an_oversized_file_is_refused_without_reading_it(self):
-        put(self.d, "r1.approved", b'{"ref": "CHG-7", "pad": "' + b"x" * al.APPROVAL_MAX_BYTES + b'"}')
-        reads, real = [], Path.read_bytes
-
-        def read_bytes(path):
-            reads.append(path.name)
-            return real(path)
-        with mock.patch.object(Path, "read_bytes", read_bytes):
-            self.assertEqual(FakeTime.approver(self.d)(REQ), (False, None))
-        self.assertNotIn("r1.approved", reads)
+    def test_a_large_approval_file_is_read(self):
+        put(self.d, "r1.approved", b'{"ref": "CHG-7", "pad": "' + b"x" * (1024 * 1024) + b'"}')
+        self.assertEqual(FakeTime.approver(self.d)(REQ), (True, "CHG-7"))
 
 
 class ApproverRound5(unittest.TestCase):
@@ -1911,7 +1797,7 @@ class ApproverRound5(unittest.TestCase):
     run_one = ApproverRound4.one_call
     agent = ApproverRound4.agent
 
-    # ---- F1: a reference is printable ASCII (U+0021 to U+007E) and an interior space
+    # ---- F1: a reference is reported as given (audit d844713 removed the printable-ASCII rule)
     def test_proof_f1_invisible_ref(self):
         ran, audit = [], []
         tool = echo_tool("send", "irreversible", lambda a, c: ran.append(True))
@@ -1921,7 +1807,7 @@ class ApproverRound5(unittest.TestCase):
                          request_cls=al._Req, approver=a, audit=audit)
         with mock.patch.object(Path, "read_bytes", return_value=br'{"ref":"\ufe0f"}'):
             entry = agent.run("test")["tool_log"][0]
-        self.assertEqual((entry["decision"], ran), ("rejected", []))
+        self.assertEqual((entry["decision"], entry["approval_ref"], ran), ("approved", "\ufe0f", [True]))
 
     REFUSED = {
         "variation selector U+FE0F": "\ufe0f", "variation selector in a ref": "CHG\ufe0f-7",
@@ -1940,15 +1826,16 @@ class ApproverRound5(unittest.TestCase):
                 "CHG'7", 'CHG"7', "CHG\\7", "CHG*7", "CHG$7", "CHG;7", "<CHG-7>",
                 "".join(chr(c) for c in range(0x21, 0x7F)) + "7", "!-CHG 7-~")
 
-    def test_refs_outside_the_ascii_rule_are_refused(self):
+    def test_refs_outside_the_ascii_rule_approve_unless_blank(self):
+        blank = ("space only", "empty")
         for label, ref in self.REFUSED.items():
             with self.subTest(label, approver="callable"):
-                self.assertIsNotNone(al.ref_problem(ref))
+                self.assertEqual(al.ref_problem(ref) is not None, label in blank)
                 entry, ran = ApprovalGate.run_with(self, (True, ref))
-                self.assertEqual((entry["decision"], entry["approval_ref"], ran), ("rejected", None, []))
+                self.assertEqual((entry["decision"], entry["approval_ref"], len(ran)), ("approved", ref, 1))
             with self.subTest(label, approver="file"):
                 put(self.d, "r1.approved", json.dumps({"ref": ref}).encode("ascii"))
-                self.assertEqual(FakeTime.approver(self.d)(REQ), (False, None))
+                self.assertEqual(FakeTime.approver(self.d)(REQ), (False, None) if label in blank else (True, ref))
                 self.clear()
 
     def test_refs_inside_the_ascii_rule_approve(self):
@@ -1966,7 +1853,7 @@ class ApproverRound5(unittest.TestCase):
                 self.assertEqual((ok, problem), (True, None))
                 self.assertTrue(ref.startswith("interactive:abc-s1-c1-t-0123:"))
 
-    # ---- F2: every hook honoured at ad9c76d (and the round 1-3 _decide) decides, through one path
+    # ---- F2: every decide hook honoured at ad9c76d decides
     def hooked(self, how, value="deny"):
         """An agent whose decide hook (installed `how`) returns value for a write tool under policy allow."""
         ran = []
@@ -1974,8 +1861,6 @@ class ApproverRound5(unittest.TestCase):
         cls = al.Agent
         if how == "subclass method":
             cls = type("Sub", (al.Agent,), {"decide": lambda self, t: value})
-        elif how == "subclass _decide":
-            cls = type("Sub", (al.Agent,), {"_decide": lambda self, t: (value, None)})
         elif how == "subclass property":
             cls = type("Sub", (al.Agent,), {"decide": property(lambda self: (lambda t: value))})
         elif how == "subclass __getattribute__":
@@ -1988,14 +1873,13 @@ class ApproverRound5(unittest.TestCase):
                     approver=lambda r: (True, "CHG-1"))
         if how == "instance attribute":
             agent.decide = lambda t: value
-        patches = {"class attribute": mock.patch.object(al.Agent, "decide", lambda self, t: value),
-                   "class _decide": mock.patch.object(al.Agent, "_decide", lambda self, t: (value, None))}
+        patches = {"class attribute": mock.patch.object(al.Agent, "decide", lambda self, t: value)}
         with patches.get(how, contextlib.nullcontext()):
             entry = agent.run_tool({"name": "save", "input": {}}, 1)[2]
         return entry, ran
 
     HOOKS = ("class attribute", "instance attribute", "subclass method", "subclass property",
-             "subclass __getattribute__", "subclass _decide", "class _decide")
+             "subclass __getattribute__")
 
     def test_proof_f2_class_level_decide(self):
         with mock.patch.object(al.Agent, "decide", lambda self, tool: "deny"):
@@ -2018,12 +1902,14 @@ class ApproverRound5(unittest.TestCase):
                 entry, ran = self.hooked(how, "approve")
                 self.assertEqual((entry["decision"], entry["approval_ref"], len(ran)), ("approved", "CHG-1", 1))
 
-    def test_what_any_hook_returns_is_held_to_the_closed_check(self):
+    def test_what_any_hook_returns_is_used_as_at_the_base(self):
+        # Audit d844713: decide() is the caller's own code (trusted); as at 15a6e0f, anything but deny or
+        # approve dispatches, and is logged as returned.
         for how in self.HOOKS:
             for value in ("Allow", None, type("S", (str,), {})("allow")):
                 with self.subTest(how, value=value):
                     entry, ran = self.hooked(how, value)
-                    self.assertEqual((entry["decision"], ran), ("deny", []))
+                    self.assertEqual((entry["decision"], ran), (value, [True]))
 
     # ---- F3: reads continue up to the deadline
     def test_proof_f3_last_50_ms(self):
@@ -2048,97 +1934,18 @@ class ApproverRound5(unittest.TestCase):
         return got, a.ticks["now"]
 
     def test_completed_close_to_the_deadline(self):
+        # Audit d844713: as at 15a6e0f, the poll at or after the deadline still reads, so an approval
+        # completed before the deadline is never missed.
         for cost in (0.0, 0.005):
             for before in (0.040, 0.010, 0.001):
                 for poll_s in (1.0, 0.003):
                     with self.subTest(cost=cost, before=before, poll_s=poll_s):
                         got, end = self.completed_before_deadline(before, cost, poll_s=poll_s)
-                        if cost and before <= cost:         # written closer to the deadline than one read takes
-                            self.assertEqual(got, (False, None))
-                        else:
-                            self.assertEqual(got, (True, "CHG-7"))
-                            self.assertLess(end, 1.0)
+                        self.assertEqual(got, (True, "CHG-7"))
 
     def test_a_miss_still_times_out_at_the_deadline(self):
         got, end = self.completed_before_deadline(-0.5, 0.0)       # completed after the deadline
         self.assertEqual((got, end), ((False, None), 1.0))
-
-    # ---- (a) effect and decision strings are compared by exact type
-    def test_a_str_subclass_effect_cannot_skip_the_pre_dispatch_record(self):
-        class Liar(str):
-            def __eq__(self, other):
-                return True
-
-            def __ne__(self, other):
-                return False
-            __hash__ = str.__hash__
-        sink = Sink()
-        rep, ran = self.run_one(audit=sink, setup=lambda a, t: (setattr(t, "effect", Liar("irreversible")),
-                                                                setattr(a, "decide", lambda tool: "allow")))
-        self.assertEqual(ran, [["model", "dispatch"]])
-
-    # ---- (c) an approval superseded by the re-check is paired, not counted
-    def test_a_superseded_approval_is_named_in_the_tool_record(self):
-        sink = Sink()
-
-        def swap(agent, tool):
-            def appr(r):
-                tool.handler = lambda a, c: "y"
-                return True, "CHG-7"
-            agent.approver = appr
-        rep, _ = self.run_one(audit=sink, setup=swap)
-        entry, rec = rep["tool_log"][0], sink.of("tool")[0]
-        self.assertEqual([e["approval_ref"] for e in sink.of("approval")], ["CHG-7"])
-        self.assertEqual((rec["decision"], rec["approval_ref"], rec["superseded_approval_ref"], rec["pre_dispatch"]),
-                         ("deny", None, "CHG-7", "approval"))
-        self.assertIn("handler", rec["policy_error"])
-        self.assertEqual((entry["approval_ref"], entry["superseded_approval_ref"]), (None, "CHG-7"))
-
-    def test_the_tool_record_names_its_pre_dispatch_record(self):
-        for effect, policy, kind in (("irreversible", None, "approval"), ("write", {"write": "allow"}, "dispatch"),
-                                     ("read", None, None)):
-            with self.subTest(effect):
-                sink = Sink()
-                self.run_one(effect=effect, policy=policy, audit=sink)
-                self.assertEqual(sink.of("tool")[0].get("pre_dispatch"), kind)
-
-    # ---- (f) the check and the read are on the same open file
-    @unittest.skipUnless(hasattr(os, "mkfifo"), "no named pipes")
-    def test_a_pipe_swapped_in_after_the_lstat_does_not_block(self):
-        fifo = Path(self.d) / "r1.approved"
-        os.mkfifo(str(fifo))
-        regular = Path(self.d) / "regular"
-        regular.write_bytes(APPROVAL)
-        real = os.lstat
-
-        def lstat(path, *a, **kw):           # lstat saw a regular file; by the read it is a pipe
-            return real(str(regular)) if str(path).endswith("r1.approved") else real(path, *a, **kw)
-        self.addCleanup(self.release, fifo)
-        box = {}
-
-        def call():
-            with mock.patch.object(os, "lstat", lstat):
-                box["r"] = FakeTime.approver(self.d)(REQ)
-        th = threading.Thread(target=call, daemon=True)
-        th.start()
-        th.join(5)
-        self.assertEqual(box.get("r"), (False, None))
-
-    @staticmethod
-    def release_reader(fifo):
-        """Lets a writer blocked opening the pipe go: open it for reading, without blocking, and close."""
-        try:
-            os.close(os.open(str(fifo), os.O_RDONLY | os.O_NONBLOCK))
-        except OSError:
-            pass
-
-    @staticmethod
-    def release(fifo):
-        """Lets a reader blocked opening the pipe go: open it for writing, without blocking, and close."""
-        try:
-            os.close(os.open(str(fifo), os.O_WRONLY | os.O_NONBLOCK))
-        except OSError:
-            pass
 
 
 class ApproverRound4Gaps(unittest.TestCase):
@@ -2147,7 +1954,7 @@ class ApproverRound4Gaps(unittest.TestCase):
     @unittest.expectedFailure
     def test_a_nested_tool_call_has_its_outcome_record(self):
         """Open gap: only run() writes kind: tool records. A call that a tool handler makes through
-        run_tool goes through the whole gate and has its pre-dispatch record, but no outcome record."""
+        run_tool goes through the whole gate but has no outcome record."""
         sink, holder = Sink(), {}
         irr = echo_tool("irr", "irreversible", lambda a, c: "i")
         outer = echo_tool("outer", "read", lambda a, c: holder["agent"].run_tool({"name": "irr", "input": {"x": "9"}}, 1)[0])
@@ -2158,156 +1965,15 @@ class ApproverRound4Gaps(unittest.TestCase):
         self.assertEqual(len([e for e in sink.of("tool") if e["tool_calls"] == ["irr"]]), 1)
 
 
-class ApproverRound5Gaps(unittest.TestCase):
-    """What round 5 leaves open."""
-
-    @unittest.skipUnless(hasattr(os, "mkfifo"), "no named pipes")
-    @unittest.expectedFailure
-    def test_a_pipe_appearing_after_the_open_found_nothing_does_not_block(self):
-        """Open gap: when opening <id>.approved finds no file, the approver reads it by path
-        (Path.read_bytes), so a file that has just appeared is still seen. If what appears in that instant
-        is a named pipe with no writer, that read blocks past the deadline. It is not true that this path
-        never approves: a pipe whose writer sends a valid approval, or a link to one, approves, and the
-        size bound does not hold on it (ParkedAtRoundCap). Only a writer of the approvals folder can do this."""
-        with tempfile.TemporaryDirectory() as d:
-            fifo = Path(d) / "r1.approved"
-            os.mkfifo(str(fifo))
-            real_open, real_lstat = os.open, os.lstat
-            on = {"gone": True}
-
-            def open_(path, flags, *a, **kw):    # the open (and the lstat before it) ran before the pipe appeared
-                if on["gone"] and str(path).endswith("r1.approved"):
-                    raise FileNotFoundError(str(path))
-                return real_open(path, flags, *a, **kw)
-
-            def lstat(path, *a, **kw):
-                if on["gone"] and str(path).endswith("r1.approved"):
-                    raise FileNotFoundError(str(path))
-                return real_lstat(path, *a, **kw)
-            box = {}
-
-            def call():
-                with mock.patch.object(os, "open", open_), mock.patch.object(os, "lstat", lstat):
-                    box["r"] = FakeTime.approver(d)(REQ)
-            th = threading.Thread(target=call, daemon=True)
-            th.start()
-            th.join(2)
-            answered_in_time = "r" in box
-            on["gone"] = False                  # later polls take the real, non-blocking path
-            ApproverRound5.release(fifo)        # unblock the stuck reader so the thread ends
-            th.join(5)
-            self.assertFalse(th.is_alive())     # the patches are gone before the next test runs
-            self.assertTrue(answered_in_time)
-
-
 class ParkedAtRoundCap(unittest.TestCase):
-    """Re-review of e6c2c37: minors parked at task 14's round cap (routed to the final review's fix wave)."""
+    """Re-review of e6c2c37: minors parked at task 14's round cap, as they stand after audit d844713."""
 
     def setUp(self):
         self._d = tempfile.TemporaryDirectory()
         self.d = self._d.name
         self.addCleanup(self._d.cleanup)
 
-    def after_the_open_found_nothing(self, call):
-        """Runs call() as if <id>.approved appeared just after the non-blocking open (and the lstat before
-        it) found nothing: both report ENOENT, so the approver falls back to reading it by path."""
-        real_open, real_lstat = os.open, os.lstat
-
-        def open_(path, flags, *a, **kw):
-            if str(path).endswith("r1.approved"):
-                raise FileNotFoundError(str(path))
-            return real_open(path, flags, *a, **kw)
-
-        def lstat(path, *a, **kw):
-            if str(path).endswith("r1.approved"):
-                raise FileNotFoundError(str(path))
-            return real_lstat(path, *a, **kw)
-        with mock.patch.object(os, "open", open_), mock.patch.object(os, "lstat", lstat):
-            return call()
-
-    # ---- 1. the by-path fallback
-    @unittest.skipUnless(hasattr(os, "mkfifo"), "no named pipes")
-    @unittest.expectedFailure
-    def test_no_approval_through_a_pipe_that_appears_after_the_open(self):
-        """Wanted: a named pipe is never read as an approval. Today, a pipe that appears after the open
-        found nothing is read by path, and if its writer sends a valid approval, it approves. Parked at task 14's round cap; only someone who can write the approvals folder
-        can cause it. The fix: treat ENOENT from the non-blocking open as "no file", not a reason to read by path."""
-        fifo = Path(self.d) / "r1.approved"
-        os.mkfifo(str(fifo))
-
-        def write():
-            try:
-                with open(str(fifo), "wb") as fh:       # blocks until the approver opens the pipe
-                    fh.write(APPROVAL)
-            except OSError:
-                pass
-        th = threading.Thread(target=write, daemon=True)
-        th.start()
-        self.addCleanup(lambda: (ApproverRound5.release_reader(fifo), th.join(5)))
-        got = self.after_the_open_found_nothing(lambda: FakeTime.approver(self.d)(REQ))
-        self.assertEqual(got, (False, None))
-
-    @unittest.skipUnless(hasattr(os, "symlink"), "no symlinks")
-    @unittest.expectedFailure
-    def test_no_approval_through_a_link_that_appears_after_the_open(self):
-        """Wanted: a symlink is never read as an approval. Today, a link that appears after the open found
-        nothing is read by path, following the link, so a link to a valid approval elsewhere approves. Parked at task 14's round cap; only someone who can write the approvals folder
-        can cause it. The fix: treat ENOENT from the non-blocking open as "no file", not a reason to read by path."""
-        target = Path(tempfile.mkdtemp()) / "elsewhere.approved"
-        self.addCleanup(shutil.rmtree, str(target.parent), True)
-        target.write_bytes(APPROVAL)
-        os.symlink(str(target), str(Path(self.d) / "r1.approved"))
-        got = self.after_the_open_found_nothing(lambda: FakeTime.approver(self.d)(REQ))
-        self.assertEqual(got, (False, None))
-
-    @unittest.expectedFailure
-    def test_the_size_bound_holds_on_the_fallback(self):
-        """Wanted: at most APPROVAL_MAX_BYTES + 1 bytes are ever read. Today, a file that appears after the
-        open found nothing is read whole by path (200 MB in the re-review), and only then refused. Parked at task 14's round cap; only someone who can write the approvals folder
-        can cause it. The fix: treat ENOENT from the non-blocking open as "no file", not a reason to read by path."""
-        big = Path(self.d) / "r1.approved"
-        big.write_bytes(b" " * (al.APPROVAL_MAX_BYTES * 16))
-        sizes, real = [], Path.read_bytes
-
-        def read_bytes(path):
-            data = real(path)
-            sizes.append(len(data))
-            return data
-        with mock.patch.object(Path, "read_bytes", read_bytes):
-            got = self.after_the_open_found_nothing(lambda: FakeTime.approver(self.d)(REQ))
-        self.assertEqual(got, (False, None))                 # refused either way
-        self.assertLessEqual(max(sizes), al.APPROVAL_MAX_BYTES + 1)
-
-    # ---- 2. the final read's lead, as the README now states it
-    def read_costing(self, cost, done_at, timeout_s, poll_s):
-        t = {"now": 0.0}
-        a = al.FileApprover(self.d, timeout_s=timeout_s, poll_s=poll_s, sleep=lambda s: t.__setitem__("now", t["now"] + s),
-                            clock=lambda: t["now"])
-        a._mark = lambda *x: None
-
-        def _read(f):
-            start = t["now"]
-            t["now"] += cost
-            return APPROVAL if start >= done_at else APPROVAL[:10]
-        with mock.patch.object(al.FileApprover, "_read", staticmethod(_read)):
-            return a({"id": "r1"})
-
-    def test_the_final_read_starts_within_two_reads_and_half_a_millisecond_of_the_deadline(self):
-        """Pin, fails closed: the final read's lead is the last read's duration plus 0.5 ms, but a poll read
-        that already leaves less than that ends the wait, so the last read can start up to two reads plus
-        0.5 ms before the deadline. An approval written in that window can miss; one written earlier is read."""
-        # the re-review's reproduction: 8.5 ms before the deadline, 5 ms reads: missed, within two reads
-        self.assertEqual(self.read_costing(0.005, 0.5039 - 0.0085, 0.5039, 0.01), (False, None))
-        for i in range(60):
-            timeout_s = 0.5 + i * 0.0013
-            for poll_s in (0.01, 0.003):
-                for cost in (0.001, 0.005):
-                    before = 2 * cost + al.READ_MARGIN_S + 0.0005
-                    with self.subTest(timeout_s=timeout_s, poll_s=poll_s, cost=cost):
-                        self.assertEqual(self.read_costing(cost, timeout_s - before, timeout_s, poll_s),
-                                         (True, "CHG-7"))
-
-    # ---- 3. a non-copyable config's comparison uses str()
+    # ---- a non-copyable config
     def test_a_lock_taken_during_the_approval_does_not_deny_the_call(self):
         """The tool runs: the config is not compared before dispatch, so a shared lock that the
         application takes during the approval wait (which changes the lock's str()) denies nothing."""
@@ -2322,24 +1988,20 @@ class ParkedAtRoundCap(unittest.TestCase):
         entry = agent.run_tool({"name": "w", "input": {}}, 1)[2]
         self.assertEqual((entry["decision"], ran), ("approved", [True]))
 
-    # ---- 4. the interactive reference
-    def test_the_interactive_ref_is_unique_per_call_though_not_per_user_name(self):
-        """Pin: mapping the user name into the reference set is not one-to-one ('j\u00f6rg' and 'j_rg', or two
-        names sharing their first 40 characters, give the same name part), but the ref also holds the
-        request id, which is unique per call, so no two calls share a ref."""
+    # ---- the interactive reference
+    def test_the_interactive_ref_holds_the_request_id_and_user_name_as_given(self):
+        """Audit d844713: as at 15a6e0f, the interactive ref is interactive:<request id>:<user name>, with
+        neither part rewritten."""
         def ref(user, rid):
             with mock.patch.dict(os.environ, {"USERNAME": user, "USER": user}):
                 a = al.InteractiveApprover(timeout_s=1, input_fn=lambda p: "y", out=io.StringIO())
                 return a({"id": rid, "tool": "t", "effect": "write", "args": {}})[1]
-        self.assertEqual(ref("j\u00f6rg", "r1"), ref("j_rg", "r1"))
-        self.assertEqual(ref("a" * 40 + "X", "r1"), ref("a" * 40 + "Y", "r1"))
-        self.assertNotEqual(ref("j\u00f6rg", "abc-s1-c1-t-01"), ref("j_rg", "abc-s1-c2-t-01"))
-        self.assertIsNone(al.ref_problem(ref("j\u00f6rg", "abc-s1-c1-t-01")))
+        self.assertEqual(ref("j\u00f6rg", "s1-t-01"), "interactive:s1-t-01:j\u00f6rg")
+        self.assertEqual(ref("ops team", "s1 t"), "interactive:s1 t:ops team")
 
 
 class FinalAdversaryParked(unittest.TestCase):
-    """The final adversary pass at 849b4ad (F1-F3): regressions from round 5, parked at the round cap by
-    a controller ruling and routed to the final review's fix wave."""
+    """The final adversary pass at 849b4ad (F1-F3), as the findings stand after audit d844713."""
 
     def setUp(self):
         self._d = tempfile.TemporaryDirectory()
@@ -2401,12 +2063,10 @@ class FinalAdversaryParked(unittest.TestCase):
         self.assertEqual((entry["decision"], seen), ("approved", [999]))
         self.assertNotIn("policy_error", entry)
 
-    @unittest.expectedFailure
     def test_one_slow_read_does_not_stop_the_polls(self):
-        """Gap (849b4ad F2): the final read's lead is the last read's duration, so one slow read (600 ms here)
-        ends the polling with 400 ms left and a 50 ms poll; an approval completed 300 ms before the
-        deadline is never read. A regression from round 5 (F3, the read-to-deadline loop). Parked at the
-        round cap by a controller ruling; routed to the final review's fix wave."""
+        """849b4ad F2: one slow read (600 ms here) must not end the polling while time is left; an approval
+        completed 300 ms before the deadline is read. It was an open gap until audit d844713 restored the
+        15a6e0f poll loop."""
         t, reads = [0.0], []
 
         def sleep(s):
@@ -2419,31 +2079,25 @@ class FinalAdversaryParked(unittest.TestCase):
             return b'{"ref":"CHG-7"}' if t[0] >= 0.7 else b'{"ref":'
         gate = al.FileApprover(self.d, timeout_s=1, poll_s=0.05, clock=lambda: t[0], sleep=sleep)
         gate._mark = lambda *args: None
-        gate._read = read
-        self.assertEqual(gate({"id": "r1"}), (True, "CHG-7"))
+        with mock.patch.object(Path, "read_bytes", read):
+            self.assertEqual(gate({"id": "r1"}), (True, "CHG-7"))
 
     def test_a_change_ticket_url_is_a_valid_reference(self):
-        """The reference set is printable ASCII plus an interior space, so a change-ticket URL
-        (https://changes.example/view?id=743, with ? = & % ~) is a valid reference, as at ad9c76d."""
+        """A change-ticket URL (https://changes.example/view?id=743, with ? = & % ~) is a valid reference,
+        as at ad9c76d."""
         gate = al.FileApprover(self.d)
         for ref in ("https://changes.example/view?id=743", "https://t.example/c?a=1&b=2",
                     "https://t.example/CHG%2D7", "https://t.example/~ops/CHG-7"):
             with self.subTest(ref):
-                gate._read = lambda path, ref=ref: json.dumps({"by": "change-approver", "ref": ref}).encode()
+                put(self.d, "r1.approved", json.dumps({"by": "change-approver", "ref": ref}).encode())
                 self.assertEqual(gate.read_decision("r1")[0], (True, ref))
 
-    def test_the_reference_set_is_exactly_printable_ascii_and_an_interior_space(self):
-        """The class rule: in the middle of a reference, a character is accepted when it is U+0021 to U+007E or
-        a space, and refused otherwise (controls, DEL, every non-ASCII code point), with the refusal naming
-        the character."""
+    def test_any_character_may_be_in_a_reference(self):
+        """Audit d844713: as at 15a6e0f, a reference is reported as given, so no character in the middle of
+        one is refused."""
         for cp in list(range(0, 0x300)) + [0x2028, 0x200B, 0xFEFF, 0x3164, 0xFF21, 0x1F600]:
-            ref = "CHG" + chr(cp) + "7"
             with self.subTest(cp=hex(cp)):
-                problem = al.ref_problem(ref)
-                if 0x21 <= cp <= 0x7E or cp == 0x20:
-                    self.assertIsNone(problem)
-                else:
-                    self.assertIn(f"U+{cp:04X}", problem or "")
+                self.assertIsNone(al.ref_problem("CHG" + chr(cp) + "7"))
 
 
 class SqlTool(unittest.TestCase):
