@@ -275,16 +275,27 @@ class MinorsTest(TempDirTest):
         with self.assertRaisesRegex(ValueError, "B1"):
             book(xml)
 
-    @unittest.expectedFailure
     def test_data_table_cell_is_not_dumped_as_a_bare_equals_sign(self):
-        """Review of ad452ce, deferred: the workbook dump prints "=" for a data-table cell
-        (an empty <f/>), which reads as a formula with no body. A user wants the
-        formula column to say something other than a lone "="."""
+        """Review of ad452ce: the workbook dump printed "=" for a data-table cell (an
+        empty <f/>), which reads as a formula with no body. Closed by audit d844713 for
+        a cached cell, which reads as a plain value again, as at the base."""
         xml = books.SHEET1.replace("""<c r="G1" s="3"/>""", """<c r="G1"><f t="dataTable" ref="G1"/><v>5</v></c>""")
         path = books.save(self.dir, **{"xl/worksheets/sheet1.xml": xml})
         _, out, _ = run(workbook.main, path)
         line = next(l for l in out.splitlines() if l.startswith("Inputs!G1\t"))
         self.assertNotEqual(line.split("\t")[1], "=")
+
+    @unittest.expectedFailure
+    def test_uncached_data_table_cell_is_not_dumped_as_a_bare_equals_sign(self):
+        """Review of audit d844713, deferred: an uncached data-table cell (an empty <f/>
+        with no <v>) is kept as a formula cell so parity can report it when linked, and
+        the workbook dump prints it as "=". The base dropped the cell. A user wants the
+        formula column to say something other than a lone "="."""
+        xml = books.SHEET1.replace("""<c r="G1" s="3"/>""", """<c r="G1"><f t="dataTable" ref="G1"/></c>""")
+        path = books.save(self.dir, **{"xl/worksheets/sheet1.xml": xml})
+        _, out, _ = run(workbook.main, path)
+        lines = [l for l in out.splitlines() if l.startswith("Inputs!G1\t")]
+        self.assertFalse(lines and lines[0].split("\t")[1] == "=")
 
 
 class BrokenPackageTest(TempDirTest):

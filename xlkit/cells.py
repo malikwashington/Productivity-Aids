@@ -137,8 +137,11 @@ def read_cells(xml: bytes, shared_strings: list[str]) -> dict[str, dict]:
                 (row, col), (master_row, master_col) = split_ref(ref), split_ref(master_ref)
                 formula = shift_formula(master, row - master_row, col - master_col)
             else:
-                # An empty <f/> (a data table cell) is still a formula cell.
-                formula = f.text or ""
+                # An empty <f/> (a data table cell) with no cached value is still a
+                # formula cell, so parity reports it uncached; with a cache it reads as
+                # a plain value, as before.
+                cached = v is not None and v.text is not None
+                formula = f.text if f.text or cached else ""
 
         if kind == "inlineStr":
             inline = c.find(f"{MAIN}is")

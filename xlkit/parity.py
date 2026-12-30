@@ -76,8 +76,8 @@ class Report:
         return [r for r in self.results if r.status != "match"]
 
     def uncached_cells(self) -> list[str]:
-        """Each formula cell without a cached value once: those on covered sheets, then
-        any linked cell outside them."""
+        """Formula cells without a cached value: those on covered sheets, then each
+        linked cell outside them once."""
         cells = list(self.uncached)
         for r in self.results:
             if r.status == "uncached":
@@ -189,7 +189,8 @@ def check(workbook, output, links, *, rel_tol: float = 1e-9, abs_tol: float = 1e
         raise ValueError("no links: nothing to compare")
     results = []
     cells = [split_cell(link.cell) for link in links]
-    cover = list(dict.fromkeys(sheet for sheet, _ in cells) if cover is None else dict.fromkeys(cover))
+    if cover is None:
+        cover = list(dict.fromkeys(sheet for sheet, _ in cells))
     unknown = [name for name in dict.fromkeys([s for s, _ in cells] + list(cover)) if name not in workbook.sheets]
     if unknown:
         raise ValueError(f"no sheet named {', '.join(map(repr, unknown))} in the workbook")
@@ -219,7 +220,7 @@ def check(workbook, output, links, *, rel_tol: float = 1e-9, abs_tol: float = 1e
         f"{name}!{ref}"
         for name in cover
         for ref, c in workbook.sheets[name].cells.items()
-        if c["formula"] is not None and c["value"] is None
+        if c["formula"] and c["value"] is None  # an empty <f/> (data table) is not listed
     ]
     return Report(results, unmapped, uncached)
 

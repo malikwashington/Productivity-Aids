@@ -270,7 +270,12 @@ class EvidenceTest(unittest.TestCase):
         self.assertFalse(report.ok)
         self.assertEqual(report.counts()["uncached"], 1)
 
+    @unittest.expectedFailure
     def test_one_shot_cover_iterator_still_scans(self):
+        """Open, the same as at the base: `cover` is iterated more than once, so a
+        one-shot iterator is spent by the sheet check and nothing is scanned. Only an
+        in-process caller can pass one (the CLI passes a list); audit d844713 removed
+        the defensive copy that closed it."""
         report = check(self.book(None), {"a": 1}, [Link("Sheet1!A1", "a")], cover=iter(["Sheet1"]))
         self.assertFalse(report.ok)
         assert_matches(self, report.uncached, ["Sheet1!B2"])
@@ -299,14 +304,14 @@ class EvidenceTest(unittest.TestCase):
         self.assertEqual(report.counts()["uncached"], 1)
         self.assertIn("uncached\tSheet1!B2\n", report.to_text())
 
-    def test_a_sheet_named_twice_in_cover_is_scanned_once(self):
+    def test_a_sheet_named_twice_in_cover_is_scanned_twice_as_at_the_base(self):
+        # Audit d844713: cover is used as given, as at the base; the branch had deduped it.
         report = check(self.book(None), {"a": 1}, [Link("Sheet1!A1", "a")], cover=["Sheet1", "Sheet1"])
-        assert_matches(self, report.uncached, ["Sheet1!B2"])
-        self.assertEqual(report.to_text().count("uncached\tSheet1!B2\n"), 1)
-        self.assertIn("1 formula cells without a cached value", report.to_text())
+        assert_matches(self, report.uncached, ["Sheet1!B2", "Sheet1!B2"])
+        self.assertFalse(report.ok)
         wb = self.book(7)
         report = check(wb, {"a": 1}, [Link("Sheet1!A1", "a")], cover=["Sheet1", "Sheet1"])
-        assert_matches(self, report.unmapped, ["Sheet1!B2"])
+        assert_matches(self, report.unmapped, ["Sheet1!B2", "Sheet1!B2"])
 
 
 class ReaderCacheTest(unittest.TestCase):
@@ -337,7 +342,29 @@ class ReaderCacheTest(unittest.TestCase):
         assert_matches(self, report.status("Inputs!G1"), "uncached")
         self.assertFalse(report.ok)
         report = check(book, {"a": 600}, [Link("Inputs!B2", "a")])
-        self.assertIn("Inputs!G1", report.uncached)
+        self.assertNotIn("Inputs!G1", report.uncached)  # unlinked: not listed, as at the base
+
+    def test_unlinked_uncached_data_table_cell_on_a_covered_sheet_passes_as_at_the_base(self):
+        # Audit d844713 fix round 1: the base reader dropped this cell, so the book passed.
+        xml = books.sheet((1, ['<c r="A1"><v>600</v></c>',
+                               '<c r="B1"><f t="dataTable" ref="B1"/></c>']))
+        book = read_workbook(books.make_xlsx(**{"xl/worksheets/sheet1.xml": xml}))
+        report = check(book, {"a": 600}, [Link("Inputs!A1", "a")])
+        assert_matches(self, report.uncached, [])
+        assert_matches(self, report.unmapped, [])
+        self.assertTrue(report.ok, report.to_text())
+
+    def test_cached_data_table_cell_is_a_plain_value_as_at_the_base(self):
+        # Audit d844713: an empty <f/> with a cached value reads as a value, so an
+        # unlinked data-table cell on a covered sheet is not unmapped.
+        xml = books.sheet((1, ['<c r="A1"><v>600</v></c>',
+                               '<c r="B1"><f t="dataTable" ref="B1"/><v>5</v></c>']))
+        book = read_workbook(books.make_xlsx(**{"xl/worksheets/sheet1.xml": xml}))
+        assert_matches(self, book.formula("Inputs", "B1"), None)
+        report = check(book, {"a": 600}, [Link("Inputs!A1", "a")])
+        assert_matches(self, report.unmapped, [])
+        assert_matches(self, report.uncached, [])
+        self.assertTrue(report.ok, report.to_text())
 
     def test_empty_v_on_a_non_formula_string_cell_is_still_omitted(self):
         xml = books.SHEET1.replace("""<c r="G1" s="3"/>""", """<c r="G1" t="str"><v/></c>""")
