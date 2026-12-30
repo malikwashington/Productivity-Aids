@@ -17,12 +17,15 @@ def _devtools_parent():
         if registry.is_file():
             try:
                 entry = json.loads(registry.read_text(encoding="utf-8"))["modules"]["devtools"]
-                return (folder / entry["path"]).resolve().parent
-            except (OSError, ValueError, KeyError, TypeError):
+                return (folder / entry["path"]).parent
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError):
                 return None
     return None
 
 
-_parent = _devtools_parent()
-if _parent is not None and _parent.is_dir() and str(_parent) not in sys.path:
-    sys.path.insert(0, str(_parent))
+try:
+    _parent = _devtools_parent()
+    if _parent is not None and _parent.is_dir():
+        sys.path.insert(0, str(_parent))
+except (OSError, RuntimeError):
+    pass
