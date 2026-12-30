@@ -19,6 +19,10 @@ the collector runs). This is done in the process, not by grepping the output: su
 warning is raised while an object is finalized, so `-W error::ResourceWarning` cannot
 turn it into a test error, and the run would still exit 0.
 
+While the tests run, AUDIT/current-test.txt holds the id of the test that last started,
+rewritten as each one starts and removed when the run ends. A run killed from outside
+(a timeout) leaves it behind, naming the test that was running.
+
 Standalone: copy this file into any project.
 
     python3 run_tests.py [START_DIR] [-t TOP_LEVEL_DIR] [--audit-dir DIR]
@@ -46,6 +50,7 @@ from pathlib import Path
 FAILED_IMPORT = "unittest.loader._FailedTest."
 EXCEPTION_LINE = re.compile(r"^[A-Za-z_][\w.]*(Error|Exception|Exit|Interrupt|Warning)\b")
 MAX_MESSAGE_CHARS = 300
+CURRENT_TEST = "current-test.txt"
 
 
 def git(top: Path, *args: str) -> str | None:
@@ -92,6 +97,21 @@ def exception_line(trace: str) -> str:
                  if line[:1].isalpha() and not line.startswith("Traceback")]
     lines = [line for line in at_margin if EXCEPTION_LINE.match(line)] or at_margin
     return lines[-1][:MAX_MESSAGE_CHARS] if lines else ""
+
+
+def track_current_test(result: unittest.TestResult, path: Path) -> None:
+    """Make `result` write each starting test's id to `path`, replacing what was there.
+    The file is closed after each write, so a process killed mid-test leaves it whole."""
+    start = result.startTest
+
+    def start_test(test):
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(test.id() + "\n", encoding="utf-8")
+        except OSError:
+            pass                    # a name for a hang is a help, not a reason to stop the run
+        start(test)
+    result.startTest = start_test
 
 
 class LeakWatch:
@@ -261,6 +281,7 @@ def main(argv: list[str] | None = None) -> int:
                 runner = unittest.TextTestRunner(verbosity=args.verbosity)
                 result = runner._makeResult()   # made here so a run cut short still has its results
                 runner._makeResult = lambda: result
+                track_current_test(result, audit / CURRENT_TEST)
                 if args.fail_on_resource_warning:
                     watch = LeakWatch(result)
                     with watch:
@@ -270,6 +291,10 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         interrupted = True
     finally:
+        try:
+            (audit / CURRENT_TEST).unlink()
+        except OSError:
+            pass                    # never written (no test started), or already gone
         # Written whatever happened, so an interrupted or crashed run still leaves its line.
         leaks = None
         if args.fail_on_resource_warning:

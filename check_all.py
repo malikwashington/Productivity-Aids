@@ -16,7 +16,11 @@ Steps, in order (names for --only):
 Every command runs under a timeout: --suite-timeout SECONDS (default 600) for each
 suite and each simple step, three times that for the integration step. When it
 expires the command's whole process tree is killed and its row fails with a detail
-starting `timed out after <N> s`. Progress goes to stderr, one `[n/total] <step>:
+starting `timed out after <N> s`. For a suite that detail goes on to name the test that
+was running, read from the current-test.txt run_tests.py keeps in the suite's audit
+folder: `timed out after <N> s in <test id>`, `...; no test had started`, or `...; the
+run had finished` when run_tests.py ended but a process it started kept the output open.
+Progress goes to stderr, one `[n/total] <step>:
 started` line before each suite or step and one `[n/total] <step>: ok|FAIL (<s> s)`
 line after it; the table on stdout is unchanged.
 
@@ -172,12 +176,26 @@ def failure_text(out: str) -> str:
     return out if out.startswith(TIMED_OUT) else tail(out)
 
 
-def detail_of(done: Done) -> str:
-    """The failure detail for a command's output: its tail, led by the timeout when it timed out."""
+def detail_of(done: Done, where: str = "") -> str:
+    """The failure detail for a command's output: its tail, led by the timeout when it timed
+    out. `where` follows the timeout on its line (a suite's running_test())."""
     text = tail(done.stdout + done.stderr)
     if done.timed_out:
-        return TIMED_OUT + "%g s%s" % (done.timeout, "\n" + text if text else "")
+        return TIMED_OUT + "%g s%s%s" % (done.timeout, where, "\n" + text if text else "")
     return text
+
+
+def running_test(audit: Path) -> str:
+    """Where a timed-out suite was, from what run_tests.py left in its audit folder: the id
+    in current-test.txt (rewritten as each test starts, removed when the run ends), else
+    whether the run had ended (its runs.jsonl line is written after that removal)."""
+    try:
+        current = one_line((audit / "current-test.txt").read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        current = ""
+    if current:
+        return " in " + current
+    return "; the run had finished" if (audit / "runs.jsonl").is_file() else "; no test had started"
 
 
 class Progress:
@@ -478,7 +496,7 @@ def tests_step(root: Path, suites: Optional[List[str]] = None, timeout: float = 
                 done = run(test_command(root, name, module_dir, audit, watch), root, extra, timeout)
                 out = done.stdout + done.stderr
                 if done.timed_out:
-                    return False, 0, 0, detail_of(done), (), None
+                    return False, 0, 0, detail_of(done, running_test(audit)), (), None
                 ran = RAN.search(out)
                 skipped = SKIPPED.search(out)
                 ran, skipped = (int(ran.group(1)) if ran else 0), (int(skipped.group(1)) if skipped else 0)

@@ -227,6 +227,45 @@ class RunTestsTest(unittest.TestCase):
         run = self.lines("runs.jsonl")[0]
         self.assertEqual((run["interrupted"], run["passed"]), (True, False))
 
+    def test_current_test_file_names_the_running_test_and_is_gone_after(self):
+        seen = os.path.join(self.dir, "seen.txt")
+        self.write("tests/__init__.py")
+        self.write("tests/test_watch.py", f"""
+            import unittest
+            def record():
+                with open({os.path.join(self.audit, "current-test.txt")!r}, encoding="utf-8") as fh:
+                    text = fh.read()
+                with open({seen!r}, "a", encoding="utf-8") as out:
+                    out.write(text)
+            class T(unittest.TestCase):
+                def test_a(self):
+                    record()
+                def test_b(self):
+                    record()
+            """)
+        code, err = self.run_script("tests")
+        self.assertEqual(code, 0, err)
+        with open(seen, encoding="utf-8") as fh:
+            self.assertEqual(fh.read().splitlines(),
+                             ["tests.test_watch.T.test_a", "tests.test_watch.T.test_b"])
+        self.assertFalse(os.path.exists(os.path.join(self.audit, "current-test.txt")))
+
+    def test_a_killed_run_leaves_the_running_test_named(self):
+        # os._exit stands in for a kill from outside: no finally block runs.
+        self.write("tests/__init__.py")
+        self.write("tests/test_hang.py", """
+            import os, unittest
+            class T(unittest.TestCase):
+                def test_a(self):
+                    pass
+                def test_b_hangs(self):
+                    os._exit(3)
+            """)
+        code, _ = self.run_script("tests", "--fail-on-resource-warning")
+        self.assertEqual(code, 3)
+        with open(os.path.join(self.audit, "current-test.txt"), encoding="utf-8") as fh:
+            self.assertEqual(fh.read().strip(), "tests.test_hang.T.test_b_hangs")
+
     def test_append_after_torn_line_starts_a_fresh_line(self):
         os.makedirs(self.audit)
         with open(os.path.join(self.audit, "runs.jsonl"), "w", encoding="utf-8") as fh:

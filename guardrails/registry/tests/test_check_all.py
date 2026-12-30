@@ -623,7 +623,8 @@ class TimeoutTests(unittest.TestCase):
         self.assertEqual(code, 1, out + err)
         self.assertRegex(out, r"tests: hang\s+FAIL")
         self.assertRegex(out, r"tests: fine\s+ok")
-        self.assertIn("timed out after 5 s", out)
+        # run_tests.py ended (and removed current-test.txt); its grandchild kept the pipe open.
+        self.assertIn("timed out after 5 s; the run had finished", out)
         self.assertIn("[1/2] tests: fine: started", err)
         self.assertRegex(err, r"tests: hang: FAIL \(\d")
         pid = int(pidfile.read_text())
@@ -635,6 +636,30 @@ class TimeoutTests(unittest.TestCase):
             time.sleep(0.1)
         else:
             self.fail("the grandchild %d is still running" % pid)
+
+    def test_a_suite_that_hangs_in_a_test_names_that_test(self):
+        self.module("hang", "import time, unittest\nclass T(unittest.TestCase):\n"
+                            "    def test_a(self):\n        pass\n"
+                            "    def test_b_sleeps(self):\n        time.sleep(60)\n")
+        code, out, err = run_cli_both("--root", str(self.root), "--only", "tests", "--suite-timeout", "3")
+        self.assertEqual(code, 1, out + err)
+        # The module's tests/ has no __init__.py, so ids are relative to tests/ itself.
+        self.assertIn("timed out after 3 s in test_it.T.test_b_sleeps", out)
+
+    def test_a_suite_that_hangs_before_any_test_says_none_had_started(self):
+        self.module("hang", "import time, unittest\ntime.sleep(60)\n" + self.CLEAN)
+        code, out, err = run_cli_both("--root", str(self.root), "--only", "tests", "--suite-timeout", "3")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("timed out after 3 s; no test had started", out)
+
+    def test_running_test_reads_one_line_and_treats_an_empty_file_as_none(self):
+        audit = self.root / "audit"
+        audit.mkdir()
+        self.assertEqual(check_all.running_test(audit), "; no test had started")
+        (audit / "current-test.txt").write_text("", encoding="utf-8")
+        self.assertEqual(check_all.running_test(audit), "; no test had started")
+        (audit / "current-test.txt").write_text("a.T.test_x\tline\nmore\n", encoding="utf-8")
+        self.assertEqual(check_all.running_test(audit), " in a.T.test_x line more")
 
     def test_progress_lines_name_each_suite_before_and_after_it_runs(self):
         self.module("a", self.CLEAN)
