@@ -25,15 +25,8 @@ Inputs:
                    {digest} / {env} / {version} placeholders, and optional ledger / lock paths.
     --artifact     the artifact digest, 64 hex characters, with or without a "sha256:" prefix.
     --approved-by  one per approver, NAME or NAME@<ISO-8601 with timezone>. Distinct names are
-                   counted by identity, not spelling; neither the deployer (--who) nor the
-                   --committer counts as an approver. A name may be an email address. Text after the
-                   last "@" that is an ISO-8601 time with a timezone (2026-12-28T12:00:00Z or
-                   20261228T120000Z) is the approval time; a time without a timezone, an empty
-                   suffix, a mistyped time, or two times is exit 2. Names are what the caller
-                   asserts: the gate stops the same asserted identity, under any spelling the
-                   normalization covers (Unicode NFKC, case, format characters, dashes, whitespace),
-                   from counting twice or approving its own change; it does not verify who the
-                   caller is. The evidence
+                   counted; neither the deployer (--who) nor the --committer counts as an approver.
+                   Names are what the caller asserts; the gate does not verify who the caller is. The evidence
                    record gets `approved_at` only for an approver given a time, and `checked_at`
                    (the gate time) for all.
     checks         preflight-style gates per env: {"path_exists": "<path>"} or
@@ -70,10 +63,10 @@ import re
 import subprocess
 import sys
 import tempfile
-import unicodedata
 from pathlib import Path
 
 LEDGER_VERSION = "0.1.0"
+ISO_DATE_RE = re.compile(r"^\s*\d{4}-\d{2}-\d{2}T")
 DIGEST_RE = re.compile(r"^(?:sha256:)?([0-9a-fA-F]{64})$")
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -221,23 +214,6 @@ def run_argv(argv: list, timeout: int, cwd: Path) -> tuple:
         return 124, "timed out after %ss" % timeout
 
 
-def _strip_format(text: str) -> str:
-    return "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
-
-
-def identity_key(name: str) -> str:
-    """The one rule for comparing two identities: NFKC, casefold, drop format characters (Cf) and
-    control characters (Cc, except whitespace), map dash-like characters (Pd) and U+2212 to "-",
-    collapse whitespace. Names are kept as given; only this key is compared."""
-    out = []
-    for ch in unicodedata.normalize("NFKC", name).casefold():
-        cat = unicodedata.category(ch)
-        if cat == "Cf" or (cat == "Cc" and not ch.isspace()):
-            continue
-        out.append("-" if cat == "Pd" or ch == "\u2212" else ch)
-    return " ".join("".join(out).split())
-
-
 def evaluate(cfg: dict, digest: str, to: str, approvers: list, who: str, version: str, committer: str = "") -> list:
     """Return a list of (gate, ok, detail). Read-only: runs only the env's checks."""
     e = env_cfg(cfg, to)
@@ -251,22 +227,13 @@ def evaluate(cfg: dict, digest: str, to: str, approvers: list, who: str, version
     else:
         gates.append(("predecessor", True, "%s is the entry environment" % to))
     need = int(e.get("approvals_required", 0))
-    who, committer = who.strip(), committer.strip()
-    excluded = {identity_key(n) for n in (who, committer)} - {""}
-    excluded_raw = {who, committer} - {""}    # a name whose key is empty (a lone BOM) still matches itself
-    distinct = {}                      # key -> the name as first given
-    for a in approvers:
-        a = a.strip()
-        if a and a not in excluded_raw and identity_key(a) not in excluded:
-            distinct.setdefault(identity_key(a), a)
-    given = {identity_key(a) for a in approvers}
-    self_note = "".join(" (%s %s not counted)" % (role, name)
-                        for role, name in (("deployer", who), ("committer", committer))
-                        if name and identity_key(name) in given
-                        and (role == "deployer" or identity_key(name) != identity_key(who)))
-    names = sorted(distinct.values())
+    committer = committer.strip()      # approver names are stripped, so a padded committer still matches
+    distinct = sorted({a.strip() for a in approvers if a.strip()} - ({who, committer} - {""}))
+    self_note = " (deployer %s not counted)" % who if who in approvers else ""
+    if committer and committer != who and committer in {a.strip() for a in approvers}:
+        self_note += " (committer %s not counted)" % committer
     gates.append(("approvals", len(distinct) >= need,
-                  "%d of %d required%s: %s" % (len(distinct), need, self_note, ", ".join(names) or "none")))
+                  "%d of %d required%s: %s" % (len(distinct), need, self_note, ", ".join(distinct) or "none")))
     for c in e.get("checks", []):
         name = c.get("name") or c.get("path_exists") or " ".join(c.get("command", []))
         if "path_exists" in c:
@@ -428,58 +395,22 @@ def hook_evidence(cfg: dict, record: dict) -> bool:
         return False
 
 
-_ISO_FORMATS = ("%Y%m%dT%H%M%S.%f%z", "%Y%m%dT%H%M%S%z", "%Y%m%dT%H%M%z",
-                "%Y%m%dT%H%M%S.%f", "%Y%m%dT%H%M%S", "%Y%m%dT%H%M")
-
-
-def parse_iso(text: str):
-    """An ISO-8601 date-time, extended (2026-12-19T10:00:00Z) or compact (20261219T100000Z); None if neither.
-    The result may be naive; the caller decides whether that is acceptable."""
-    text = text.strip()
-    try:
-        return dt.datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text)
-    except ValueError:
-        pass
-    for fmt in _ISO_FORMATS:
-        try:
-            return dt.datetime.strptime(text.replace("z", "Z"), fmt)
-        except ValueError:
-            continue
-    return None
-
-
-ISO_DATE_RE = re.compile(r"^\s*\d{4}-\d{2}-\d{2}T")   # a suffix that starts like a date-time is a time, never a name
-_TIME_CHARS = frozenset("0123456789TtZzW:+-. ")
-
-
 def parse_approval(item: str) -> tuple:
     """`NAME` or `NAME@<ISO-8601>` -> (name, approved_at or None).
 
-    Look at the text after the last "@":
-      - an ISO-8601 time with a timezone is the approval time, the name is what precedes it;
-      - a time without a timezone is refused;
-      - an empty suffix, one that starts YYYY-MM-DDT, or one made only of characters a time can contain
-        that does not parse, is a mistyped time and is refused, so it never becomes part of a name;
-      - anything else leaves the "@" in the name, so an email address works.
-    The name left after a time is removed may not itself end in "@" and a time: one time per approval.
-    The time is stored in UTC as YYYY-MM-DDTHH:MM:SSZ, the form `deployed_at` uses, so readers that
-    compare the two (segregation-check, deploy-evidence) see one clock."""
+    The time is stored in UTC as YYYY-MM-DDTHH:MM:SSZ, the form `deployed_at` uses, so
+    readers that compare the two (segregation-check, deploy-evidence) see one clock."""
     name, sep, when = item.rpartition("@")
-    if not sep:
+    if not sep or not ISO_DATE_RE.match(when):
         return item.strip(), None
-    when = _strip_format(unicodedata.normalize("NFKC", when))   # look-alike digits and invisible characters
-    ts = parse_iso(when)
-    if ts is None:
-        if not when.strip() or set(when) <= _TIME_CHARS or ISO_DATE_RE.match(when):
-            raise ConfigError("--approved-by time is not ISO-8601: %r" % item)
-        return item.strip(), None
+    try:
+        ts = dt.datetime.fromisoformat(when.strip().replace("Z", "+00:00"))
+    except ValueError:
+        raise ConfigError("--approved-by time is not ISO-8601: %r" % item)
     if ts.tzinfo is None:
         raise ConfigError("--approved-by time needs a timezone (e.g. a Z suffix): %r" % item)
     if not name.strip():
         raise ConfigError("--approved-by needs a name before the time: %r" % item)
-    earlier = _strip_format(unicodedata.normalize("NFKC", name.rpartition("@")[2]))
-    if "@" in name and parse_iso(earlier) is not None:
-        raise ConfigError("--approved-by takes one time per approver: %r" % item)
     utc = ts.astimezone(dt.timezone.utc).replace(microsecond=0)
     return name.strip(), utc.strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -599,12 +530,6 @@ def cmd_apply(cfg, args) -> int:
             print("WARNING: evidence step failed (%s: %s)" % (type(exc).__name__, exc))
             wrote = False
         evidence = "recorded" if wrote else "incomplete"
-    try:
-        append_ledger(cfg["_ledger"], {"ledger_version": LEDGER_VERSION, "action": "evidence", "evidence": evidence,
-                                       "for_env": args.to, "digest": digest, "version": args.version,
-                                       "who": args.who, "when": now()})
-    except OSError as exc:
-        print("WARNING: could not record the evidence outcome in the deploy ledger (%s)" % exc)
     print("release: %s; evidence: %s" % (result, evidence))
     if not ok:
         return 1

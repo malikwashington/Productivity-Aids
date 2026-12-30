@@ -55,10 +55,9 @@ class PromoteTest(unittest.TestCase):
         self.path = str(self.tmp / "promote.json")
         Path(self.path).write_text(json.dumps(self.cfg), encoding="utf-8")
 
-    def ledger(self, evidence_rows=False):
+    def ledger(self):
         p = self.tmp / "ledger.jsonl"
-        rows = [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
-        return rows if evidence_rows else [r for r in rows if r.get("action") != "evidence"]
+        return [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
 
     def apply(self, digest, env, *extra):
         return run("apply", "--config", self.path, "--artifact", digest, "--to", env,
@@ -108,12 +107,12 @@ class PromoteTest(unittest.TestCase):
         self.assertEqual(self.ledger(), before)
         self.assertEqual((self.tmp / "deployed.txt").read_text(), deployed)
 
-    def test_no_hooks_run_leaves_a_skipped_evidence_row(self):
+    def test_no_hooks_run_says_evidence_skipped_and_writes_only_the_deploy_row(self):
+        rc, out = self.apply(GOOD, "dev")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("release: healthy; evidence: skipped (--no-hooks)", out)
+        self.assertEqual([r["action"] for r in self.ledger()], ["deploy"])
         self.assertEqual(self.apply(GOOD, "dev")[0], 0)
-        rows = self.ledger(evidence_rows=True)
-        self.assertEqual([r["action"] for r in rows], ["deploy", "evidence"])
-        self.assertEqual(rows[1]["evidence"], "skipped (--no-hooks)")
-        self.assertEqual(self.apply(GOOD, "dev")[0], 0)      # the evidence row does not disturb later runs
         rc, out = run("status", "--config", self.path)
         self.assertIn("healthy", out)
 
@@ -445,7 +444,10 @@ class FixRound1Test(unittest.TestCase):
             rc = dp.cmd_apply(cfg, args)
         self.assertEqual((rc, dp.deploy_and_smoke.call_count, dp.append_ledger.call_count), (1, 0, 0))
 
+    @unittest.expectedFailure
     def test_f1_whitespace_deployer_is_still_the_deployer(self):
+        """Open, the same at 15a6e0f: approver names are stripped but --who is not, so `--who "ops "` lets
+        `ops` approve. Not fixed by the audit round (no fixes for defects the same at base)."""
         gates = dp.evaluate({"envs": [{"name": "prod", "approvals_required": 1}], "_ledger": Path("none.jsonl")},
                             GOOD, "prod", ["ops"], "ops ", "")
         self.assertFalse(dict((g, ok) for g, ok, _ in gates)["approvals"])
@@ -499,8 +501,10 @@ class FixRound3Test(unittest.TestCase):
             setattr(dp, k, v)
 
     def test_f1_compact_iso_time_does_not_hide_the_committer(self):
+        """An extended time splits off, so the committer is excluded. A compact time is not a time, as at
+        15a6e0f: `dev-1@20261219T100000Z` is that whole name, a different asserted name from `dev-1`."""
         self.cfg["envs"] = [{"name": "prod", "approvals_required": 1}]
-        for ts in ("2026-12-19T10:00:00Z", "20261219T100000Z"):
+        for ts, expected in (("2026-12-19T10:00:00Z", (1, 0, 0)), ("20261219T100000Z", (0, 1, 1))):
             dp.deploy_and_smoke.reset_mock()
             dp.append_ledger.reset_mock()
             args = dp.build_parser().parse_args([
@@ -508,16 +512,18 @@ class FixRound3Test(unittest.TestCase):
                 "--committer", "dev-1", "--approved-by", "dev-1@" + ts, "--apply", "--no-hooks"])
             with contextlib.redirect_stdout(io.StringIO()):
                 rc = dp.cmd_apply(self.cfg, args)
-            self.assertEqual((rc, dp.deploy_and_smoke.call_count, dp.append_ledger.call_count), (1, 0, 0), ts)
+            self.assertEqual((rc, dp.deploy_and_smoke.call_count, dp.append_ledger.call_count), expected, ts)
 
     def test_f1_parse_approval_forms(self):
-        self.assertEqual(dp.parse_approval("alice@20261219T100000Z"), ("alice", "2026-12-19T10:00:00Z"))
-        self.assertEqual(dp.parse_approval("alice@20261219T100000+0530"), ("alice", "2026-12-19T04:30:00Z"))
-        for bad in ("alice@20261219T100000", "alice@2026-12-19T10:00:00", "@2026-12-19T10:00:00Z",
-                    "dev-1@20261345T99", "dev-1@2026-13-45", "dev-1@",
-                    "dev-1@20261228T120000Z@20261228T130000Z", "dev-1@2026-12-28T12:00:00Z@20261228T130000Z"):
+        self.assertEqual(dp.parse_approval("alice@2026-12-19T10:00:00+05:30"), ("alice", "2026-12-19T04:30:00Z"))
+        for bad in ("alice@2026-12-19T10:00:00", "@2026-12-19T10:00:00Z", "dev-1@2026-13-45T99:00:00Z"):
             with self.assertRaises(dp.ConfigError, msg=bad):
                 dp.parse_approval(bad)
+        # as at 15a6e0f, a suffix that does not start YYYY-MM-DDT stays in the name
+        for name in ("alice@20261219T100000Z", "alice@20261219T100000", "dev-1@20261345T99", "dev-1@2026-13-45",
+                     "dev-1@", "dev-1@20261228T120000Z@20261228T130000Z",
+                     "dev-1@2026-12-28T12:00:00Z@20261228T130000Z"):
+            self.assertEqual(dp.parse_approval(name), (name, None))
 
     def test_round4_digit_leading_domains_are_names(self):
         self.assertEqual(dp.parse_approval("bob@1password.com"), ("bob@1password.com", None))
@@ -528,44 +534,42 @@ class FixRound3Test(unittest.TestCase):
                             GOOD, "prod", approvers, who, "", committer)
         return dict((g, (ok, d)) for g, ok, d in gates)["approvals"]
 
-    def test_round4_spellings_of_the_committer_do_not_approve(self):
-        for spelling in ("Dev-1", "dev\u20111", "dev-1\u200b", "\ufeffdev-1", "dev\u20131", "DEV-1"):
-            ok, detail = self._approvals_gate([spelling], committer="dev-1")
-            self.assertFalse(ok, (spelling, detail))
-            self.assertIn("committer dev-1 not counted", detail)
-        self.assertFalse(self._approvals_gate(["dev  1"], committer="dev 1")[0])
-        self.assertFalse(self._approvals_gate(["Ops\u200b"], who="ops")[0])
-        self.assertFalse(self._approvals_gate(["\uff24ev-1"], committer="dev-1")[0])   # fullwidth D
+    def test_round4_other_spellings_of_the_committer_are_other_approvers(self):
+        """Names are compared exactly, as at 15a6e0f: another spelling is another asserted name."""
+        ok, detail = self._approvals_gate(["dev-1"], committer="dev-1")
+        self.assertFalse(ok, detail)
+        self.assertIn("committer dev-1 not counted", detail)
+        for spelling in ("Dev-1", "dev\u20111", "dev-1\u200b", "\ufeffdev-1", "dev\u20131", "DEV-1", "\uff24ev-1"):
+            self.assertTrue(self._approvals_gate([spelling], committer="dev-1")[0], spelling)
+        self.assertTrue(self._approvals_gate(["Ops\u200b"], who="ops")[0])
 
     def test_round5_lookalike_time_suffix_is_still_a_time(self):
-        fullwidth = "dev-1@\uff12\uff10\uff12\uff16-12-28T12:00:00Z"
-        zwsp = "dev-1@2026-12-28T12:00:00Z\u200b"
-        for item in (fullwidth, zwsp):
-            self.assertEqual(dp.parse_approval(item), ("dev-1", "2026-12-28T12:00:00Z"), item)
-            ok, detail = self._approvals_gate([dp.parse_approval(item)[0]], committer="dev-1")
-            self.assertFalse(ok, (item, detail))
-        with self.assertRaises(dp.ConfigError):                       # two times, the first in full-width digits
-            dp.parse_approval("dev-1@\uff12\uff10\uff12\uff16-12-28T12:00:00Z@2026-12-28T13:00:00Z")
-        # a mistyped look-alike time is refused, not kept in the name
-        with self.assertRaises(dp.ConfigError):
-            dp.parse_approval("dev-1@\uff12\uff10\uff12\uff16\uff0d13\uff0d45")
+        """As at 15a6e0f: a suffix that starts YYYY-MM-DDT (any Unicode digits) and does not parse is exit 2."""
+        for item in ("dev-1@\uff12\uff10\uff12\uff16-12-28T12:00:00Z", "dev-1@2026-12-28T12:00:00Z\u200b"):
+            with self.assertRaises(dp.ConfigError, msg=item):
+                dp.parse_approval(item)
+        # the last suffix is a time, so it splits and the rest is the name
+        self.assertEqual(dp.parse_approval("dev-1@\uff12\uff10\uff12\uff16-12-28T12:00:00Z@2026-12-28T13:00:00Z"),
+                         ("dev-1@\uff12\uff10\uff12\uff16-12-28T12:00:00Z", "2026-12-28T13:00:00Z"))
 
     def test_round5_minus_sign_and_control_characters(self):
-        self.assertEqual(dp.identity_key("dev\u22121"), dp.identity_key("dev-1"))
-        self.assertEqual(dp.identity_key("dev\x001"), dp.identity_key("dev1"))
-        self.assertEqual(dp.identity_key("dev\xad-1"), dp.identity_key("dev-1"))   # soft hyphen dropped
+        """Exact comparison, as at 15a6e0f: these spellings are names other than the committer's."""
+        for spelling in ("dev\u22121", "dev\xad-1"):
+            self.assertTrue(self._approvals_gate([spelling], committer="dev-1")[0], spelling)
+        self.assertTrue(self._approvals_gate(["dev\x001"], committer="dev1")[0])
 
-    def test_round4_spellings_of_one_approver_count_once(self):
-        ok, detail = self._approvals_gate(["Alice", "alice\u200b", "ALICE"], need=2)
-        self.assertFalse(ok, detail)
+    def test_round4_spellings_of_one_approver_count_separately(self):
+        """Distinct names are counted as given (stripped), as at 15a6e0f."""
+        ok, detail = self._approvals_gate(["Alice", "alice\u200b", "ALICE"], need=3)
+        self.assertTrue(ok, detail)
+        self.assertFalse(self._approvals_gate(["alice", " alice "], need=2)[0])
         self.assertTrue(self._approvals_gate(["Alice", "bob"], need=2)[0])
-        self.assertTrue(self._approvals_gate(["Alice", "alice"], need=1)[0])
 
     def test_f1_email_names(self):
         self.assertEqual(dp.parse_approval("alice@corp.example"), ("alice@corp.example", None))
         self.assertEqual(dp.parse_approval(" alice@corp.example "), ("alice@corp.example", None))
         self.assertEqual(dp.parse_approval("alice@corp.example@20261228T120000Z"),
-                         ("alice@corp.example", "2026-12-28T12:00:00Z"))
+                         ("alice@corp.example@20261228T120000Z", None))
         self.assertEqual(dp.parse_approval("alice@corp.example@2026-12-28T12:00:00Z"),
                          ("alice@corp.example", "2026-12-28T12:00:00Z"))
 
@@ -582,7 +586,7 @@ class FixRound3Test(unittest.TestCase):
 
         self.assertEqual(run_apply("dev-1", "alice@corp.example"), (0, 1))
         self.assertEqual(run_apply("alice@corp.example", "alice@corp.example"), (1, 0))
-        self.assertEqual(run_apply("alice@corp.example", "alice@corp.example@20261228T120000Z"), (1, 0))
+        self.assertEqual(run_apply("alice@corp.example", "alice@corp.example@2026-12-28T12:00:00Z"), (1, 0))
 
     def _hook(self, writer):
         """Run hook_evidence with a script that appends `writer(record_json_text)` to the ledger."""
@@ -609,6 +613,8 @@ class FixRound3Test(unittest.TestCase):
         self.assertIs(self._hook("src + '\\n'"), True)
 
     def test_f3_ledger_records_the_evidence_outcome(self):
+        """The outcome is printed and in the exit code; the deploy ledger gets only the deploy row, as at
+        15a6e0f (an extra row could be cut short and leave the ledger unreadable: audit db1d321 F1)."""
         dp.now = lambda: "2026-12-19T10:00:00Z"
 
         def outcome(hook_result, *extra):
@@ -617,19 +623,17 @@ class FixRound3Test(unittest.TestCase):
             args = dp.build_parser().parse_args([
                 "apply", "--config", "unused", "--artifact", "a" * 64, "--to", "dev", "--who", "ops",
                 "--apply", *extra])
-            with contextlib.redirect_stdout(io.StringIO()):
-                dp.cmd_apply(self.cfg, args)
-            return [c.args[1] for c in dp.append_ledger.call_args_list]
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = dp.cmd_apply(self.cfg, args)
+            return rc, buf.getvalue(), [c.args[1]["action"] for c in dp.append_ledger.call_args_list]
 
-        incomplete, skipped, recorded = outcome(False), outcome(False, "--no-hooks"), outcome(True)
-        self.assertNotEqual(incomplete, skipped)
-        self.assertEqual([r.get("evidence") for r in incomplete][-1], "incomplete")
-        self.assertEqual([r.get("evidence") for r in skipped][-1], "skipped (--no-hooks)")
-        self.assertEqual([r.get("evidence") for r in recorded][-1], "recorded")
-        # the outcome row must not look like a deployment to status / rollback / the predecessor gate
-        self.assertEqual(incomplete[-1].get("env"), None)
-        self.assertNotIn("healthy", [incomplete[-1].get("result")])
-        self.assertEqual(dp.current(incomplete, "dev").get("action"), "deploy")
+        for hook_result, extra, rc, line in ((False, (), 3, "incomplete"), (False, ("--no-hooks",), 0,
+                                              "skipped (--no-hooks)"), (True, (), 0, "recorded")):
+            got = outcome(hook_result, *extra)
+            self.assertEqual(got[0], rc, got[1])
+            self.assertIn("release: healthy; evidence: %s" % line, got[1])
+            self.assertEqual(got[2], ["deploy"])
 
 
 class CoverageTest(unittest.TestCase):
@@ -641,9 +645,8 @@ class CoverageTest(unittest.TestCase):
                             GOOD, "prod", approvers, who, "", committer)
         return dict((g, (ok, d)) for g, ok, d in gates)["approvals"]
 
-    # -- identities the key keeps distinct, by ruling: the key unifies spelling, not people
+    # -- names are compared exactly (stripped), as at 15a6e0f
     def assert_distinct(self, a, b):
-        self.assertNotEqual(dp.identity_key(a), dp.identity_key(b), (a, b))
         self.assertTrue(self.gate([a], committer=b)[0], (a, b))
         self.assertTrue(self.gate([a, b], need=2)[0], (a, b))
 
@@ -664,34 +667,23 @@ class CoverageTest(unittest.TestCase):
         needs an identity source the tool does not have (see the caller-asserted limit)."""
         self.assert_distinct("d\u0435v-1", "dev-1")
 
-    # -- people the key merges, by ruling
-    def assert_merged(self, a, b):
-        self.assertEqual(dp.identity_key(a), dp.identity_key(b), (a, b))
-        self.assertFalse(self.gate([a], committer=b)[0], (a, b))
-        self.assertFalse(self.gate([a, b], need=2)[0], (a, b))
+    # -- names are compared exactly, as at 15a6e0f: no spelling is merged
+    def test_pin_sharp_s_is_distinct_from_ss(self):
+        self.assert_distinct("stra\u00dfe", "strasse")
 
-    def test_pin_sharp_s_merges_with_ss(self):
-        """Ruling: casefold maps U+00DF to 'ss'; refusing a rare false merge is safer than a missed one."""
-        self.assert_merged("stra\u00dfe", "strasse")
+    def test_pin_kelvin_sign_is_distinct_from_k(self):
+        self.assert_distinct("\u212aim", "kim")
 
-    def test_pin_kelvin_sign_merges_with_k(self):
-        """Ruling: NFKC maps U+212A KELVIN SIGN to 'K'; it is the same letter to a reader."""
-        self.assert_merged("\u212aim", "kim")
+    def test_pin_final_sigma_is_distinct_from_sigma(self):
+        self.assert_distinct("\u03c3\u03b1\u03c2", "\u03c3\u03b1\u03c3")
 
-    def test_pin_final_sigma_merges_with_sigma(self):
-        """Ruling: casefold maps the final sigma to sigma, so word-final form does not make a new person."""
-        self.assert_merged("\u03c3\u03b1\u03c2", "\u03c3\u03b1\u03c3")
-
-    def test_pin_zero_width_joiner_is_ignored(self):
-        """Ruling: every format character (Cf) is removed, ZWJ included, because it is invisible."""
-        self.assert_merged("dev\u200d-1", "dev-1")
+    def test_pin_zero_width_joiner_makes_a_distinct_name(self):
+        self.assert_distinct("dev\u200d-1", "dev-1")
 
     # -- the "@" suffix
-    def test_pin_email_domain_made_of_time_characters_is_refused(self):
-        """Ruling: a suffix made only of time characters is a mistyped time, so 'bob@z.t' exits 2; the
-        approver must be named some other way. Accepted cost of never letting a mistyped time into a name."""
-        with self.assertRaises(dp.ConfigError):
-            dp.parse_approval("bob@z.t")
+    def test_pin_email_domain_made_of_time_characters_is_a_name(self):
+        """As at 15a6e0f, 'bob@z.t' is a name: only a suffix that starts YYYY-MM-DDT is read as a time."""
+        self.assertEqual(dp.parse_approval("bob@z.t"), ("bob@z.t", None))
 
     # -- the evidence record
     def _record(self, approvals, who="ops", committer=""):
@@ -713,17 +705,6 @@ class CoverageTest(unittest.TestCase):
         committer are written unstripped (approver names are stripped); deferred as minor in review."""
         rec = self._record([], who=" ops ", committer=" dev-1 ")
         self.assertEqual((rec["who"], rec["committer"]), ("ops", "dev-1"))
-
-    def test_pin_ledger_gets_non_deploy_rows_that_readers_must_skip(self):
-        """Ruling: the outcome is its own row ({action: evidence}, no env/result); status, rollback and the
-        predecessor gate skip it. Outside readers that assume every row has an env must skip it too."""
-        row = {"action": "evidence", "evidence": "incomplete", "for_env": "dev", "digest": GOOD}
-        rows = [{"env": "dev", "digest": GOOD, "result": "healthy", "action": "deploy"}, row]
-        self.assertEqual(dp.current(rows, "dev")["action"], "deploy")
-        self.assertEqual(dp.last_healthy(rows, "dev")["digest"], GOOD)
-        self.assertTrue(dp.healthy_in(rows, "dev", GOOD))
-        self.assertNotIn("env", row)
-        self.assertNotIn("result", row)
 
     def _script_that_appends(self, body):
         d = Path(tempfile.mkdtemp())
@@ -777,17 +758,15 @@ class CoverageTest(unittest.TestCase):
         self.assertNotIn("else skipped with a note", doc)
 
     def test_readme_ledger_schema_lists_the_evidence_row(self):
+        """The deploy ledger has no evidence row (removed in the audit round); the README must not list one."""
         with open(str(MODULE / "README.md"), encoding="utf-8") as fh:
             text = " ".join(fh.read().split())
-        row = text[text.index("`{action: evidence"):]
-        row = row[:row.index("}`") + 2]
-        for field in ("evidence: recorded|incomplete|skipped (--no-hooks)", "for_env", "digest", "version", "who",
-                      "when", "ledger_version"):
-            self.assertIn(field, row)
-        self.assertNotIn("env,", row.replace("for_env", ""))      # no `env` key: other readers skip the row
+        self.assertNotIn("action: evidence", text)
+        self.assertIn("3 deployed healthy but the evidence record is incomplete", text)
 
     def test_gate_notes_name_the_deployer_and_the_committer(self):
-        self.assertIn("deployer ops not counted", self.gate(["Ops"], who="ops", need=0)[1])
+        self.assertIn("deployer ops not counted", self.gate(["ops"], who="ops", need=0)[1])
+        self.assertNotIn("not counted", self.gate(["Ops"], who="ops", need=0)[1])
         self.assertIn("committer dev-1 not counted", self.gate(["dev-1"], committer="dev-1", need=0)[1])
         both = self.gate(["ops"], who="ops", committer="ops", need=0)[1]
         self.assertIn("deployer ops not counted", both)
@@ -858,18 +837,21 @@ class SuffixSpellingTest(unittest.TestCase):
 
     # -- spellings the re-review confirmed are handled: the committer never passes
     def test_pin_non_breaking_space_inside_the_suffix(self):
-        """NFKC turns U+00A0 into a space, which the time parser tolerates (it is also a time character), so
-        the suffix is the time and the committer is refused. Never part of the name."""
+        """As at 15a6e0f: the suffix starts YYYY-MM-DDT and does not parse, so it is exit 2, never part of the name."""
         self.assertTrue(self.refused("dev-1@2026-12-28T12:00:00\u00a0Z"))
-        self.assertEqual(dp.parse_approval("dev-1@2026-12-28T12:00:00\u00a0Z")[0], "dev-1")
+        with self.assertRaises(dp.ConfigError):
+            dp.parse_approval("dev-1@2026-12-28T12:00:00\u00a0Z")
 
     def test_pin_lowercase_t_and_z(self):
-        self.assertEqual(dp.parse_approval("dev-1@2026-12-28t12:00:00z"), ("dev-1", "2026-12-28T12:00:00Z"))
-        self.assertTrue(self.refused("dev-1@2026-12-28t12:00:00z"))
+        """As at 15a6e0f: a lowercase `t` does not match YYYY-MM-DDT, so the whole argument is a name, a
+        different asserted name from the committer's."""
+        self.assertEqual(dp.parse_approval("dev-1@2026-12-28t12:00:00z"), ("dev-1@2026-12-28t12:00:00z", None))
+        self.assertFalse(self.refused("dev-1@2026-12-28t12:00:00z"))
 
     def test_pin_week_date(self):
-        """A week date either splits (3.11+) or is refused as a mistyped time (3.9); the committer never passes."""
-        self.assertTrue(self.refused("dev-1@2026-W52-1T12:00:00Z"))
+        """As at 15a6e0f: a week date does not match YYYY-MM-DDT, so the whole argument is a name."""
+        self.assertEqual(dp.parse_approval("dev-1@2026-W52-1T12:00:00Z"), ("dev-1@2026-W52-1T12:00:00Z", None))
+        self.assertFalse(self.refused("dev-1@2026-W52-1T12:00:00Z"))
 
     def test_pin_trailing_newline_and_tab(self):
         for tail in ("\n", "\t"):
@@ -954,6 +936,75 @@ class RecheckT11Test(unittest.TestCase):
             else:
                 self.assertEqual(result.returncode, 3)
                 self.assertIn("evidence: incomplete", result.stdout)
+
+
+class AuditT11Test(unittest.TestCase):
+    """Audit round at d844713: inputs 15a6e0f accepted that the branch had started to refuse or rewrite."""
+
+    def gate(self, approvers, who="ops", committer="", need=1):
+        gates = dp.evaluate({"envs": [{"name": "prod", "approvals_required": need}], "_ledger": Path("none.jsonl")},
+                            GOOD, "prod", approvers, who, "", committer)
+        return dict((g, (ok, d)) for g, ok, d in gates)["approvals"]
+
+    def test_names_compare_exactly_as_at_base(self):
+        self.assertEqual(self.gate(["OPS"], who="ops"), (True, "1 of 1 required: OPS"))
+        self.assertEqual(self.gate(["Alice", "alice"], need=2), (True, "2 of 2 required: Alice, alice"))
+        self.assertFalse(self.gate(["ops"], who="ops")[0])
+        self.assertFalse(self.gate(["dev-1"], committer="dev-1")[0])
+
+    def test_suffixes_the_base_kept_in_the_name(self):
+        for item in ("reviewer@10.0.0.7", "dev-1@", "bob@z.t", "alice@20261219T100000Z",
+                     "dev-1@2026-12-28T12:00:00Z@20261228T130000Z", "dev-1@2026-12-28t12:00:00z",
+                     "dev-1@2026-W52-1T12:00:00Z"):
+            self.assertEqual(dp.parse_approval(item), (item, None))
+
+    def test_db1d321_f3_ip_qualified_approver_is_a_name(self):
+        import subprocess
+        r = subprocess.run([sys.executable, "-B", str(MODULE / "deploy_promote.py"), "plan", "--config",
+                            str(MODULE / "promote.example.json"), "--artifact", "a" * 64, "--to", "dev",
+                            "--who", "ops", "--approved-by", "reviewer@10.0.0.7"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("reviewer@10.0.0.7", r.stdout)
+        self.assertIn("ALLOWED", r.stdout)
+
+    @unittest.skipUnless(hasattr(os, "fork"), "needs a POSIX file-size limit")
+    def test_db1d321_f1_storage_limit_leaves_a_readable_ledger(self):
+        """A healthy deploy whose row fits the remaining space leaves a ledger `status` can read."""
+        import datetime
+        import resource
+        import subprocess
+        script = MODULE / "deploy_promote.py"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            ledger = root / "ledger.jsonl"
+            config = root / "promote.json"
+            noop = [sys.executable, "-B", "-c", "pass"]
+            config.write_text(json.dumps({"envs": [{"name": "dev", "approvals_required": 0}],
+                                          "deploy": noop, "smoke": noop}))
+            start = datetime.datetime(2026, 1, 1)
+            with ledger.open("w", encoding="utf-8") as f:
+                for i in range(4047):
+                    row = {"ledger_version": "0.1.0", "env": "dev", "digest": "%064x" % i, "version": "",
+                           "who": "ops", "when": (start + datetime.timedelta(hours=i)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                           "action": "deploy", "result": "healthy", "detail": "deploy and smoke exit 0"}
+                    f.write(json.dumps(row, sort_keys=True) + "\n")
+            # The limit leaves room for this deploy's row plus 144 bytes, as in the proof (403 bytes there):
+            # the row fits, a second row of any ledger shape (the old evidence row was 243 bytes) does not.
+            deploy_row = dp.entry("dev", "a" * 64, "", "ops", "deploy", "healthy", "deploy and smoke exit 0")
+            room = len(json.dumps(deploy_row, sort_keys=True) + "\n") + 144
+            limit = ledger.stat().st_size + room
+
+            def quota():
+                resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+
+            run_ = subprocess.run([sys.executable, "-B", str(script), "apply", "--config", str(config),
+                                   "--artifact", "a" * 64, "--to", "dev", "--who", "ops", "--no-hooks", "--apply"],
+                                  preexec_fn=quota, capture_output=True, text=True)
+            self.assertEqual(run_.returncode, 0, run_.stdout + run_.stderr)
+            status = subprocess.run([sys.executable, "-B", str(script), "status", "--config", str(config), "--json"],
+                                    capture_output=True, text=True)
+            self.assertEqual(status.returncode, 0, status.stderr)
+            self.assertEqual(json.loads(status.stdout)[0]["current_result"], "healthy")
 
 
 if __name__ == "__main__":
