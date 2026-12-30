@@ -17,6 +17,7 @@ from _kitpath import _find_registry, resolve  # noqa: E402
 
 REGISTRY = _find_registry(HERE)
 ROOT = REGISTRY.parent
+RUNNER_FOLDER = HERE.parent  # this module's own folder, whatever its registry name
 SKIP_MODULES = {"project-forge"}
 SKIP_PARTS = {"__pycache__", "node_modules"}
 PINS = {  # verified against the upstream tags
@@ -47,7 +48,7 @@ def scanned_modules():
             kit = json.loads((folder / "module.json").read_text(encoding="utf-8")).get("forge") is True
         except (OSError, ValueError, AttributeError):
             kit = True
-        if (kit and name not in SKIP_MODULES) or name == "integration":
+        if (kit and name not in SKIP_MODULES) or folder.resolve() == RUNNER_FOLDER:
             out[name] = folder
     return out
 
@@ -89,7 +90,7 @@ def fake_account(a):
 
 class KitScans(unittest.TestCase):
     def test_scan_covers_every_registered_kit_module(self):
-        self.assertIn("integration", MODULES)
+        self.assertIn(RUNNER_FOLDER, [f.resolve() for f in MODULES.values()])
         self.assertGreater(len(MODULES), 60)  # 69 kit modules - project-forge + integration today
         missing = [name for name, folder in MODULES.items() if not folder.is_dir()]
         self.assertEqual(missing, [], "registered but missing: the scan would shrink silently")
@@ -146,7 +147,7 @@ class KitScans(unittest.TestCase):
 
     def test_readme_house_sections(self):
         for name, d in MODULES.items():
-            if name == "integration":
+            if d.resolve() == RUNNER_FOLDER:
                 continue
             with self.subTest(module=name):
                 text = (d / "README.md").read_text(encoding="utf-8")
