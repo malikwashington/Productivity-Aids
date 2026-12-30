@@ -246,7 +246,7 @@ class TestRun(Base):
         self.assertEqual(self.status("r1")["w"], "succeeded")
         self.assertEqual(log.read_text(), "xx")
 
-    def test_dedupes_must_be_boolean(self):
+    def test_non_boolean_dedupes_is_accepted_as_not_dedupes(self):
         """Audit d844713 row 1: a dedupes value that is not true is accepted, as the base accepted any key,
         and read as not dedupes."""
         wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:boom", "dedupes": "false"}])
@@ -892,8 +892,6 @@ class TestCoverageGaps(Base):
         name = f"{self.mod}_{uuid.uuid4().hex[:6]}"
         (self.dir / f"{name}.py").write_text(body, encoding="utf-8")
         return name
-
-    # -- the dedupes preflight (ruling: it stays a preflight; its costs are pinned, not changed)
 
     # -- no dedupes preflight (audit d844713 row 3: removed; these were the tests pinning its costs)
 
