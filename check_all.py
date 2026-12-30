@@ -394,12 +394,15 @@ def integration_step(root: Path, strict: bool = False) -> Result:
     return Result("integration", ok, passed + failed, skipped, detail, skips=tuple(skips))
 
 
-def judge(results: List[Result], name: str, profiles: dict, allowed: List[AllowedSkip]) -> List[Result]:
+def judge(results: List[Result], name: str, profiles: dict, allowed: List[AllowedSkip],
+          asked: Sequence[str] = ()) -> List[Result]:
     """The results with profile `name`'s findings added: a skip no line allows, a line
     for this profile that matched no skip of a suite that ran, and a suite of the tests
     step in which no test executed. Under "suites": "*" a suite that another profile
     lists by name is exempt from the last: it must execute in that job, and is checked
-    there. Each finding is one line of its step's detail."""
+    there. `asked` names the suites the tests step was asked to run: a line for one that
+    produced no result (it has no tests/ folder) is unused too, and gets a failing row.
+    Each finding is one line of its step's detail."""
     exempt = set()      # a listed profile runs only its listed suites, and each must execute
     if profiles[name]["suites"] == "*":
         exempt = {s for other, p in profiles.items() if other != name and p["suites"] != "*" for s in p["suites"]}
@@ -419,14 +422,17 @@ def judge(results: List[Result], name: str, profiles: dict, allowed: List[Allowe
             found.append("no test executed in %s under profile %s" % (suite, name))
     for e in allowed:
         step = "integration" if e.suite == INTEGRATION else "tests: " + e.suite
-        if e.profile == name and e not in used and step in findings:
+        if e.profile == name and e not in used and (step in findings or e.suite in asked):
+            if step not in findings:
+                findings[step] = []
+                results = results + [Result(step, True, detail="no tests/ folder: the suite did not run")]
             findings[step].append("remove from allowed-skips.txt: " + e.line)
     return [r._replace(ok=False, detail="\n".join(findings[r.step] + ([r.detail] if r.detail else [])))
             if findings.get(r.step) else r for r in results]
 
 
 def profile_setup(root: Path, args) -> Optional[tuple]:
-    """(profiles, allowed-skips lines) for --profile, or None after printing why not."""
+    """(profiles, allowed-skips lines, registry modules) for --profile, or None after printing why not."""
     try:
         registry = json.loads((root / "registry.json").read_text(encoding="utf-8"))["modules"]
         folder = root / registry_folder(registry)
@@ -450,7 +456,7 @@ def profile_setup(root: Path, args) -> Optional[tuple]:
                   "or are the integration step's: %s" % (args.profile, ", ".join(bad)), file=sys.stderr)
             return None
     allowed = read_allowed_skips(args.allowed_skips or folder / "allowed-skips.txt", profiles, registry)
-    return None if allowed is None else (profiles, allowed)
+    return None if allowed is None else (profiles, allowed, registry)
 
 
 def main(argv=None) -> int:
@@ -473,12 +479,12 @@ def main(argv=None) -> int:
         parser.error("--profiles and --allowed-skips need --profile")
     root = args.root.resolve()
     wanted = args.only or STEPS
-    profile, profiles, allowed = None, {}, []
+    profile, profiles, allowed, registry = None, {}, [], {}
     if args.profile is not None:        # an empty --profile names no profile: exit 2, not a plain run
         setup = profile_setup(root, args)
         if setup is None:
             return 2
-        profiles, allowed = setup
+        profiles, allowed, registry = setup
         profile = profiles[args.profile]
         wanted = [s for s in profile["steps"] if s in wanted]
         if not wanted:
@@ -503,7 +509,10 @@ def main(argv=None) -> int:
     if "integration" in wanted:
         results.append(integration_step(root, strict=profile is not None))
     if profile is not None:
-        results = judge(results, args.profile, profiles, allowed)
+        asked = []
+        if "tests" in wanted:
+            asked = [s for s in registry if s != INTEGRATION] if profile["suites"] == "*" else profile["suites"]
+        results = judge(results, args.profile, profiles, allowed, asked)
 
     width = max([len(r.step) for r in results] + [4])
     print(f"{'step':<{width}}  result  {'ran':>6}  {'skipped':>7}")

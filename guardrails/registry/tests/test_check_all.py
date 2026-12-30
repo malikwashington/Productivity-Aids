@@ -300,6 +300,17 @@ class ProfileTests(unittest.TestCase):
         code, out, err = self.cli()
         self.assertEqual(code, 0, out + err)
 
+    def test_entry_for_a_suite_whose_tests_folder_is_gone_is_stale(self):
+        # adversary F3 at 6795aa8: the whole tests step ran, but `a` has no tests/ folder, so no row
+        self.module("a", self.CLEAN)
+        self.module("b", self.CLEAN)
+        (self.root / "a" / "tests").rename(self.root / "a" / "old_tests")
+        self.profiles(p=profile())
+        self.allow("p | a | needs node | optional runtime\n")
+        code, out, err = self.cli()
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("remove from allowed-skips.txt: p | a | needs node | optional runtime", out)
+
     def test_entry_for_a_suite_that_did_not_run_is_not_stale(self):
         # --only leaves the tests step out, so nothing could have matched
         self.module("a", self.CLEAN)

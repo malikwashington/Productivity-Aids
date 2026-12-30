@@ -191,6 +191,19 @@ class NodeSkipLinesTest(unittest.TestCase):
             "SKIP m\t(node) live export\tneeds API token", "SKIP m\t(node) bare\tSKIP",
             "SKIP m\t(node) inner\ta # b"])
 
+    @unittest.expectedFailure
+    def test_a_reason_continued_on_the_next_line_is_read_whole(self):
+        """Parked in Task 2 fix round 2: reading a runner's printed text has an open tail of
+        such cases (see the Task 1 pins). Adversary F1 at 6795aa8: node's spec reporter prints
+        the rest of a multi-line skip reason on the next line, and only the first line is read,
+        so an exact allowlist entry for that first line matches a longer reason."""
+        out = ("\u2714 status (0.397458ms)\n"
+               "\ufe63 script (0.063792ms) # PowerShell not on PATH\n"
+               "Fallback failed: permission denied\n"
+               "\u2139 tests 2\n\u2139 pass 1\n\u2139 fail 0\n\u2139 skipped 1\n")
+        self.assertEqual(run_all.node_skip_lines("log-kit", out, 1), [
+            "SKIP log-kit\t(node) script\tPowerShell not on PATH Fallback failed: permission denied"])
+
     def test_skips_counted_but_not_read_still_get_lines(self):
         out = "ok 1 - live export # SKIP needs API token\n"
         self.assertEqual(run_all.node_skip_lines("m", out, 2), [
