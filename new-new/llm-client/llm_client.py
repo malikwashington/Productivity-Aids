@@ -325,14 +325,11 @@ _LIBS: Dict[str, Any] = {}
 
 def _lib(name: str):
     """A required lib that is a package (pricing, spend, promptcache), found by name and imported
-    on first use. One the registry does not name raises LookupError; one whose folder lacks the
-    package, or that raises anything while importing, raises ConfigError and is not cached, so a
-    later call tries again. `main` reports both as exit 2."""
+    on first use. One the registry does not name raises LookupError; one that cannot be imported,
+    or that raises anything while importing, raises ConfigError and is not cached, so a later call
+    tries again. `main` reports both as exit 2."""
     if name not in _LIBS:
         folder = Path(resolve(name, start=HERE))
-        if not ((folder / name / "__init__.py").is_file() or (folder / f"{name}.py").is_file()):
-            raise ConfigError(f"required module {name!r}: module file not found: no {name}/__init__.py "
-                              f"or {name}.py in {folder}")
         if str(folder) not in sys.path:
             sys.path.insert(0, str(folder))
         before = set(sys.modules)
@@ -521,18 +518,12 @@ def _now() -> str:
 
 def _own_copy(value: Any) -> Any:
     """A copy of a config value that shares no dict or list with the caller's, at any depth.
-    Other objects (a hook or audit callable, a sink with .append) are live objects, not
-    settings, and are kept as given."""
+    Other objects are kept as given."""
     if isinstance(value, dict):
         return {k: _own_copy(v) for k, v in value.items()}
     if isinstance(value, list):
         return [_own_copy(v) for v in value]
     return value
-
-
-def _check_mode(mode: Any) -> None:
-    if mode not in ("live", "mock", "record", "replay"):
-        raise ConfigError(f"mode must be live|mock|record|replay, got {mode!r}")
 
 
 class Client:
@@ -545,12 +536,12 @@ class Client:
         cassettes, exact cache, a runner's cache ledger) and raises to refuse it; llmkit passes
         `fsio.assert_write_allowed`.
 
-        The Client keeps its own copy of `config` (see `_own_copy`), so a caller who later
-        changes or reuses its dict changes nothing this Client, or a copy of it, decides."""
+        The Client keeps its own copy of the "privacy" value (see `_own_copy`), so a caller who
+        later changes its dict changes nothing this Client, or a copy of it, decides."""
         cfg = json.loads(json.dumps(DEFAULTS))
-        for k, v in _own_copy(config or {}).items():
-            if k == "audit":
-                v = config["audit"]         # a sink the caller handed in on purpose: events go to its list
+        for k, v in (config or {}).items():
+            if k == "privacy":
+                v = _own_copy(v)            # __setstate__ decides again from it
             if isinstance(v, dict) and isinstance(cfg.get(k), dict):
                 cfg[k].update(v)
             else:
@@ -558,7 +549,8 @@ class Client:
         self.cfg = cfg
         self.base = Path(base_dir) if base_dir else HERE
         self.mode = cfg["mode"]
-        _check_mode(self.mode)
+        if self.mode not in ("live", "mock", "record", "replay"):
+            raise ConfigError(f"mode must be live|mock|record|replay, got {self.mode!r}")
         self.provider = cfg["provider"]
         if self.provider not in PROVIDERS:
             raise ConfigError(f"unknown provider {self.provider!r}")
@@ -585,14 +577,28 @@ class Client:
         return state
 
     def __setstate__(self, state):
-        """The privacy decision is made again where the Client is unpickled (or copied), by the
-        checks a new Client makes there: the restored config becomes this Client's own copy, the
-        mode is checked as the constructor checks it, and only then is privacy loaded. A kit
-        that is broken in that process refuses as a first construction does."""
+        """The privacy decision is made again where the Client is unpickled, from the
+        restored config's "privacy" value. A kit that is broken in that process refuses as a first
+        construction does."""
         self.__dict__.update(state)
-        self.cfg = _own_copy(self.cfg)
-        _check_mode(self.mode)
         self.privacy = self._load_privacy(self.cfg.get("privacy"))
+
+    def __copy__(self):
+        """A shallow copy shares everything, the privacy decision included, and reads no files."""
+        new = type(self).__new__(type(self))
+        new.__dict__.update(self.__dict__)
+        return new
+
+    def __deepcopy__(self, memo):
+        """A deep copy of everything but the privacy decision, which it shares (a Gate is frozen):
+        it reads no files, so it holds the decision the original holds."""
+        import copy
+        new = type(self).__new__(type(self))
+        memo[id(self)] = new
+        state = {k: v for k, v in self.__dict__.items() if k != "privacy"}
+        new.__dict__.update(copy.deepcopy(state, memo))
+        new.privacy = self.privacy
+        return new
 
     @classmethod
     def from_config(cls, path_or_dict: Any, **kw) -> "Client":

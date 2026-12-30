@@ -118,11 +118,14 @@ class WhatIsPickled(unittest.TestCase):
         opt_out = lc.Client(OPT_OUT)
         self.assertEqual(pickle.loads(pickle.dumps(opt_out)).privacy, opt_out.privacy)
 
-    def test_a_gate_on_its_own_refuses_to_pickle(self):
-        """A gate is a decision made in this process against this kit; it says so instead of failing in the reader."""
-        for cfg in (OPT_OUT, WITH_POLICY):
-            with self.subTest(cfg=cfg), self.assertRaisesRegex(pickle.PicklingError, "load.*again"):
-                pickle.dumps(lc.Client(cfg).privacy)
+    def test_an_opt_out_gate_on_its_own_pickles(self):
+        """Audit d844713, row 7: at 15a6e0f `client.privacy` for an opt-out was a dict that pickled; in
+        this process the gate round-trips too. A policy gate holds redact, a module, and does not,
+        as the dict holding it did not."""
+        gate = lc.Client(OPT_OUT).privacy
+        self.assertEqual(pickle.loads(pickle.dumps(gate)), gate)
+        with self.assertRaises(TypeError):
+            pickle.dumps(lc.Client(WITH_POLICY).privacy)
 
 
 class LibThatExitsAtImport(unittest.TestCase):

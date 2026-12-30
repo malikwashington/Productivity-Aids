@@ -21,7 +21,6 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import os
-import pickle
 import sys
 from dataclasses import dataclass
 from importlib.machinery import SourceFileLoader
@@ -77,12 +76,6 @@ class Gate:
             return f"opt-out ({self.approval_ref})"
         return f"policy {self.policy.version} {self.policy.sha256}"
 
-    def __reduce__(self):
-        """A gate is a decision made in one process against one kit's redact and policy file, so it
-        is not pickled: the receiver would have to trust it. Send the configuration instead."""
-        raise pickle.PicklingError("a privacy Gate is not pickled: send the \"privacy\" configuration and "
-                                   "its base folder, and call load() again where it is needed")
-
     def __getitem__(self, key: str):
         """Read `gate["policy"]` and `gate["approval_ref"]` as callers did when this was a dict."""
         if key not in ("approval_ref", "policy"):
@@ -136,14 +129,17 @@ def _own_registry(name: str, export: str) -> Path:
 
 def _load_redact(resolver):
     """redact, executed from the file `resolver` names. The path is used as the registry gives it
-    (a link is not followed to pick the loader), and nothing is kept between calls."""
+    (a link is not followed to pick the loader): Python's loader for its suffix, or a source loader
+    when Python has none for it. Nothing is kept between calls."""
     path = Path(resolver("redact", "redact"))
     if not path.is_file():
         raise PrivacyConfigError(f"module file not found: {path}")
     if not os.access(path, os.R_OK):
         raise PrivacyConfigError(f"cannot read module file {path}: permission denied")
-    spec = importlib.util.spec_from_file_location(REDACT_MODULE, str(path),
-                                                  loader=SourceFileLoader(REDACT_MODULE, str(path)))
+    spec = importlib.util.spec_from_file_location(REDACT_MODULE, str(path))
+    if spec is None:                    # a suffix Python has no loader for: read it as source
+        spec = importlib.util.spec_from_file_location(REDACT_MODULE, str(path),
+                                                      loader=SourceFileLoader(REDACT_MODULE, str(path)))
     mod = importlib.util.module_from_spec(spec)
     missing = object()
     before = sys.modules.get(REDACT_MODULE, missing)
