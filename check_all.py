@@ -462,6 +462,9 @@ def profile_setup(root: Path, args) -> Optional[tuple]:
 
 
 def main(argv=None) -> int:
+    for stream in (sys.stdout, sys.stderr):    # a skip reason may not fit the console's code page
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description="Run every whole-repo check.")
     parser.add_argument("--root", type=Path, default=HERE)
     parser.add_argument("--fail-on-skip", action="store_true",

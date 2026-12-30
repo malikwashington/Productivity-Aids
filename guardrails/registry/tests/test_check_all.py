@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -529,6 +530,16 @@ class ProfileTests(unittest.TestCase):
         self.assertIn("a: 1 x not here", out)
         code, out, err = run_cli_both("--root", str(self.root), "--only", "tests", "--fail-on-skip")
         self.assertEqual(code, 1, out + err)
+
+    def test_reason_outside_the_console_code_page_is_printed_escaped(self):
+        """Windows runners write redirected output in cp1252; a reason it cannot encode must not crash."""
+        self.module("a", self.PASS_AND_SKIP % "needs \u2192 \u65e5\u672c")
+        env = dict(os.environ, PYTHONIOENCODING="cp1252")
+        p = subprocess.run([sys.executable, "-B", str(REPO_ROOT / "check_all.py"), "--root", str(self.root),
+                            "--only", "tests"], capture_output=True, env=env, timeout=300)
+        out = p.stdout.decode("cp1252")
+        self.assertEqual(p.returncode, 0, out + p.stderr.decode("cp1252", "replace"))
+        self.assertIn("a: 1 x needs \\u2192 \\u65e5\\u672c", out)
 
     def test_known_leak_rerun_does_not_count_skips_twice(self):
         self.module("a", self.PASS_AND_SKIP % "not here" + "    def test_leaks(self):\n        self.f = open(__file__)\n")
