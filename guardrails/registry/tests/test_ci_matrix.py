@@ -271,6 +271,20 @@ class CheckTests(unittest.TestCase):
         run_cli(*self.root_args("--write"))
         self.assertEqual(run_cli(*self.root_args("--check"))[0], 1)
 
+    @unittest.expectedFailure
+    def test_duplicated_profile_name_is_exit_2(self):
+        """Recorded in Task 3, not fixed: the loader is check_all.load_profiles (Task 2), and
+        json.loads keeps the last copy of a repeated key, so the dropped copy never becomes a job.
+
+        `p1` appears twice, the first copy without `suites`; --check should exit 2, not 0."""
+        self.setup_root(["a"], {"p1": profile()})
+        good = json.dumps(profile())
+        bad = json.dumps({k: v for k, v in profile().items() if k != "suites"})
+        (self.reg / "ci-profiles.json").write_text(
+            '{"profiles": {"p1": %s, "p1": %s}, "commands": {}}' % (bad, good), encoding="utf-8")
+        run_cli(*self.root_args("--write"))
+        self.assertEqual(run_cli(*self.root_args("--check"))[0], 2)
+
     def test_the_committed_workflow_is_current(self):
         code, out = run_cli("--root", str(REPO_ROOT), "--check")
         self.assertEqual(code, 0, out)
