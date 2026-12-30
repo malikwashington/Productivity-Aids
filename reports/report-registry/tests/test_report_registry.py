@@ -257,14 +257,16 @@ class DeclaredColumnsTest(Case):
             self.run_all(FakeStatements([("id", "STRING"), ("ID", "STRING")], []))
         self.assertEqual(self.run_all(FakeStatements([("id", "INT"), ("ID", "STRING")], [])).columns, ["id", "ID"])
 
-    def test_unnamed_declared_column_is_refused_before_any_sql(self):
-        """No named column leaves nothing to select: refused. A nameless entry beside a named one is skipped, as
-        at 15a6e0f, and the named column runs."""
+    def test_no_named_declared_column_is_refused_before_any_sql(self):
+        """No named column leaves nothing to select: refused before any SQL."""
         self.declare([{"type": "INT"}])
         sx = FakeStatements([], [])
         with self.assertRaisesRegex(rc.ReportError, "resolves to no columns"):
             self.run_all(sx)
         self.assertEqual(sx.calls, [])
+
+    def test_nameless_declared_column_beside_a_named_one_is_skipped(self):
+        """Regression: at 15a6e0f a nameless entry beside a named one was skipped and the named column ran."""
         self.declare([{"name": "a", "type": "INT"}, {"type": "INT"}])
         r = self.run_all(FakeStatements([("a", "INT")], [["1"]]))
         self.assertEqual((r.columns, r.rows, r.basis), (["a"], [["1"]], "certified"))
@@ -418,7 +420,7 @@ class DeclaredColumnsTest(Case):
         with self.assertRaisesRegex(rc.ReportError, "No approved source"):
             self.run_all(FakeStatements([("id", "INT")], []), filters={"id": 1})
 
-    def test_declared_column_name_must_be_a_non_empty_string(self):
+    def test_non_string_declared_names_run_and_empty_names_are_skipped(self):
         """Regression: at 15a6e0f a non-string name ran as its text and an empty or missing name was skipped. A
         definition with no name left is refused before any SQL."""
         for name, text in ((5, "5"), (["id"], "['id']")):
@@ -680,6 +682,19 @@ class LateFindingsTest(Case):
                           approved_filters=[])
         with self.assertRaises(rc.ReportError):
             self.service(FakeStatements([("id", "STRING")], [["x"]])).run_report("RPT-001", columns=["id"])
+
+    @unittest.skipUnless(HAVE_OPENPYXL, "needs openpyxl")
+    def test_type_text_alone_types_the_xlsx_cell(self):
+        """Differs from 15a6e0f, kept by ruling: with type_name None and type_text "INT", export_report writes the
+        xlsx cell as the number 101, where the base wrote the text "101". The same returned type feeds the type
+        check, and without the type_text fallback a column returned as STRING against a declared INT would be
+        certified (test_type_text_alone_is_checked_against_the_declared_type)."""
+        import openpyxl
+        self.declare_with(columns=[{"name": "id", "type": "INT", "label": "ID"}], approved_filters=[])
+        sx = FakeStatements([("id", None)], [["101"]])
+        self.patched_column(sx, type_name=None, type_text="INT")
+        out = self.service(sx).export_report("RPT-001", fmt="xlsx")
+        self.assertEqual(openpyxl.load_workbook(out["path"]).active["A2"].value, 101)
 
     def test_driver_column_without_type_attributes_still_runs(self):
         """A driver column with no type_name attribute (and no type_text) means "no type returned": the
