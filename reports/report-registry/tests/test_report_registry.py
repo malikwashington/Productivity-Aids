@@ -258,15 +258,16 @@ class DeclaredColumnsTest(Case):
         self.assertEqual(self.run_all(FakeStatements([("id", "INT"), ("ID", "STRING")], [])).columns, ["id", "ID"])
 
     def test_unnamed_declared_column_is_refused_before_any_sql(self):
+        """No named column leaves nothing to select: refused. A nameless entry beside a named one is skipped, as
+        at 15a6e0f, and the named column runs."""
         self.declare([{"type": "INT"}])
         sx = FakeStatements([], [])
-        with self.assertRaises(rc.ReportError):
+        with self.assertRaisesRegex(rc.ReportError, "resolves to no columns"):
             self.run_all(sx)
         self.assertEqual(sx.calls, [])
         self.declare([{"name": "a", "type": "INT"}, {"type": "INT"}])
-        with self.assertRaises(rc.ReportError):
-            self.run_all(sx)
-        self.assertEqual(sx.calls, [])
+        r = self.run_all(FakeStatements([("a", "INT")], [["1"]]))
+        self.assertEqual((r.columns, r.rows, r.basis), (["a"], [["1"]], "certified"))
 
     def test_row_width_must_match_declared_columns(self):
         for rows in ([["1", "x", "JP", "2", "extra"]], [["1", "true"]], [ROW, ROW + ["extra"]]):
@@ -331,6 +332,34 @@ class DeclaredColumnsTest(Case):
         r = self.run_all(FakeStatements([("id", "INT")], [["101"]]))
         self.assertEqual((r.columns, r.rows, r.basis), (["id"], [["101"]], "certified"))
 
+    def test_false_like_fields_run_as_none(self):
+        """Regression: at 15a6e0f a false-like parameters, approved_filters or template meant none and the report
+        ran (adversary pass db1d321 F2: approved_filters {}, F3: template false)."""
+        for field_, values in (("parameters", ("", False, 0)), ("approved_filters", ({}, "", False, 0)),
+                               ("template", (False, 0, "", {}, []))):
+            for value in values:
+                with self.subTest(field=field_, value=value):
+                    self.declare_with(**{field_: value})
+                    sx = FakeStatements([("id", "INT")], [["101"]])
+                    r = self.run_all(sx)
+                    self.assertEqual((r.columns, r.rows, r.basis), (["id"], [["101"]], "certified"))
+                    self.assertEqual(r.sql, "SELECT `id` FROM cat.sch.orders")
+
+    def test_malformed_approved_filters_are_not_read_without_a_filter(self):
+        """Regression: at 15a6e0f approved_filters was read only when a filter was given, so a report with
+        malformed approved_filters ran unfiltered, and a filter matching a listed object ran even when a later
+        entry was not an object."""
+        for value in ([1], "x", 5, {"a": 1}):
+            with self.subTest(approved_filters=value):
+                self.declare_with(approved_filters=value)
+                r = self.run_all(FakeStatements([("id", "INT")], [["101"]]))
+                self.assertEqual((r.rows, r.basis), ([["101"]], "certified"))
+        self.declare_with(approved_filters=[{"filter_id": "f", "column": "id", "operators": ["="]}, 1])
+        sx = FakeStatements([("id", "INT")], [["101"]])
+        r = self.run_all(sx, filters={"id": 101})
+        self.assertEqual((r.rows, r.basis), ([["101"]], "certified"))
+        self.assertIn("WHERE CAST(`id` AS STRING) = :p0", r.sql)
+
     def test_omitted_columns_run_a_declared_name_with_a_space(self):
         """Regression: at 15a6e0f columns=None ran a report declaring the warehouse column `Order ID`."""
         self.declare_with(columns=[{"name": "Order ID", "type": "INT", "label": "Order ID"}])
@@ -350,8 +379,7 @@ class DeclaredColumnsTest(Case):
             self.service(FakeStatements([("ID", "INT"), ("id", "INT")], [["82", "101"]])).run_report("RPT-001")
 
     def test_malformed_definition_shape_is_a_report_error(self):
-        cases = ({"columns": 5}, {"columns": "id"}, {"parameters": ["x"]}, {"parameters": {"x": 1}},
-                 {"approved_filters": [1]}, {"approved_filters": "x"})
+        cases = ({"columns": 5}, {"columns": "id"}, {"parameters": ["x"]}, {"parameters": {"x": 1}})
         for fields in cases:
             with self.subTest(fields=fields):
                 self.declare_with(**fields)
@@ -391,11 +419,18 @@ class DeclaredColumnsTest(Case):
             self.run_all(FakeStatements([("id", "INT")], []), filters={"id": 1})
 
     def test_declared_column_name_must_be_a_non_empty_string(self):
-        for bad in (5, "", None, ["id"]):
+        """Regression: at 15a6e0f a non-string name ran as its text and an empty or missing name was skipped. A
+        definition with no name left is refused before any SQL."""
+        for name, text in ((5, "5"), (["id"], "['id']")):
+            with self.subTest(name=name):
+                self.declare_with(columns=[{"name": name, "type": "INT"}])
+                r = self.run_all(FakeStatements([(text, "INT")], [["1"]]))
+                self.assertEqual((r.columns, r.basis), ([text], "certified"))
+        for bad in ("", None):
             with self.subTest(name=bad):
                 self.declare_with(columns=[{"name": bad, "type": "INT"}])
-                sx = FakeStatements([("5", "INT")], [])
-                with self.assertRaisesRegex(rc.ReportError, "columns\\[0\\].name is not a non-empty string"):
+                sx = FakeStatements([("id", "INT")], [])
+                with self.assertRaisesRegex(rc.ReportError, "resolves to no columns"):
                     self.run_all(sx)
                 self.assertEqual(sx.calls, [])
 
@@ -533,8 +568,9 @@ class LateFindingsTest(Case):
         return list(exports.iterdir()) if exports.exists() else []
 
     def test_template_must_be_a_string(self):
-        """_shape refuses a template that is not a string; without it the template path raises a raw TypeError."""
-        for bad in (5, ["x.sql"], {}, 0):
+        """_shape refuses a set template that is not a string; without it the template path raises a raw
+        TypeError. A false-like template means none (test_false_like_fields_run_as_none)."""
+        for bad in (5, ["x.sql"], True):
             with self.subTest(template=bad):
                 self.declare_with(template=bad)
                 sx = FakeStatements(DECLARED, [])
@@ -638,9 +674,8 @@ class LateFindingsTest(Case):
             self.service(sx).run_report("RPT-001")
 
     def test_duplicate_declaration_cannot_erase_a_subsets_type_check(self):
-        """A column name declared twice is refused as a definition error, so the contract and the subset type
-        lookup can never read different declarations and a picked column returned as STRING cannot pass
-        against a declared INT."""
+        """With a column name declared twice, the subset type lookup reads the first declaration, the one the
+        contract reads, so a picked column returned as STRING cannot pass against a declared INT."""
         self.declare_with(columns=[{"name": "id", "type": "INT", "label": "ID"}, {"name": "id", "label": "Copy"}],
                           approved_filters=[])
         with self.assertRaises(rc.ReportError):
@@ -654,27 +689,29 @@ class LateFindingsTest(Case):
         self.patched_column(sx, type_name=...)
         self.assertEqual(self.service(sx).run_report("RPT-001").rows, [["1"]])
 
-    def test_every_exact_duplicate_declaration_is_refused_before_any_sql(self):
-        """The class rule (ruling: exact names, since lookup is by exact name): a name declared two or more
-        times is refused, whatever the declarations' types, for a full run and for a picked subset that
-        holds it, before any statement is sent. Names differing only by case stay two columns (pinned
-        in DeclaredColumnsTest)."""
-        cases = {"three identical names": [{"name": "id", "type": "INT", "label": "A"},
-                                           {"name": "id", "type": "INT", "label": "B"},
-                                           {"name": "id", "type": "INT", "label": "C"}],
-                 "different types": [{"name": "id", "type": "INT", "label": "A"},
-                                     {"name": "id", "type": "STRING", "label": "B"}],
-                 "inside a picked subset": [{"name": "id", "type": "INT", "label": "A"},
-                                            {"name": "qty", "type": "INT", "label": "Q"},
-                                            {"name": "qty", "type": "STRING", "label": "Q2"}]}
-        for label, columns in cases.items():
-            for picks in (None, ["id", "qty"] if label == "inside a picked subset" else ["id"]):
-                with self.subTest(label, picks=picks):
-                    self.declare_with(columns=columns, approved_filters=[])
-                    sx = FakeStatements([("id", "INT"), ("qty", "INT")], [["1", "2"]])
-                    with self.assertRaisesRegex(rc.ReportError, "declared twice"):
-                        self.service(sx).run_report("RPT-001", **({"columns": picks} if picks else {}))
-                    self.assertEqual(sx.calls, [])
+    def test_duplicate_declarations_run_as_at_base(self):
+        """Regression: at 15a6e0f a name declared twice ran. It runs again, each position checked against its own
+        declaration; a picked subset is checked against the first declaration of the name."""
+        cases = {"three identical names": ([{"name": "id", "type": "INT", "label": "A"},
+                                            {"name": "id", "type": "INT", "label": "B"},
+                                            {"name": "id", "type": "INT", "label": "C"}],
+                                           [("id", "INT")] * 3, None),
+                 "different types": ([{"name": "id", "type": "INT", "label": "A"},
+                                      {"name": "id", "type": "STRING", "label": "B"}],
+                                     [("id", "INT"), ("id", "STRING")], None),
+                 "inside a picked subset": ([{"name": "id", "type": "INT", "label": "A"},
+                                             {"name": "qty", "type": "INT", "label": "Q"},
+                                             {"name": "qty", "type": "STRING", "label": "Q2"}],
+                                            [("id", "INT"), ("qty", "INT")], ["id", "qty"])}
+        for label, (columns, got, picks) in cases.items():
+            with self.subTest(label):
+                self.declare_with(columns=columns, approved_filters=[])
+                r = self.service(FakeStatements(got, [["1"] * len(got)])).run_report(
+                    "RPT-001", **({"columns": picks} if picks else {}))
+                self.assertEqual(r.columns, [n for n, _t in got])
+        self.declare_with(columns=cases["different types"][0], approved_filters=[])
+        with self.assertRaisesRegex(rc.ReportError, "id STRING"):
+            self.service(FakeStatements([("id", "STRING"), ("id", "STRING")], [])).run_report("RPT-001")
 
     def test_the_returned_type_is_read_from_type_name_else_type_text(self):
         """Whichever field the driver gave is checked: type_name when it has a value, else type_text (also when
