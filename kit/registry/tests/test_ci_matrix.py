@@ -218,6 +218,20 @@ class CheckTests(unittest.TestCase):
         code, out = run_cli(*self.root_args("--check"))
         self.assertEqual(code, 0, out)
 
+    # Known gap (M-01 adversary F1): the step line is a fixed string; remove the decorator when ci_matrix reads the registered path.
+    @unittest.expectedFailure
+    def test_the_core_check_step_names_the_registered_registry_path(self):
+        self.setup_root(["a"], {"core": profile()})
+        moved = self.root / "tools" / "registry"
+        moved.parent.mkdir()
+        shutil.move(str(self.reg), str(moved))
+        doc = json.loads((self.root / "registry.json").read_text(encoding="utf-8"))
+        doc["modules"]["registry"]["path"] = "tools/registry"
+        (self.root / "registry.json").write_text(json.dumps(doc), encoding="utf-8")
+        self.assertEqual(run_cli(*self.root_args("--write"))[0], 0)
+        workflow = (self.root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("tools/registry/ci_matrix.py --check", job_block(workflow, "core"))
+
     def test_missing_workflow_is_stale(self):
         self.setup_root(["a"], {"p1": profile()})
         code, out = run_cli(*self.root_args("--check"))
