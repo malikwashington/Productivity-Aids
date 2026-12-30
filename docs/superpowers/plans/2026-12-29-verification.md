@@ -19,7 +19,7 @@
 - `devtools/run_tests.py` stays standalone ("copy this file into any project").
 - Exit codes follow `libs/ground-rules`: 0 the check ran and passed; 1 the check ran and failed; 2 invalid or inconclusive input (an unknown profile, an unregistered suite name, a malformed allowlist line). A bad input must never look like a pass or a plain fail.
 - Done test, from the analysis: "Every required suite executes in at least one job. Unexplained skips and new resource warnings fail the build."
-- Checks while executing this plan are scoped: the suite of the module a task touches, on both interpreters, as `(cd <module> && python3 -B -m unittest discover -s tests)`. Do not run `check_all.py` over the whole repository locally; the whole-repo run is CI's job. Tests of `check_all.py` itself use temporary roots, as `guardrails/registry/tests/test_check_all.py` already does.
+- Checks while executing this plan are scoped: the suite of the module a task touches, on both interpreters, as `(cd <module> && python3 -B -m unittest discover -s tests)` (devtools, whose tests folder is a package, needs `-t ..`). Do not run `check_all.py` over the whole repository locally; the whole-repo run is CI's job. Tests of `check_all.py` itself use temporary roots, as `guardrails/registry/tests/test_check_all.py` already does.
 - No push and no merge by an implementer or the controller. The first real CI run needs a push, which is the user's decision (Task 8).
 - A fix for a resource leak closes the resource where it is opened (a `with` block or `try/finally`), in the source file if the source leaks and in the test if only the test leaks. It does not silence, filter or catch the warning.
 - Behaviour of `check_all.py` with no `--profile` is unchanged, except that the summary lists skip reasons.
@@ -63,7 +63,7 @@
   - `test_no_skips_writes_no_rows`: an all-passing suite leaves `skips.jsonl` absent or empty.
   - `test_class_level_skip_is_recorded_per_test`: a class decorated `@unittest.skip('nt')` with two tests gives two rows, reason `nt`.
   - `test_run_all_prints_skip_lines`: call `run_all.parse_unittest`'s new companion `skip_lines(module: str, out: str) -> list[str]` on captured `unittest -v` text holding `test_b (t.T.test_b) ... skipped 'needs node'` and the 3.9 form `test_b (t.T) ... skipped 'needs node'`; assert one line `SKIP m\t<test id as printed before " ... ">\tneeds node` for each.
-- [ ] **Step 2: Run them and see them fail.** `(cd devtools && python3 -B -m unittest discover -s tests)` and `(cd new-new/_integration && python3 -B -m unittest tests.test_run_all_skips)`. Expected: the new tests FAIL (no `skips.jsonl`; `skip_lines` undefined).
+- [ ] **Step 2: Run them and see them fail.** `(cd devtools && python3 -B -m unittest discover -s tests -t ..)` and `(cd new-new/_integration && python3 -B -m unittest tests.test_run_all_skips)`. Expected: the new tests FAIL (no `skips.jsonl`; `skip_lines` undefined).
 - [ ] **Step 3: Implement.** In `run_tests.py`, `record` appends `result.skipped` (test id, reason) to `audit / "skips.jsonl"` through the existing `append_lines`. In `run_all.py`, add `skip_lines(module: str, out: str) -> list[str]` and print its lines where each Python module row and the `_integration` row are printed. The totals and exit code do not change.
 - [ ] **Step 4: Run both suites on python3.9 and python3.14.** Expected: all pass.
 - [ ] **Step 5: Commit** `ci(runners): record the reason for every skipped test`.
@@ -87,8 +87,8 @@
     "windows":       {"os": "windows-latest", "python": ["3.14"], "pip": [], "steps": ["tests"], "suites": ["<filled in Step 3>"]}
   },
   "commands": {
-    "node-reports": {"os": "ubuntu-latest", "node": "22", "run": ["cd reports/finance && npm ci && npm test", "cd reports/root-cause && npm ci && npm test", "cd reports/md2docx && npm ci && npm test"]},
-    "evidence":     {"os": "ubuntu-latest", "node": "22", "python": "3.14", "pip": ["boto3"], "run": ["cd evidence-fetchers && npm ci", "cd evidence-fetchers && node fetch_object_ddl.js --selftest", "cd evidence-fetchers && node validate_metric.js --selftest", "cd evidence-fetchers && node snapshot_catalog.js --selftest", "cd evidence-fetchers && python fetch_glue_job_runs.py --selftest"]}
+    "node-reports": {"os": "ubuntu-latest", "node": "22", "run": ["cd reports/finance && npm install --no-package-lock --no-audit --no-fund && npm test", "cd reports/root-cause && npm install --no-package-lock --no-audit --no-fund && npm test", "cd reports/md2docx && npm ci && npm test"]},
+    "evidence":     {"os": "ubuntu-latest", "node": "22", "python": "3.14", "pip": ["boto3"], "run": ["cd evidence-fetchers && npm install --no-package-lock --no-audit --no-fund", "cd evidence-fetchers && node fetch_object_ddl.js --selftest", "cd evidence-fetchers && node validate_metric.js --selftest", "cd evidence-fetchers && node snapshot_catalog.js --selftest", "cd evidence-fetchers && python fetch_glue_job_runs.py --selftest"]}
   }
 }
 ```
@@ -139,7 +139,7 @@
 - Workflow shape, fixed by this plan:
   - First line `# Generated by guardrails/registry/ci_matrix.py from ci-profiles.json. Do not edit.`
   - `name: ci`; `on:` `push` and `pull_request`; `permissions: contents: read`; `concurrency` group `ci-${{ github.ref }}` with `cancel-in-progress: true`.
-  - One job per profile, id = profile name, `runs-on` = `os`, `strategy.fail-fast: false`, `matrix.python` = the profile's list; steps: `actions/checkout@v4`; `actions/setup-python@v5` with `python-version: ${{ matrix.python }}` and `allow-prereleases: true`; `actions/setup-node@v4` with node 22 (the integration step and some suites run `node --test`); `python -m pip install <pip…>` only when `pip` is non-empty; `python -B check_all.py --profile <name>`.
+  - One job per profile, id = profile name, `runs-on` = `os`, `strategy.fail-fast: false`, `matrix.python` = the profile's list; steps: `actions/checkout` at the repository's one pinned commit (the pin `new-new/_integration/tests/test_action_pins.py` enforces; this plan first said `@v4`, which that test refuses); `actions/setup-python@v5` with `python-version: ${{ matrix.python }}` and `allow-prereleases: true`; `actions/setup-node@v4` with node 22 (the integration step and some suites run `node --test`); `python -m pip install <pip…>` only when `pip` is non-empty; `python -B check_all.py --profile <name>`.
   - On `windows-latest` the run steps set `shell: pwsh`.
   - One job per `commands` entry: checkout, setup-node and/or setup-python as its keys say, the pip install, then each `run` string as its own step.
   - The `core` job alone has one more step, before `check_all.py`: `python -B guardrails/registry/ci_matrix.py --check`.
