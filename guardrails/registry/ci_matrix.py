@@ -39,6 +39,12 @@ WORKFLOW = Path(".github") / "workflows" / "ci.yml"
 NODE_VERSION = "22"
 # The checkout pin every workflow and template of the repository carries (test_action_pins.py).
 CHECKOUT_PIN = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
+# The commits the v5.6.0 and v4.4.0 release tags point at (git ls-remote --tags), so pipeline-lint's
+# GHA001 passes; the comment names the release.
+SETUP_PYTHON_PIN = "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0"
+SETUP_NODE_PIN = "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0"
+PROFILE_TIMEOUT_MINUTES = 45
+COMMAND_TIMEOUT_MINUTES = 20
 SAFE_SPEC = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
@@ -63,22 +69,27 @@ def _run_step(command: str, os_name: str) -> List[str]:
     return lines
 
 
+def _checkout() -> List[str]:
+    return ["      - uses: " + CHECKOUT_PIN, "        with:", "          persist-credentials: false"]
+
+
 def _setup_node(version: str) -> List[str]:
-    return ["      - uses: actions/setup-node@v4", "        with:", "          node-version: " + _q(version)]
+    return ["      - uses: " + SETUP_NODE_PIN, "        with:", "          node-version: " + _q(version)]
 
 
 def _setup_python(version: str) -> List[str]:
-    return ["      - uses: actions/setup-python@v5", "        with:",
+    return ["      - uses: " + SETUP_PYTHON_PIN, "        with:",
             "          python-version: " + version, "          allow-prereleases: true"]
 
 
 def _profile_job(name: str, profile: dict) -> List[str]:
     os_name = profile["os"]
     lines = ["  %s:" % name, "    runs-on: " + _q(os_name),
+             "    timeout-minutes: %d" % PROFILE_TIMEOUT_MINUTES,
              "    strategy:", "      fail-fast: false", "      matrix:",
              "        python: [%s]" % ", ".join(_q(v) for v in profile["python"]),
-             "    steps:", "      - uses: " + CHECKOUT_PIN]
-    lines += _setup_python("${{ matrix.python }}") + _setup_node(NODE_VERSION)
+             "    steps:"]
+    lines += _checkout() + _setup_python("${{ matrix.python }}") + _setup_node(NODE_VERSION)
     if profile["pip"]:
         lines += _run_step(_pip_install(profile["pip"], os_name), os_name)
     if name == "core":
@@ -89,7 +100,8 @@ def _profile_job(name: str, profile: dict) -> List[str]:
 
 def _command_job(name: str, command: dict) -> List[str]:
     os_name = command["os"]
-    lines = ["  %s:" % name, "    runs-on: " + _q(os_name), "    steps:", "      - uses: " + CHECKOUT_PIN]
+    lines = ["  %s:" % name, "    runs-on: " + _q(os_name),
+             "    timeout-minutes: %d" % COMMAND_TIMEOUT_MINUTES, "    steps:"] + _checkout()
     if "node" in command:
         lines += _setup_node(command["node"])
     if "python" in command:
