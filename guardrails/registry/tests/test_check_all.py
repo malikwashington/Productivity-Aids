@@ -474,6 +474,25 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(code, 2, out + err)
         self.assertIn("runner-home", err)
 
+    def test_star_profile_leaves_the_runner_out_by_its_registry_name(self):
+        # "integration" is only the step's name here; the module of that name is an ordinary suite
+        for name in ("runner-home", "integration", "alpha"):
+            self.module(name, self.CLEAN)
+        self.profiles(p=profile())
+        asked = []
+        real = check_all.judge
+
+        def spy(results, name, profiles, allowed, asked_suites=()):
+            asked.extend(asked_suites)
+            return real(results, name, profiles, allowed, asked_suites)
+        with mock.patch.object(check_all, "RUNNER", "runner-home"), mock.patch.object(check_all, "judge", spy):
+            code, out, err = self.cli()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(sorted(asked), ["alpha", "integration"])
+        self.assertIn("tests: integration", out)
+        self.assertIn("tests: alpha", out)
+        self.assertNotIn("tests: runner-home", out)
+
     def test_integration_skips_are_checked(self):
         self.integration_root()
         self.stub_run_all("ok   x   3 passed   0 failed   1 skipped", "SKIP _integration\tt.T.test_x\tneeds node",
