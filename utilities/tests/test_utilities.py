@@ -191,7 +191,7 @@ class GenDocsTest(unittest.TestCase):
             table = root / 'project' / 'mdtable' / 'mdtable.py'
             for path in (shared, link, table):
                 path.parent.mkdir(parents=True)
-            shared.write_bytes((module_dir('glue-job-scaffold') / 'gen_docs.py').read_bytes())
+            shared.write_bytes((module_dir('glue-job-scaffold', 'gen_docs.py') / 'gen_docs.py').read_bytes())
             table.write_bytes((ROOT / 'mdtable' / 'mdtable.py').read_bytes())
             link.symlink_to(shared)
             result = subprocess.run([sys.executable, '-B', str(link)],
