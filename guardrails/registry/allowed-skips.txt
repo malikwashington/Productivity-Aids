@@ -27,21 +27,17 @@
 core | agent-loop        | sqlglot not installed | optional-deps installs sqlglot and runs agent-loop
 core | agent-loop        | sqlglot not installed; the resolution test above covers the lookup | optional-deps installs sqlglot and runs agent-loop
 core | ci-entrypoint     | the filesystem is case-sensitive | ubuntu's filesystem is case-sensitive; windows runs these tests
-core | claude-hooks      | needs PowerShell | windows runs these tests; unconfirmed until the first CI run (seen on macOS, and ubuntu-latest may ship pwsh)
 core | claude-hooks      | sqlglot is not installed (pip install sqlglot); the rule checks cannot run without it | optional-deps installs sqlglot and runs claude-hooks
 core | dq-assert         | sqlglot not installed; the resolution test above covers the lookup | optional-deps installs sqlglot and runs dq-assert
 core | env-doctor        | winreg only on Windows | windows runs env-doctor
 core | lineage           | needs openpyxl and sqlglot | optional-deps installs both and runs lineage
 core | llmkit            | numpy not installed | optional-deps installs numpy and runs llmkit
-core | log-kit           | PowerShell not on PATH | windows runs log-kit; unconfirmed until the first CI run (seen on macOS, and ubuntu-latest may ship pwsh)
 core | recon             | sqlglot not installed; the resolution test above covers the lookup | optional-deps installs sqlglot and runs recon
 core | reference-compare | needs openpyxl | optional-deps installs openpyxl and runs reference-compare
 core | report-profile    | needs sqlglot | optional-deps installs sqlglot and runs report-profile
 core | report-registry   | needs openpyxl | optional-deps installs openpyxl and runs report-registry
-core | service-skeleton  | PowerShell not on PATH | windows runs service-skeleton; unconfirmed until the first CI run (seen on macOS, and ubuntu-latest may ship pwsh)
 
 # optional-deps: ubuntu, python 3.14, sqlglot openpyxl numpy boto3 PyYAML
-optional-deps | claude-hooks | needs PowerShell | windows runs these tests; unconfirmed until the first CI run (ubuntu-latest may ship pwsh)
 
 # windows: windows-latest, python 3.14, no optional packages
 windows | ci-entrypoint    | POSIX process groups | no POSIX process groups on Windows; core runs it
