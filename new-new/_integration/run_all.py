@@ -136,7 +136,7 @@ def skip_lines(module: str, out: str) -> list[str]:
         status = SKIP_STATUS_RE.search(line)
         if not status or not test:
             continue
-        reason, test_id, test = status.group(1), test, ""
+        reason, test_id = status.group(1), test
         try:
             reason = ast.literal_eval(reason)
         except (ValueError, SyntaxError):
