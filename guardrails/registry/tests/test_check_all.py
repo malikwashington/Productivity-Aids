@@ -235,6 +235,16 @@ class ProfileTests(unittest.TestCase):
                 code, out, err = self.cli()
                 self.assertEqual(code, 2, out + err)
 
+    def test_suite_list_without_tests_step_is_exit_2(self):
+        """A profile that names suites but never runs them would exempt them in every other job."""
+        self.module("a", self.ONLY_SKIPS)
+        self.profiles(core=profile(), p=profile(steps=["links"], suites=["a"]))
+        for name in ("core", "p"):
+            with self.subTest(profile=name):
+                code, out, err = self.cli(name)
+                self.assertEqual(code, 2, out + err)
+                self.assertIn('needs the "tests" step', err)
+
     def test_unlisted_skip_fails_under_profile(self):
         self.module("a", self.PASS_AND_SKIP % "not here")
         self.profiles(p=profile())

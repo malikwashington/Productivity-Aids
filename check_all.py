@@ -173,6 +173,8 @@ def _profiles_problem(doc) -> Optional[str]:
         suites = prof["suites"]
         if suites != "*" and (not _strings(suites) or len(set(suites)) != len(suites)):
             return '%s: "suites" must be "*" or a non-empty list of distinct module names' % where
+        if suites != "*" and "tests" not in steps:
+            return '%s: a list of "suites" needs the "tests" step, which runs them' % where
     for name, command in commands.items():
         where = "command %r" % name
         if not isinstance(command, dict) or not {"os", "run"} <= set(command) <= COMMAND_KEYS:

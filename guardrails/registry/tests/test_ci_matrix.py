@@ -277,6 +277,12 @@ class CheckTests(unittest.TestCase):
         code, out = run_cli(*self.root_args("--check"))
         self.assertEqual(code, 0, out)
 
+    def test_suite_list_without_tests_step_is_exit_2(self):
+        self.setup_root(["a"], {"p1": profile(suites="*"), "p2": profile(steps=["links"], suites=["a"])})
+        code, out = run_cli(*self.root_args("--check"))
+        self.assertEqual(code, 2, out)
+        self.assertIn('needs the "tests" step', out)
+
     def test_profile_missing_a_key_is_exit_2(self):
         bad = profile()
         del bad["pip"]
