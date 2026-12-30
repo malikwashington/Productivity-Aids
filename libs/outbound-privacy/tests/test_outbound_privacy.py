@@ -130,6 +130,23 @@ class RedactModule(unittest.TestCase):
                 op.load(self.SPEC, sends=True, base_dir=FIX, who="mode live", resolver=lambda name, export: real)
         self.assertIn("cannot read module file", str(cm.exception))
 
+    def test_a_bytecode_export_loads(self):
+        """Audit d844713, row 9: at 15a6e0f a redact export compiled to .pyc loaded with Python's
+        bytecode loader; it loads again."""
+        import py_compile
+        with tempfile.TemporaryDirectory() as d:
+            source = Path(d) / "redact.py"
+            source.write_text("class PolicyError(Exception): pass\nclass RedactError(Exception): pass\n"
+                              "def load_policy(path): return 'P'\n"
+                              "def redact_for(text, policy, destination): return text.upper(), {}\n",
+                              encoding="utf-8")
+            compiled = Path(d) / "redact.pyc"
+            py_compile.compile(str(source), cfile=str(compiled), doraise=True)
+            gate = op.load(self.SPEC, sends=True, base_dir=FIX, who="mode live",
+                           resolver=lambda name, export: compiled)
+            self.assertEqual(gate.redact_text("ok"), "OK")
+        load(self.SPEC)                 # the real redact holds the name again for later tests
+
     def test_the_resolver_decides_where_redact_comes_from(self):
         def no_redact(name, export):
             raise LookupError("unknown module 'redact'")
@@ -315,17 +332,17 @@ class Rulings(unittest.TestCase):
             self.assertEqual([g.redact_text("x") for g in gates], ["x-one", "x-two"])
         load(self.SPEC)                 # the real redact holds the name again for later tests
 
-    def test_a_gate_refuses_to_be_pickled(self):
-        """Round 5: a gate is a decision made in one process against one kit, and its class may live in
-        a module no other process can import; a caller pickles the configuration and loads again."""
+    def test_an_opt_out_gate_pickles_and_copies(self):
+        """Audit d844713, row 7: at 15a6e0f the opt-out decision (then a dict) pickled and deep-copied,
+        so the gate no longer refuses it. A policy gate holds the redact module and cannot be pickled,
+        as the dict holding it could not."""
         import copy
         import pickle
-        for spec in ({"policy": None, "approval_ref": "D-1"}, self.SPEC):
-            gate = load(spec)
-            with self.subTest(spec=spec):
-                for send in (pickle.dumps, copy.deepcopy):
-                    with self.assertRaisesRegex(pickle.PicklingError, "call load\\(\\) again"):
-                        send(gate)
+        gate = load({"policy": None, "approval_ref": "D-1"})
+        for send in (lambda g: pickle.loads(pickle.dumps(g)), copy.copy, copy.deepcopy):
+            self.assertEqual(send(gate), gate)
+        with self.assertRaises(TypeError):
+            pickle.dumps(load(self.SPEC))
 
     def test_source_sha256_is_this_files_content(self):
         """Round 4: a caller that finds the lib already imported compares this with the file's bytes."""

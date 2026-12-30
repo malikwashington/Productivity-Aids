@@ -68,7 +68,7 @@ The wire refuses what would corrupt or leak a call: a reply holding `NaN`, `Infi
 
 ### Inputs
 
-The Client copies its configuration at construction: a later change to the caller's dict, nested values included, is not seen by it; build a new Client to change it.
+The Client copies its `privacy` value at construction: a later change to the caller's `privacy` dict is not seen by it, or by a copy of it; build a new Client to change it.
 
 | Config key | Meaning |
 |---|---|

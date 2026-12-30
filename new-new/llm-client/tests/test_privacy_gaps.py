@@ -172,21 +172,16 @@ class Rulings(Isolated):
         self.assertEqual(run_main(["hash", "hi", "--config", self.config_file(WITH_POLICY)])[0], 0)
 
 
-    def test_a_redact_export_compiled_to_pyc_is_refused(self):
-        """Round 4, ruling (c), found by the last re-review: with an explicit source loader a
-        registered export that is compiled bytecode is not Python source and is refused (exit 2).
-        At 15a6e0f Python chose a bytecode loader by the `.pyc` suffix and it loaded. Kept: the
-        registry names source files, and bytecode cannot be read by whoever reviews what redacts."""
+    def test_a_redact_export_compiled_to_pyc_loads_as_at_15a6e0f(self):
+        """Audit d844713, row 9: at 15a6e0f Python chose a bytecode loader by the `.pyc` suffix and a
+        registered export compiled to bytecode loaded. The registry is committed code, trusted, so it
+        loads again; only a suffix Python has no loader for is read as source (the test above)."""
         (self.tmp / "redact.py").write_text(STUB_REDACT, encoding="utf-8")
         compiled = self.tmp / "redact.pyc"
         py_compile.compile(str(self.tmp / "redact.py"), cfile=str(compiled), doraise=True)
         self.resolve_to("redact", compiled)
-        with self.assertRaisesRegex(lc.ConfigError, "cannot load module file .*redact.pyc"):
-            lc.Client(WITH_POLICY)
-        self.assertNotIn("outbound_privacy_redact", set(sys.modules) - self.modules_before)
-        code, err = run_main(["hash", "hi", "--config", self.config_file(WITH_POLICY)])
-        self.assertEqual(code, 2)
-        self.assertIn("cannot load module file", err)
+        self.assertEqual(lc.Client(WITH_POLICY).privacy.redact_text("ok"), "OK")
+        self.assertEqual(run_main(["hash", "hi", "--config", self.config_file(WITH_POLICY)])[0], 0)
 
 
 class OpenGaps(Isolated):
@@ -261,8 +256,8 @@ class ParkedAtTheRoundCap(Isolated):
         self.addCleanup(SENT.clear)
 
     def test_a_shallow_copy_keeps_the_privacy_decision(self):
-        """A Client owns its own copy of its config, so a caller who later sets the policy in its
-        own "privacy" dict to None changes nothing: `copy.copy(client)` makes the decision again
+        """A Client owns its own copy of its "privacy" value, so a caller who later sets the policy in
+        its own "privacy" dict to None changes nothing: `copy.copy(client)` makes the decision again
         from the Client's copy and still redacts."""
         spec = {"policy": str(POLICY), "approval_ref": "D-1"}
         client = lc.Client({"mode": "live", "provider": "ollama", "privacy": spec}, transport=capturing_transport)
@@ -294,30 +289,22 @@ class ParkedAtTheRoundCap(Isolated):
         self.assertIsInstance(a, type(b))
         self.assertEqual(a, b)
 
-    def test_pickled_state_with_an_unknown_mode_and_no_privacy_does_not_send(self):
-        """`__setstate__` runs the constructor's mode check before it loads privacy, so state edited
-        to `mode="Live"` with no "privacy" is refused when it is unpickled, as a construction
-        refuses that mode, and nothing is sent."""
-        with mock.patch.dict(os.environ, {"LLM_TEST_KEY": "synthetic-key"}):
-            client = lc.Client({"mode": "live", "provider": "anthropic", "api_key_env": "LLM_TEST_KEY",
-                                "privacy": {"policy": str(POLICY), "approval_ref": "D-1"}},
-                               transport=capturing_transport, sleep=NO_SLEEP)
-            with self.assertRaisesRegex(lc.ConfigError, "mode must be"):
-                lc.Client(dict(client.cfg, mode="Live"))        # what a construction says
-            client.__dict__["mode"] = "Live"                    # the bytes an edit of the pickled state gives
-            del client.cfg["privacy"]
-            blob = pickle.dumps(client)
-            try:
-                pickle.loads(blob).call(lc.Request("m", [{"role": "user", "content": f"mail {EMAIL}"}]))
-            except lc.ConfigError:
-                return                                          # refused: what a user would want
-        self.assertNotIn(EMAIL, json.dumps(SENT), "the edited state sent the prompt unredacted")
+    def test_pickled_state_with_an_unknown_mode_is_restored_as_given(self):
+        """Audit d844713, row 3: `__setstate__` no longer runs the constructor's mode check. Edited
+        pickled state is trusted (the trust boundary), and at 15a6e0f default unpickling restored
+        `mode="Live"` as given; it does again."""
+        client = lc.Client({"mode": "live", "provider": "ollama",
+                            "privacy": {"policy": str(POLICY), "approval_ref": "D-1"}},
+                           transport=capturing_transport, sleep=NO_SLEEP)
+        client.__dict__["mode"] = "Live"                        # the bytes an edit of the pickled state gives
+        del client.cfg["privacy"]
+        self.assertEqual(pickle.loads(pickle.dumps(client)).mode, "Live")
 
 
 class EveryRebuildTrustsOnlyTheClientsOwnConfig(Isolated):
-    """The class rule behind the two tests above: every path that builds or rebuilds a Client (the
-    constructor, `copy.copy`, `copy.deepcopy`, pickle) decides from the Client's own config and
-    checks the mode as the constructor does."""
+    """Every path that builds or rebuilds a Client (the constructor, `copy.copy`, `copy.deepcopy`,
+    pickle) decides privacy from the Client's own copy of its "privacy" value. Other config values
+    and the mode are kept as given, as at 15a6e0f (audit d844713, rows 1 and 3)."""
 
     def setUp(self):
         super().setUp()
@@ -341,25 +328,24 @@ class EveryRebuildTrustsOnlyTheClientsOwnConfig(Isolated):
                 each.call(lc.Request("m", [{"role": "user", "content": EMAIL}]))
                 self.assertEqual(SENT[0]["messages"][0]["content"], "[EMAIL]")
 
-    def test_the_client_shares_no_dict_or_list_with_the_callers_config(self):
+    def test_the_client_shares_its_other_config_values_with_the_caller_as_at_15a6e0f(self):
+        """Audit d844713, row 1: only "privacy" is copied; every other value is the caller's, as at
+        15a6e0f."""
         config = {"mode": "mock", "privacy": {"policy": None, "approval_ref": "D-1"},
                   "extra": {"nested": [{"k": 1}]}}
         client = lc.Client(config)
-        config["extra"]["nested"][0]["k"] = 2
-        config["extra"]["nested"].append("x")
-        self.assertEqual(client.cfg["extra"], {"nested": [{"k": 1}]})
+        self.assertIs(client.cfg["extra"], config["extra"])
+        self.assertIsNot(client.cfg["privacy"], config["privacy"])
 
-    def test_a_nested_change_to_the_callers_config_after_construction_is_not_seen(self):
-        """Ruling (re-review O2, final review): the constructor takes a private deep copy, so
-        `cfg["extra_headers"]["X-Token"] = "two"` after building the Client does not reach it. Deliberate:
-        a privacy decision (policy, approval_ref) must not change under a live client; to change the
-        configuration, build a new Client."""
+    def test_a_nested_change_to_the_callers_config_after_construction_is_seen_as_at_15a6e0f(self):
+        """Audit d844713, row 1: the deep copy of the whole config (re-review O2) is narrowed to
+        "privacy", so `cfg["extra_headers"]["X-Token"] = "two"` after building the Client reaches it,
+        as at 15a6e0f."""
         cfg = {"mode": "mock", "extra_headers": {"X-Token": "one"},
                "privacy": {"policy": None, "approval_ref": "D-1"}}
         client = lc.Client(cfg)
         cfg["extra_headers"]["X-Token"] = "two"
-        self.assertEqual(client.cfg["extra_headers"], {"X-Token": "one"})
-        self.assertEqual(lc.Client(cfg).cfg["extra_headers"], {"X-Token": "two"})
+        self.assertEqual(client.cfg["extra_headers"], {"X-Token": "two"})
 
     def test_a_live_object_in_the_config_is_kept_as_given(self):
         events = []
@@ -367,7 +353,9 @@ class EveryRebuildTrustsOnlyTheClientsOwnConfig(Isolated):
                             "audit": events.append})
         self.assertEqual(client.audit, events.append)
 
-    def test_every_rebuild_refuses_a_mode_the_constructor_refuses(self):
+    def test_every_rebuild_restores_the_mode_as_given(self):
+        """Audit d844713, row 3: no rebuild runs the constructor's mode check; at 15a6e0f `copy.copy`
+        of a Client whose mode attribute was edited kept the edited mode."""
         client = lc.Client({"mode": "live", "provider": "ollama",
                             "privacy": {"policy": str(POLICY), "approval_ref": "D-1"}},
                            transport=capturing_transport)
@@ -376,8 +364,7 @@ class EveryRebuildTrustsOnlyTheClientsOwnConfig(Isolated):
             for how, rebuild in (("copy", copy.copy), ("deepcopy", copy.deepcopy),
                                  ("pickle", lambda c: pickle.loads(pickle.dumps(c)))):
                 with self.subTest(mode=mode, how=how):
-                    with self.assertRaisesRegex(lc.ConfigError, "mode must be"):
-                        rebuild(client)
+                    self.assertEqual(rebuild(client).mode, mode)
         self.assertEqual(SENT, [])
 
 

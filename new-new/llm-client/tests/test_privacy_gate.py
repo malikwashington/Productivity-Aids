@@ -223,8 +223,13 @@ class RequiredLibFileMissing(unittest.TestCase):
             self.assertIn("outbound-privacy", err.getvalue())
 
     def test_every_required_lib_without_its_file_is_config_error(self):
+        """Audit d844713, row 6: no file check before the import any more; a lib that does not import
+        is still ConfigError, through the import's own failure."""
         for lib in ("pricing", "spend", "promptcache"):
-            with self.subTest(lib=lib), mock.patch.dict(lc._LIBS, clear=True), self.broken(lib):
+            with self.subTest(lib=lib), mock.patch.dict(lc._LIBS, clear=True), self.broken(lib), \
+                    mock.patch.dict(sys.modules), mock.patch.object(sys, "path", [p for p in sys.path
+                                                                                    if not p.startswith(str(REAL_ROOT))]):
+                sys.modules.pop(lib, None)
                 with self.assertRaisesRegex(lc.ConfigError, lib):
                     lc._lib(lib)
         with self.broken("outbound-privacy"):       # also after earlier Clients loaded it
