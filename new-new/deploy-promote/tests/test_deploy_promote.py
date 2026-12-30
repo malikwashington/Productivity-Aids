@@ -920,10 +920,10 @@ class RecheckT11Test(unittest.TestCase):
         `evidence: recorded` for a ledger the verifier rejects). Wanted: exit 0 with a readable ledger, or
         exit 3 with `evidence: incomplete`."""
         import subprocess
-        root = MODULE.parents[1]
-        evidence = root / "new-new/deploy-evidence/deploy_evidence.py"
+        from _kitpath import resolve
+        evidence = resolve("deploy-evidence", start=MODULE) / "deploy_evidence.py"
         golden = evidence.parent / "tests/golden_ledger.jsonl"
-        window = root / "new-new/change-window/change-window.example.json"
+        window = resolve("change-window", start=MODULE) / "change-window.example.json"
 
         def call(script, *args):
             return subprocess.run([sys.executable, "-B", str(script)] + [str(a) for a in args],
@@ -959,13 +959,14 @@ class RecheckT11Test(unittest.TestCase):
         new ledger holds the row and verifies."""
         import subprocess
         import time
-        root = MODULE.parents[1]
-        sys.path.insert(0, str(root / "libs/holder-lock"))
-        self.addCleanup(sys.path.remove, str(root / "libs/holder-lock"))
+        from _kitpath import resolve
+        lock_folder = str(resolve("holder-lock", start=MODULE))
+        sys.path.insert(0, lock_folder)
+        self.addCleanup(sys.path.remove, lock_folder)
         from holder_lock.lock import HolderLock
-        evidence = root / "new-new/deploy-evidence/deploy_evidence.py"
+        evidence = resolve("deploy-evidence", start=MODULE) / "deploy_evidence.py"
         golden = evidence.parent / "tests/golden_ledger.jsonl"
-        window = root / "new-new/change-window/change-window.example.json"
+        window = resolve("change-window", start=MODULE) / "change-window.example.json"
         with tempfile.TemporaryDirectory() as folder:
             d = Path(folder).resolve()
             ledger = d / "evidence.jsonl"
