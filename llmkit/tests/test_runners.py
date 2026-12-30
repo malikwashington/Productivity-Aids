@@ -203,13 +203,12 @@ class SendPartsTest(unittest.TestCase):
             runner.send_parts([Json({SECRET: 1, "bob.synthetic@example.test": 2})])
         self.assertEqual(seen, [])
 
-    def test_non_json_values_and_bad_indent_are_refused(self):
-        # Audit: an int key, NaN and a bool indent are accepted again (json.dumps took them
-        # at the base); see AuditRegressionTest.
+    def test_non_json_values_are_refused(self):
+        # Audit: an int key, NaN and any indent json.dumps takes (a bool, a str) are
+        # accepted again; see AuditRegressionTest.
         inner, seen = recording()
         runner = gated(inner, privacy=GATED, who="x")
-        for part in (Json({"a": {SECRET}}), Json({(1, 2): SECRET}),
-                     Json({"a": 1}, indent=SECRET)):
+        for part in (Json({"a": {SECRET}}), Json({(1, 2): SECRET})):
             with self.subTest(value=part.value, indent=part.indent):
                 with self.assertRaises(ValueError):
                     runner.send_parts([part])
@@ -495,10 +494,10 @@ class AuditRegressionTest(unittest.TestCase):
         self.assertEqual(seen, ["Contact: [EMAIL]"])
 
     def test_any_int_indent_is_accepted(self):
-        """Row 13: json.dumps takes any int indent; only a str indent stays refused."""
+        """Row 13: any indent json.dumps takes (an int of any size, a bool, a str) is used."""
         inner, seen = recording()
         runner = gated(inner, privacy=OPT_OUT, who="x")
-        for indent in (9, 12, 0, -1, True):
+        for indent in (9, 12, 0, -1, True, "\t"):
             with self.subTest(indent=indent):
                 runner.send_parts([Json({"a": 1}, indent=indent)])
                 self.assertEqual(seen[-1], json.dumps({"a": 1}, indent=indent))

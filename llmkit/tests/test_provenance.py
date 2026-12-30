@@ -231,13 +231,16 @@ class CliTest(unittest.TestCase):
                          {"claim": "Reach us", "contact": {"[EMAIL]": ["Call:\n[PHONE]"]}})
         self.assertEqual(body["sources"], [[{"bank": "Bank:\n[IBAN]"}], 7])
 
-    def test_values_that_are_not_json_are_kept_as_text_at_emit(self):
+    def test_sources_that_are_not_json_are_kept_as_text_at_emit(self):
         """Audit row 22: the base str()-ed every source; what JSON cannot hold becomes its
-        str() again instead of being refused."""
+        str() again instead of being refused. A text JSON cannot hold is still refused (the
+        base took only a str text; row 29)."""
         items = core.build_worklist([{"text": "t", "sources": [{"a": {1, 2}}]}], {})[0]
         self.assertEqual(items[0]["sources"], [{"a": "{1, 2}"}])
-        items = core.build_worklist([{"text": {1: "x"}.keys(), "sources": ["s"]}], {})[0]
-        self.assertEqual(items[0]["text"], "dict_keys([1])")
+        for text in ({1: "x"}.keys(), float("nan")):
+            with self.subTest(text=text):
+                with self.assertRaises(ValueError):
+                    core.build_worklist([{"text": text, "sources": ["s"]}], {})
 
     def test_cache_key_of_string_statements_is_unchanged(self):
         # Keeping values structured must not invalidate caches built from plain strings.
@@ -419,6 +422,31 @@ class AuditRegressionTest(unittest.TestCase):
         self.assertIn("NaN", prompt)
         out, failures = judge.judge_items(items, fake_judge, attempts=1, log=lambda *_: None)
         self.assertEqual(failures, [])
+
+    def test_sources_that_are_not_a_list_are_sent_as_given(self):
+        """Row 30: an item's sources come from requests.json; the base build_prompt
+        serialized them as given (a string, a dict, a number, null)."""
+        for src in ("see the report", {"k": "v"}, 5, None):
+            with self.subTest(src=src):
+                prompt = judge.build_prompt(src, [{"id": "item-0001", "text": "t"}])
+                body = json.loads(untrusted.unfence(prompt[prompt.rindex("\n<<<U:") + 1:].strip()))
+                self.assertEqual(body["sources"], src)
+                verdicts, problem = judge.judge_batch(src, [{"id": "item-0001", "text": "t"}],
+                                                      fake_judge, attempts=1)
+                self.assertEqual((list(verdicts), problem), (["item-0001"], None))
+
+    def test_a_string_source_is_redacted_as_a_whole(self):
+        """Row 30: a string source passes the gate as one string, so an email in it is
+        redacted (split into characters it went out in clear)."""
+        from llmkit.runners import claude_cli
+        from llmkit.tests.test_runners import FakeRun, POLICY, SECRET
+        run = FakeRun(stdout="{}")
+        runner = claude_cli(cwd=".", run=run, privacy={"policy": POLICY, "approval_ref": "D"})
+        judge.judge_batch(f"see {SECRET}", [{"id": "item-0001", "text": "t"}], runner, attempts=1)
+        sent = run.calls[0][1]["input"]
+        self.assertNotIn(SECRET, sent)
+        body = json.loads(untrusted.unfence(sent[sent.rindex("\n<<<U:") + 1:].strip()))
+        self.assertEqual(body["sources"], "see [EMAIL]")
 
     def test_non_json_sources_are_accepted_again(self):
         """Row 22: the base str()-ed any source; what JSON cannot copy becomes str(source)."""

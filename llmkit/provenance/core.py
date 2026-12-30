@@ -103,7 +103,8 @@ def build_worklist(statements: list, cache: dict) -> tuple[list, dict, dict]:
                 judge; items get opaque ids instead. A text or source that is not a
                 string is kept as a JSON value (a dict, a list, a number), never turned
                 into text here, so the judge's gate redacts each string inside it before
-                anything is serialized; only what JSON cannot hold becomes its str().
+                anything is serialized. A source JSON cannot hold becomes its str(); a
+                text JSON cannot hold raises ValueError.
     items       the judge worklist `[{"id", "text", "sources"}]`, holding only statements
                 whose (text, sources) has no cached verdict.
     mapping     item id -> {"ref", "text", "hash"} for every statement, judged or cached.
@@ -119,7 +120,11 @@ def build_worklist(statements: list, cache: dict) -> tuple[list, dict, dict]:
         if not text or not isinstance(sources, list) or not sources:
             raise ValueError(f"statement {n} needs a non-empty `text` and a non-empty "
                              f"`sources` list: {str(st)[:120]}")
-        text, sources = _json_copy(text), [_json_copy(s) for s in sources]
+        try:        # the base took only a str text; a JSON value is the branch's addition
+            text = json.loads(json.dumps(text, ensure_ascii=False, allow_nan=False))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"statement {n}: `text` must be a JSON value: {exc}") from None
+        sources = [_json_copy(s) for s in sources]
         iid = f"item-{n:04d}"
         hsh = content_hash(text, sources)
         mapping[iid] = {"ref": st.get("ref"), "text": text, "hash": hsh}

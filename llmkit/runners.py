@@ -125,12 +125,9 @@ def render_parts(parts, redact) -> tuple[str, list]:
             continue
         i += 1
         if isinstance(part, Json):
-            indent = part.indent
-            if indent is not None and not isinstance(indent, int):
-                raise ValueError(f"Json indent must be None or an int, got {indent!r}")
             value = redact_json(part.value, redact)
             values.append(value)
-            text = json.dumps(value, indent=indent, ensure_ascii=False)
+            text = json.dumps(value, indent=part.indent, ensure_ascii=False)
             if isinstance(part, FencedJson):
                 fenced = untrusted.fence(text)
                 out.append(redact(part.intro) + untrusted.fence_spec(*untrusted.markers_of(fenced))

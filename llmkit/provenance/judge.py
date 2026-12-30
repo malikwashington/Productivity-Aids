@@ -70,7 +70,7 @@ def build_parts(sources: list, statements: list) -> list:
             "id, each matching this schema:\n",
             Json(VERDICT_SCHEMA),
             "\n\n",
-            FencedJson({"sources": list(sources), "statements": texts},
+            FencedJson({"sources": sources, "statements": texts},
                        intro="The sources and statements are in one data fence: ")]
 
 
