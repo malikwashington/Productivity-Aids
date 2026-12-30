@@ -82,7 +82,7 @@
 ```json
 {
   "profiles": {
-    "core":          {"os": "ubuntu-latest",  "python": ["3.9", "3.14"], "pip": [], "steps": ["registry", "path-lint", "links", "tests", "integration"], "suites": "*"},
+    "core":          {"os": "ubuntu-24.04",   "python": ["3.9", "3.14"], "pip": [], "steps": ["registry", "path-lint", "links", "tests", "integration"], "suites": "*"},
     "optional-deps": {"os": "ubuntu-latest",  "python": ["3.14"], "pip": ["sqlglot", "openpyxl", "numpy", "boto3", "PyYAML"], "steps": ["tests"], "suites": ["<filled in Step 3>"]},
     "windows":       {"os": "windows-latest", "python": ["3.14"], "pip": [], "steps": ["tests"], "suites": ["<filled in Step 3>"]}
   },

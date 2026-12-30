@@ -1,6 +1,6 @@
 {
   "profiles": {
-    "core":          {"os": "ubuntu-latest",  "python": ["3.9", "3.14"], "pip": [], "steps": ["registry", "path-lint", "links", "tests", "integration"], "suites": "*"},
+    "core":          {"os": "ubuntu-24.04",   "python": ["3.9", "3.14"], "pip": [], "steps": ["registry", "path-lint", "links", "tests", "integration"], "suites": "*"},
     "optional-deps": {"os": "ubuntu-latest",  "python": ["3.14"], "pip": ["sqlglot", "openpyxl", "numpy", "boto3", "PyYAML"], "steps": ["tests"],
                       "suites": ["agent-loop", "change-window", "claude-hooks", "dq-assert", "lineage", "llmkit", "recon", "reference-compare", "report-profile", "report-registry"]},
     "windows":       {"os": "windows-latest", "python": ["3.14"], "pip": [], "steps": ["tests"],
