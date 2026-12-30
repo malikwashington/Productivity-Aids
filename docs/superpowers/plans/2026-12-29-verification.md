@@ -87,8 +87,8 @@
     "windows":       {"os": "windows-latest", "python": ["3.14"], "pip": [], "steps": ["tests"], "suites": ["<filled in Step 3>"]}
   },
   "commands": {
-    "node-reports": {"os": "ubuntu-latest", "node": "22", "run": ["cd reports/finance && npm install --no-package-lock --no-audit --no-fund && npm test", "cd reports/root-cause && npm install --no-package-lock --no-audit --no-fund && npm test", "cd reports/md2docx && npm ci && npm test"]},
-    "evidence":     {"os": "ubuntu-latest", "node": "22", "python": "3.14", "pip": ["boto3"], "run": ["cd evidence-fetchers && npm install --no-package-lock --no-audit --no-fund", "cd evidence-fetchers && node fetch_object_ddl.js --selftest", "cd evidence-fetchers && node validate_metric.js --selftest", "cd evidence-fetchers && node snapshot_catalog.js --selftest", "cd evidence-fetchers && python fetch_glue_job_runs.py --selftest"]}
+    "node-reports": {"os": "ubuntu-latest", "node": "22", "run": ["cd reports/finance && npm ci && npm test", "cd reports/root-cause && npm ci && npm test", "cd reports/md2docx && npm ci && npm test"]},
+    "evidence":     {"os": "ubuntu-latest", "node": "22", "python": "3.14", "pip": ["boto3"], "run": ["cd evidence-fetchers && npm ci", "cd evidence-fetchers && node fetch_object_ddl.js --selftest", "cd evidence-fetchers && node validate_metric.js --selftest", "cd evidence-fetchers && node snapshot_catalog.js --selftest", "cd evidence-fetchers && python fetch_glue_job_runs.py --selftest"]}
   }
 }
 ```

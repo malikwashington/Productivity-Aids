@@ -79,8 +79,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
-      - run: "cd reports/finance && npm install --no-package-lock --no-audit --no-fund && npm test"
-      - run: "cd reports/root-cause && npm install --no-package-lock --no-audit --no-fund && npm test"
+      - run: "cd reports/finance && npm ci && npm test"
+      - run: "cd reports/root-cause && npm ci && npm test"
       - run: "cd reports/md2docx && npm ci && node --test test/*.test.js"
   evidence:
     runs-on: "ubuntu-latest"
@@ -97,7 +97,7 @@ jobs:
           python-version: "3.14"
           allow-prereleases: true
       - run: "python -m pip install boto3"
-      - run: "cd evidence-fetchers && npm install --no-package-lock --no-audit --no-fund"
+      - run: "cd evidence-fetchers && npm ci"
       - run: "cd evidence-fetchers && node fetch_object_ddl.js --selftest"
       - run: "cd evidence-fetchers && node validate_metric.js --selftest"
       - run: "cd evidence-fetchers && node snapshot_catalog.js --selftest"
