@@ -663,7 +663,9 @@
     },
     "registry": {
       "depends_on": [],
-      "exports": {},
+      "exports": {
+        "ci_matrix": "ci_matrix.py"
+      },
       "optional_depends_on": [],
       "path": "guardrails/registry"
     },

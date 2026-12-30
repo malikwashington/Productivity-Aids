@@ -1,3 +1,4 @@
 {
-  "name": "registry"
+  "name": "registry",
+  "exports": {"ci_matrix": "ci_matrix.py"}
 }
