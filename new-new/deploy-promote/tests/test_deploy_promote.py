@@ -534,7 +534,7 @@ class FixRound3Test(unittest.TestCase):
                             GOOD, "prod", approvers, who, "", committer)
         return dict((g, (ok, d)) for g, ok, d in gates)["approvals"]
 
-    def test_round4_spellings_of_the_committer_do_not_approve(self):
+    def test_round4_other_spellings_of_the_committer_are_other_approvers(self):
         """Names are compared exactly, as at 15a6e0f: another spelling is another asserted name."""
         ok, detail = self._approvals_gate(["dev-1"], committer="dev-1")
         self.assertFalse(ok, detail)
@@ -558,7 +558,7 @@ class FixRound3Test(unittest.TestCase):
             self.assertTrue(self._approvals_gate([spelling], committer="dev-1")[0], spelling)
         self.assertTrue(self._approvals_gate(["dev\x001"], committer="dev1")[0])
 
-    def test_round4_spellings_of_one_approver_count_once(self):
+    def test_round4_spellings_of_one_approver_count_separately(self):
         """Distinct names are counted as given (stripped), as at 15a6e0f."""
         ok, detail = self._approvals_gate(["Alice", "alice\u200b", "ALICE"], need=3)
         self.assertTrue(ok, detail)
@@ -668,20 +668,20 @@ class CoverageTest(unittest.TestCase):
         self.assert_distinct("d\u0435v-1", "dev-1")
 
     # -- names are compared exactly, as at 15a6e0f: no spelling is merged
-    def test_pin_sharp_s_merges_with_ss(self):
+    def test_pin_sharp_s_is_distinct_from_ss(self):
         self.assert_distinct("stra\u00dfe", "strasse")
 
-    def test_pin_kelvin_sign_merges_with_k(self):
+    def test_pin_kelvin_sign_is_distinct_from_k(self):
         self.assert_distinct("\u212aim", "kim")
 
-    def test_pin_final_sigma_merges_with_sigma(self):
+    def test_pin_final_sigma_is_distinct_from_sigma(self):
         self.assert_distinct("\u03c3\u03b1\u03c2", "\u03c3\u03b1\u03c3")
 
-    def test_pin_zero_width_joiner_is_ignored(self):
+    def test_pin_zero_width_joiner_makes_a_distinct_name(self):
         self.assert_distinct("dev\u200d-1", "dev-1")
 
     # -- the "@" suffix
-    def test_pin_email_domain_made_of_time_characters_is_refused(self):
+    def test_pin_email_domain_made_of_time_characters_is_a_name(self):
         """As at 15a6e0f, 'bob@z.t' is a name: only a suffix that starts YYYY-MM-DDT is read as a time."""
         self.assertEqual(dp.parse_approval("bob@z.t"), ("bob@z.t", None))
 
@@ -988,10 +988,14 @@ class AuditT11Test(unittest.TestCase):
                            "who": "ops", "when": (start + datetime.timedelta(hours=i)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                            "action": "deploy", "result": "healthy", "detail": "deploy and smoke exit 0"}
                     f.write(json.dumps(row, sort_keys=True) + "\n")
-            self.assertEqual(ledger.stat().st_size, 1048173)
+            # The limit leaves room for this deploy's row plus 144 bytes, as in the proof (403 bytes there):
+            # the row fits, a second row of any ledger shape (the old evidence row was 243 bytes) does not.
+            deploy_row = dp.entry("dev", "a" * 64, "", "ops", "deploy", "healthy", "deploy and smoke exit 0")
+            room = len(json.dumps(deploy_row, sort_keys=True) + "\n") + 144
+            limit = ledger.stat().st_size + room
 
             def quota():
-                resource.setrlimit(resource.RLIMIT_FSIZE, (1048576, 1048576))
+                resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
 
             run_ = subprocess.run([sys.executable, "-B", str(script), "apply", "--config", str(config),
                                    "--artifact", "a" * 64, "--to", "dev", "--who", "ops", "--no-hooks", "--apply"],
