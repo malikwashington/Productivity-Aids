@@ -2,8 +2,10 @@
 one reported cost the same way: the same exact Decimal, or both unpriced (None).
 
 The two copies agree on every input class a provider adapter returns today (llm-client returns a float).
-The final review of the reliability branch (C1) found four classes on which they disagree; each is an
-expected failure below, until the two copies become one module.
+The final review of the reliability branch (C1) found four classes on which they disagree, and the audit
+round (lanes t7-10 and t9-14) left seven more: each copy reads those as its own module did at 15a6e0f,
+except where its inventory keeps a check (llm-eval rows 1-2 of inventory-t7-10.md; agent-loop rows 2-3 of
+inventory-t9-14.md). Each is an expected failure below, until the two copies become one module.
 """
 import decimal
 import importlib.util
@@ -41,10 +43,42 @@ class MoneyRuleSeam(unittest.TestCase):
         return f"an int of {x.bit_length()} bits" if isinstance(x, int) and x.bit_length() > 4000 else repr(x)
 
     def test_the_two_copies_agree_on_every_ordinary_cost(self):
-        for cost in (None, True, False, 0, 1, 7, 10 ** 6, 0.0, 0.1, 0.1 + 0.2, 1e-9, 2.5, 1e300,
-                     float("nan"), float("inf"), float("-inf"), -1, -0.5, "0.1", "", Fraction(1, 10), [0.1]):
+        for cost in (None, 0, 1, 7, 10 ** 6, 0.0, 0.1, 0.1 + 0.2, 1e-9, 2.5, 1e300, "0.1", "", Fraction(1, 10),
+                     [0.1]):
             with self.subTest(cost=cost):
                 self.assert_agree(cost)
+
+    # Audit round disagreements. Wanted: the two copies agree. Today agent-loop prices each of these as a
+    # Decimal (its base summed them as floats; with max_cost_usd set it still treats a NaN or negative cost
+    # as unpriced, inventory-t9-14 rows 2-3), and llm-eval reads each as unpriced (inventory-t7-10 rows 1-2:
+    # a bool, negative, NaN or infinite cost would hide or invent spend in the run's totals).
+    @unittest.expectedFailure
+    def test_a_true_cost(self):
+        self.assert_agree(True)
+
+    @unittest.expectedFailure
+    def test_a_false_cost(self):
+        self.assert_agree(False)
+
+    @unittest.expectedFailure
+    def test_a_nan_cost(self):
+        self.assert_agree(float("nan"))
+
+    @unittest.expectedFailure
+    def test_an_infinite_cost(self):
+        self.assert_agree(float("inf"))
+
+    @unittest.expectedFailure
+    def test_a_negative_infinite_cost(self):
+        self.assert_agree(float("-inf"))
+
+    @unittest.expectedFailure
+    def test_a_negative_int_cost(self):
+        self.assert_agree(-1)
+
+    @unittest.expectedFailure
+    def test_a_negative_float_cost(self):
+        self.assert_agree(-0.5)
 
     @unittest.expectedFailure
     def test_a_decimal_cost(self):
