@@ -235,6 +235,25 @@ class KitLabelFollowsRegistryTest(unittest.TestCase):
         self.assertFalse(ours.exists(), "the module's __pycache__ should be cleaned")
         self.assertTrue((theirs / "y.pyc").is_file(), "an unregistered folder's __pycache__ must be left alone")
 
+    # Known gap (P-12 adversary F2): scrub replaces the root as a plain prefix; remove the decorator when it stops at a path boundary.
+    @unittest.expectedFailure
+    def test_scrub_replaces_the_root_only_at_a_path_boundary(self):
+        sibling = str(run_all.KIT) + "s" + os.sep + "script.py"
+        self.assertFalse(run_all.scrub(sibling).startswith("<kit>s"), run_all.scrub(sibling))
+
+    def test_kit_label_wins_over_home_when_the_kit_is_under_home(self):
+        got = run_all.scrub(str(run_all.KIT / "a" / "b.py"))
+        self.assertIn(got, ("<kit>" + os.sep + "a" + os.sep + "b.py", "<kit>/a/b.py"))
+
+    def test_the_runners_own_pycache_is_removed_after_a_run(self):
+        root, runner = self.make_tree()
+        self.add_failing_module(root)
+        own = runner / "__pycache__"
+        own.mkdir()
+        (own / "z.pyc").write_bytes(b"")
+        self.run_runner(root, runner)
+        self.assertFalse(own.exists(), "the runner's own __pycache__ should be cleaned")
+
     def test_without_a_registry_scrub_replaces_the_runners_parent_folder(self):
         root, runner = self.make_tree()
         code = ("import sys; sys.path.insert(0, %r); import run_all; "
