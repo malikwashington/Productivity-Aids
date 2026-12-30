@@ -19,8 +19,26 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def module_dir(name):
+    """Folder of a registered module, from the nearest registry.json above this file.
+
+    Falls back to the sibling folder under ROOT when there is no registry or the
+    name is not in it (the utilities folder copied on its own).
+    """
+    for parent in Path(__file__).resolve().parents:
+        reg = parent / 'registry.json'
+        if reg.is_file():
+            try:
+                entry = json.loads(reg.read_text(encoding='utf-8'))['modules'][name]
+                return parent / entry['path']
+            except (OSError, ValueError, KeyError, TypeError):
+                break
+    return ROOT / name
+
+
 def load(rel, name):
-    spec = importlib.util.spec_from_file_location(name, ROOT / rel)
+    folder, _, script = rel.partition('/')
+    spec = importlib.util.spec_from_file_location(name, module_dir(folder) / script)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
