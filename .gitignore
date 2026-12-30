@@ -32,3 +32,28 @@ new-new/**/.env.local
 # Working notes for the capability extraction. They cite source paths, so only
 # the abstracted result in new-v3/capabilities/ is published.
 new-v3/mining/
+# The same env-file rules for every destination folder of the restructure
+ai/**/.env
+ai/**/.env.local
+data/**/.env
+data/**/.env.local
+privacy/**/.env
+privacy/**/.env.local
+security/**/.env
+security/**/.env.local
+guardrails/**/.env
+guardrails/**/.env.local
+delivery/**/.env
+delivery/**/.env.local
+testing/**/.env
+testing/**/.env.local
+orchestration/**/.env
+orchestration/**/.env.local
+reporting/**/.env
+reporting/**/.env.local
+finance/**/.env
+finance/**/.env.local
+scaffolding/**/.env
+scaffolding/**/.env.local
+kit/**/.env
+kit/**/.env.local
