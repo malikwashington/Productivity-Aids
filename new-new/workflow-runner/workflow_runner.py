@@ -32,19 +32,9 @@ Step fields:
                       which keeps the retry.
                       An irreversible step must have an approval among its transitive needs.
     dedupes           true = the destination deduplicates on the key the runner passes, so an ambiguous
-                      failure is retried anyway. Must be the JSON boolean true or false; any other value
-                      is a validation error, and so is true on a step that is not cmd or python (the
-                      runner passes no key to it). For a python step the target must declare
-                      idempotency_key, or run/resume refuses the workflow (WorkflowError naming the
-                      step); every attempt checks again the callable it is about to call, and raises
-                      NotApplied without calling it if that callable does not declare the key. This check
-                      is a preflight, with these costs: the target module of every such step is
-                      imported before any step runs, so its import side effects happen before approvals
-                      and earlier steps; an import failure stops the run (exit 2) even if that step is
-                      never reached; a module that an earlier step generates cannot be used with
-                      dedupes; and the check runs again on every resume.
+                      failure is retried anyway (any other value: not dedupes).
 The key is passed only to a cached step (non-read effect, or an idempotency_key): to cmd as env
-WORKFLOW_IDEMPOTENCY_KEY, to python as keyword idempotency_key, and only if the callable actually called
+WORKFLOW_IDEMPOTENCY_KEY unless the step's own env sets it to a non-empty value, to python as keyword idempotency_key, and only if the callable actually called
 (its own signature, not followed through __wrapped__) declares it as a keyword-passable parameter.
 A bare **kwargs is not a declaration. An uncached read step never gets a key.
 Templates: "{{params.x}}", "{{steps.<id>.output.<key>}}", "{{steps.<id>.status}}", "{{run.id}}".
@@ -298,11 +288,6 @@ def validate(wf) -> list:
                         errs.append(f"{sid}: '{tid}' is in {side} so it must list '{sid}' in needs")
         if t == "approval" and effect_of(s) == "irreversible":
             errs.append(f"{sid}: an approval step cannot itself be irreversible")
-        if "dedupes" in s and not isinstance(s["dedupes"], bool):
-            errs.append(f"{sid}: dedupes must be the JSON boolean true or false, not {s['dedupes']!r}")
-        elif s.get("dedupes") is True and t not in ("cmd", "python"):
-            errs.append(f"{sid}: dedupes is valid only on a cmd or python step, where the runner delivers the "
-                        f"key; a {t} step gets no key, so its destination cannot deduplicate")
         of = s.get("on_fail", "stop")
         if not (of in ("stop", "continue") or goto_target(s)):
             errs.append(f"{sid}: on_fail must be stop | continue | goto:<step-id>")
@@ -541,7 +526,6 @@ class Runner:
         errs = validate(self.wf)
         if errs:
             raise WorkflowError("invalid workflow:\n  " + "\n  ".join(errs))
-        self.check_dedupes_targets()
         run_id = run_id or dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S-") + uuid.uuid4().hex[:6]
         if self.state.run(run_id):
             raise WorkflowError(f"run '{run_id}' exists - use resume")
@@ -565,25 +549,11 @@ class Runner:
                 raise WorkflowError(f"--force {sorted(force)[0]}: run is {run['status']}, no step is needs_review")
             self.log(f"run {run_id} already {run['status']}")
             return run["status"]
-        self.check_dedupes_targets()
         self.force_run, self.force = run_id, frozenset(force or ())
         try:
             return self.resume_run(run_id)
         finally:  # however the resume ends, the force does not outlive it
             self.force_run, self.force = None, frozenset()
-
-    def check_dedupes_targets(self):
-        """A python step with "dedupes": true must have a target that declares idempotency_key."""
-        for s in self.wf["steps"]:
-            if s.get("dedupes") is True and s.get("type") == "python":
-                try:
-                    fn = self.load_target(s["target"])
-                except Exception as exc:
-                    raise WorkflowError(f"{s['id']}: \"dedupes\": true but target {s['target']} cannot be "
-                                        f"loaded to check it: {type(exc).__name__}: {exc}") from None
-                if not declares_keyword(fn, "idempotency_key"):
-                    raise WorkflowError(f"{s['id']}: \"dedupes\": true but {s['target']} does not declare an "
-                                        f"idempotency_key parameter, so the destination cannot deduplicate")
 
     def load_target(self, target):
         mod_name, fn_name = target.split(":")
@@ -842,7 +812,7 @@ class Runner:
         t, timeout = step["type"], step.get("timeout")
         if t == "cmd":
             env = dict(os.environ, **{k: str(v) for k, v in inp["env"].items()})
-            if key:
+            if key and inp["env"].get("WORKFLOW_IDEMPOTENCY_KEY") in (None, ""):  # the step's own value wins
                 env["WORKFLOW_IDEMPOTENCY_KEY"] = key
             cwd = inp["cwd"] or str(Path(self.wf["_path"]).parent)
             try:
@@ -869,12 +839,8 @@ class Runner:
             return out
         if t == "python":
             fn = self.load_target(inp["target"])
-            kwargs = dict(inp["args"])
-            declares = declares_keyword(fn, "idempotency_key")
-            if step.get("dedupes") is True and not declares:  # checked on the callable about to be called
-                raise NotApplied(f"\"dedupes\": true but {inp['target']} as loaded for this attempt does not "
-                                 "declare an idempotency_key parameter; it was not called")
-            if key and declares:
+            kwargs = {**inp["args"]}  # a mapping, as fn(**args) requires; a list is not turned into one
+            if key and declares_keyword(fn, "idempotency_key"):
                 kwargs["idempotency_key"] = key
             return self.with_timeout(lambda: fn(**kwargs), timeout)
         if t == "llm":

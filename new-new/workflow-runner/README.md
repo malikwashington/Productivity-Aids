@@ -72,7 +72,7 @@ Copy `workflow-runner.example.json`. Step fields:
 | `timeout` | seconds per attempt; for an approval, the decision deadline |
 | `effect` | `read`, `write` or `irreversible`. Default `write` for cmd/python, `read` otherwise. Only `write`/`irreversible` (or any step with an `idempotency_key`) are cached |
 | `idempotency_key` | template whose rendered value, with the step id, forms the key, e.g. `publish-{{params.env}}-{{steps.build.output.json.artifact}}`. Cross-run: the same key in another run reuses the recorded output. Omit it and the key includes the run id, so each run executes the step again |
-| `dedupes` | `true`: the destination deduplicates on the idempotency key the runner passes (env `WORKFLOW_IDEMPOTENCY_KEY` for `cmd`; keyword `idempotency_key` for `python`). Such a step keeps retrying after an ambiguous failure. Valid only on `cmd` and `python` steps: on any other type the runner passes no key, so `dedupes: true` there is a validation error. A `python` step with `dedupes: true` whose target does not declare an `idempotency_key` parameter is refused by `run`/`resume` (exit 2, naming the step), and every attempt checks again the callable it is about to call: if that one does not declare the key, it is not called and the attempt raises `NotApplied` |
+| `dedupes` | `true`: the destination deduplicates on the idempotency key the runner passes (env `WORKFLOW_IDEMPOTENCY_KEY` for `cmd`; keyword `idempotency_key` for `python`). Such a step keeps retrying after an ambiguous failure. Any other value means not dedupes |
 | `on_fail` | `stop` (default), `continue` (dependents skipped, others carry on), `goto:<id>` (run that step and its descendants, then stop) |
 | `handler` | `true`: the step only ever runs as a goto target (rollback, cleanup, alert) |
 
@@ -111,14 +111,9 @@ problems, 2 bad input or config.
   exit, such as a lost reply after the call went out, leaves the effect `started` and the step
   `needs_review`; recover with `resume --force <step>`. Set `"dedupes": true` when the destination
   deduplicates on the key, to keep the retry.
-- **The `dedupes` check is a preflight.** `run` and `resume` check every `python` step with
-  `"dedupes": true` before any step runs, so nothing runs if the workflow is misconfigured. The
-  costs: the target module of every such step is imported before any step runs, so its import side
-  effects happen before approvals and earlier steps; an import failure stops the run (exit 2) even if
-  that step is never reached; a module that an earlier step generates cannot be used with
-  `dedupes`; and the check runs again on every resume.
 - **Who gets the key.** Only a cached step (a `write`/`irreversible` effect, or a declared
-  `idempotency_key`) gets one; an uncached read step never does. A `python` target gets the keyword
+  `idempotency_key`) gets one; an uncached read step never does. A `cmd` step whose own `env` sets
+  `WORKFLOW_IDEMPOTENCY_KEY` to a non-empty value gets that value instead. A `python` target gets the keyword
   `idempotency_key` only if the function actually called declares it by name (keyword-only or
   ordinary parameter). Its own signature is used, not the one behind a decorator's `__wrapped__`, and
   a bare `**kwargs` does not count, since it may forward the keyword to code that rejects it.
