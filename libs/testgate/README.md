@@ -40,4 +40,4 @@ Judge a test run by what ran, and prove a check can fail. Package `testgate`; de
 
 ## Copied files
 
-`_kitpath.py` and `tests/_libpath.py` are copies of the registry's bootstrap files, kept identical by the drift groups `kitpath` and `libpath` in `new-new/_integration/golden-drift.json`. They are how this lib finds `ground-rules` by name, from the package and from its tests, without a path literal.
+`_kitpath.py` and `tests/_libpath.py` are copies of the registry's bootstrap files, kept identical by the drift groups `kitpath` and `libpath` in `kit/system_tests_runner/golden-drift.json`. They are how this lib finds `ground-rules` by name, from the package and from its tests, without a path literal.

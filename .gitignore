@@ -25,8 +25,8 @@ Thumbs.db
 new-new/**/.env
 new-new/**/.env.local
 
-# Generated outputs (for example new-new/_integration/out/RESULTS.md)
-/new-new/_integration/out/
+# Generated outputs (for example kit/system_tests_runner/out/RESULTS.md)
+/kit/system_tests_runner/out/
 /out/
 
 # Working notes for the capability extraction. They cite source paths, so only
