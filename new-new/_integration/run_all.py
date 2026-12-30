@@ -48,7 +48,9 @@ from _kitpath import _find_registry, resolve  # noqa: E402
 
 KIT = HERE.parent
 RAN_RE = re.compile(r"^Ran (\d+) tests? in", re.M)
-SKIP_RE = re.compile(r"^(.+?) \.\.\. skipped ('.*'|\".*\")\s*$", re.M)
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+TEST_HEAD_RE = re.compile(r"^(\S+ \([^()\s]+\))(?: \.\.\. |$)")
+SKIP_STATUS_RE = re.compile(r"(?:^|\.\.\. )skipped ('.*'|\".*\")\s*$")
 SUMMARY_RE = re.compile(r"^(OK|FAILED)(?: \((.*)\))?\s*$", re.M)
 NODE_PASS_RE = re.compile(r"^(?:#|ℹ) pass (\d+)", re.M)
 NODE_FAIL_RE = re.compile(r"^(?:#|ℹ) fail (\d+)", re.M)
@@ -124,13 +126,22 @@ def parse_unittest(rc, out):
 
 def skip_lines(module: str, out: str) -> list[str]:
     """One `SKIP <module>\\t<test>\\t<reason>` line per test that `unittest -v` output reports as skipped."""
-    lines = []
-    for test, reason in SKIP_RE.findall(out):
+    lines, test = [], ""
+    # A test's id line can be followed by a docstring line or stderr noise before its
+    # status, so the id is remembered from the line that opens the test.
+    for line in ANSI_RE.sub("", out).splitlines():
+        head = TEST_HEAD_RE.match(line)
+        if head:
+            test = head.group(1)
+        status = SKIP_STATUS_RE.search(line)
+        if not status or not test:
+            continue
+        reason, test_id, test = status.group(1), test, ""
         try:
             reason = ast.literal_eval(reason)
         except (ValueError, SyntaxError):
             pass
-        clean = [re.sub(r"[\t\r\n]", " ", str(part)) for part in (module, test, reason)]
+        clean = [re.sub(r"[\t\r\n]", " ", str(part)) for part in (module, test_id, reason)]
         lines.append("SKIP " + "\t".join(clean))
     return lines
 

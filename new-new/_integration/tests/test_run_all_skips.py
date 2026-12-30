@@ -1,3 +1,5 @@
+import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -32,6 +34,36 @@ class SkipLinesTest(unittest.TestCase):
         self.assertEqual(argv[argv.index("discover") + 1], "-v")
         self.assertEqual(run_all.py_cmd("python -m unittest x")[-2:], ["-v", "x"])
         self.assertEqual(run_all.py_cmd("python -m unittest -v x").count("-v"), 1)
+
+    def run_snippet(self, code, **env):
+        e = dict(os.environ, **{"PYTHON_COLORS": "0", **env})
+        p = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True,
+                           env=e, timeout=60)
+        return p.stdout + p.stderr
+
+    SUITE = ("import unittest,logging\nclass T(unittest.TestCase):\n"
+             " def test_excel(self):\n  %s\n  self.skipTest('needs Excel')\n"
+             "unittest.main(verbosity=2)")
+
+    def test_stderr_noise_between_id_and_status(self):
+        out = self.run_snippet(self.SUITE % 'logging.warning("Excel driver unavailable")')
+        self.assertEqual(run_all.skip_lines("m", out),
+                         ["SKIP m\t" + out.partition(" ... ")[0] + "\tneeds Excel"])
+        self.assertIn("test_excel", out.partition(" ... ")[0])
+
+    def test_docstring_does_not_replace_the_id(self):
+        code = ("import unittest\nclass T(unittest.TestCase):\n def test_doc(self):\n"
+                "  '''First docstring line.'''\n  self.skipTest('why')\nunittest.main(verbosity=2)")
+        got = run_all.skip_lines("m", self.run_snippet(code))
+        self.assertEqual(len(got), 1, got)
+        self.assertRegex(got[0], r"^SKIP m\ttest_doc \([^)]*\)\twhy$")
+
+    def test_colour_codes_around_skipped(self):
+        out = self.run_snippet(self.SUITE % "pass", PYTHON_COLORS="1")
+        self.assertEqual(run_all.skip_lines("m", out),
+                         ["SKIP m\t" + out.partition(" ... ")[0] + "\tneeds Excel"])
+        coloured = "test_b (t.T.test_b) ... \x1b[1;33mskipped 'x'\x1b[0m\n"
+        self.assertEqual(run_all.skip_lines("m", coloured), ["SKIP m\ttest_b (t.T.test_b)\tx"])
 
 
 if __name__ == "__main__":
