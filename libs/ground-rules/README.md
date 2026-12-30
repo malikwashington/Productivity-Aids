@@ -48,7 +48,7 @@ python3 -B -m unittest discover -s libs/ground-rules/tests -t libs/ground-rules
 
 `tests/` is a package so that `-t libs/<lib>` works. Its `__init__.py` puts the folder on `sys.path`, so test files can `import _libpath` under either top level (check_all imports it from the repo root).
 
-`tests/_libpath.py` is a copied helper, with the reason being the registry bootstrap. Each lib copies it verbatim into its own `tests/` and adds the copy to the drift group `libpath` in `kit/system_tests_runner/golden-drift.json`. golden-run refuses a group with fewer than two files, so the first lib to copy it creates the group:
+`tests/_libpath.py` is a copied helper, with the reason being the registry bootstrap. Each lib copies it verbatim into its own `tests/` and adds the copy to the drift group `libpath` in `new-new/_integration/golden-drift.json`. golden-run refuses a group with fewer than two files, so the first lib to copy it creates the group:
 
 ```json
 {"name": "libpath", "canonical": "ground-rules:tests/_libpath.py",

@@ -406,7 +406,7 @@
       "depends_on": [],
       "exports": {},
       "optional_depends_on": [],
-      "path": "kit/system_tests_runner"
+      "path": "new-new/_integration"
     },
     "kb-id": {
       "depends_on": [],
