@@ -125,7 +125,7 @@ class CheckAllTests(unittest.TestCase):
 
     def test_tools_are_found_by_registry_name(self):
         modules = json.loads((REPO_ROOT / "registry.json").read_text(encoding="utf-8"))["modules"]
-        for name, rel in (("integration", "run_all.py"), ("devtools", "run_tests.py"),
+        for name, rel in ((check_all.RUNNER, "run_all.py"), ("devtools", "run_tests.py"),
                           ("markdown-checks", "check-body-links.py"), ("registry", "path_lint.py")):
             self.assertEqual(check_all.tool(name, rel), REPO_ROOT / modules[name]["path"] / rel)
             self.assertTrue(check_all.tool(name, rel).is_file())
@@ -133,13 +133,25 @@ class CheckAllTests(unittest.TestCase):
             check_all.tool("no-such-module", "x.py")
 
     def test_integration_suite_is_not_run_twice(self):
-        self.module("integration", "integration", self.CLEAN)
+        self.module(check_all.RUNNER, check_all.RUNNER, self.CLEAN)
         self.module("alpha", "alpha", self.CLEAN)
-        self.write_registry({"integration": self.entry("integration"), "alpha": self.entry("alpha")})
+        self.write_registry({check_all.RUNNER: self.entry(check_all.RUNNER), "alpha": self.entry("alpha")})
         code, out = run_cli("--root", str(self.root), "--only", "tests")
         self.assertEqual(code, 0, out)
         self.assertIn("tests: alpha", out)
-        self.assertNotIn("tests: integration", out)
+        self.assertNotIn("tests: " + check_all.RUNNER, out)
+
+    def test_tests_step_skips_the_runner_by_its_registry_name_not_by_the_step_name(self):
+        # RUNNER is the runner's registry name; "integration" is only the step's name, so a module that happens
+        # to be called "integration" is an ordinary suite once the runner has another name
+        self.module("runner-home", "runner-home", self.CLEAN)
+        self.module("integration", "integration", self.CLEAN)
+        self.write_registry({"runner-home": self.entry("runner-home"), "integration": self.entry("integration")})
+        with mock.patch.object(check_all, "RUNNER", "runner-home"):
+            code, out = run_cli("--root", str(self.root), "--only", "tests")
+        self.assertEqual(code, 0, out)
+        self.assertIn("tests: integration", out)
+        self.assertNotIn("tests: runner-home", out)
 
 
 
@@ -430,13 +442,37 @@ class ProfileTests(unittest.TestCase):
         stub = self.root / "stub_run_all.py"
         stub.write_text("import sys\nfor line in %r:\n    print(line)\n" % (list(lines),), encoding="utf-8")
         real = check_all.tool
-        patcher = mock.patch.object(check_all, "tool", lambda name, rel: stub if name == "integration" else real(name, rel))
+        patcher = mock.patch.object(check_all, "tool", lambda name, rel: stub if name == check_all.RUNNER else real(name, rel))
         patcher.start()
         self.addCleanup(patcher.stop)
 
     def integration_root(self):
-        self.module("integration", self.CLEAN)
+        self.module(check_all.RUNNER, self.CLEAN)
         self.profiles(p=profile(steps=["integration"]))
+
+    def test_integration_step_runs_the_runner_registered_under_runner(self):
+        self.module("runner-home", self.CLEAN)
+        self.profiles(p=profile(steps=["integration"]))
+        asked = []
+        stub = self.root / "stub_run_all.py"
+        stub.write_text("print('SKIPS python=0'); print('TOTAL  3 0 0 0.1')\n", encoding="utf-8")
+
+        def fake_tool(name, rel):
+            asked.append((name, rel))
+            return stub
+        with mock.patch.object(check_all, "RUNNER", "runner-home"), mock.patch.object(check_all, "tool", fake_tool):
+            code, out, err = self.cli()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual([n for n, rel in asked if rel == "run_all.py"], ["runner-home"])
+        self.assertIn("integration", out)
+
+    def test_profile_listing_the_runner_among_its_suites_is_refused(self):
+        self.module("runner-home", self.CLEAN)
+        self.profiles(p=profile(suites=["runner-home"]))
+        with mock.patch.object(check_all, "RUNNER", "runner-home"):
+            code, out, err = self.cli()
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("runner-home", err)
 
     def test_integration_skips_are_checked(self):
         self.integration_root()
@@ -498,14 +534,14 @@ class ProfileTests(unittest.TestCase):
         root = self.root / "f2"
         root.mkdir()
         shutil.copy(REPO_ROOT / "check_all.py", root)
-        for name in ("registry", "integration", "golden-run", "example"):
+        for name in ("registry", check_all.RUNNER, "golden-run", "example"):
             (root / name).mkdir()
             manifest = {"name": name}
             if name == "example":
                 manifest.update({"forge": True, "tests": "python -m unittest discover -s tests"})
             (root / name / "module.json").write_text(json.dumps(manifest), encoding="utf-8")
         for filename in ("run_all.py", "_kitpath.py"):
-            shutil.copy(REPO_ROOT / "new-new" / "_integration" / filename, root / "integration")
+            shutil.copy(REPO_ROOT / "new-new" / "_integration" / filename, root / check_all.RUNNER)
         (root / "example" / "tests").mkdir()
         (root / "example" / "tests" / "test_basic.py").write_text(
             "import unittest\nclass T(unittest.TestCase):\n    def test_basic(self): pass\n", encoding="utf-8")
@@ -721,6 +757,14 @@ class AllowlistApiTests(unittest.TestCase):
         with contextlib.redirect_stderr(err):
             self.assertIsNone(check_all.read_allowed_skips(a, {"p": profile()}, {"a": {"path": "a"}}))
         self.assertIn("p | b | x | why", err.getvalue())
+
+    def test_allowed_skips_accept_the_integration_step_without_a_module_of_that_name(self):
+        # "integration" in the suite field is the step's name; the runner may be registered as anything
+        a = self.dir / "a.txt"
+        a.write_text("* | integration | x | why\n", encoding="utf-8")
+        reg = {"a": {"path": "a"}, "runner-home": {"path": "r"}}
+        self.assertNotIn("integration", reg)
+        self.assertIsNotNone(check_all.read_allowed_skips(a, {"p": profile(steps=["integration"])}, reg))
 
     def test_entry_naming_a_suite_its_profile_does_not_run_is_rejected(self):
         a = self.dir / "a.txt"
