@@ -108,19 +108,19 @@ These are decisions I have not made yet. Each item gives what happens now and th
 
 ## The stay-ready kit
 
-The kit is 67 small, self-contained modules. Each one solves one recurring delivery problem: CI that runs the same everywhere, keyless deploys, promotion by digest with evidence, data that is profiled, cleaned, masked and segregated, and LLM features that are tested and audited. By the kit's conventions, a module's own code uses only the Python 3.9+ standard library (vendor material sits in vendor subfolders), previews by default, fails closed and runs offline. The point is time to a solution: when a new project or problem arrives, the tooling is already written, tested and composable, so the first day goes on the problem. A problem solved once is added to the kit so it is not a problem next time.
+The kit is 67 small modules that `project-forge` can compose, plus `project-forge` itself and the `integration` module. 24 of the 67 need other registered modules (`depends_on` in `registry.json`); the other 43 declare none. Each of the 67 solves one recurring delivery problem: CI that runs the same everywhere, keyless deploys, promotion by digest with evidence, data that is profiled, cleaned, masked and segregated, and LLM features that are tested and audited. The kit's conventions ask that a module's root code use only the Python 3.9+ standard library (vendor material sits in vendor subfolders), preview by default, fail closed, and test offline. The point is time to a solution: when a new project or problem arrives, the tooling is already written, tested and composable, so the first day goes on the problem. A problem solved once is added to the kit so it is not a problem next time.
 
 This section names modules by their registry name. To find a module's folder, look up `modules.<name>.path` in `registry.json`.
 
 ### How to start
 
-- `project-forge` stands up a new project from a recipe, using each module's `module.json`. Run its `forge.py` script: `forge.py list` shows the modules, `forge.py plan --recipe api-python --name <project-name>` previews the files, and `forge.py new --recipe api-python --name <project-name> --out <new-project-folder> --apply --run-post` writes them and runs the post steps, which prove the new project works.
-- `python3 -B check_all.py --only integration` proves the kit still works as one system. It runs the `integration` module's `run_all.py`, which runs every kit module's tests, the cross-module seam tests, the kit-wide scans and the copied-helper drift check. Run `run_all.py` directly, with no arguments, to also write the results table to `out/RESULTS.md` in the `integration` module's folder (git-ignored).
-- The kit's `CONVENTIONS.md` is the contract every kit module follows: layout, exit codes, secrets handling, the `module.json` manifest and its `contributes` rules.
+- `project-forge` stands up a new project from a recipe, using each module's `module.json`. Run its `forge.py` script: `forge.py list` shows the modules, `forge.py plan --recipe api-python --name <project-name>` previews the files, and `forge.py new --recipe api-python --name <project-name> --out <new-project-folder> --apply --run-post` writes them and runs the post steps (the generated project's own checks).
+- `python3 -B check_all.py --only integration` checks that the kit still works as one system. It runs the `integration` module's `run_all.py`, which runs the tests of the 67 modules and `project-forge`, the cross-module seam tests, the kit-wide scans and the copied-helper drift check. Run `run_all.py` directly, with no arguments, to also write the results table to `out/RESULTS.md` in the `integration` module's folder (git-ignored).
+- The kit's `CONVENTIONS.md` is the contract the kit modules are written to, and the integration tests check parts of it: layout, exit codes, secrets handling, the `module.json` manifest and its `contributes` rules.
 
 ### Kit modules
 
-The purposes below are the `purpose` lines of each module's `module.json`, and the vendors are its `vendors` list.
+The purposes below are the `purpose` lines of each module's `module.json`, and the vendors are its `vendors` list (`vendor-neutral` where the list is empty).
 
 #### Foundation
 
@@ -252,12 +252,12 @@ These modules work as one chain. Each layer assumes the layer beneath it could f
 - `data-profile` measures a CSV or table. With `--sensitive` it suppresses values for classified columns, and `synth-data` can build fake data from the profile alone.
 - `dq-assert`, `recon`, `schema-contract`, `catalog-diff` and `sql-lint` decide whether the data and the SQL can be trusted.
 - `sanitize` cleans files using rules, with quarantine and a hashed audit.
-- `redact` is the single PII engine. It scans, masks, applies per-column actions and writes a redaction manifest.
+- `redact` is the kit's PII engine. It scans, masks, applies per-column actions and writes a redaction manifest.
 - `safe-extract` makes a query result fit to share, or refuses.
 
 **Data layer: who may see which rows.**
-- `tenant-isolation` generates the row policies, column masks and per-tenant roles for each engine.
-- `access-policy-test` runs queries as each role and fails on any cross-tenant row or unmasked value.
+- `tenant-isolation` generates the row policies, column masks and per-tenant roles for five engines.
+- `access-policy-test` runs queries as each role and fails when one returns a cross-tenant row or an unmasked value.
 - `mask-clone` makes a masked, tenant-subset copy for a lower environment, then checks a sample of classified values against the source.
 
 **Query layer: what a single query may do.**
@@ -265,17 +265,17 @@ These modules work as one chain. Each layer assumes the layer beneath it could f
 - `sql-lint` flags a missing tenant predicate.
 
 **Infrastructure layer: where data and people can reach.**
-- `segregation-check` proves tenant and environment isolation against a declared model, covering accounts, networks, IAM, replication and sharing, with negative probes. It also checks data movement and separation of duties.
+- `segregation-check` checks tenant and environment isolation against a declared model, covering accounts, networks, IAM, replication and sharing, with negative probes. It also checks data movement and separation of duties.
 - `access-review` (the entitlements CSV) and `deploy-evidence` (the deployment ledger) supply evidence it reads.
 
 **End to end.** A lower environment needs realistic data from production.
 1. `column-classify`, a registered module outside the kit, labels the sensitive columns.
-2. `data-profile --sensitive` shows the data's shape without its values.
+2. `data-profile --sensitive` shows the data's shape without the values of classified columns.
 3. `mask-clone plan` maps every classified column to a masking action. A class with no rule fails the plan.
-4. `mask-clone run` copies one tenant's subset, and `mask-clone verify` checks that no sampled classified value equals its source. For files, `redact columns` and `sanitize --classes` do the same job and write a redaction manifest.
-5. `segregation-check` accepts the prod-to-lower flow only because that manifest evidences it. An unevidenced copy is a violation.
-6. In the lower environment, `tenant-isolation` policies and `access-policy-test` keep tenants apart, and `sql_scope_guard.py` stops a query that is not pinned to one tenant.
-7. The deploy that ships the change goes through `deploy-promote`, which records to `deploy-evidence`. `segregation-check` then confirms that the person who approved it is not the person who deployed it.
+4. `mask-clone run` copies one tenant's subset, and `mask-clone verify` checks that no sampled classified value equals its source. For files, `redact columns` does the same job and writes a redaction manifest. `sanitize --classes` cleans the file and keeps classified values out of its quarantine and flags files, but does not mask them.
+5. `segregation-check` accepts the prod-to-lower flow when it declares redaction. When the flow names that manifest, or the model sets `require_redaction_manifest`, the manifest must verify. A copy that declares no redaction is a violation.
+6. In the lower environment, `tenant-isolation` policies keep tenants apart and `access-policy-test` tests that they do. `sql_scope_guard.py` refuses a read of a governed table that is not pinned to one tenant.
+7. The deploy that ships the change goes through `deploy-promote`, which records to `deploy-evidence`. `segregation-check` then checks that the person who approved it is not the person who deployed it.
 
 The `integration` module has a seam test for steps 1 to 5 and step 7. Step 6 has none.
 
@@ -283,9 +283,9 @@ The `integration` module has a seam test for steps 1 to 5 and step 7. Step 6 has
 
 The kit was built and tested on one workstation with no network and no cloud credentials in use. The repo's CI workflow now also runs the kit's tests on GitHub Actions. Everything below is shipped as reviewed source, but none of it was run, on the workstation or in CI:
 - **Terraform.** No `terraform init/plan/apply` was run (tf-bootstrap, ci-oidc-federation, naming-tagging, deploy-evidence, segregation-check guardrails). The Python checks that read `terraform show -json` (policy-check, drift-watch, naming-tagging) were tested against fixture JSON only.
-- **Docker, Podman, Kubernetes.** No image was built or run, and no manifest was applied. Dockerfiles and k8s manifests were checked only by `container-kit`'s linters. Base images carry `__PIN_DIGEST__` placeholders, which you fill from your own registry.
+- **Docker, Podman, Kubernetes.** No image was built or run, and no manifest was applied. Dockerfiles and k8s manifests were checked only by `container-kit`'s linters. The shipped Dockerfiles and templates carry `__PIN_DIGEST__` placeholders for base-image digests, which you fill from your own registry.
 - **.NET and Java.** The C# and Java sources (service-skeleton, log-kit, config-contract loaders) were not compiled.
 - **Vendor CLIs and SDKs.** No `aws`, `az`, `gcloud`, `gh`, `kubectl`, `databricks` or `psql` call was made. Vendor paths were tested only through injected fake runners and recorded fixtures. Exported JSON fixtures stand in for real accounts.
 - **CI platforms.** The pipeline files the kit ships or generates, for GitHub Actions, Azure DevOps, GitLab and Jenkins, have not run on any of those platforms. They were checked with `pipeline-lint`, and `project-forge`'s post steps run a generated project's `ci.py` locally. An integration test checks that every `actions/checkout` pin in the kit is the same SHA with its tag comment. Each pipeline file still needs a first run on the real platform.
-- **Live LLM providers.** Every model call used llm-client mock or replay fixtures. No provider endpoint was called.
+- **Live LLM providers.** Model and embedding calls in the tests use llm-client's mock or replay modes, or a fake server on 127.0.0.1. No provider endpoint was called.
 - **Databases.** SQL for Postgres, Snowflake, Databricks, Redshift and SQL Server was generated and linted. Only SQLite was executed.
