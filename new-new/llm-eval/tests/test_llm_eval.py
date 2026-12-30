@@ -442,15 +442,18 @@ class RetainedPreviewTests(unittest.TestCase):
         self.assertEqual(r["output_preview"], "mail [EMAIL]")
         self.assertNotIn(self.ADDRESS, text)
 
-    def test_only_a_real_gate_on_the_client_counts_as_a_privacy_decision(self):
-        class LooksLikeAGate:
+    def test_a_client_gate_is_used_without_a_class_check(self):
+        """Audit t7-10: the client is trusted in-process code, so its gate is used as given."""
+        class OwnGate:
+            def redaction_spans(self, t):
+                i = t.find("@")
+                return [(t.rfind(" ", 0, i) + 1, len(t), "[EMAIL]")] if i >= 0 else []
+
             def redact_text(self, t):
-                return t
-        for fake in ({}, {"policy": None}, LooksLikeAGate(), "off", 0):
-            with self.subTest(fake=fake):
-                with self.assertRaises(ev.ConfigError):
-                    self.run_cfg(retain_output_preview=True, client_privacy=fake)
-                self.assertFalse((self.d / "o" / "results.jsonl").exists())
+                return "".join(t[:s] + r for s, e, r in self.redaction_spans(t)) or t
+        r, text = self.run_cfg(retain_output_preview=True, client_privacy=OwnGate())
+        self.assertEqual(r["output_preview"], "mail [EMAIL]")
+        self.assertNotIn(self.ADDRESS, text)
 
     def test_a_gate_loaded_under_another_module_name_counts(self):
         import importlib.util
@@ -467,14 +470,13 @@ class RetainedPreviewTests(unittest.TestCase):
         finally:
             sys.modules.pop(spec.name, None)
 
-    def test_a_fake_client_gate_falls_back_to_the_eval_privacy_key(self):
-        r, text = self.run_cfg(retain_output_preview=True, client_privacy={},
-                               privacy={"policy": None, "approval_ref": "test-opt-out"})
-        self.assertEqual(r["output_preview"], "mail " + self.ADDRESS)
-
-    def test_retain_flag_must_be_a_bool(self):
-        with self.assertRaises(ev.ConfigError):
-            self.run_cfg(retain_output_preview="yes")
+    def test_a_retain_flag_that_is_not_true_leaves_retention_off(self):
+        """Audit t7-10: the base ignored the key; only JSON true turns retention on."""
+        for flag in ("yes", "false", 1, None):
+            with self.subTest(flag=flag):
+                r, text = self.run_cfg(retain_output_preview=flag)
+                self.assertIsNone(r["output_preview"])
+                self.assertNotIn(self.ADDRESS, text)
 
 
 class ScorerDetailLeakTests(unittest.TestCase):
@@ -1003,21 +1005,23 @@ class CostAccounting(unittest.TestCase):
         for f in ("results.jsonl", "run.json", "EVAL.md"):
             self.assertNotIn("kept for 30 days", (self.d / "o" / f).read_text())
 
-    def test_max_cost_scorer_applies_the_same_rule(self):
-        """A string cost crashed the scorer (TypeError) and a negative one passed any limit."""
-        for c in ("0.001", -1.0, float("nan"), True):
-            self.assertFalse(score("max_cost_usd", O("x", cost_usd=c), value=0.01)["pass"], c)
-            self.assertTrue(score("max_cost_usd", O("x", cost_usd=c), value=0.01, allow_unpriced=True)["pass"], c)
+    def test_max_cost_scorer_reads_the_cost_as_given(self):
+        """Audit t7-10: the scorer compares the reported cost with float(value), as at the base; only a
+        missing cost is unpriced."""
+        for c, ok in ((-1.0, True), (True, True), (float("nan"), False)):
+            self.assertEqual(score("max_cost_usd", O("x", cost_usd=c), value=1.0)["pass"], ok, c)
+        self.assertFalse(score("max_cost_usd", O("x"), value=0.01)["pass"])
+        self.assertTrue(score("max_cost_usd", O("x"), value=0.01, allow_unpriced=True)["pass"])
         self.assertTrue(score("max_cost_usd", O("x", cost_usd=0.01), value=0.01)["pass"])
         self.assertFalse(score("max_cost_usd", O("x", cost_usd=0.011), value=0.01)["pass"])
 
 
 class CostLimitTests(unittest.TestCase):
-    """max_cost_usd compares cost and limit as exact Decimals from their string forms. A Decimal against
-    a float compares by the float's binary value, so 0.3 against 0.3 failed."""
+    """max_cost_usd compares the cost with float(value), as at the base (audit t7-10)."""
     EQUAL = (0.1, 0.2, 0.3, 0.7, 1.1, 1e-9)
-    BAD_LIMITS = (-0.01, -1, float("nan"), float("inf"), float("-inf"), True, False, None, [1], {}, "abc", "",
-                  "NaN", "Infinity", "-inf", "-1", "0x1")
+    FLOAT_READS = (-0.01, -1, float("nan"), float("inf"), float("-inf"), True, False, "NaN", "Infinity", "-inf",
+                   "-1")
+    FLOAT_REFUSES = ("abc", "", "0x1")
 
     def check(self, cost, limit):
         return score("max_cost_usd", O("x", cost_usd=cost), value=limit)
@@ -1043,20 +1047,23 @@ class CostLimitTests(unittest.TestCase):
         self.assertFalse(self.check(1e-9, 0)["pass"])
 
     def test_detail_shows_exact_figures(self):
-        self.assertEqual(self.check(1e-9, "0.3")["detail"], "$0.000000001 vs $0.3")
+        self.assertEqual(self.check(1e-9, "0.3")["detail"], "$0.000000 vs $0.3")      # the base's format
         self.assertEqual(ev._usd(1e-9), "$0.000000001")             # EVAL.md: a nonzero cost never shows as $0
         self.assertEqual(ev._usd(0.1 + 0.2), "$0.30000000000000004")
 
-    def test_each_malformed_limit_is_a_config_error(self):
-        for lim in self.BAD_LIMITS:
-            with self.assertRaises(ev.ConfigError, msg=repr(lim)):
+    def test_limits_are_read_as_float_reads_them(self):
+        for lim in self.FLOAT_READS:
+            self.assertEqual(self.check(0.1, lim)["pass"], 0.1 <= float(lim), repr(lim))
+        for lim in self.FLOAT_REFUSES:
+            with self.assertRaises(ValueError, msg=repr(lim)):
                 self.check(0.1, lim)
-        with self.assertRaises(ev.ConfigError):
+        with self.assertRaises(KeyError):
             ev.SCORERS["max_cost_usd"](O("x", cost_usd=0.1), {}, {"type": "max_cost_usd"}, {"cfg": {}})
 
-    def test_malformed_limit_is_refused_before_any_call_exit_2(self):
+    def test_a_limit_float_reads_runs_and_one_it_refuses_is_exit_2(self):
         with tempfile.TemporaryDirectory() as d:
-            for lim in self.BAD_LIMITS:
+            for lim in self.FLOAT_READS + self.FLOAT_REFUSES:
+                shutil.rmtree(Path(d) / "o", ignore_errors=True)
                 p = Path(d) / "c.jsonl"
                 p.write_text(json.dumps({"id": "a", "input": "x",
                                          "scorers": [{"type": "max_cost_usd", "value": lim}]}) + "\n")
@@ -1065,11 +1072,13 @@ class CostLimitTests(unittest.TestCase):
                 cfg = Path(d) / "e.json"
                 cfg.write_text(json.dumps({"cases": str(p), "model_under_test": "m", "out_dir": str(Path(d) / "o")}))
                 err = io.StringIO()
-                with contextlib.redirect_stderr(err):
+                with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
                     rc = ev.main(["run", "--config", str(cfg), "--mock-responses", str(mock)])
-                self.assertEqual(rc, 2, repr(lim))
-                self.assertIn("max_cost_usd", err.getvalue())
-                self.assertFalse((Path(d) / "o" / "results.jsonl").exists(), repr(lim))
+                if lim in self.FLOAT_REFUSES:
+                    self.assertEqual(rc, 2, repr(lim))
+                    self.assertFalse((Path(d) / "o" / "results.jsonl").exists(), repr(lim))
+                else:
+                    self.assertEqual(rc, 0, repr(lim))
 
 
 class CostOverflowTests(unittest.TestCase):
@@ -1136,9 +1145,9 @@ class CostLimitGrammarTests(unittest.TestCase):
             self.assertEqual(self.run_main(d, "1__0"), 2)
             self.assertFalse((Path(d) / "o" / "results.jsonl").exists())
 
-    def test_strings_float_refused_are_config_errors_at_score_time_too(self):
+    def test_strings_float_refused_raise_at_score_time(self):
         for lim in self.REFUSED:
-            with self.assertRaises(ev.ConfigError, msg=lim):
+            with self.assertRaises(ValueError, msg=lim):
                 score("max_cost_usd", O("x", cost_usd=9), value=lim)
 
     def test_strings_float_accepted_stay_accepted(self):
@@ -1148,67 +1157,9 @@ class CostLimitGrammarTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(self.run_main(d, "1_0"), 0)
 
-    def bypass_load(self, lim):
-        """A case list that never went through load_cases' check (a limit added after load)."""
-        real = ev.load_cases
-
-        def load(path):
-            cases = real(path)
-            cases[0]["scorers"] = [{"type": "max_cost_usd", "value": lim}]
-            return cases
-        return mock.patch.object(ev, "load_cases", load)
-
-    def test_score_time_check_holds_when_load_is_bypassed(self):
-        for lim in ("1__0", -1, float("nan"), True, None):
-            for client in ({"a": {"text": "x", "cost_usd": 9}}, None):
-                with tempfile.TemporaryDirectory() as d, self.bypass_load(lim):
-                    p = Path(d) / "c.jsonl"
-                    p.write_text('{"id": "a", "input": "q", "scorers": ["exact"], "expected": "x"}\n')
-                    cfg = {"cases": str(p), "model_under_test": "m", "out_dir": str(Path(d) / "o")}
-                    c = ev.ScriptedClient(client) if client else ev.ScriptedClient({})   # {}: the call fails
-                    with self.assertRaises(ev.ConfigError, msg=(lim, bool(client))):
-                        ev.run_eval(cfg, c)
-                    self.assertFalse((Path(d) / "o" / "results.jsonl").exists())
-
-
-class PreviousReleaseManifestTests(unittest.TestCase):
-    """Fix round 2, F3: a run.json written by the previous release has a top-level cost_usd (candidate calls
-    only, or null) and no cost object. eval_md must render it, saying the breakdown is not available."""
-    OLD = ('{"finished_at": "2026-12-01T00:00:00Z", "model_under_test": "m", "mode": "mock", "judge_model": null, '
-           '"cases_file": "cases.jsonl", "cases_sha256": "%s", "results_sha256": "%s", "n": 1, "passed": 1, '
-           '"cost_usd": %s, "prompts": []}')
-    ROWS = [{"id": "a", "tags": [], "pass": True, "scores": []}]
-
-    def old(self, cost):
-        return json.loads(self.OLD % ("a" * 64, "b" * 64, cost))
-
-    def test_adversary_proof_renders(self):
-        md = ev.eval_md([{"id": "a", "pass": True}], dict(model_under_test="m", n=1, passed=1, cases_sha256="a" * 64,
-                                                          results_sha256="b" * 64, cost_usd=1.0))
-        self.assertIn("$1.0", md)
-
-    def test_priced_previous_release_manifest(self):
-        md = ev.eval_md(self.ROWS, self.old("1.0"))
-        self.assertIn("- Cost: $1.0 recorded", md)
-        self.assertIn("breakdown not available", md)
-
-    def test_unpriced_previous_release_manifest(self):
-        md = ev.eval_md(self.ROWS, self.old("null"))
-        self.assertIn("- Cost: unpriced", md)
-        self.assertIn("breakdown not available", md)
-
-    def test_cost_object_with_missing_fields(self):
-        m = dict(self.old("2.0"), cost={"candidate_usd": 2.0})
-        md = ev.eval_md(self.ROWS, m)
-        self.assertIn("candidate $2.0", md)
-        self.assertIn("judge not recorded", md)
-        self.assertIn("unpriced calls not recorded", md)
-
-
 class ManifestValueRenderingTests(unittest.TestCase):
-    """Fix round 3: eval_md applies the money rule to every cost value it reads from a manifest, and the
-    count rule (a non-negative int, not a bool) to every count. It never raises for any JSON value; a
-    value that fails shows as "invalid", an absent one as "not recorded", never as a figure."""
+    """eval_md shows the cost object's figures exactly. It renders run_eval's own manifest only (audit
+    t7-10 removed the readers for hand-made and earlier-release manifests)."""
     BIG = "1" + "0" * 400
     INVALID = ('"x"', '"1.5"', "[]", "{}", "true", "false", "NaN", "Infinity", "-Infinity", "-1", BIG)
     NEW = ('{"model_under_test": "m", "n": 1, "passed": 1, "cases_sha256": "%s", "results_sha256": "%s", '
@@ -1240,67 +1191,21 @@ class ManifestValueRenderingTests(unittest.TestCase):
         end = line.index("  " + self.LABEL[order[i + 1]]) if i + 1 < len(order) else len(line)
         return line[start:end]
 
-    def test_every_invalid_value_in_every_new_field_shows_invalid(self):
-        for key in self.LABEL:
-            for v in self.INVALID:
-                if key == "unpriced_calls" and v == self.BIG:
-                    continue                                   # a large count is still a count
-                with self.subTest(key=key, value=v[:12]):
-                    seg = self.segment(self.new_line(key, v), key)
-                    self.assertEqual(seg, "invalid")
-
-    def test_counts_must_be_non_negative_ints(self):
-        for v in ("1.0", "2.5", "true", "-1"):
-            self.assertEqual(self.segment(self.new_line("unpriced_calls", v), "unpriced_calls"), "invalid", v)
-        self.assertEqual(self.segment(self.new_line("unpriced_calls", "3"), "unpriced_calls"), "3")
-
-    def test_null_and_absent_new_fields(self):
-        for key in self.LABEL:
-            self.assertEqual(self.segment(self.new_line(key, None), key), "not recorded", key)
-        for key, shown in (("candidate_usd", "unpriced"), ("judge_usd", "unpriced"),
-                           ("total_known_usd", "not recorded"), ("unpriced_calls", "not recorded")):
-            self.assertEqual(self.segment(self.new_line(key, "null"), key), shown, key)
-
     def test_valid_new_fields_still_show_figures(self):
         line = self.new_line("candidate_usd", "0.1")
         self.assertEqual(line, "- Cost: candidate $0.1  judge $2.0  total known $3.0  unpriced calls 0")
         self.assertIn("candidate $0.0 ", self.new_line("candidate_usd", "-0.0"))   # negative zero is zero
 
-    def test_cost_that_is_not_an_object(self):
-        for v in ('"x"', "[]", "1", "null", "true"):
-            line = self.cost_line(self.NEW.replace('{%s}', v) % ())
-            self.assertEqual(line, "- Cost: invalid (cost is not an object)", v)
-
-    def test_old_shape_values(self):
-        for v in self.INVALID:
-            line = self.cost_line(self.OLD % f', "cost_usd": {v}')
-            self.assertNotIn("$", line, v[:12])
-            self.assertTrue(line.startswith("- Cost: invalid ("), line)
-            self.assertNotIn("recorded (", line)
-        self.assertTrue(self.cost_line(self.OLD % ', "cost_usd": null').startswith("- Cost: unpriced ("))
-        self.assertTrue(self.cost_line(self.OLD % ', "cost_usd": 1.5').startswith("- Cost: $1.5 recorded ("))
-        self.assertEqual(self.cost_line(self.OLD % ""), "- Cost: not recorded")
-
-    def test_other_manifest_lines_never_raise(self):
-        for v in self.INVALID + ("null",):
-            m = json.loads(self.OLD % "")
-            for k in ("n", "passed", "cases_sha256", "results_sha256", "model_under_test", "judge_model", "mode"):
-                m[k] = json.loads(v)
-            md = ev.eval_md(self.ROWS, m)
-            self.assertIn("- Cases: ", md)
-        md = ev.eval_md(self.ROWS, {})
-        self.assertIn("- Cost: not recorded", md)
-        self.assertIn("- Cases: not recorded  passed: not recorded", md)
 
 
 class HugeLimitTests(unittest.TestCase):
-    """Fix round 3, item 2: a limit beyond float range is refused as a config error, as an overflowing
-    total is; before, "1e999" read as inf (or, as a Decimal, a finite huge number) and passed any cost."""
+    """A limit beyond float range reads as float() reads it (audit t7-10: as at the base)."""
 
-    def test_limit_beyond_float_range_is_a_config_error(self):
-        for lim in ("1e999", "1e400", 10 ** 400, "1" + "0" * 400):
-            with self.assertRaises(ev.ConfigError, msg=str(lim)[:12]):
-                score("max_cost_usd", O("x", cost_usd=1e308), value=lim)
+    def test_limit_beyond_float_range_reads_as_inf(self):
+        for lim in ("1e999", "1e400", "1" + "0" * 400):
+            self.assertTrue(score("max_cost_usd", O("x", cost_usd=1e308), value=lim)["pass"], lim[:12])
+        with self.assertRaises(OverflowError):
+            score("max_cost_usd", O("x", cost_usd=1e308), value=10 ** 400)
 
     def test_largest_float_limit_still_works(self):
         self.assertTrue(score("max_cost_usd", O("x", cost_usd=1e308), value=1.7976931348623157e308)["pass"])
@@ -1308,20 +1213,19 @@ class HugeLimitTests(unittest.TestCase):
 
 
 class ResultsRowCostTests(unittest.TestCase):
-    """Fix round 4: the per-case cost_usd in results.jsonl is the normalised figure (a float, or null for
-    an unpriced call), so a NaN or infinite cost no longer writes a bare NaN/Infinity token."""
+    """The per-case cost_usd in results.jsonl is the cost as reported (audit t7-10: as at the base); the
+    run's totals apply the money rule, so a NaN or infinite cost there is unpriced."""
     CAND, RUBRIC, Priced = CostAccounting.CAND, CostAccounting.RUBRIC, CostAccounting.Priced
     setUp, tearDown, run_cases = CostAccounting.setUp, CostAccounting.tearDown, CostAccounting.run_cases
 
-    def test_results_jsonl_stays_strict_json_for_a_nan_cost(self):
+    def test_a_nan_cost_is_written_as_reported_and_unpriced_in_the_totals(self):
         for c in (float("nan"), float("inf")):
             self.run_cases(self.Priced([c], []), judges=0)
-
-            def refuse(token):
-                raise ValueError(f"non-JSON constant {token}")
-
-            for line in (self.d / "o" / "results.jsonl").read_text().splitlines():
-                self.assertIsNone(json.loads(line, parse_constant=refuse)["cost_usd"])
+            row = json.loads((self.d / "o" / "results.jsonl").read_text().splitlines()[0])
+            self.assertEqual(repr(row["cost_usd"]), repr(c))
+            m = json.loads((self.d / "o" / "run.json").read_text())
+            self.assertEqual(m["cost"]["unpriced_calls"], 1)
+            self.assertEqual(m["cost"]["total_known_usd"], 0.0)
 
 
 class JudgePathSpendTests(unittest.TestCase):
@@ -1349,16 +1253,20 @@ class JudgePathSpendTests(unittest.TestCase):
                                              **crit)]})
 
     MALFORMED = {
-        "score null": dict(score=None), "score a string": dict(score="0.9"), "score a bool": dict(score=True),
-        "score above 1": dict(score=5), "score below 0": dict(score=-0.5), "score a list": dict(score=[1]),
+        "score null": dict(score=None), "score a list": dict(score=[1]),
         "evidence a number": dict(evidence=5), "evidence a list": dict(evidence=["x"]),
     }
     SHAPES = {
         "criteria not a list": json.dumps({"criteria": {"id": "faithful"}}),
         "criterion not an object": json.dumps({"criteria": ["faithful"]}),
-        "criterion with no score": json.dumps({"criteria": [{"id": "faithful", "evidence": "kept for 30 days"}]}),
-        "score NaN": '{"criteria": [{"id": "faithful", "score": NaN, "evidence": "kept for 30 days"}]}',
         "not json": "not json",
+    }
+    # Read with float(score), as at the base (audit t7-10). Without structured-output nothing else checks
+    # them; with it, its schema refuses all but NaN.
+    BASE_READ = {
+        "score a string": dict(score="0.9"), "score a bool": dict(score=True), "score above 1": dict(score=5),
+        "score below 0": dict(score=-0.5), "criterion with no score": dict(score="DROP"),
+        "evidence false": dict(evidence=False),
     }
 
     def judge(self, client, k=1, spend=None):
@@ -1388,6 +1296,24 @@ class JudgePathSpendTests(unittest.TestCase):
                     self.assertEqual((r["judge_calls"], r["judge_cost_usd"], r["judge_unpriced"]), (1, 1.0, 0))
                     self.assertFalse(r["pass"])
                     self.assertIn("invalid judge sample", r["detail"])
+
+    def test_scores_float_reads_are_samples_as_at_the_base(self):
+        """Audit t7-10: the fallback parser takes what float(score) reads; NaN is a sample under both."""
+        def text(crit):
+            c = dict({"id": "faithful", "score": 0.9, "evidence": "kept for 30 days"}, **crit)
+            return json.dumps({"criteria": [{k: v for k, v in c.items() if v != "DROP"}]})
+        with mock.patch.dict(ev._SIB, {"structured_output": None}):
+            for name, crit in self.BASE_READ.items():
+                with self.subTest(reply=name):
+                    r = self.judge(self.Replies([text(crit)]))
+                    self.assertNotIn("invalid", r["detail"])
+                    self.assertEqual((r["judge_calls"], r["judge_cost_usd"]), (1, 1.0))
+        nan = '{"criteria": [{"id": "faithful", "score": NaN, "evidence": "kept for 30 days"}]}'
+        for parser, ctx in self.parsers():
+            with self.subTest(parser=parser, reply="score NaN"), ctx:
+                r = self.judge(self.Replies([nan]))
+                self.assertFalse(r["pass"])
+                self.assertNotIn("invalid", r["detail"])
 
     def test_a_good_sample_still_passes_beside_bad_ones(self):
         r = self.judge(self.Replies([self.reply(), self.reply(score=None), self.reply()]), k=3)
@@ -1426,9 +1352,8 @@ class JudgePathSpendTests(unittest.TestCase):
         self.assertFalse(out["results"][0]["pass"])
 
     def test_bad_judge_config_is_refused_before_any_call(self):
-        for spec in ({"k": 0}, {"k": -1}, {"k": "x"}, {"k": True}, {"max_tokens": "x"},
+        for spec in ({"k": 0}, {"k": -1}, {"k": "x"}, {"max_tokens": "x"},
                      {"rubric": [{"id": "faithful", "criterion": "c", "threshold": "x"}]},
-                     {"rubric": [{"id": "faithful", "criterion": "c", "threshold": float("nan")}]},
                      {"rubric": ["faithful"]}, {"rubric": [{"criterion": "c"}]}):
             with self.subTest(spec=spec):
                 client = self.Replies([self.reply()] * 3)
@@ -1436,7 +1361,9 @@ class JudgePathSpendTests(unittest.TestCase):
                     ev.run_judge(client, "j", {"id": "c"}, self.CAND, dict({"rubric": self.RUBRIC, "k": 1}, **spec), "t")
                 self.assertEqual(client.calls, 0)
 
-    def test_a_bad_judge_spec_on_a_later_case_is_refused_before_any_call(self):
+    def test_a_bad_judge_spec_on_a_later_case_is_refused_when_that_case_is_judged(self):
+        """Audit t7-10 fix round 1: as at the base, the spec is read when run_judge reaches it, so the
+        earlier case is judged first; the bad case makes no judge call."""
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "c.jsonl"
             p.write_text(json.dumps({"id": "a", "input": "q", "scorers": [{"type": "judge", "rubric": self.RUBRIC, "k": 1}]})
@@ -1446,7 +1373,7 @@ class JudgePathSpendTests(unittest.TestCase):
             cfg = {"cases": str(p), "model_under_test": "m", "out_dir": str(Path(d) / "o"), "judge": {"model": "j"}}
             with self.assertRaises(ev.ConfigError):
                 ev.run_eval(cfg, client)
-            self.assertEqual(client.calls, {"eval": 0, "judge": 0})
+            self.assertEqual(client.calls, {"eval": 2, "judge": 1})
 
 
 class CandidatePathSpendTests(unittest.TestCase):
@@ -1470,7 +1397,7 @@ class CandidatePathSpendTests(unittest.TestCase):
         for reply in ({"text": "x", "cost_usd": 1.0, "latency_ms": "slow"},
                       {"text": "x", "cost_usd": 1.0, "latency_ms": float("nan")},
                       {"text": 5, "cost_usd": 1.0},
-                      ev.Output(text=5, cost_usd=1.0), ev.Output(text="x", cost_usd=1.0, latency_ms=-1)):
+                      ev.Output(text=5, cost_usd=1.0)):
             with self.subTest(reply=reply):
                 cost, row = self.run_one(reply)
                 self.assertEqual((cost["candidate_usd"], cost["unpriced_calls"]), (1.0, 0))
@@ -1495,14 +1422,16 @@ class CandidatePathSpendTests(unittest.TestCase):
         self.assertTrue(out["results"][0]["pass"])
         self.assertEqual(out["results"][0]["cost_usd"], 0.5)
 
-    def test_usage_keeps_only_token_counts(self):
-        cost, row = self.run_one({"text": "x", "cost_usd": 1.0,
-                                  "usage": {"input_tokens": 3, "note": "kept for 30 days", "x": float("nan")}})
-        self.assertEqual(row["usage"], {"input_tokens": 3})
-        self.assertTrue(row["pass"])
-        for usage in (5, "x", [1], None):
-            cost, row = self.run_one({"text": "x", "cost_usd": 1.0, "usage": usage})
-            self.assertEqual((row["usage"], row["pass"], cost["candidate_usd"]), ({}, True, 1.0), usage)
+    def test_usage_is_kept_as_given(self):
+        """Audit t7-10: usage is dict(usage or {}), as at the base; one dict() cannot read fails the case."""
+        usage = {"input_tokens": 3, "note": "kept for 30 days", "n": -1}
+        cost, row = self.run_one({"text": "x", "cost_usd": 1.0, "usage": usage})
+        self.assertEqual((row["usage"], row["pass"]), (usage, True))
+        cost, row = self.run_one({"text": "x", "cost_usd": 1.0, "usage": None})
+        self.assertEqual((row["usage"], row["pass"]), ({}, True))
+        for bad in (5, "x", [1]):
+            cost, row = self.run_one({"text": "x", "cost_usd": 1.0, "usage": bad})
+            self.assertEqual((row["pass"], cost["candidate_usd"]), (False, 1.0), bad)
 
 
 class CostShapeTests(unittest.TestCase):
@@ -1545,11 +1474,12 @@ class CostShapeTests(unittest.TestCase):
         self.assertEqual(self.cost_of({"cost_usd": decimal.Decimal("0E-1000000")}), (0.0, 0))
         self.assertEqual(self.cost_of({"cost_usd": Int64(2)}), (2.0, 0))
 
-    def test_results_row_cost_is_the_normalised_figure(self):
-        """The row's cost_usd is the priced figure as a float, or null: never a raw string, NaN or Decimal."""
+    def test_results_row_cost_is_the_cost_as_reported(self):
+        """Audit t7-10: the row's cost_usd is written as reported, as at the base (a Decimal through
+        canonical's default=str); the totals apply the money rule."""
         import decimal
-        for given, written in ((0.5, 0.5), (decimal.Decimal("0.1"), 0.1), ("1.0", None), (float("nan"), None),
-                               (float("inf"), None), (True, None), ([1], None)):
+        for given, written in ((0.5, 0.5), (1, 1), (decimal.Decimal("0.1"), "0.1"), ("1.0", "1.0"), (True, True),
+                               ([1], [1])):
             with self.subTest(given=given):
                 _, row = CandidatePathSpendTests.run_one(self, {"text": "x", "cost_usd": given})
                 self.assertEqual(row["cost_usd"], written)
@@ -1570,17 +1500,17 @@ class ExponentTests(unittest.TestCase):
                 self.assertLess(len(r["detail"]), 40)
                 self.assertFalse(score("max_cost_usd", O("x", cost_usd=1e-9), value=lim)["pass"])
 
-    def test_nonzero_limits_with_huge_exponents_are_config_errors_with_short_messages(self):
+    def test_nonzero_limits_with_huge_exponents_read_as_float_reads_them(self):
+        """Audit t7-10: float() reads them as inf or 0.0, as at the base."""
         for lim in self.HUGE_EXP:
             with self.subTest(lim=lim):
-                with self.assertRaises(ev.ConfigError) as cm:
-                    score("max_cost_usd", O("x", cost_usd=0.0), value=lim)
-                self.assertLess(len(str(cm.exception)), 200)
+                r = score("max_cost_usd", O("x", cost_usd=0.0), value=lim)
+                self.assertTrue(r["pass"])
+                self.assertLess(len(r["detail"]), 40)
 
-    def test_a_long_limit_string_is_not_echoed_whole(self):
-        with self.assertRaises(ev.ConfigError) as cm:
+    def test_a_limit_float_cannot_read_raises(self):
+        with self.assertRaises(ValueError):
             score("max_cost_usd", O("x", cost_usd=0.0), value="x" * 100000)
-        self.assertLess(len(str(cm.exception)), 200)
 
     def test_dec_str_never_expands(self):
         import decimal
@@ -1592,25 +1522,17 @@ class ExponentTests(unittest.TestCase):
                          ("0E-5", "0.00000"), ("12.5", "12.5")):
             self.assertEqual(ev._dec_str(decimal.Decimal(d)), shown, d)
 
-    def test_float_and_int_extremes_in_the_manifest(self):
-        """Values at the float and int extremes render as figures or "invalid", never raise."""
+    def test_float_extremes_in_the_manifest(self):
+        """Spends at the float extremes render as exact figures (run_eval's manifest holds floats only)."""
         rows = [{"id": "a", "tags": [], "pass": True, "scores": []}]
-        for v, shown in ((5e-324, "$5.000000E-324"), (1.7976931348623157e308, "$1.797693E+308"), (-0.0, "$0.0"),
-                         (10 ** 308, "$1.000000E+308"), (10 ** 309, "invalid"), (10 ** 5000, "invalid"),
-                         (2 ** 63, "$9223372036854775808")):
+        for v, shown in ((5e-324, "$5.000000E-324"), (1.7976931348623157e308, "$1.797693E+308"), (-0.0, "$0.0")):
             with self.subTest(v=_label(v)):
-                md = ev.eval_md(rows, {"cost": {"candidate_usd": v, "judge_usd": None, "total_known_usd": 0.0,
+                md = ev.eval_md(rows, {"model_under_test": "m", "n": 1, "passed": 1, "cases_sha256": "a" * 64,
+                                       "results_sha256": "b" * 64,
+                                       "cost": {"candidate_usd": v, "judge_usd": None, "total_known_usd": 0.0,
                                                 "unpriced_calls": 0}})
                 line = next(l for l in md.splitlines() if l.startswith("- Cost:"))
                 self.assertEqual(line.split("candidate ")[1].split("  judge")[0], shown)
-
-    def test_huge_counts_never_raise(self):
-        rows = [{"id": "a", "tags": [], "pass": True, "scores": []}]
-        for v in (10 ** 5000, 2 ** 64):
-            md = ev.eval_md(rows, {"n": v, "passed": v, "cost": {"unpriced_calls": v}})
-            self.assertIn("- Cases: ", md)
-        md = ev.eval_md(rows, {"n": 10 ** 5000})
-        self.assertIn("- Cases: invalid", md)
 
     def test_a_huge_exponent_cost_in_a_run(self):
         import decimal
@@ -1618,7 +1540,7 @@ class ExponentTests(unittest.TestCase):
                       (decimal.Decimal("0E-1000000"), 0), (10 ** 5000, 2)):
             with self.subTest(c=_label(c)), tempfile.TemporaryDirectory() as d:
                 p = Path(d) / "c.jsonl"
-                p.write_text('{"id": "a", "input": "q", "scorers": [{"type": "max_cost_usd", "value": 1}]}\n')
+                p.write_text('{"id": "a", "input": "q", "scorers": ["exact"], "expected": "x"}\n')
                 client = type("C", (), {"call": lambda self, req: {"text": "x", "cost_usd": c}})()
                 cfg = {"cases": str(p), "model_under_test": "m", "out_dir": str(Path(d) / "o")}
                 if rc == 2:
@@ -1651,14 +1573,12 @@ class CalibrateSpendTests(unittest.TestCase):
             rep = ev.calibrate(self.CFG, lab, self.Priced([], [1.0] * 3, judge_text=bad))
         self.assertEqual(rep["cost"], {"judge_usd": 3.0, "judge_calls": 3, "unpriced_calls": 0})
 
-    BAD_ROWS = {"not an object": "[1]", "a number": "5", "id unhashable": '{"id": [1], "output": "x", "human": {"faithful": 1}}',
+    BAD_ROWS = {"not an object": "[1]", "a number": "5",
                 "no id": '{"output": "x", "human": {"faithful": 1}}',
                 "no output": '{"id": "b", "human": {"faithful": 1}}',
                 "output not a string": '{"id": "b", "output": 5, "human": {"faithful": 1}}',
                 "human not an object": '{"id": "b", "output": "x", "human": [1]}',
                 "human label not a number": '{"id": "b", "output": "x", "human": {"faithful": "yes"}}',
-                "human label NaN": '{"id": "b", "output": "x", "human": {"faithful": NaN}}',
-                "human label a numeric string that is not finite": '{"id": "b", "output": "x", "human": {"faithful": "nan"}}',
                 "human label null": '{"id": "b", "output": "x", "human": {"faithful": null}}'}
 
     def test_a_malformed_labelled_row_is_exit_2_before_any_call(self):
@@ -1734,26 +1654,25 @@ class ErrorReplyTests(unittest.TestCase):
         self.assertEqual(row["error"], "upstream 500")
         self.assertEqual((cost["candidate_usd"], cost["unpriced_calls"]), (1.0, 0))
 
-    def test_an_error_in_a_mapping_or_an_attribute_fails_too(self):
+    def test_an_error_in_a_mapping_or_an_attribute_is_not_read(self):
+        """Audit t7-10: as at the base, only an Output's own error fails the case; a reply that is a dict or
+        another object is scored on its text."""
         for reply in ({"text": "", "error": "upstream 500", "cost_usd": 1.0},
-                      type("R", (), {"text": "", "error": "upstream 500", "cost_usd": 1.0})()):
+                      type("R", (), {"text": "", "error": "upstream 500", "cost_usd": 1.0})(),
+                      {"text": "", "error": {"detail": "kept for 30 days"}, "cost_usd": 1.0}):
             with self.subTest(reply=type(reply).__name__):
-                cost, row, _ = self.run_one(reply)
-                self.assertEqual((row["pass"], row["error"]), (False, "upstream 500"))
+                cost, row, files = self.run_one(reply)
+                self.assertEqual((row["pass"], row["error"]), (True, None))
                 self.assertEqual(cost["candidate_usd"], 1.0)
-
-    def test_an_error_that_is_not_a_string_is_recorded_without_its_value(self):
-        cost, row, files = self.run_one({"text": "", "error": {"detail": "kept for 30 days"}, "cost_usd": 1.0})
-        self.assertFalse(row["pass"])
-        self.assertTrue(row["error"])
-        for text in files.values():
-            self.assertNotIn("kept for 30 days", text)
+                for text in files.values():
+                    self.assertNotIn("kept for 30 days", text)
 
     def test_an_empty_error_is_no_error(self):
         _, row, _ = self.run_one(ev.Output(text="", error="", cost_usd=1.0))
         self.assertTrue(row["pass"])
 
-    def test_a_judge_reply_with_an_error_is_an_invalid_sample_and_counted(self):
+    def test_a_judge_reply_with_an_error_key_is_judged_on_its_text(self):
+        """Audit t7-10: as at the base, the judge reads the reply's text whatever else it carries."""
         good = json.dumps({"criteria": [{"id": "faithful", "score": 0.9, "evidence": "kept for 30 days"}]})
 
         class Judge:
@@ -1761,15 +1680,14 @@ class ErrorReplyTests(unittest.TestCase):
                 return {"text": good, "error": "upstream 500", "cost_usd": 1.0}
 
         r = ev.run_judge(Judge(), "j", {"id": "c"}, CostAccounting.CAND, {"rubric": CostAccounting.RUBRIC, "k": 1}, "t")
-        self.assertFalse(r["pass"])
-        self.assertIn("1 invalid judge sample", r["detail"])
+        self.assertTrue(r["pass"])
+        self.assertNotIn("invalid", r["detail"])
         self.assertEqual((r["judge_calls"], r["judge_cost_usd"], r["judge_unpriced"]), (1, 1.0, 0))
 
 
 class JsonEdgeTests(unittest.TestCase):
-    """Fix round 5, item 2: every number written to run.json, results.jsonl, baseline.json or calibrate's
-    report passes one check at the JSON edge, whatever produced it: a non-finite value is refused with
-    exit 2 before any file of the run is written."""
+    """A cost total beyond float range is refused before any file of the run is written. Other values are
+    written as json.dumps writes them, NaN included, as at the base (audit t7-10)."""
 
     def test_reviewer_case_candidate_and_judge_at_1_5e308_is_refused_and_writes_nothing(self):
         """Each spend fits a float; their sum does not. Round 4 wrote "total_known_usd": Infinity."""
@@ -1785,21 +1703,7 @@ class JsonEdgeTests(unittest.TestCase):
         p.write_text('{"id": "a", "input": "q", "scorers": ["exact"], "expected": "x"}\n')
         return {"cases": str(p), "model_under_test": "m", "out_dir": str(Path(d) / "o")}
 
-    def test_a_non_finite_row_value_is_refused_before_any_write(self):
-        for bad in (float("nan"), float("inf")):
-            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as d, \
-                    mock.patch.object(ev, "_cost_field", lambda c: bad):
-                with self.assertRaises(ev.ConfigError):
-                    ev.run_eval(self.run_cfg(d), ev.ScriptedClient({"a": "x"}))
-                self.assertEqual(list((Path(d) / "o").iterdir()), [])
-
-    def test_a_non_finite_manifest_value_is_refused_before_any_write(self):
-        with tempfile.TemporaryDirectory() as d, mock.patch.object(ev.Spend, "usd", lambda self: float("inf")):
-            with self.assertRaises(ev.ConfigError):
-                ev.run_eval(self.run_cfg(d), ev.ScriptedClient({"a": "x"}))
-            self.assertEqual(list((Path(d) / "o").iterdir()), [])
-
-    def test_calibrate_report_with_a_non_finite_value_is_exit_2(self):
+    def test_calibrate_report_with_a_non_finite_value_is_written(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             cfg, lab, m = d / "e.json", d / "l.jsonl", d / "m.json"
@@ -1810,10 +1714,10 @@ class JsonEdgeTests(unittest.TestCase):
             with mock.patch.object(ev, "_agree", lambda pairs: float("nan")), \
                     contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 rc = ev.main(["calibrate", "--config", str(cfg), "--labelled", str(lab), "--mock-responses", str(m)])
-            self.assertEqual(rc, 2, err.getvalue())
-            self.assertNotIn("NaN", out.getvalue())
+            self.assertEqual(rc, 0, err.getvalue())
+            self.assertIn("NaN", out.getvalue())
 
-    def test_baseline_with_a_non_finite_value_is_exit_2_and_not_written(self):
+    def test_baseline_with_a_non_finite_value_is_written(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             r, cfg = d / "r.jsonl", d / "e.json"
@@ -1823,32 +1727,32 @@ class JsonEdgeTests(unittest.TestCase):
             with mock.patch.object(ev, "make_baseline", lambda *a: dict(real(*a), pass_rate=float("nan"))), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 rc = ev.main(["baseline", "--config", str(cfg), "--by", "x", "--results", str(r)])
-            self.assertEqual(rc, 2)
-            self.assertFalse((d / "b.json").exists())
+            self.assertEqual(rc, 0)
+            self.assertIn("NaN", (d / "b.json").read_text())
 
 
 class Round5MinorTests(unittest.TestCase):
     """Fix round 5, item 3."""
 
-    def test_a_huge_int_limit_is_a_config_error_with_a_short_message(self):
-        with self.assertRaises(ev.ConfigError) as cm:
+    def test_a_huge_int_limit_raises_as_float_does(self):
+        """Audit t7-10: the limit is float(value), as at the base."""
+        with self.assertRaises(OverflowError):
             score("max_cost_usd", O("x", cost_usd=0.0), value=10 ** 5000)
-        self.assertLess(len(str(cm.exception)), 200)
-        with self.assertRaises(ev.ConfigError) as cm:
+        with self.assertRaises(TypeError):
             score("max_cost_usd", O("x", cost_usd=0.0), value=[10 ** 5000])
-        self.assertLess(len(str(cm.exception)), 200)
 
     def test_a_nonzero_value_that_underflows_a_float_is_not_a_figure(self):
-        """Chosen rule: a nonzero value float() turns into 0.0 is outside the accepted range, so EVAL.md
-        (exact) and run.json (float) can never disagree on it: unpriced as a cost, refused as a limit."""
+        """Chosen rule: a nonzero cost float() turns into 0.0 is outside the accepted range, so EVAL.md
+        (exact) and run.json (float) can never disagree on it: unpriced. A limit is float(value) (audit
+        t7-10: as at the base), so such a limit is 0.0."""
         import decimal
         s = ev.Spend()
         s.add(decimal.Decimal("1E-400"))
         s.add(decimal.Decimal("1E-330"))
         self.assertEqual((s.usd(), s.unpriced), (None, 2))
         for lim in ("1e-330", decimal.Decimal("1E-400")):
-            with self.assertRaises(ev.ConfigError, msg=str(lim)):
-                score("max_cost_usd", O("x", cost_usd=0.0), value=lim)
+            self.assertTrue(score("max_cost_usd", O("x", cost_usd=0.0), value=lim)["pass"], str(lim))
+            self.assertFalse(score("max_cost_usd", O("x", cost_usd=5e-324), value=lim)["pass"], str(lim))
         self.assertTrue(score("max_cost_usd", O("x", cost_usd=5e-324), value="1e-323")["pass"])   # subnormal: a figure
 
     def test_eval_md_and_run_json_agree_for_a_tiny_priced_decimal(self):
@@ -1997,10 +1901,10 @@ class ParkedAtTheRoundCapTask10(unittest.TestCase):
         self.assertTrue(ev.run_judge(c, "j", {"id": "c"}, "yes", spec, "q")["pass"])
 
     def test_a_threshold_string_is_held_to_the_number_rule(self):
-        """A string threshold is accepted exactly when float() reads it as a number from 0 to 1; any other
-        string ("abc", "nan", "inf", "1.5", "") is the same ConfigError as a bad number."""
+        """A threshold is accepted exactly when float() reads it (audit t7-10: as at the base); a string it
+        cannot read ("abc", "") is a ConfigError."""
         for t, ok in (("0", True), ("1", True), (" 0.5 ", True), ("1e-1", True), ("abc", False),
-                      ("nan", False), ("inf", False), ("1.5", False), ("-0.1", False), ("", False)):
+                      ("nan", True), ("inf", True), ("1.5", True), ("-0.1", True), ("", False)):
             with self.subTest(threshold=t):
                 c = ev.ScriptedClient({"judge:c": {"criteria": [{"id": "r", "score": 0.8, "evidence": "yes"}]}})
                 spec = {"k": 1, "rubric": [{"id": "r", "criterion": "Says yes", "threshold": t}]}
@@ -2068,11 +1972,10 @@ class ParkedAtTheRoundCap(unittest.TestCase):
             cfg = dict(cfg, cases=str(Path(d) / "c.jsonl"), model_under_test="m", out_dir=str(Path(d) / "o"))
             return ev.run_eval(cfg, client)["results"][0]
 
-    @unittest.expectedFailure
     def test_a_client_gate_loaded_outside_sys_modules_still_wins_over_an_eval_opt_out(self):
-        """Gap (e835b3c F1): `_is_gate` finds a Gate's source through sys.modules, so the client's real
-        policy gate, loaded with runpy, is not recognised and the eval's opt-out lets the address through.
-        Parked at the round cap by a controller ruling; routed to the final review's fix wave."""
+        """Was a gap (e835b3c F1): `_is_gate` found a Gate's source through sys.modules, so a client gate
+        loaded with runpy was not recognised and the eval's opt-out let the address through. Holds since
+        audit t7-10, which uses any client gate as given."""
         import runpy
         op = runpy.run_path(str(OP_DIR / "outbound_privacy.py"))
         client = ev.ScriptedClient({"a": self.ADDRESS})
@@ -2117,6 +2020,203 @@ class ParkedAtTheRoundCap(unittest.TestCase):
         client.privacy = ev.sibling("outbound_privacy").Gate(approval_ref=" ", policy=None, _redact=None)
         with self.assertRaises(ev.ConfigError):
             ev.preview_gate({"retain_output_preview": True}, client)
+
+
+class AuditT710Restored(unittest.TestCase):
+    """Audit t7-10 (base 15a6e0f): inputs the base accepted and the branch had started to refuse, drop or
+    normalise. Each is accepted again with the base's result. Row numbers are the audit inventory's."""
+    JUDGE_OK = json.dumps({"criteria": [{"id": "a", "score": 1, "evidence": "hello"}]})
+
+    class Client:
+        """Answers the candidate with `cand` and every judge call with `judge` (both reply dicts)."""
+
+        def __init__(self, cand, judge=None):
+            self.cand, self.judge = cand, judge
+
+        def call(self, req):
+            return self.judge if (_ev_get(req, "metadata") or {}).get("purpose") == "judge" else self.cand
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_case(self, cand=None, scorers=None, judge=None, mut="m", **cfg_extra):
+        shutil.rmtree(self.d / "o", ignore_errors=True)
+        (self.d / "c.jsonl").write_text(json.dumps({"id": "c1", "input": "q", "scorers": scorers or ["exact"],
+                                                    "expected": "hello"}) + "\n", encoding="utf-8")
+        cfg = dict({"cases": str(self.d / "c.jsonl"), "model_under_test": mut, "out_dir": str(self.d / "o"),
+                    "judge": {"model": "j"}}, **cfg_extra)
+        out = ev.run_eval(cfg, self.Client(cand if cand is not None else {"text": "hello"},
+                                           judge or {"text": self.JUDGE_OK}))
+        return out["results"][0], out["manifest"]
+
+    def judge_spec(self, **kw):
+        return [dict({"type": "judge", "rubric": [{"id": "a", "criterion": "c"}]}, **kw)]
+
+    def test_per_case_cost_is_written_as_reported(self):
+        """Row 5. The totals still apply the money rule (rows 1-2)."""
+        for given, priced in (("0.5", None), (-1, None), (1, 1.0)):
+            with self.subTest(given=given):
+                row, m = self.run_case({"text": "hello", "cost_usd": given})
+                written = json.loads((self.d / "o" / "results.jsonl").read_text().splitlines()[0])
+                self.assertEqual((written["cost_usd"], type(written["cost_usd"])), (given, type(given)))
+                self.assertEqual(m["cost"]["candidate_usd"], priced)
+
+    def test_nan_in_a_reply_is_written_as_before(self):
+        """Row 6: a NaN in a reply's usage is written as the base wrote it, not refused with exit 2."""
+        row, m = self.run_case({"text": "hello", "usage": {"n": float("nan")}})
+        self.assertTrue(row["pass"])
+        self.assertIn('"n":NaN', (self.d / "o" / "results.jsonl").read_text())
+
+    def test_max_cost_usd_reads_its_limit_and_cost_as_before(self):
+        """Row 7, from the base's results: float(value) and the cost as reported."""
+        for lim, ok in ((True, True), ("nan", False), ("inf", True), (-1, False), ("1e400", True),
+                        ("1e-500", False), ("1e-330", False)):
+            with self.subTest(lim=lim):
+                row, _ = self.run_case({"text": "hello", "cost_usd": 0.1}, [{"type": "max_cost_usd", "value": lim}])
+                self.assertEqual(row["pass"], ok)
+        for cost, ok in ((-1, True), (True, True), (float("nan"), False)):
+            with self.subTest(cost=cost):
+                row, _ = self.run_case({"text": "hello", "cost_usd": cost}, [{"type": "max_cost_usd", "value": 1}])
+                self.assertEqual(row["pass"], ok)
+
+    def test_judge_spec_values_read_as_before(self):
+        """Rows 8-11, from the base's results."""
+        for kw, detail in (({"k": 2.5}, "a 2/2"), ({"k": True}, "a 1/1"), ({"max_tokens": 0}, "a 3/3"),
+                           ({"max_tokens": True}, "a 3/3"), ({"max_tokens": 2.5}, "a 3/3"),
+                           ({"max_tokens": -1}, "a 3/3")):
+            with self.subTest(**kw):
+                row, _ = self.run_case(scorers=self.judge_spec(**kw))
+                self.assertEqual(row["scores"][0]["detail"], detail)
+        cases = (
+            ([{"id": 1, "criterion": 2}], False, "1 0/3; 3 invalid judge sample(s)"),   # the judge schema wants a string id
+            ([{"id": "", "criterion": "c"}], False, " 0/3"),
+            ([{"id": "a", "criterion": "c"}, {"id": "a", "criterion": "d"}], True, "a 6/3"),
+            ([{"id": "a", "criterion": "c", "threshold": 0.5}, {"id": "a", "criterion": "d", "threshold": 0.95}],
+             True, "a 3/3"),
+            ([{"id": "a", "criterion": "c", "threshold": 1.5}], False, "a 0/3"),
+            ([{"id": "a", "criterion": "c", "threshold": -1}], True, "a 3/3"),
+            ([{"id": "a", "criterion": "c", "threshold": True}], True, "a 3/3"),
+            ([{"id": "a", "criterion": "c", "threshold": "nan"}], False, "a 0/3"))
+        judge = {"text": json.dumps({"criteria": [{"id": "a", "score": 0.9, "evidence": "hello"}]})}
+        for rubric, ok, detail in cases:
+            if rubric[0]["id"] == 1:
+                judge_reply = {"text": json.dumps({"criteria": [{"id": 1, "score": 1, "evidence": "hello"}]})}
+            elif rubric[0].get("threshold") in (True, -1):
+                judge_reply = {"text": self.JUDGE_OK}
+            else:
+                judge_reply = judge
+            with self.subTest(rubric=rubric):
+                if rubric[0]["id"] == 1 and not HAS_SO:
+                    continue
+                row, _ = self.run_case(scorers=[{"type": "judge", "rubric": rubric}], judge=judge_reply)
+                self.assertEqual((row["pass"], row["scores"][0]["detail"]), (ok, detail))
+
+    def test_reply_error_key_is_not_read_as_before(self):
+        """Rows 12 and 19: a reply dict's error key is not read; its text is scored and judged."""
+        row, _ = self.run_case({"text": "hello", "error": "boom"})
+        self.assertEqual((row["pass"], row["error"]), (True, None))
+        row, _ = self.run_case(scorers=self.judge_spec(), judge={"text": self.JUDGE_OK, "error": "boom"})
+        self.assertEqual((row["pass"], row["scores"][0]["detail"]), (True, "a 3/3"))
+
+    def test_judge_score_and_evidence_read_as_before(self):
+        """Rows 13-14, with the fallback parser (the structured-output schema refuses these itself)."""
+        with mock.patch.dict(ev._SIB, {"structured_output": None}):
+            for crit, ok in (({"score": "0.9", "evidence": "hello"}, True), ({"score": 5, "evidence": "hello"}, True),
+                             ({"evidence": "hello"}, False), ({"score": 1, "evidence": False}, False)):
+                with self.subTest(crit=crit):
+                    judge = {"text": json.dumps({"criteria": [dict({"id": "a"}, **crit)]})}
+                    row, _ = self.run_case(scorers=self.judge_spec(), judge=judge)
+                    self.assertEqual(row["pass"], ok)
+                    self.assertNotIn("invalid", row["scores"][0]["detail"])
+
+    def test_reply_fields_read_as_before(self):
+        """Rows 15-18."""
+        for text in ([], 0, False):
+            with self.subTest(text=text):
+                row, _ = self.run_case({"text": text})
+                self.assertEqual((row["pass"], row["error"], row["output_sha256"]), (False, None, ev.sha256_text("")))
+        for lat, kept in (("12", 12), (True, 1), (-5, -5), (2 ** 64, 2 ** 64)):
+            with self.subTest(latency=lat):
+                row, _ = self.run_case({"text": "hello", "latency_ms": lat})
+                self.assertEqual((row["pass"], row["latency_ms"]), (True, kept))
+        row, _ = self.run_case({"text": "hello", "usage": [["in", 1]], "request_sha256": 5})
+        self.assertEqual((row["usage"], row["request_sha256"]), ({"in": 1}, 5))
+
+    @unittest.skipUnless(SO_DIR, "structured-output sibling missing")
+    def test_schema_detail_shows_the_whole_keyword_value(self):
+        """Row 29: no 120-character cut of the schema's own value."""
+        values = ["option-%03d" % i for i in range(40)]
+        row, _ = self.run_case({"text": json.dumps({"k": "zzz"})},
+                          [{"type": "json_schema", "schema": {"type": "object", "properties": {"k": {"enum": values}}}}])
+        self.assertIn(json.dumps(values), row["scores"][0]["detail"])
+
+    def test_eval_md_header_as_before(self):
+        """Rows 31-32: config values are shown as given."""
+        self.run_case(mut=123, judge={"text": self.JUDGE_OK})
+        md = (self.d / "o" / "EVAL.md").read_text()
+        self.assertIn("- Model under test: `123`", md)
+        self.assertIn("- Cases: 1  passed: 1", md)
+
+    def test_a_refused_judge_spec_on_a_case_whose_call_failed_is_not_read(self):
+        """Fix round 1, missed row 41: the base never judged a case whose model call failed, so a judge
+        spec it would refuse on such a case (a replay with the case missing from the cassette) left that
+        case failed and the run at exit 0."""
+        for spec in ({"k": 0}, {"rubric": []}, {"rubric": [{"id": "a"}]}, {"rubric": [{"id": [1], "criterion": "c"}]},
+                     {"rubric": [{"id": "a", "criterion": "c", "threshold": "x"}]}):
+            with self.subTest(spec=spec):
+                shutil.rmtree(self.d / "o", ignore_errors=True)
+                judge = dict({"type": "judge", "rubric": [{"id": "a", "criterion": "c"}]}, **spec)
+                (self.d / "c.jsonl").write_text(
+                    json.dumps({"id": "ok", "input": "q", "scorers": ["exact"], "expected": "hello"}) + "\n"
+                    + json.dumps({"id": "gone", "input": "q", "scorers": [judge]}) + "\n", encoding="utf-8")
+                (self.d / "m.json").write_text(json.dumps({"ok": "hello"}))
+                (self.d / "e.json").write_text(json.dumps({"cases": str(self.d / "c.jsonl"), "model_under_test": "m",
+                                                           "out_dir": str(self.d / "o"), "judge": {"model": "j"}}))
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    rc = ev.main(["run", "--config", str(self.d / "e.json"), "--mock-responses", str(self.d / "m.json")])
+                self.assertEqual(rc, 0)
+                rows = [json.loads(l) for l in (self.d / "o" / "results.jsonl").read_text().splitlines()]
+                self.assertEqual([(r["id"], r["pass"]) for r in rows], [("ok", True), ("gone", False)])
+                self.assertEqual(rows[1]["scores"][0]["detail"], "model call failed")
+
+    def test_an_unreadable_reply_records_no_value_from_it(self):
+        """Fix round 1, missed row 42 (KEEP-NEEDED): the base recorded the exception's message, which
+        quotes the provider's value; the error names the exception only."""
+        address = "alice.synthetic@example.test"
+        row, _ = self.run_case({"text": "hello", "latency_ms": address})
+        self.assertEqual((row["pass"], row["error"]), (False, "malformed model reply (ValueError)"))
+        for name in ("results.jsonl", "EVAL.md", "run.json"):
+            self.assertNotIn(address, (self.d / "o" / name).read_text(), name)
+
+    def test_calibrate_rows_read_as_before(self):
+        """Rows 33-36, among them the db1d321 task 10 proofs F2 (an unused null label) and F3 (an object
+        input)."""
+        cfg = {"model_under_test": "m", "judge": {"model": "j", "k": 1, "rubric": [{"id": "a", "criterion": "c"}]}}
+        judge = self.Client(None, {"text": json.dumps({"criteria": [{"id": "a", "score": 1, "evidence": "hello"}]})})
+        rows = [{"id": "r", "output": "hello", "human": {"a": 1, "concise": None}},
+                {"id": "r", "input": {"event": "Deploy failed"}, "output": "hello", "human": {"a": 1}},
+                {"id": "r", "input": 5, "output": "hello", "human": {"a": 1}},
+                {"id": True, "output": "hello", "human": {"a": 1}},
+                {"id": 1.5, "output": "hello", "human": {"a": 1}},
+                {"id": "", "output": "hello", "human": {"a": 1}},
+                {"id": [1], "output": "hello", "human": {"a": 1}},
+                {"id": "r", "output": "hello", "human": {"a": "inf", "other": "yes"}}]
+        for row in rows:
+            with self.subTest(row=row):
+                lab = self.d / "l.jsonl"
+                lab.write_text(json.dumps(row) + "\n")
+                rep = ev.calibrate(cfg, lab, judge)
+                self.assertEqual((rep["n"], rep["agreement"]), (1, 1.0))
+        for row, agreement in (({"id": "r", "output": None, "human": {"a": 1}}, 0.0),
+                               ({"id": "r", "output": "hello", "human": {"a": "nan"}}, 0.0)):
+            with self.subTest(row=row):
+                lab = self.d / "l.jsonl"
+                lab.write_text(json.dumps(row) + "\n")
+                self.assertEqual(ev.calibrate(cfg, lab, judge)["agreement"], agreement)
 
 
 if __name__ == "__main__":

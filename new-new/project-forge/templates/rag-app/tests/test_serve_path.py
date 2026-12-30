@@ -255,6 +255,16 @@ class StatedValueKnownLimits(unittest.TestCase):
         text = ("# Record retention\n\nMyth: " + POLICY_LINE + "\n\nFact: We keep them for 90 days.\n")
         self.assertIsNone(stated_value(text))
 
+    @unittest.expectedFailure
+    def test_a_struck_through_policy_does_not_support_the_old_period(self):
+        """Gap (db1d321 task 10 F1): a page that strikes through the old 30-day rule and states the
+        current 90 days beneath it ("now retained for 90 days") is read as supporting "30 days": the
+        parser reads the struck sentence and skips the current one because "now" breaks its phrase. Same
+        class as the limits above; parked for the judge or entailment check named in the module
+        docstring."""
+        text = "# Record retention\n\n~~" + POLICY_LINE + "~~\n\nRequest records are now retained for 90 days."
+        self.assertNotEqual(stated_value(text), CLAIM)
+
 
 if __name__ == "__main__":
     unittest.main()
