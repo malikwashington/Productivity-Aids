@@ -4,7 +4,7 @@
 
 **Goal:** Each known defect that is pinned by a test is fixed by a change small enough to judge on its own, or is left pinned on purpose with the reason written down.
 
-**Architecture:** The plan is a list of atoms. An atom is one behaviour change in one source file, pinned by tests that already exist as expected failures. Every atom gets its own implementer, its own reviewer and its own blind adversary, and each of the three sees only that atom's block and that atom's diff. An atom ends in one of two states: green (its pinned tests pass, its checks pass, its review is clean, its adversary proves nothing the atom caused) or reverted to its base with its tests still pinned. Nothing is patched on top of a fix that broke something.
+**Architecture:** The plan is a list of atoms. An atom is one behaviour change in one source file, pinned by tests that already exist as expected failures. Every atom gets its own implementer, its own reviewer, its own blind adversary and a librarian's review of the fix, and each of the three sees only that atom's block and that atom's diff. An atom ends in one of two states: green (its pinned tests pass, its checks pass, its review is clean, its adversary proves nothing the atom caused, and a librarian has reviewed the fix against the library) or reverted to its base with its tests still pinned. Nothing is patched on top of a fix that broke something.
 
 **Tech Stack:** Python 3.9+ standard library; the modules' own unittest suites; the CI workflow from the verification plan.
 
@@ -36,6 +36,7 @@ The waves are the order of work and the places to stop. After any wave the branc
 - Python floor 3.9; standard library only; run Python with `-B`. Each atom's checks are the commands in its block (its tests, then its module's suite), on python3.9 and python3.14. No whole-repo run locally.
 - CI is the whole-repo gate. `fix/defects` is pushed after each wave and all six jobs must be green before the next wave starts. Pushing needs Malik's go-ahead once. A new or changed skip needs its `allowed-skips.txt` line in the atom's commit.
 - A pinned test that is deleted or rewritten (because the owner ruled the wanted behaviour is the other one) is named in the atom's commit message.
+- **A passing test that asserts the defect.** Several defects were parked as a pair: an expected-failure test for the wanted behaviour and, beside it, a passing "safe half" test that asserts today's wrong outcome (RC-04: `test_negative_limit_does_not_change_the_verdict` asserts exit 1 for `--max-diffs -5`, the very thing `test_negative_limit_is_bad_input` calls wrong). Malik, 2026-12-30: this is an anti-pattern for tests. In such an atom the passing twin is rewritten to assert only the property it was written to protect (there: nothing is approved, so the exit is not 0 and the result line is not "all differences classified"), never the wrong value itself. The atoms' "constraints" lines name the twins that are known; an implementer who finds another reports it instead of deleting it.
 - Every failure of a seat goes to a librarian when it happens. Library updates go through a librarian only.
 - Commit message: `fix(<module>): <the atom's title> (<atom id>)`.
 
@@ -50,7 +51,8 @@ Written to `<workspace>/threat-model.md` before the first atom, from the reliabi
 - [ ] **Step 3: Checks**, run by the controller at the atom's head: the atom's "check" commands. A skipped pinned test is not a pass (RL-01 needs a case-insensitive filesystem, WR-04 needs Python 3.14, CI-08 and GB-01 need the Windows CI job: the atom says so, and that job is then part of the atom's checks).
 - [ ] **Step 4: Reviewer** (its own agent): the atom's block, the report, the diff `BASE..HEAD`. Spec: do the pinned tests pass for the reason the atom states, and is nothing changed that the atom does not name. Quality: the usual.
 - [ ] **Step 5: Adversary** (its own Codex process): the atom's block and diff only. Its proofs are classified against BASE.
-- [ ] **Step 6: Close.** Green: one ledger line, `<ID>: green at <sha>`. Not green: a fix round (at most two), or the revert, and `<ID>: reverted to <base>; <what was tried>`.
+- [ ] **Step 6: Librarian review** (Malik, 2026-12-30: each fix needs librarian review). After the adversary and before the atom is closed, one librarian is given the atom's block, the diff and the names of the tests that now pass. It finds the anti-pattern entry the defect is a case of (or writes one), reads the fix against that entry's counter, and replies with: the entry, whether the fix is the entry's counter or something else, and whether it marks the row countered, countered in part (naming what is left) or seen. A librarian that finds the fix does not counter what it claims is a finding against the atom and opens a fix round like any other. Librarians run one at a time; atoms queue for this step.
+- [ ] **Step 7: Close.** Green needs all four: checks, review, adversary, and the librarian's reply. One ledger line, `<ID>: green at <sha>; library <entry id> <status>`. Not green: a fix round (at most two), or the revert, and `<ID>: reverted to <base>; <what was tried>`.
 
 ## Held atoms: questions for Malik
 
