@@ -17,7 +17,7 @@ python kit/system_tests_runner/run_all.py                         # everything; 
 python kit/system_tests_runner/run_all.py --only redact --only segregation-check   # partial: out/RESULTS.md untouched
 python kit/system_tests_runner/run_all.py --no-integration --no-drift   # module suites only
 python -B -m unittest discover -s kit/system_tests_runner/tests -v      # just the seams and scans
-python golden-run/golden_run.py drift --config kit/system_tests_runner/golden-drift.json
+python new-new/golden-run/golden_run.py drift --config kit/system_tests_runner/golden-drift.json
 ```
 
 ### Inputs
