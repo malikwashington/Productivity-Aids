@@ -246,12 +246,12 @@ class TestRun(Base):
         self.assertEqual(self.status("r1")["w"], "succeeded")
         self.assertEqual(log.read_text(), "xx")
 
-    def test_dedupes_must_be_boolean(self):
+    def test_non_boolean_dedupes_is_accepted_as_not_dedupes(self):
+        """Audit d844713 row 1: a dedupes value that is not true is accepted, as the base accepted any key,
+        and read as not dedupes."""
         wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:boom", "dedupes": "false"}])
-        errs = wr.validate(wf)
-        self.assertTrue(any("w" in e and "dedupes" in e for e in errs), errs)
-        with self.assertRaises(wr.WorkflowError):
-            self.runner(wf).start(run_id="r1")
+        self.assertEqual([e for e in wr.validate(wf) if "dedupes" in e], [])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "failed")
 
     def test_string_dedupes_never_retries(self):
         log = self.dir / "deliveries.txt"
@@ -261,9 +261,8 @@ class TestRun(Base):
             "    raise RuntimeError('lost ack')\n")
         wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:send", "args": {"path": str(log)},
                        "effect": "write", "idempotency_key": "k1", "dedupes": "false", "retry": {"max": 1}}])
-        with self.assertRaises(wr.WorkflowError):
-            self.runner(wf).start(run_id="r1")
-        self.assertFalse(log.exists())
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "needs_review")
+        self.assertEqual(log.read_text(), "x")
 
     def test_positional_only_idempotency_key_not_passed_by_keyword(self):
         self.delivery_mod("def send(idempotency_key=None, /):\n    return {'ok': True}\n")
@@ -313,17 +312,38 @@ class TestRun(Base):
         self.assertEqual(self.state.outputs("r1")["parse"], [1])
         self.assertEqual(out.read_text(), "None")
 
-    def test_dedupes_python_target_must_declare_the_key(self):
+    def test_dedupes_python_target_without_the_key_keeps_the_retry(self):
+        """Audit d844713 row 3: run no longer refuses a dedupes target that does not declare the key; the
+        brief says dedupes steps "keep today's retry", and today's (base) call is fn(**args)."""
         log = self.dir / "deliveries.txt"
         self.delivery_mod("def send(path, **kw):\n    _app(path, 'x')\n    raise RuntimeError('lost ack')\n")
         wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:send", "args": {"path": str(log)},
                        "effect": "write", "idempotency_key": "k1", "dedupes": True, "retry": {"max": 1}}])
-        with self.assertRaises(wr.WorkflowError) as cm:
-            self.runner(wf).start(run_id="r1")
-        self.assertIn("w:", str(cm.exception))
-        self.assertIn("idempotency_key", str(cm.exception))
-        self.assertFalse(log.exists())
-        self.assertIsNone(self.state.run("r1"))
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "failed")
+        self.assertEqual(log.read_text(), "xx")
+        self.assertEqual(self.state.steps("r1")["w"]["attempts"], 2)
+
+    def test_cmd_step_own_idempotency_key_env_is_passed_as_written(self):
+        """Audit d844713 row 6 (db1d321 F2): a non-empty WORKFLOW_IDEMPOTENCY_KEY in the step's own env
+        reaches the command unchanged in every run, as at the base; an empty one gets the runner's key."""
+        program = "import os; print(os.environ['WORKFLOW_IDEMPOTENCY_KEY'])"
+        wf = self.wf([{"id": "c", "type": "cmd", "env": {"WORKFLOW_IDEMPOTENCY_KEY": "order-{{params.order}}"},
+                       "argv": [PY, "-B", "-c", program]},
+                      {"id": "e", "type": "cmd", "env": {"WORKFLOW_IDEMPOTENCY_KEY": ""},
+                       "argv": [PY, "-B", "-c", program]}], params={"order": "42"})
+        for run in ("r1", "r2"):
+            self.assertEqual(self.runner(wf).start(run_id=run), "succeeded")
+            self.assertEqual(self.state.outputs(run)["c"]["stdout"].strip(), "order-42")
+            self.assertEqual(self.state.outputs(run)["e"]["stdout"].strip(), self.state.steps(run)["e"]["idem_key"])
+
+    def test_python_list_args_are_not_coerced_into_kwargs(self):
+        """Audit d844713 row 7 (db1d321 F3): args that are a JSON list are refused as keyword arguments, as
+        fn(**args) refused them at the base, instead of being turned into a dict and recorded as done."""
+        wf = self.wf([{"id": "regions", "type": "python", "target": "builtins:dict", "args": ["US", "UK"],
+                       "effect": "read", "idempotency_key": "regions-tue"}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "failed")
+        self.assertNotIn("regions", self.state.outputs("r1"))
+        self.assertIn("TypeError", self.state.steps("r1")["regions"]["error"])
 
     def test_signal_killed_write_cmd_is_retried(self):
         """Regression: the brief says "A `cmd` non-zero exit is retried as now", and a negative return
@@ -873,11 +893,10 @@ class TestCoverageGaps(Base):
         (self.dir / f"{name}.py").write_text(body, encoding="utf-8")
         return name
 
-    # -- the dedupes preflight (ruling: it stays a preflight; its costs are pinned, not changed)
+    # -- no dedupes preflight (audit d844713 row 3: removed; these were the tests pinning its costs)
 
-    def test_preflight_import_side_effects_happen_before_approvals_and_earlier_steps(self):
-        """Pins the ruling: a dedupes target module is imported before any step, so its import side
-        effects happen while an approval earlier in the workflow is still pending."""
+    def test_dedupes_target_is_not_imported_before_its_approval(self):
+        """A dedupes target module is imported only when its step runs, as every target was at the base."""
         marker = self.dir / "imported.txt"
         mod = self.extra_mod(f"import pathlib\npathlib.Path({str(marker)!r}).write_text('x')\n"
                              "def send(idempotency_key=None):\n    return {'ok': True}\n")
@@ -886,11 +905,9 @@ class TestCoverageGaps(Base):
                        "idempotency_key": "k1", "dedupes": True}])
         self.assertEqual(self.runner(wf).start(run_id="r1"), "paused")
         self.assertEqual(self.status("r1")["w"], "pending")
-        self.assertTrue(marker.exists())
+        self.assertFalse(marker.exists())
 
-    def test_preflight_import_failure_stops_the_run_even_if_the_step_is_never_reached(self):
-        """Pins the ruling: a dedupes target that cannot be imported stops run with exit 2 before any
-        step runs, even when a branch would never have reached that step."""
+    def test_unimportable_dedupes_target_on_a_branch_not_taken_does_not_stop_the_run(self):
         counter = self.dir / "count.txt"
         wf = self.wf([{"id": "b", "type": "branch", "expr": "params.go == 'y'", "then": ["a"], "else": ["w"]},
                       {"id": "a", "type": "python", "target": f"{self.mod}:bump", "args": {"path": str(counter)},
@@ -898,43 +915,38 @@ class TestCoverageGaps(Base):
                       {"id": "w", "type": "python", "target": f"{self.mod}_missing:send", "needs": ["b"],
                        "idempotency_key": "k1", "dedupes": True}], params={"go": "y"})
         code, _, err = self.cli("run", "--workflow", wf["_path"], "--run-id", "r1")
-        self.assertEqual(code, 2)
-        self.assertIn('w: "dedupes": true', err)
-        self.assertIn("cannot be loaded", err)
-        self.assertFalse(counter.exists())
-        self.assertIsNone(self.state.run("r1"))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(counter.read_text(), "1")
+        self.assertEqual(self.status("r1")["w"], "skipped")
 
-    def test_preflight_rejects_a_dedupes_module_that_an_earlier_step_generates(self):
-        """Pins the ruling: a module written by an earlier step cannot be a dedupes target, because the
-        preflight looks for it before that step has run."""
+    def test_dedupes_module_that_an_earlier_step_generates_can_be_used(self):
         name = f"{self.mod}_generated"
         source = "def send(idempotency_key=None):\n    return {'ok': True}\n"
         program = f"import pathlib; pathlib.Path({str(self.dir / (name + '.py'))!r}).write_text({source!r})"
         wf = self.wf([{"id": "gen", "type": "cmd", "effect": "read", "argv": [PY, "-B", "-c", program]},
                       {"id": "w", "type": "python", "target": f"{name}:send", "needs": ["gen"],
                        "idempotency_key": "k1", "dedupes": True}])
-        with self.assertRaises(wr.WorkflowError) as cm:
-            self.runner(wf).start(run_id="r1")
-        self.assertIn("cannot be loaded", str(cm.exception))
-        self.assertFalse((self.dir / f"{name}.py").exists())
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
+        self.assertEqual(self.state.outputs("r1")["w"], {"ok": True})
 
-    def test_preflight_runs_again_on_every_resume(self):
-        """Pins the ruling: resume repeats the dedupes check, so a target that no longer declares the
-        key is refused on resume even though the run started with a valid one."""
+    def test_resume_calls_a_dedupes_target_as_loaded_without_a_check(self):
         mod = self.extra_mod("def send(idempotency_key=None):\n    return {'ok': True}\n")
         wf = self.wf([{"id": "ok", "type": "approval", "timeout": 3600, "message": "go?"},
                       {"id": "w", "type": "python", "target": f"{mod}:send", "needs": ["ok"],
                        "idempotency_key": "k1", "dedupes": True}])
         self.assertEqual(self.runner(wf).start(run_id="r1"), "paused")
-        sys.modules[mod].send = lambda: {"ok": True}
-        with self.assertRaises(wr.WorkflowError) as cm:
-            self.runner(wf).resume("r1")
-        self.assertIn("does not declare", str(cm.exception))
+        if str(self.dir) not in sys.path:
+            sys.path.insert(0, str(self.dir))
+        __import__(mod).send = lambda: {"ok": "replaced"}  # the target changes while the run is paused
+        wr.resolve_approval(self.state, "r1", "ok", "approved", "release-approver", "go")
+        self.assertEqual(self.runner(wf).resume("r1"), "succeeded")
+        self.assertEqual(self.state.outputs("r1")["w"], {"ok": "replaced"})
 
     @unittest.expectedFailure
-    def test_preflight_import_raising_system_exit_is_a_workflow_error(self):
-        """Open gap: a dedupes target whose import raises SystemExit escapes the preflight unconverted
-        (it catches Exception only), so the CLI can exit with that code, even 0, without running."""
+    def test_target_import_raising_system_exit_does_not_escape_open_gap(self):
+        """Open gap, the same at 15a6e0f: a python target whose import raises SystemExit escapes run_step
+        (it catches Exception only), so the CLI can exit with that code, even 0. It used to be pinned on the
+        dedupes preflight, which audit d844713 removed; the escape is now from the step, as at the base."""
         mod = self.extra_mod("raise SystemExit(0)\n")
         wf = self.wf([{"id": "w", "type": "python", "target": f"{mod}:send", "idempotency_key": "k1",
                        "dedupes": True}])
@@ -943,17 +955,15 @@ class TestCoverageGaps(Base):
             self.runner(wf).start(run_id="r1")
         except BaseException as exc:  # noqa: B902 - the point is what escapes
             got = exc
-        self.assertIsInstance(got, wr.WorkflowError)
+        self.assertIsNone(got)
 
-    def test_preflight_lets_keyboard_interrupt_through(self):
-        """Pins the choice: Ctrl-C during a preflight import is the operator stopping the process, so it
-        is not turned into a WorkflowError; no run is created."""
+    def test_target_import_lets_keyboard_interrupt_through(self):
+        """Ctrl-C during a target import is the operator stopping the process; it is not caught."""
         mod = self.extra_mod("raise KeyboardInterrupt\n")
         wf = self.wf([{"id": "w", "type": "python", "target": f"{mod}:send", "idempotency_key": "k1",
                        "dedupes": True}])
         with self.assertRaises(KeyboardInterrupt):
             self.runner(wf).start(run_id="r1")
-        self.assertIsNone(self.state.run("r1"))
 
     # -- key passing
 
@@ -1120,35 +1130,26 @@ class TestCoverageGaps(Base):
 
     # -- parked at the round cap (final adversary, eed54e7)
 
-    def test_llm_dedupes_write_retry_passes_the_key(self):
-        """An llm step gets no key from the runner, so "dedupes": true on it is refused before any call; an
-        llm write can never be retried on a dedupes promise and delivered twice."""
-        state, calls, deliveries = self.state, [], []
+    def test_llm_dedupes_write_keeps_todays_retry(self):
+        """Audit d844713 row 2: "dedupes": true on an llm step is accepted, as at the base, and the brief's
+        rule applies to it: "The exceptions are "dedupes": true steps, which keep today's retry"."""
+        calls = []
 
         class Client:
             def call(self, req):
-                key = state.steps("r1")["w"]["idem_key"]
-                received = key if key in repr(req) else None
-                if received is None or received not in calls:
-                    deliveries.append("sent")
-                calls.append(received)
+                calls.append(req)
                 if len(calls) == 1:
                     raise RuntimeError("lost reply")
                 return {"text": "ok"}
 
         wf = self.wf([{"id": "w", "type": "llm", "effect": "write", "prompt": "submit", "dedupes": True,
                        "idempotency_key": "order42", "retry": {"max": 1}}])
-        try:
-            self.runner(wf, client=Client()).start(run_id="r1")
-        except wr.WorkflowError:  # refusing the configuration before any call is also acceptable
-            self.assertEqual(calls, [])
-            return
-        self.assertLessEqual(len(deliveries), 1)
+        self.assertEqual(self.runner(wf, client=Client()).start(run_id="r1"), "succeeded")
+        self.assertEqual(len(calls), 2)
 
-    def test_python_retry_never_calls_a_replacement_without_the_key(self):
-        """Every attempt checks the callable it is about to call, so a target replaced after the first attempt
-        by one that does not declare the key is not called: the attempt raises NotApplied and the step
-        fails rather than delivering without the key."""
+    def test_python_retry_calls_a_replacement_target_as_loaded(self):
+        """Audit d844713 row 4: each attempt calls the target as loaded, with the key only if that callable
+        declares it; a dedupes target is no longer refused per attempt."""
         log = self.dir / "keys.txt"
         self.delivery_mod(
             "def fallback(path):\n"
@@ -1159,39 +1160,30 @@ class TestCoverageGaps(Base):
             "    raise RuntimeError('lost reply')\n")
         wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:send", "args": {"path": str(log)},
                        "dedupes": True, "idempotency_key": "order42", "retry": {"max": 1}}])
-        result = self.runner(wf).start(run_id="r1")
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
         key = self.state.steps("r1")["w"]["idem_key"]
-        calls = log.read_text().split()
-        self.assertTrue(calls == [key, key] or (calls == [key] and result != "succeeded"), (result, calls))
+        self.assertEqual(log.read_text().split(), [key, "None"])
 
-    def test_dedupes_is_valid_only_where_the_runner_delivers_the_key(self):
-        """The class rule: "dedupes": true is a validation error on every step type the runner passes no key
-        to (llm, approval, branch), and valid on cmd and python; false is valid anywhere."""
+    def test_dedupes_is_accepted_on_every_step_type(self):
+        """Audit d844713 rows 1 and 2: validate does not check dedupes, as the base did not check unknown
+        keys, whatever the step type or value."""
         steps = {"llm": {"prompt": "p"}, "approval": {}, "branch": {"expr": "True"},
                  "cmd": {"argv": ["true"]}, "python": {"target": f"{self.mod}:boom"}}
         for t, extra in steps.items():
-            for value in (True, False):
+            for value in (True, False, "yes", 1, None):
                 with self.subTest(type=t, dedupes=value):
                     wf = self.wf([dict({"id": "w", "type": t, "dedupes": value}, **extra)])
-                    bad = [e for e in wr.validate(wf) if "dedupes" in e]
-                    if value and t not in ("cmd", "python"):
-                        self.assertTrue(bad and "w" in bad[0], bad)
-                    else:
-                        self.assertEqual(bad, [])
+                    self.assertEqual([e for e in wr.validate(wf) if "dedupes" in e], [])
 
-    def test_first_attempt_never_calls_a_dedupes_target_without_the_key(self):
-        """The per-attempt check covers the first attempt too: a target that does not declare the key when it
-        is about to be called (here the preflight is bypassed, as if the target changed after it) is not
-        called; the attempt raises NotApplied, so the step fails and is not sent to review."""
-        from unittest import mock
+    def test_dedupes_target_without_the_key_is_called(self):
+        """Audit d844713 row 4: a dedupes target that does not declare the key is called with its args, as
+        the base called it, and succeeds."""
         log = self.dir / "keys.txt"
         self.delivery_mod("def nokey(path):\n    _app(path, 'called\\n')\n")
         wf = self.wf([{"id": "w", "type": "python", "target": f"{self.mod}:nokey", "args": {"path": str(log)},
                        "effect": "write", "dedupes": True, "idempotency_key": "order42", "retry": {"max": 2}}])
-        with mock.patch.object(wr.Runner, "check_dedupes_targets", lambda self: None):
-            result = self.runner(wf).start(run_id="r1")
-        self.assertFalse(log.exists(), log.read_text() if log.exists() else "")
-        self.assertEqual((result, self.status("r1")["w"]), ("failed", "failed"))
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
+        self.assertEqual(log.read_text(), "called\n")
 
     @unittest.expectedFailure
     def test_exception_with_undecodable_text_still_records_needs_review(self):
@@ -1227,13 +1219,13 @@ class TestCoverageGaps(Base):
             self.assertIn("one resume of", flat)
             self.assertIn("trigger", flat)
 
-    def test_docs_state_the_dedupes_preflight_costs(self):
-        """Pins the ruling that the preflight's costs are documented in the README and docstring."""
+    def test_docs_no_longer_describe_a_dedupes_preflight(self):
+        """Audit d844713 row 3: the preflight is removed, so neither the README nor the docstring may still
+        describe it."""
         for text in (wr.__doc__, (HERE / "README.md").read_text(encoding="utf-8")):
             flat = " ".join(text.split())
-            for phrase in ("before any step runs", "even if that step is never reached",
-                           "earlier step generates", "every resume"):
-                self.assertIn(phrase, flat)
+            for phrase in ("preflight", "before any step runs", "earlier step generates"):
+                self.assertNotIn(phrase, flat)
 
     def test_this_suite_opens_no_file_without_closing_it(self):
         """Regression (checks, round 1): new tests leaked open files (ResourceWarning in the gate)."""
