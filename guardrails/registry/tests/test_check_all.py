@@ -1,6 +1,8 @@
 import contextlib
 import io
 import json
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -240,7 +242,7 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(code, 1, out + err)
         line = [l for l in out.splitlines() if "not here" in l and "test_skips" in l]
         self.assertTrue(line, out)
-        self.assertIn("a", line[0])
+        self.assertRegex(line[0], r": a  \S*\.T\.test_skips  not here$")
 
     def test_allowed_skip_passes_under_profile(self):
         self.module("a", self.PASS_AND_SKIP % "not here")
@@ -332,6 +334,41 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(code, 1, out + err)
         self.assertTrue([l for l in out.splitlines() if "no test executed" in l and "a" in l], out)
 
+    def test_star_profile_suite_with_nothing_executed_fails(self):
+        # adversary F1 at 8f84ede: every test skipped for an allowed reason, and no other profile names the suite
+        self.module("a", self.ONLY_SKIPS)
+        self.profiles(p=profile())
+        self.allow("p | a | not here | fixture\n")
+        code, out, err = self.cli()
+        self.assertEqual(code, 1, out + err)
+        self.assertTrue([l for l in out.splitlines() if "no test executed" in l and " a " in l], out)
+
+    def test_star_profile_leaves_a_suite_named_by_another_profile_to_that_job(self):
+        self.module("a", self.ONLY_SKIPS)
+        self.profiles(p=profile(), q=profile(suites=["a"]))
+        self.allow("p | a | not here | q runs it with what it needs\n")
+        code, out, err = self.cli()
+        self.assertEqual(code, 0, out + err)
+        code, out, err = self.cli("q")
+        self.assertEqual(code, 1, out + err)     # where it is named, it must execute
+
+    def test_empty_or_blank_profile_is_exit_2(self):
+        # adversary F3 at 8f84ede: --profile "" ran with no profile enforcement and exited 0
+        self.module("a", self.PASS_AND_SKIP % "not here")
+        self.profiles(p=profile())
+        for name in ("", "  "):
+            with self.subTest(name=name):
+                code, out, err = self.cli(name)
+                self.assertEqual(code, 2, out + err)
+                code, out, err = run_cli_both("--root", str(self.root), "--profile", name, "--only", "tests")
+                self.assertEqual(code, 2, out + err)
+        code, out, err = run_cli_both("--root", str(self.root), "--profile", "p", "--profiles", "",
+                                      "--allowed-skips", str(self.allow_file))
+        self.assertEqual(code, 2, out + err)
+        code, out, err = run_cli_both("--root", str(self.root), "--profile", "p", "--allowed-skips", "",
+                                      "--profiles", str(self.profiles_file))
+        self.assertEqual(code, 2, out + err)
+
     def test_malformed_allowlist_line_is_exit_2(self):
         self.module("a", self.PASS_AND_SKIP % "not here")
         self.profiles(p=profile())
@@ -418,6 +455,50 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(code, 1, out + err)
         self.assertIn("integration: ", out)
         self.assertIn("1 reasons read", out)
+
+    def test_node_skip_lines_are_checked_and_not_counted_as_python(self):
+        self.integration_root()
+        self.stub_run_all("SKIP example\t(node) live export\tneeds API token", "SKIP example\t(node)\tnode: reason not read",
+                          "SKIPS python=0", "TOTAL  3 0 2 0.1")
+        code, out, err = self.cli()
+        self.assertEqual(code, 1, out + err)
+        self.assertTrue([l for l in out.splitlines() if "live export" in l and "needs API token" in l], out)
+        self.assertTrue([l for l in out.splitlines() if "node: reason not read" in l], out)
+        self.assertNotIn("reasons read", out)       # the count line matched: 0 Python skips
+        self.allow("p | integration | needs API token | fixture\np | integration | node: reason not read | fixture\n")
+        code, out, err = self.cli()
+        self.assertEqual(code, 0, out + err)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_real_run_all_reports_an_unallowed_node_skip(self):
+        # adversary F2 at 8f84ede, as its proof: a forge module's node test skips, run through the real run_all.py
+        root = self.root / "f2"
+        root.mkdir()
+        shutil.copy(REPO_ROOT / "check_all.py", root)
+        for name in ("registry", "integration", "golden-run", "example"):
+            (root / name).mkdir()
+            manifest = {"name": name}
+            if name == "example":
+                manifest.update({"forge": True, "tests": "python -m unittest discover -s tests"})
+            (root / name / "module.json").write_text(json.dumps(manifest), encoding="utf-8")
+        for filename in ("run_all.py", "_kitpath.py"):
+            shutil.copy(REPO_ROOT / "new-new" / "_integration" / filename, root / "integration")
+        (root / "example" / "tests").mkdir()
+        (root / "example" / "tests" / "test_basic.py").write_text(
+            "import unittest\nclass T(unittest.TestCase):\n    def test_basic(self): pass\n", encoding="utf-8")
+        (root / "example" / "export.test.js").write_text(
+            "const test = require('node:test');\ntest('status', () => {});\n"
+            "test('live export', {skip: 'needs API token'}, () => {});\n", encoding="utf-8")
+        subprocess.run([sys.executable, "-B", str(REPO_ROOT / "guardrails" / "registry" / "build_registry.py"),
+                        "--root", str(root), "--write"], check=True, capture_output=True)
+        (root / "registry" / "ci-profiles.json").write_text(json.dumps({"profiles": {"p": dict(
+            profile(steps=["integration"]))}, "commands": {}}), encoding="utf-8")
+        (root / "registry" / "allowed-skips.txt").write_text("", encoding="utf-8")
+        p = subprocess.run([sys.executable, "-B", str(root / "check_all.py"), "--profile", "p"],
+                           capture_output=True, text=True, timeout=300)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("live export", p.stdout)
+        self.assertIn("needs API token", p.stdout)
 
     def test_no_profile_prints_skips_by_reason_and_keeps_exit(self):
         self.module("a", self.PASS_AND_SKIP % "not\there")

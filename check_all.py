@@ -25,10 +25,10 @@ each suite by reason; every skip of the integration step counts under
 the tests step. Under a profile every skip must be allowed by a line of
 allowed-skips.txt for that profile or for `*`, and fails otherwise
 (--fail-on-skip is implied); a line for that profile that matched no skip of a
-suite that ran fails too, and so does a suite the profile lists by name in
-which no test executed (a profile with "suites": "*" lists none by name, so
-there a suite whose every test skipped passes when each skip is allowed). Both files default to the registry module's folder
-under --root. Exit 2 for an unknown profile, a listed suite that is not
+suite that ran fails too, and so does a suite in which no test executed. Under
+"suites": "*" a suite that another profile lists by name is exempt from that
+last rule: it must execute in that job, and is checked there. Both files
+default to the registry module's folder under --root. Exit 2 for an unknown profile, a listed suite that is not
 registered or has no tests/ folder, or a malformed line in either file.
 """
 import argparse
@@ -385,18 +385,24 @@ def integration_step(root: Path, strict: bool = False) -> Result:
     ok = done.returncode == 0
     detail = tail(out) if done.returncode else ""
     counts = [int(m.group(1)) for m in map(RUN_ALL_SKIPS.match, lines) if m]
-    if strict and (len(counts) != 1 or counts[0] != len(skips)):
+    # A Node skip's line has a test field starting "(node)"; SKIPS python= counts Python skips only.
+    python_skips = sum(1 for test, _ in skips if not test.startswith("(node)"))
+    if strict and (len(counts) != 1 or counts[0] != python_skips):
         told = str(counts[0]) if len(counts) == 1 else "? (no single SKIPS python= line)"
         ok = False
-        detail = "\n".join(filter(None, ["integration: %s skipped, %d reasons read" % (told, len(skips)), detail]))
+        detail = "\n".join(filter(None, ["integration: %s skipped, %d reasons read" % (told, python_skips), detail]))
     return Result("integration", ok, passed + failed, skipped, detail, skips=tuple(skips))
 
 
-def judge(results: List[Result], name: str, profile: dict, allowed: List[AllowedSkip]) -> List[Result]:
+def judge(results: List[Result], name: str, profiles: dict, allowed: List[AllowedSkip]) -> List[Result]:
     """The results with profile `name`'s findings added: a skip no line allows, a line
-    for this profile that matched no skip of a suite that ran, and a suite the profile
-    lists by name in which no test executed. Each finding is one line of its step's detail."""
-    listed = set(profile["suites"]) if profile["suites"] != "*" else set()
+    for this profile that matched no skip of a suite that ran, and a suite of the tests
+    step in which no test executed. Under "suites": "*" a suite that another profile
+    lists by name is exempt from the last: it must execute in that job, and is checked
+    there. Each finding is one line of its step's detail."""
+    exempt = set()      # a listed profile runs only its listed suites, and each must execute
+    if profiles[name]["suites"] == "*":
+        exempt = {s for other, p in profiles.items() if other != name and p["suites"] != "*" for s in p["suites"]}
     used = set()
     findings = {}
     for r in results:
@@ -409,8 +415,8 @@ def judge(results: List[Result], name: str, profile: dict, allowed: List[Allowed
             used.update(fits)
             if not fits:
                 found.append("skip not allowed for profile %s: %s  %s  %s" % (name, suite, test, one_line(reason)))
-        if suite in listed and not r.executed:
-            found.append("no test executed in %s, which profile %s lists" % (suite, name))
+        if r.step != "integration" and suite not in exempt and not r.executed:
+            found.append("no test executed in %s under profile %s" % (suite, name))
     for e in allowed:
         step = "integration" if e.suite == INTEGRATION else "tests: " + e.suite
         if e.profile == name and e not in used and step in findings:
@@ -420,7 +426,7 @@ def judge(results: List[Result], name: str, profile: dict, allowed: List[Allowed
 
 
 def profile_setup(root: Path, args) -> Optional[tuple]:
-    """(profile, allowed-skips lines) for --profile, or None after printing why not."""
+    """(profiles, allowed-skips lines) for --profile, or None after printing why not."""
     try:
         registry = json.loads((root / "registry.json").read_text(encoding="utf-8"))["modules"]
         folder = root / registry_folder(registry)
@@ -444,7 +450,7 @@ def profile_setup(root: Path, args) -> Optional[tuple]:
                   "or are the integration step's: %s" % (args.profile, ", ".join(bad)), file=sys.stderr)
             return None
     allowed = read_allowed_skips(args.allowed_skips or folder / "allowed-skips.txt", profiles, registry)
-    return None if allowed is None else (profile, allowed)
+    return None if allowed is None else (profiles, allowed)
 
 
 def main(argv=None) -> int:
@@ -455,24 +461,25 @@ def main(argv=None) -> int:
     parser.add_argument("--only", nargs="+", choices=STEPS, metavar="STEP",
                         help="run only these steps: " + ", ".join(STEPS))
     parser.add_argument("--profile", metavar="NAME",
-                        help="run CI job NAME of ci-profiles.json: unexplained skips and unused allowed-skips.txt "
-                             "lines fail, and so does a suite the profile lists by name in which no test "
-                             "executed (not applied under \"suites\": \"*\")")
+                        help="run CI job NAME of ci-profiles.json: unexplained skips, unused allowed-skips.txt "
+                             "lines and a suite in which no test executed fail (under \"suites\": \"*\", a suite "
+                             "another profile lists by name must execute there instead)")
     parser.add_argument("--profiles", type=Path, metavar="FILE",
                         help="ci-profiles.json to read (default: the registry module's, under --root)")
     parser.add_argument("--allowed-skips", type=Path, metavar="FILE",
                         help="allowed-skips.txt to read (default: the registry module's, under --root)")
     args = parser.parse_args(argv)
-    if not args.profile and (args.profiles or args.allowed_skips):
+    if args.profile is None and (args.profiles is not None or args.allowed_skips is not None):
         parser.error("--profiles and --allowed-skips need --profile")
     root = args.root.resolve()
     wanted = args.only or STEPS
-    profile, allowed = None, []
-    if args.profile:
+    profile, profiles, allowed = None, {}, []
+    if args.profile is not None:        # an empty --profile names no profile: exit 2, not a plain run
         setup = profile_setup(root, args)
         if setup is None:
             return 2
-        profile, allowed = setup
+        profiles, allowed = setup
+        profile = profiles[args.profile]
         wanted = [s for s in profile["steps"] if s in wanted]
         if not wanted:
             print("check_all: profile %r runs none of the steps --only names" % args.profile, file=sys.stderr)
@@ -496,7 +503,7 @@ def main(argv=None) -> int:
     if "integration" in wanted:
         results.append(integration_step(root, strict=profile is not None))
     if profile is not None:
-        results = judge(results, args.profile, profile, allowed)
+        results = judge(results, args.profile, profiles, allowed)
 
     width = max([len(r.step) for r in results] + [4])
     print(f"{'step':<{width}}  result  {'ran':>6}  {'skipped':>7}")

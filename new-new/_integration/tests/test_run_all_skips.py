@@ -171,6 +171,31 @@ class SkipsCountLineTest(unittest.TestCase):
         total = [i for i, l in enumerate(lines) if l.startswith("TOTAL")]
         self.assertLess(lines.index("SKIPS python=1"), total[0])
         self.assertEqual(lines[total[0]].split()[3], "3")   # the table still counts the Node skips
+        # each counted Node skip has a SKIP line; the output above shows no reason, so none was read
+        self.assertEqual([l for l in lines if l.startswith("SKIP ") and "\t(node)" in l],
+                         ["SKIP m\t(node)\tnode: reason not read"] * 2)
+
+
+class NodeSkipLinesTest(unittest.TestCase):
+    def test_tap_reporter(self):
+        out = ("ok 1 - status\nok 2 - live export # SKIP needs API token\nok 3 - bare # SKIP\n"
+               "    ok 1 - inner # SKIP a \\# b\nok 4 - later # TODO soon\n# skipped 3\n")
+        self.assertEqual(run_all.node_skip_lines("m", out, 3), [
+            "SKIP m\t(node) live export\tneeds API token", "SKIP m\t(node) bare\tSKIP",
+            "SKIP m\t(node) inner\ta \\# b"])
+
+    def test_spec_reporter(self):
+        out = ("\u2714 status (0.4ms)\n\ufe63 live export (0.05ms) # needs API token\n"
+               "\ufe63 bare (0.04ms) # SKIP\n  \ufe63 inner (0.05ms) # a # b\n\u2714 todo (0.1ms) # later\n")
+        self.assertEqual(run_all.node_skip_lines("m", out, 3), [
+            "SKIP m\t(node) live export\tneeds API token", "SKIP m\t(node) bare\tSKIP",
+            "SKIP m\t(node) inner\ta # b"])
+
+    def test_skips_counted_but_not_read_still_get_lines(self):
+        out = "ok 1 - live export # SKIP needs API token\n"
+        self.assertEqual(run_all.node_skip_lines("m", out, 2), [
+            "SKIP m\t(node) live export\tneeds API token", "SKIP m\t(node)\tnode: reason not read"])
+        self.assertEqual(run_all.node_skip_lines("m", "", 0), [])
 
 
 if __name__ == "__main__":

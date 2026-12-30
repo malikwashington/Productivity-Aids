@@ -8,7 +8,8 @@
 #              skips on one interpreter only (core runs 3.9 and 3.14 under one profile, so a core
 #              line would be unused on the other). The fourth field says which, and why.
 #   <suite>    a registered module name, or `integration` for every skip the integration step
-#              reports, whichever module's suite it came from. The test id is never matched.
+#              reports, whichever module's suite it came from. The test id is never matched. A Node
+#              skip there has the reason node printed, or `node: reason not read` when none was read.
 #   <reason>   the skip's reason exactly, or its stable start followed by * (a prefix match).
 #              Before comparing, each tab, CR and LF in the skip's reason becomes one space, and
 #              both ends are trimmed. An entry is one physical line and `#` starts a comment, so a

@@ -26,8 +26,10 @@ Inputs:
 Outputs:
     A summary table on stdout (module, category, passed/failed/skipped, seconds), after
     each Python suite's row one `SKIP <module>\t<test>\t<reason>` line per skip its verbose
-    output shows, and before the table `SKIPS python=<n>`: the Python suites' skipped
-    count from their own totals (Node skips are not in it). Also
+    output shows, then one `SKIP <module>\t(node) <test>\t<reason>` line per Node skip (the
+    test and reason `(node)` and `node: reason not read` where the output did not show them),
+    and before the table `SKIPS python=<n>`: the Python suites' skipped count from their own
+    totals (Node skips are not in it). Also
     _integration/out/RESULTS.md, with the same table plus the tail of any failing output.
 
 Exit codes: 0 all green, 1 any test failure, error, timeout or drift, 2 bad input.
@@ -58,6 +60,12 @@ SUMMARY_RE = re.compile(r"^(OK|FAILED)(?: \((.*)\))?\s*$", re.M)
 NODE_PASS_RE = re.compile(r"^(?:#|ℹ) pass (\d+)", re.M)
 NODE_FAIL_RE = re.compile(r"^(?:#|ℹ) fail (\d+)", re.M)
 NODE_SKIP_RE = re.compile(r"^(?:#|ℹ) skipped (\d+)", re.M)
+# A skipped test in node --test's TAP reporter (`ok 2 - name # SKIP reason`) and its spec reporter
+# (`﹣ name (0.1ms) # reason`); which one prints depends on the Node version and on stdout being a TTY.
+NODE_TAP_SKIP_RE = re.compile(r"^\s*(?:not )?ok \d+ - (.*?) # SKIP\b ?(.*)$", re.I)
+NODE_SPEC_SKIP_RE = re.compile(r"^\s*\ufe63 (.*?) \([\d.]+ms\)(?: # (.*))?$")
+NODE_TEST = "(node)"
+NODE_UNREAD = "node: reason not read"
 
 
 def discover(only):
@@ -149,6 +157,20 @@ def skip_lines(module: str, out: str) -> list[str]:
     return lines
 
 
+def node_skip_lines(module: str, out: str, count: int) -> list[str]:
+    """One `SKIP <module>\t(node) <test>\t<reason>` line per skip that node --test output shows,
+    then `SKIP <module>\t(node)\tnode: reason not read` for each of the `count` skips its totals
+    report that no line was read for, so every counted Node skip has a line."""
+    found = []
+    for line in ANSI_RE.sub("", out).splitlines():
+        m = NODE_TAP_SKIP_RE.match(line) or NODE_SPEC_SKIP_RE.match(line)
+        if m:
+            found.append((f"{NODE_TEST} {m.group(1)}", (m.group(2) or "").strip() or "SKIP"))
+    found += [(NODE_TEST, NODE_UNREAD)] * max(count - len(found), 0)
+    return ["SKIP " + "\t".join(re.sub(r"[\t\r\n]", " ", part) for part in (module, test, reason))
+            for test, reason in found]
+
+
 def parse_node(rc, out):
     p = sum(int(n) for n in NODE_PASS_RE.findall(out))
     f = sum(int(n) for n in NODE_FAIL_RE.findall(out))
@@ -216,6 +238,7 @@ def main(argv=None):
         p, f, s = parse_unittest(rc, out)
         py_skips += s
         kind = "py"
+        node_skips = []
         if node:
             for js in sorted(d.rglob("*.test.js")):
                 if {"fixtures", "node_modules", "templates"} & set(js.parts):
@@ -224,6 +247,7 @@ def main(argv=None):
                 nrc, nout, nsecs = run([node, "--test", str(js.relative_to(d))], d, a.timeout)
                 np_, nf, ns = parse_node(nrc, nout)
                 p, f, s, secs = p + np_, f + nf, s + ns, secs + nsecs
+                node_skips += node_skip_lines(d.name, nout, ns)
                 kind = "py+node"
                 if nf:
                     failures.append((f"{d.name} ({js.name})", tail(nout)))
@@ -232,7 +256,7 @@ def main(argv=None):
         rows.append((d.name, cat, p, f, s, secs, kind))
         print(f"{'FAIL' if f else 'ok  '} {d.name:28} {p:4} passed {f:3} failed {s:3} skipped  {secs:6.1f}s",
               flush=True)
-        for line in skip_lines(d.name, out):
+        for line in skip_lines(d.name, out) + node_skips:
             print(line, flush=True)
 
     if not a.no_integration and (HERE / "tests").is_dir():
