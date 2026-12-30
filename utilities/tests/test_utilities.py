@@ -7,6 +7,8 @@ import importlib.util
 import io
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -287,6 +289,66 @@ class SwatchTest(unittest.TestCase):
 
     def test_the_help_names_q(self):
         self.assertIn('q quits', self.bash('render'))
+
+
+class StandaloneCopyTest(unittest.TestCase):
+    """The suite, run from a copy of utilities/ taken on its own."""
+
+    GUARD = 'UTILITIES_STANDALONE_COPY'
+    OWN_SKIPS = 3  # the three tests of this class, skipped in the inner run
+
+    def setUp(self):
+        if os.environ.get(self.GUARD):
+            self.skipTest('inner run of the standalone copy')
+
+    def _run_copy(self, tmp, change=None):
+        """Copy utilities/ into tmp, apply change(copy), run the copy's suite."""
+        copy = Path(tmp) / 'utilities'
+        shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns('__pycache__'))
+        if change:
+            change(copy)
+        tests = str(copy / 'tests')
+        return subprocess.run(
+            [sys.executable, '-B', '-m', 'unittest', 'discover', '-s', tests, '-t', tests],
+            cwd=tmp, env={**os.environ, self.GUARD: '1'},
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            universal_newlines=True, timeout=300)
+
+    def _assert_clean(self, result):
+        out = result.stdout
+        self.assertEqual(result.returncode, 0, out)
+        bad = [ln for ln in out.splitlines() if ln.startswith(('ERROR:', 'FAIL:'))]
+        self.assertEqual(bad, [], out)
+
+    def _assert_skips_beyond_own(self, result):
+        match = re.search(r'^OK \(.*skipped=(\d+)', result.stdout, re.M)
+        self.assertIsNotNone(match, result.stdout)
+        self.assertGreater(int(match.group(1)), self.OWN_SKIPS, result.stdout)
+
+    def test_a_copy_lacking_a_module_folder_skips_its_tests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self._run_copy(
+                tmp, lambda copy: shutil.rmtree(copy / 'markdown-checks', ignore_errors=True))
+        self._assert_clean(result)
+        self._assert_skips_beyond_own(result)
+
+    def test_a_leftover_folder_holding_only_a_pyc_does_not_count_as_the_module(self):
+        def leave_a_pyc(copy):
+            folder = copy / 'markdown-checks'
+            shutil.rmtree(folder, ignore_errors=True)
+            cache = folder / '__pycache__'
+            cache.mkdir(parents=True, exist_ok=True)
+            (cache / 'x.pyc').write_bytes(b'\0')
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self._run_copy(tmp, leave_a_pyc)
+        self._assert_clean(result)
+        self._assert_skips_beyond_own(result)
+
+    def test_an_unchanged_copy_runs_ok(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self._run_copy(tmp)
+        self._assert_clean(result)
+        self.assertRegex(result.stdout, r'(?m)^OK')
 
 
 if __name__ == '__main__':
