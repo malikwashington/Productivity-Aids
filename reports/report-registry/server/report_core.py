@@ -301,34 +301,28 @@ class ReportRegistry:
     @staticmethod
     def _shape(r: dict) -> tuple[str | None, dict]:
         """(first shape problem or None, a copy of the report holding only list fields of object entries).
-        The declaration is the evidence for the result check, so it must be unambiguous: a column name
-        declared twice (exactly equal; names differing only by case are two columns, looked up by exact
-        name) is refused."""
-        problem, clean, seen = None, {}, set()
+        A false-like parameters, approved_filters or template means none, as the contract reads it.
+        approved_filters entries that are not objects are dropped without a problem: they are only read
+        when a filter is given, and then an unlisted filter is refused by the contract."""
+        problem, clean = None, {}
         for field_ in ('columns', 'parameters', 'approved_filters'):
             value = r.get(field_)
-            if value is None and field_ != 'columns':
-                continue
-            if field_ == 'parameters' and value == {}:      # an empty collection of named parameters: nothing to bind
+            if not value and field_ != 'columns':
                 continue
             if not isinstance(value, list):
-                problem = problem or f"Report {r['id']}: {field_} is not a list"
+                if field_ != 'approved_filters':
+                    problem = problem or f"Report {r['id']}: {field_} is not a list"
                 clean[field_] = []
                 continue
             kept = []
             for i, entry in enumerate(value):
                 if not isinstance(entry, dict):
-                    problem = problem or f"Report {r['id']}: {field_}[{i}] is not an object"
-                elif field_ == 'columns' and not (isinstance(entry.get('name'), str) and entry['name']):
-                    problem = problem or f"Report {r['id']}: columns[{i}].name is not a non-empty string"
-                elif field_ == 'columns' and entry['name'] in seen:
-                    problem = problem or f"Report {r['id']}: columns[{i}].name {entry['name']!r} is declared twice"
+                    if field_ != 'approved_filters':
+                        problem = problem or f"Report {r['id']}: {field_}[{i}] is not an object"
                 else:
-                    if field_ == 'columns':
-                        seen.add(entry['name'])
                     kept.append(entry)
             clean[field_] = kept
-        if r.get('template') is not None and not isinstance(r['template'], str):
+        if r.get('template') and not isinstance(r['template'], str):
             problem = problem or f"Report {r['id']}: template is not a string"
             clean['template'] = None
         return problem, dict(r, **clean)
@@ -383,7 +377,9 @@ class ReportRegistry:
         # _admit has already refused a definition whose columns are not a list of objects
         declared = [c for c in r.get('columns') or [] if c.get('name')]
         if [str(c['name']) for c in declared] != want:      # a picked subset: look each up by its exact name
-            by_name = {str(c['name']): c for c in declared}
+            by_name = {}
+            for c in declared:      # the first declaration of a name, the one report_contract reads
+                by_name.setdefault(str(c['name']), c)
             declared = [by_name[n] for n in want]
         for name, col, got in zip(want, declared, types or []):
             decl = col.get('type')
