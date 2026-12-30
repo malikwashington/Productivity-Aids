@@ -350,8 +350,8 @@ class ChainVerifyTests(unittest.TestCase):
 
 
 class RecordKinds(unittest.TestCase):
-    """agent-loop writes a record before an approved or allowed tool runs (kind approval/dispatch) and
-    one after (kind tool). The report counts calls; it must not count the pre-dispatch record again."""
+    """The report counts every record, whatever its kind, as at 15a6e0f (audit d844713 removed the
+    exclusion of kind approval and dispatch, which agent-loop no longer writes)."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -369,22 +369,21 @@ class RecordKinds(unittest.TestCase):
         log.append(dict(base, kind="tool", tool_calls=["t"], approval_ref="CHG-7", decision="approved"))
         log.append(dict(base, kind="model", tool_calls=[], step=2))
 
-    def test_report_counts_an_approved_call_as_before_the_approval_record(self):
+    def test_report_counts_a_record_of_kind_approval(self):
         self.agent_run()
         md = la.report(self.log)
-        self.assertIn("records: 4", md)                     # the chain still holds every record
-        self.assertIn("| agent-loop | 3 |", md)             # calls: model, tool, model
-        self.assertIn("| t | 2 |", md)                      # as before: the model record and the tool record
-        self.assertIn("Records with an approval_ref: 1", md)
-        self.assertIn("Not counted as calls: 1 record (approval 1)", md)
-
-    def test_report_counts_a_kind_other_than_the_pre_dispatch_ones(self):
-        self.agent_run(extra_kinds=("dispatch", "something-new"))
-        md = la.report(self.log)
-        self.assertIn("| agent-loop | 4 |", md)             # model, something-new, tool, model
+        self.assertIn("records: 4", md)
+        self.assertIn("| agent-loop | 4 |", md)             # model, approval, tool, model
         self.assertIn("| t | 3 |", md)
         self.assertIn("Records with an approval_ref: 2", md)
-        self.assertIn("Not counted as calls: 2 records (approval 1, dispatch 1)", md)
+        self.assertNotIn("Not counted as calls", md)
+
+    def test_report_counts_every_kind(self):
+        self.agent_run(extra_kinds=("dispatch", "something-new"))
+        md = la.report(self.log)
+        self.assertIn("| agent-loop | 6 |", md)             # model, approval, dispatch, something-new, tool, model
+        self.assertIn("| t | 5 |", md)
+        self.assertIn("Records with an approval_ref: 4", md)
 
     def test_priced_call_with_a_custom_kind_is_in_the_totals(self):
         # Recheck task 14 F2: a caller's own kind ("embedding") was dropped from every total at 1152f21.
@@ -441,11 +440,11 @@ class ExportCsvFormulas(unittest.TestCase):
             self.assertIn(ref, cell)
 
 
-class PreDispatchSeverity(unittest.TestCase):
-    """An approved call is one severity-8 event (the tool record); the record written before the tool
-    runs is a severity-5 'tool cleared to run' event."""
+class CefKinds(unittest.TestCase):
+    """As at 15a6e0f, every record is an llm.call event whose severity comes from its approval_ref and
+    tool calls, whatever its kind (audit d844713; recheck db1d321 task 14 F3)."""
 
-    def test_an_approved_call_is_one_severity_8_event(self):
+    def test_severity_and_event_do_not_depend_on_the_kind(self):
         with tempfile.TemporaryDirectory() as d:
             log = la.AuditLog(Path(d) / "a.jsonl")
             base = {"actor": "agent-loop", "purpose": "p", "model": "m", "tool_calls": ["t"]}
@@ -453,9 +452,15 @@ class PreDispatchSeverity(unittest.TestCase):
             log.append(dict(base, kind="dispatch"))
             log.append(dict(base, kind="tool", approval_ref="CHG-7"))
             lines = [cef.format_cef(r) for r in la.records(Path(d) / "a.jsonl")]
-        self.assertEqual([l.split("|")[6] for l in lines], ["5", "5", "8"])
-        self.assertEqual([l.split("|")[4] for l in lines], ["tool.cleared", "tool.cleared", "llm.call"])
-        self.assertTrue(cef.format_syslog({"kind": "approval", "ts": "t"}).startswith("<109>1 "))   # notice
+        self.assertEqual([l.split("|")[6] for l in lines], ["8", "6", "8"])
+        self.assertEqual([l.split("|")[4] for l in lines], ["llm.call"] * 3)
+        self.assertTrue(cef.format_syslog({"kind": "approval", "ts": "t"}).startswith("<110>1 t - llm-audit - llm.call "))
+
+    def test_a_model_call_tagged_dispatch_is_an_llm_call(self):
+        rec = {"seq": 1, "actor": "ops", "purpose": "route tickets", "model": "router",
+               "tokens": {"input_tokens": 120, "output_tokens": 30}, "cost": 0.01, "approval_ref": "CHG-17",
+               "extra": {"kind": "dispatch"}}
+        self.assertEqual(cef.format_cef(rec).split("|")[4:7], ["llm.call", "LLM call", "8"])
 
 
 if __name__ == "__main__":

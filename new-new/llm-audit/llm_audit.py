@@ -329,13 +329,6 @@ def records(path) -> List[dict]:
     return [r for _, _, r, _ in read_records(path) if r is not None]
 
 
-# The record kinds the report does not count as calls: agent-loop's "approval" and "dispatch" records,
-# written just before a tool runs. Its "tool" record after the run is the call; counting the record
-# before it would count the same tool call twice. They stay in the chain, are verified, and the report
-# lists them. Every other record, with or without a kind, is counted as before.
-NON_CALL_KINDS = ("approval", "dispatch")
-
-
 def record_kind(r: dict):
     """A record's kind: top level (agent-loop's fallback writer) or under extra (AuditLog), else None."""
     if "kind" in r:
@@ -361,19 +354,13 @@ def _agg(recs, key):
 
 
 def report(path) -> str:
-    every = records(path)
-    probs = verify(path) if every else []
-    recs = [r for r in every if record_kind(r) not in NON_CALL_KINDS]
-    other: Dict[str, int] = {}
-    for r in every:
-        if record_kind(r) in NON_CALL_KINDS:
-            k = str(record_kind(r))
-            other[k] = other.get(k, 0) + 1
+    recs = records(path)
+    probs = verify(path) if recs else []
     lines = ["# LLM audit report", "",
-             f"- Log: `{Path(path).name}`  records: {len(every)}",
+             f"- Log: `{Path(path).name}`  records: {len(recs)}",
              f"- Chain: {'OK' if not probs else f'**{len(probs)} problem(s)** - run verify'}"]
-    if every:
-        lines.append(f"- Period: {every[0].get('ts')} .. {every[-1].get('ts')}")
+    if recs:
+        lines.append(f"- Period: {recs[0].get('ts')} .. {recs[-1].get('ts')}")
         total = sum(r["cost"] for r in recs if isinstance(r.get("cost"), (int, float)))
         lines.append(f"- Total cost: ${total:.4f} (priced calls only)")
     for key, title in (("actor", "By actor"), ("purpose", "By purpose"), ("model", "By model")):
@@ -390,10 +377,6 @@ def report(path) -> str:
         lines += [f"| {k} | {v} |" for k, v in sorted(tools.items(), key=lambda kv: -kv[1])]
     approvals = [r for r in recs if r.get("approval_ref")]
     lines += ["", f"Records with an approval_ref: {len(approvals)}", ""]
-    if other:
-        n = sum(other.values())
-        lines += [f"Not counted as calls: {n} record{'s' if n != 1 else ''} ("
-                  + ", ".join(f"{k} {v}" for k, v in sorted(other.items())) + ")", ""]
     return "\n".join(lines)
 
 
