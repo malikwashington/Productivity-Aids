@@ -51,7 +51,20 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from _kitpath import _find_registry, resolve  # noqa: E402
 
-KIT = HERE.parent
+
+
+def _kit_root():
+    """The folder holding registry.json; HERE.parent when there is none or it cannot be found."""
+    try:
+        registry = _find_registry(HERE)
+        if registry is not None:
+            return registry.parent
+    except Exception:
+        pass
+    return HERE.parent
+
+
+KIT = _kit_root()
 RAN_RE = re.compile(r"^Ran (\d+) tests? in", re.M)
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 TEST_HEAD_RE = re.compile(r"^(\S+ \([^()\s]+\))(?: \.\.\. |$)")
@@ -180,9 +193,10 @@ def parse_node(rc, out):
     return p, f, s
 
 
-def clean_pycache(root: Path):
-    for p in root.rglob("__pycache__"):
-        shutil.rmtree(p, ignore_errors=True)
+def clean_pycache(*roots: Path):
+    for root in roots:
+        for p in root.rglob("__pycache__"):
+            shutil.rmtree(p, ignore_errors=True)
 
 
 def scrub(text: str) -> str:
@@ -221,6 +235,7 @@ def main(argv=None):
         return 2
     node = None if a.no_node else shutil.which("node")
     rows, failures = [], []
+    ran_in = [HERE]  # folders a suite ran in; their byte code is removed at the end
     py_skips = 0    # skips counted from the Python suites' own totals; check_all compares the SKIP lines to it
 
     for d, m in mods:
@@ -234,6 +249,7 @@ def main(argv=None):
             rows.append((d.name, cat, 0, 1, 0, 0.0, "no tests"))
             failures.append((d.name, f"unrunnable tests command: {m.get('tests')!r}"))
             continue
+        ran_in.append(d)
         rc, out, secs = run(argv, d, a.timeout)
         p, f, s = parse_unittest(rc, out)
         py_skips += s
@@ -288,7 +304,7 @@ def main(argv=None):
             drift_line = "skipped (golden-run or golden-drift.json missing)"
             print(f"skip _drift: {drift_line}")
 
-    clean_pycache(KIT)
+    clean_pycache(*ran_in)
 
     tp = sum(r[2] for r in rows)
     tf = sum(r[3] for r in rows)
