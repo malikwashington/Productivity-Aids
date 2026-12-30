@@ -12,7 +12,7 @@
 
 **Done test (from the analysis):** "The migration ledger passes its final check. Registry, path and link checks pass after moves."
 
-**Branch:** `refactor/consolidation`, cut from `ci/verification` after the known-defects pass (the Phase 1 and Phase 2 expected-failure tests and the four small fixes of README open question 7) is merged into it. This plan is not executed before that.
+**Branch:** `refactor/consolidation`, cut from `ci/verification` after `fix/defects` (the known-defects plan, docs/superpowers/plans/2026-12-30-known-defects.md) has been merged into `ci/verification` locally. This plan is not executed before that. Line numbers below were taken before that merge; re-derive them after it.
 
 ## Decisions already made (Malik, 2026-12-30)
 
@@ -126,6 +126,18 @@ The rule, input by input (D7; the 15 inputs the two copies already agree on keep
 
 agent-loop's two kept behaviours (audit inventory `t9-14`, rows 2 and 3) must still hold, and each has a test in this task: with `max_cost_usd` set, a call whose cost is unpriced stops the run with the existing "unpriced; stopping" result (so a negative or NaN cost cannot hide an overspend), and an infinite cost under a limit stops the run. What changes for agent-loop: with no limit set, a NaN, infinite, negative or boolean cost is reported as unpriced where it was reported as that number.
 
+**From the known-defects plan.** Five atoms of that plan change how a cost value is read, so they were moved here; this task must close each one (its pinned test passes and loses its expected-failure decorator) or re-pin it (it stays an expected failure, and the report says why the one rule does not decide it):
+
+| Atom | Pinned test (expected failure today) | What it wants |
+|---|---|---|
+| AL-S-06 | `new-new/agent-loop/tests/test_agent_loop.py :: LoopTests.test_a_blank_cost_limit_does_not_stop_a_zero_token_run_from_reporting` | a blank `max_cost_usd` does not crash a zero-token run (`_cost_limit`) |
+| AL-S-07 | `new-new/agent-loop/tests/test_agent_loop.py :: LoopTests.test_non_numeric_cost_limit_is_a_config_error` | a non-numeric `max_cost_usd` is a ConfigError (exit 2), not a traceback |
+| AL-S-08 | `new-new/agent-loop/tests/test_agent_loop.py :: LoopTests.test_non_finite_float_limit_is_read_by_value` | an infinite float-subclass cost limit is read by its value, not its string |
+| LE-C-02 | `new-new/llm-eval/tests/test_llm_eval.py :: CostGapsLeftOpen.test_a_rational_or_other_real_number_cost_is_a_price` | a Fraction (or other real-number) cost is a price |
+| LE-C-03 | `new-new/llm-eval/tests/test_llm_eval.py :: ParkedAtTheRoundCapTask10.test_a_mapping_reply_with_cost_as_an_attribute_is_priced` | a Mapping reply that carries `cost_usd` as an attribute is priced (`_cost_of`) |
+
+Their blocks in the known-defects plan hold the constraints (the passing tests each must keep). That plan also holds AL-S-09 (max_tokens, max_steps and max_wall_s read by value), which stays pinned there; if it is ever released, its fix must not depend on `_plain`, which this task removes.
+
 - [ ] **Step 1: Write the failing tests.**
   - `libs/pricing/tests/test_money.py`: `test_ordinary_costs` (the 15 agreed inputs, each with its present shared answer, copied from the seam test); `test_bool_is_unpriced`; `test_non_finite_is_unpriced`; `test_negative_is_unpriced`; `test_decimal_is_accepted`; `test_beyond_range_is_clamped` (the three inputs give `BEYOND`); `test_result_is_decimal_or_none` over all 26 inputs.
   - `test_seam_money_rule.py`: remove `@unittest.expectedFailure` from the 11 tests, changing no assertion; add `test_both_modules_call_the_one_rule` (neither module's source defines `_exact_cost` or `_money`; both resolve `pricing`).
@@ -190,8 +202,8 @@ That is every registered module. After Task C11 these top-level folders hold no 
 - Produces: each listed line finds the other module with `resolve("<name>")` (or the registry root for `packs/`), as the neighbouring tests in the same files already do.
 
 - [ ] **Step 1: Write the failing test** `test_no_expected_failure_test_reaches_a_sibling_by_path`: over every registered module's `tests/*.py`, parse each function decorated `expectedFailure`; fail, naming file and line, when its body holds a string literal that starts with a current top-level folder name followed by `/`, or builds a path from `parents[<n>]` joined with such a literal. Add `test_no_test_copies_integration_by_path` for the `REPO_ROOT / "new-new" / "_integration"` form.
-- [ ] **Step 2: Run and see it fail,** naming the two deploy-promote tests.
-- [ ] **Step 3: Change the listed lines.** The two deploy-promote tests stay expected failures and must still fail for their own reason: run each once with the decorator removed and record the exception in the report (it must be the assertion the docstring describes, not FileNotFoundError).
+- [ ] **Step 2: Run and see it fail,** naming the two deploy-promote tests if they are still expected failures (known-defects atoms DP-07 and DP-08 may have closed them; a closed one is an ordinary test, which this check does not cover, but its lines are still changed in Step 3).
+- [ ] **Step 3: Change the listed lines.** Each of the two deploy-promote tests (`RecheckT11Test.test_f2_unterminated_ledger_is_not_certified_as_recorded` and `test_a_ledger_rotated_while_the_record_is_written_still_counts_as_recorded`) keeps the state it has at the start of this task. One that is still an expected failure must still fail for its own reason: run it once with the decorator removed and record the exception in the report (it must be the assertion the docstring describes, not FileNotFoundError). One that already passes must still pass.
 - [ ] **Step 4: Run** the suites of deploy-promote, registry, utilities and integration on both interpreters. Expected: pass, same counts as before.
 - [ ] **Step 5: Commit** `move(tests): find sibling modules through the registry, not by path`.
 
