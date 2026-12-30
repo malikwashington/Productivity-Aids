@@ -17,7 +17,8 @@ the same values.
 The diffs CSV is reference-compare's format, written and read by reference-compare's code: kind, key,
 column, actual, reference, classification, note, then key_format, with target = actual and
 source = reference. Pass the filled-in file back with --classified and its tags carry over to the
-same differences, as in reference-compare; a file from either tool works with the other.
+same differences, as in reference-compare; a file from either tool works with the other, except on a key with
+an empty or NULL part.
 
 Usage:
     python recon.py run     --config recon.json [--sqlite <db> | --source-sqlite <db> --target-sqlite <db>

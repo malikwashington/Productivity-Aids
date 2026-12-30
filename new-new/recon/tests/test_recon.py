@@ -251,9 +251,11 @@ class ReconTests(unittest.TestCase):
 
 
 class CrossToolTest(unittest.TestCase):
-    """reference-compare and recon share one key format: a tag made in either carries to the other."""
+    """reference-compare and recon share one key format: a tag made in either carries to the other. A key with an
+    empty part is left out: reference-compare writes it as an empty field and recon as "~", as at 15a6e0f (audit
+    d844713 row 3), so such a tag does not cross tools."""
 
-    KEYS = ["a|b", "c\\d", "e~f", "", "x" * 501]
+    KEYS = ["a|b", "c\\d", "e~f", "x" * 501]
     CFG = {"columns": [{"name": "id"}, {"name": "name"}], "key": ["id"]}
 
     def setUp(self):
@@ -533,13 +535,15 @@ class ParkedReconGapTest(OldReconFileTest):
                 self.assertEqual(code, 0)
                 self.assertEqual([r["classification"] for r in rows if r["kind"] == "drill_capped"], ["timing"])
 
-    def test_an_old_file_with_both_capped_rows_tagged_differently_does_not_exit_0(self):
+    def test_an_old_file_with_both_capped_rows_tagged_differently_exits_0(self):
+        """Regression (audit d844713 row 6): both rows are classified, only differently; 15a6e0f carried the last
+        row's tag and exited 0, and does again."""
         for key_format in ("2", ""):
             with self.subTest(key_format=key_format):
                 data, path = self.two_capped_rows_file(("timing", "logic"), key_format)
                 code, rows, err = self.run_recon(["id"], data, path, drill_cap=2)
-                self.assertNotEqual(code, 0)
-                self.assertEqual([r["classification"] for r in rows if r["kind"] == "drill_capped"], [""])
+                self.assertEqual(code, 0)
+                self.assertEqual([r["classification"] for r in rows if r["kind"] == "drill_capped"], ["logic"])
 
     def test_an_old_file_with_only_one_capped_row_tagged_does_not_exit_0(self):
         for key_format in ("2", ""):

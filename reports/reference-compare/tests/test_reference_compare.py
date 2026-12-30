@@ -239,9 +239,9 @@ class CompositeKeyTest(Case):
 
 class RepeatedIdentityInTheClassifiedFile(Case):
     """An earlier file that holds one difference identity in more than one row (as from concatenating two
-    diffs files) whose rows disagree: tagged differently, or once tagged and once untagged."""
+    diffs files): once tagged and once untagged, or tagged differently."""
 
-    CASES = {"tagged differently": ("timing", "data"), "tagged and untagged": ("timing", "")}
+    CASES = {"tagged and untagged": ("timing", "")}
 
     def classified(self, first: str, second: str) -> str:
         rows = [{"kind": "value", "key": "1", "column": "name", "actual": "Alpha", "reference": "Gamma",
@@ -259,18 +259,26 @@ class RepeatedIdentityInTheClassifiedFile(Case):
         return self.run_main("--actual", act, "--reference", ref, "--keys", "id", "--classified", classified)
 
     def test_the_difference_stays_unclassified_and_the_run_exits_1(self):
-        """Pin (re-review O3): no tag is carried when the earlier rows of one identity disagree, so the
-        difference is unclassified and the exit code is 1. That verdict is right: one row's tag must not be
-        read as the other's."""
+        """Pin (re-review O3): no tag is carried when one earlier row of the identity is tagged and another is
+        not, so the difference is unclassified and the exit code is 1: one row's tag must not be read as the
+        other's."""
         for label, (first, second) in self.CASES.items():
             with self.subTest(case=label):
                 code, _ = self.run_with(self.classified(first, second))
                 self.assertEqual(code, 1)
 
+    def test_rows_tagged_differently_carry_the_last_tag(self):
+        """Regression (audit d844713, inventory row 6): every earlier row of the identity is classified, only
+        differently. 15a6e0f carried the last row's tag and exited 0; it does again."""
+        code, _ = self.run_with(self.classified("timing", "data"))
+        self.assertEqual(code, 0)
+        rows = read_diffs(self.out)
+        self.assertEqual([r["classification"] for r in rows], ["data"])
+
     @unittest.expectedFailure
     def test_stderr_says_why_the_earlier_rows_were_not_carried(self):
-        """Open gap (re-review O3, minor, parked): when the earlier rows of one difference identity
-        disagree, no tag is carried and the run exits 1 with "unclassified", with nothing on stderr saying
+        """Open gap (re-review O3, minor, parked): when one earlier row of a difference identity is tagged
+        and another is not, no tag is carried and the run exits 1 with "unclassified", with nothing on stderr saying
         why (before the branch the file exited 0). Wanted: a line on stderr naming the identity (kind, key,
         column) and saying its earlier rows disagree."""
         for label, (first, second) in self.CASES.items():
@@ -341,26 +349,27 @@ class KeyFormatTest(Case):
         self.assertEqual(code, 1)
         self.assertIn("RESULT: 1 unclassified differences", out)
 
-    def test_huge_key_is_bounded_and_the_output_reads_back(self):
+    def test_huge_key_is_written_whole_and_the_output_reads_back(self):
+        """A keyed difference keeps its whole key, as at 15a6e0f (audit d844713 row 9); the file still reads back."""
         key = "|" * 65537
         act, ref = self.files([["id", "name"], [key, "Alpha"]], [["id", "name"], [key, "Gamma"]])
         args = ("--actual", act, "--reference", ref, "--keys", "id")
         self.assertEqual(self.run_out(*args)[0], 1)
-        self.assertLessEqual(len(read_diffs(self.out)[0]["key"]), 600)
+        self.assertEqual(read_diffs(self.out)[0]["key"], "\\|" * 65537)
         tag_all(self.out, "timing")
         self.assertEqual(self.run_out(*args, "--classified", str(self.out))[0], 0)
 
     def test_literal_key_equal_to_a_hashed_key_stays_distinct(self):
+        """Whole-row keys (no --keys) are the ones shortened, so the collision is tried there."""
         long_key = "x" * 600
         shortened = rc.join_key([long_key])
         self.assertNotEqual(rc.join_key([shortened]), shortened)
-        act, ref = self.files([["id", "name"], [long_key, "A"], [shortened, "A"]],
-                              [["id", "name"], [long_key, "B"], [shortened, "B"]])
-        args = ("--actual", act, "--reference", ref, "--keys", "id")
+        act, ref = self.files([["name"], [long_key], [shortened]], [["name"]])
+        args = ("--actual", act, "--reference", ref)
         self.assertEqual(self.run_out(*args)[0], 1)
-        rows = read_diffs(self.out)
+        rows = [r for r in read_diffs(self.out) if r["kind"] == "row_only_in_actual"]
         self.assertEqual(len({r["key"] for r in rows}), 2)
-        keep = [r for r in rows if r["key"] == rc.join_key([long_key])]
+        keep = [r for r in read_diffs(self.out) if r["kind"] == "row_count" or r["key"] == shortened]
         for r in keep:
             r["classification"], r["note"] = "timing", "checked"
         with self.out.open("w", encoding="utf-8-sig", newline="") as f:
@@ -375,6 +384,17 @@ class KeyFormatTest(Case):
         a, b = rc.join_key(["|" * 300]), rc.join_key(["|" * 299 + "\\" + "~sha256:" + "0" * 64])
         self.assertNotEqual(a, b)
         self.assertEqual(rc.join_key(["~" * 3]), "\\~\\~\\~")
+
+    def test_long_keyed_value_is_written_whole(self):
+        """Regression (audit d844713 row 9): 15a6e0f wrote a keyed difference's key whole however long; the
+        branch shortened keys over 500 characters. Whole again, and an old file's tag on it still carries."""
+        key = "k" * 600
+        act, ref = self.files([["id", "name"], [key, "Alpha"]], [["id", "name"], [key, "Gamma"]])
+        args = ("--actual", act, "--reference", ref, "--keys", "id")
+        self.assertEqual(self.run_out(*args)[0], 1)
+        self.assertEqual(read_diffs(self.out)[0]["key"], key)
+        old = self.legacy(["value", key, "name", "Alpha", "Gamma", "timing", "checked"])
+        self.assertEqual(self.run_out(*args, "--classified", old)[0], 0)
 
     def test_tilde_key_round_trip(self):
         act, ref = self.files([["id", "name"], ["a~b", "x"]], [["id", "name"], ["a~b", "y"]])
@@ -395,9 +415,9 @@ class SharedIdentityTest(Case):
 
     def test_an_identity_on_several_rows_is_taken_only_when_all_carry_one_tag(self):
         """An earlier file whose rows share an identity gives that identity a tag only when every such row
-        has the same classification; differing tags, or a tagged row beside an untagged one, give none. Both
-        key formats."""
-        cases = {("timing", "timing"): "timing", ("timing", "logic"): None, ("timing", ""): None,
+        is tagged; a tagged row beside an untagged one gives none, and differing tags give the last one (as
+        at 15a6e0f; audit d844713 row 6). Both key formats."""
+        cases = {("timing", "timing"): "timing", ("timing", "logic"): "logic", ("timing", ""): None,
                  ("", "data"): None}
         for fmt in ("2", ""):
             for labels, want in cases.items():
@@ -426,30 +446,27 @@ class SharedIdentityTest(Case):
         self.assertEqual(self.run_out(*args)[0], 1)
         self.assertEqual(len(read_diffs(self.out)), 1)
         tag_all(self.out, "timing")
-        code, out, _ = self.run_out(*args, "--classified", str(self.out))
+        code, out, err = self.run_out(*args, "--classified", str(self.out))
         self.assertEqual(code, 1)
-        self.assertIn("RESULT: 1 unclassified differences", out)
+        self.assertIn("RESULT: 2 unclassified differences", out)
+        self.assertIn("each matches more than one current difference", err)
         self.run_out("--actual", act, "--reference", ref, "--keys", "id", "--map", "alias=name")
-        self.assertEqual(sorted(r["column"] for r in read_diffs(self.out)),
-                         ["name (reference alias)", "name (reference name)"])
+        self.assertEqual([r["column"] for r in read_diffs(self.out)], ["name", "name"])
 
-    def test_repeated_reference_header_is_told_apart_by_position(self):
+    def test_repeated_reference_header_keeps_the_actual_column_name(self):
+        """As at 15a6e0f (audit d844713 row 2): `column` is the actual column's name."""
         act, ref = self.files([["id", "name"], ["1", "Alpha"]], [["id", "name", "name"], ["1", "Gamma", "Gamma"]])
         self.run_out("--actual", act, "--reference", ref, "--keys", "id")
-        self.assertEqual(sorted(r["column"] for r in read_diffs(self.out)),
-                         ["name (reference column 2)", "name (reference column 3)"])
+        self.assertEqual([r["column"] for r in read_diffs(self.out)], ["name", "name"])
 
-    def test_a_generated_label_never_equals_a_real_column_name(self):
-        """Regression (recheck F1): the label given to alias's difference ("name (reference alias)") is also a
-        real actual column. Before the branch a tag for the real column did not approve another column's
-        difference; the generated label now steps aside, so the two differences keep distinct identities."""
+    def test_a_mapped_difference_is_named_by_its_actual_column(self):
+        """As at 15a6e0f (audit d844713 row 2): no generated label, so no label can equal a real column name."""
         act, ref = self.files([["id", "name", "name (reference alias)"], ["1", "Alpha", "Alpha"]],
                               [["id", "name", "alias", "name (reference alias)"], ["1", "Gamma", "Gamma", "Gamma"]])
         args = ("--actual", act, "--reference", ref, "--keys", "id", "--map", "alias=name")
         self.assertEqual(self.run_out(*args)[0], 1)
-        cols = [r["column"] for r in read_diffs(self.out) if r["kind"] == "value"]
-        self.assertEqual(len(cols), 3)
-        self.assertEqual(len(set(cols)), 3)
+        cols = sorted(r["column"] for r in read_diffs(self.out) if r["kind"] == "value")
+        self.assertEqual(cols, ["name", "name", "name (reference alias)"])
 
     def test_a_tag_for_a_real_column_does_not_approve_the_mapped_difference_that_moved_in(self):
         """Regression (recheck F1, fail-open): "At 15a6e0f, a classification for the actual column `Status
@@ -516,6 +533,66 @@ class SharedIdentityTest(Case):
         self.assertEqual(rc.FIELDS[7:], ["key_format"])
 
 
+class BaseColumnNameTest(Case):
+    """Audit d844713 row 2: value and column_sum differences are named by the actual column, as at 15a6e0f."""
+
+    def run_out(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = rc.main([*args, "--out", str(self.out)])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_a_removed_columns_tag_does_not_approve_a_mapped_difference(self):
+        """Regression (db1d321 F1, fail-open): "At 15a6e0f, a classification for the actual column `Status
+        (reference CRM)` did not approve a difference in the actual column `Status` after the former column
+        was removed." """
+        act, ref = self.files([["id", "Status", "Status (reference CRM)"], ["1", "Open", "Open"]],
+                              [["id", "Status", "CRM", "Status (reference CRM)"], ["1", "Open", "Open", "Closed"]])
+        args = ("--actual", act, "--reference", ref, "--keys", "id", "--map", "CRM=Status")
+        self.assertEqual(self.run_out(*args)[0], 1)
+        self.assertEqual([r["column"] for r in read_diffs(self.out)], ["Status (reference CRM)"])
+        tag_all(self.out, "timing")
+        act, ref = self.files([["id", "Status"], ["1", "Open"]], [["id", "Status", "CRM"], ["1", "Open", "Closed"]])
+        args = ("--actual", act, "--reference", ref, "--keys", "id", "--map", "CRM=Status")
+        code, out, _ = self.run_out(*args, "--classified", str(self.out))
+        self.assertEqual(code, 1)
+        self.assertIn("RESULT: 1 unclassified differences", out)
+
+    def test_legacy_tag_under_a_blank_header_carries_over(self):
+        """Regression (db1d321 F3): "At 15a6e0f, an existing classification for the sole differing value under
+        an unnamed actual column carried over when the input files remained unchanged." """
+        act, ref = self.files([["id", ""], ["1", "Open"]], [["id", "", ""], ["1", "Open", "Closed"]])
+        old = str(write_csv(self.dir / "legacy.csv",
+                            [LEGACY_FIELDS, ["value", "1", "", "Open", "Closed", "timing", "checked"]]))
+        code, out, _ = self.run_out("--actual", act, "--reference", ref, "--keys", "id", "--classified", old)
+        self.assertEqual(code, 0)
+        self.assertIn("all differences classified", out)
+
+
+class BlankKeyTest(Case):
+    """Audit d844713 row 3: an empty key value is written as an empty field, as at 15a6e0f."""
+
+    def test_blank_key_tag_appended_to_a_seven_column_ledger_does_not_approve_the_tilde_key(self):
+        """Regression (db1d321 F2, fail-open): "At 15a6e0f, appending a classified difference for a blank key to
+        an existing seven-column diffs ledger did not approve a difference for the literal key `~`." """
+        act, ref = self.files([["path", "owner"], ["", "root"], ["~", "root"]],
+                              [["path", "owner"], ["", "deploy"], ["~", "root"]])
+        args = ("--actual", act, "--reference", ref, "--keys", "path")
+        self.assertEqual(self.run_main(*args)[0], 1)
+        with self.out.open(encoding="utf-8-sig", newline="") as f:
+            rows = list(csv.reader(f))
+        self.assertEqual(rows[1][1], "")
+        rows[1][5] = "timing"
+        ledger = write_csv(self.dir / "ledger.csv", [LEGACY_FIELDS, rows[1]])
+        ref = str(write_csv(self.dir / "reference.csv", [["path", "owner"], ["", "root"], ["~", "deploy"]]))
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            code = rc.main(["--actual", act, "--reference", ref, "--keys", "path", "--out", str(self.out),
+                            "--classified", str(ledger)])
+        self.assertEqual(code, 1)
+        self.assertIn("RESULT: 1 unclassified differences", out.getvalue())
+
+
 class CoverageTest(Case):
     """Gaps found while verifying the --max-diffs and key-format work, each pinned or marked open."""
 
@@ -544,21 +621,21 @@ class CoverageTest(Case):
         self.assertEqual(rc.join_key(["x" * 500]), "x" * 500)
 
     def test_null_empty_and_tilde_parts_stay_distinct(self):
-        """Pins the ruling: an empty (NULL) key part is a bare "~"; a literal "~" is escaped; "" passed as a
-        value (recon with null_distinct_from_empty) is an empty field."""
+        """A None part (recon's NULL) is a bare "~"; a literal "~" is escaped; an empty part is an empty field.
+        reference-compare writes an empty key value as an empty field, as at 15a6e0f (audit d844713 row 3)."""
         self.assertEqual([rc.join_key([None]), rc.join_key([""]), rc.join_key(["~"])], ["~", "", "\\~"])
         act, ref = self.files([["id", "name"], ["", "A"], ["~", "A"]], [["id", "name"], ["", "B"], ["~", "B"]])
         self.assertEqual(self.run_out("--actual", act, "--reference", ref, "--keys", "id")[0], 1)
-        self.assertEqual(sorted(r["key"] for r in read_diffs(self.out)), ["\\~", "~"])
+        self.assertEqual(sorted(r["key"] for r in read_diffs(self.out)), ["", "\\~"])
 
-    def test_unknown_key_format_is_exit_2(self):
-        """Pins the ruling: the key format is versioned, and a format this version does not know is bad input."""
-        act, ref = self.two_value_diffs()
+    def test_unknown_key_format_is_read_as_written(self):
+        """Regression (audit d844713 row 4): 15a6e0f ignored a key_format column and matched the row on its
+        identity (exit 0); the branch refused an unknown value with exit 2. The row is matched as written again."""
+        act, ref = self.files([["id", "name"], ["1", "Alpha"]], [["id", "name"], ["1", "Gamma"]])
         c = self.dir / "c.csv"
         write_csv(c, [rc.FIELDS, ["value", "1", "name", "Alpha", "Gamma", "timing", "", "3"]])
         code, _, err = self.run_out("--actual", act, "--reference", ref, "--keys", "id", "--classified", str(c))
-        self.assertEqual(code, 2)
-        self.assertIn("unknown key_format '3'", err)
+        self.assertEqual((code, err), (0, ""))
 
     def test_legacy_backslash_and_empty_key_parts_still_carry_over(self):
         """Pins the ruling: an old reference-compare file is matched on the plain "|" join, so keys with a

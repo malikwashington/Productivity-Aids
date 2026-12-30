@@ -7,13 +7,12 @@ file back with --classified and its tags carry over to the same differences on t
 
 The columns are kind, key, column, actual, reference, classification, note, key_format: the first seven in the
 layout new-new/recon shares, key_format (2) last. The `key` column joins key parts with "|", writing \\, \| and \~
-for a backslash, pipe or tilde inside a part and a bare ~ for an empty part, and shortens a key over 500 characters
-to its first 400 plus "~sha256:" and a sha256. recon writes and reads the same format, so a tag made in either tool
-carries to the other. When two reference columns are compared with one actual column, `column` names the
-reference column too ("name (reference alias)"). A file from before key_format is matched on the plain "|" form
-only. A tag is carried over only to as many differences with one identity as the earlier file tagged, and only while
-both of its values are unchanged; if either value changes, the difference must be classified again. A classification
-other than logic, timing or data is refused as bad input.
+for a backslash, pipe or tilde inside a part, and shortens a whole-row key (no --keys) over 500 characters to its
+first 400 plus "~sha256:" and a sha256. recon writes and reads the same format, so a tag made in either tool carries
+to the other, except on a key with an empty part (recon writes it as ~, this tool as an empty field). A file from
+before key_format is matched on the plain "|" form only. A tag is carried over only to as many differences with one
+identity as the earlier file tagged, and only while both of its values are unchanged; if either value changes, the
+difference must be classified again. A classification other than logic, timing or data is refused as bad input.
 
 Usage:
     python reference_compare.py --actual new.csv --reference old.xlsx --keys order_id[,line_no] [options]
@@ -175,17 +174,18 @@ def main(argv=None) -> int:
         return 2
 
 
-def join_key(parts) -> str:
+def join_key(parts, bounded: bool = True) -> str:
     """Key column text: parts joined with "|", escaping "\\", "|" and "~" inside a part so distinct keys never collide.
-    A None part (NULL, or an empty value where empty means NULL) is a bare "~", as in the rows lib's text rule, so a
-    key of at most KEY_MAX characters is that rule's text for the same values. A longer key becomes its first 400
-    characters (never cut inside an escape), the marker "~sha256:" and the sha256 of the full text. Every "~" inside a
-    value is escaped, so a bare "~" is either a whole NULL part (followed by "|" or the end) or the marker, and a
-    shortened key can never equal a literal one. The escape set, the NULL part, the marker and the 400/500 lengths
+    A None part (recon's NULL, or its empty value where empty means NULL) is a bare "~", as in the rows lib's text
+    rule, so the key is that rule's text for the same values. With bounded (reference-compare's whole-row keys,
+    which were cut at 500 before) a key over KEY_MAX characters becomes its first 400 characters (never cut inside
+    an escape), the marker "~sha256:" and the sha256 of the full text. Every "~" inside a value is escaped, so a
+    bare "~" is either a whole NULL part (followed by "|" or the end) or the marker, and a shortened key can never
+    equal a literal one. The escape set, the NULL part, the marker and the 400/500 lengths
     are part of key format 2; changing any of them needs a new format number."""
     full = "|".join("~" if p is None else str(p).replace("\\", "\\\\").replace("|", "\\|").replace("~", "\\~")
                     for p in parts)
-    if len(full) <= KEY_MAX:
+    if not bounded or len(full) <= KEY_MAX:
         return full
     head = full[:400]
     if (len(head) - len(head.rstrip("\\"))) % 2:
@@ -208,9 +208,9 @@ def read_classified(path: Path) -> dict:
 
 def read_classified_split(path: Path, rows_of: dict | None = None) -> tuple:
     """(format 2 tags, legacy tags) from an earlier diffs CSV, each keyed on the difference and both values.
-    An identity held by more than one row of the file is taken only when every one of those rows carries the
-    same classification: rows tagged differently, or tagged and untagged, leave it untaken, so it is never
-    read as the tag of the one row that was meant (an older recon wrote two drill_capped rows of one identity).
+    An identity held by more than one row of the file is taken only when every one of those rows is tagged: a
+    tagged row beside an untagged one leaves it untaken, so one row's tag is never read as the other's (an older
+    recon wrote two drill_capped rows of one identity). Rows tagged differently give it the last row's tag.
     If rows_of is given it is filled with (format 2 or legacy, identity) -> how many rows of the file hold it."""
     if not path.is_file():
         raise InputError(f"--classified file not found: {path}")
@@ -235,8 +235,6 @@ def read_classified_split(path: Path, rows_of: dict | None = None) -> tuple:
                     bad.append(f"line {line}: '{r['classification']}'")
                     continue
                 fmt = (r.get("key_format") or "").strip()
-                if fmt not in ("", KEY_FORMAT):
-                    raise InputError(f"{path} line {line}: unknown key_format '{fmt}'; re-run to write a fresh diffs CSV")
                 (tags if fmt else legacy)[key] = (label, r.get("note") or "")
     except (UnicodeDecodeError, csv.Error) as e:
         raise InputError(f"cannot read {path} as UTF-8 CSV: {e}")
@@ -245,7 +243,7 @@ def read_classified_split(path: Path, rows_of: dict | None = None) -> tuple:
                          + (f"; {len(bad) - 10} more" if len(bad) > 10 else "")
                          + f"); use {' | '.join(CLASSES)}")
     for (is_fmt2, key), labels in labels_of.items():
-        if len(labels) > 1:
+        if "" in labels and len(labels) > 1:
             (tags if is_fmt2 else legacy).pop(key, None)
     return tags, legacy
 
@@ -261,33 +259,28 @@ def carry_tags(diffs: list, classified) -> None:
     before key_format: `_legacy` when the difference carries one (recon sets it), else this tool's plain "|" form.
     A file's origin cannot be known, so each tool reads legacy rows in its own old format. Either kind of tag is
     carried over only when the current differences with that identity are no more than the earlier file's
-    rows of it (every one of which carries the same tag): one classification never approves a difference that the
-    earlier file did not hold. A legacy tag on a value or column_sum difference matches on the plain column name
-    (`_legacy_column`), as before a second reference column was told apart by "(reference ...)".
+    rows of it (every one of them tagged): one classification never approves a difference that the
+    earlier file did not hold.
     recon calls this too, so both tools read and write one format."""
     rows_of: dict = {}
     tags, legacy = read_classified_split(Path(classified), rows_of) if classified else ({}, {})
-    plain_keys, plain_cols = [], []
+    plain_keys = []
     for d in diffs:
-        plain_cols.append(d.pop("_legacy_column", None) or str(d.get("column", "")))
         parts = d.pop("_parts", None)
         old = d.pop("_legacy", None)
         if old is None:
             old = legacy_key(str(d.get("kind", "")), parts) if parts is not None else ""
         plain_keys.append(old)
-        d["key"] = join_key(parts) if parts is not None else ""
+        d["key"] = join_key(parts, str(d.get("kind", "")).startswith("row_only")) if parts is not None else ""
         d["key_format"] = KEY_FORMAT
 
-    def ident(d, key, column=None):
-        rest = [str(d.get(f, "")) for f in TAG_KEY[2:]]
-        if column is not None:
-            rest[0] = column
-        return (str(d.get("kind", "")), key, *rest)
+    def ident(d, key):
+        return (str(d.get("kind", "")), key, *(str(d.get(f, "")) for f in TAG_KEY[2:]))
     current = Counter(ident(d, d["key"]) for d in diffs)
-    plain = Counter(ident(d, lk, pc) for d, lk, pc in zip(diffs, plain_keys, plain_cols))
+    plain = Counter(ident(d, lk) for d, lk in zip(diffs, plain_keys))
     used, shared = set(), set()
-    for d, plain_key, plain_col in zip(diffs, plain_keys, plain_cols):
-        k, lk = ident(d, d["key"]), ident(d, plain_key, plain_col)
+    for d, plain_key in zip(diffs, plain_keys):
+        k, lk = ident(d, d["key"]), ident(d, plain_key)
         tag = None
         if k in tags:
             if current[k] <= rows_of.get((True, k), 1):
@@ -339,21 +332,6 @@ def compare(a) -> int:
         return 2
     kp = [by_name[norm_header(k)] for k in keys]
     vp = [p for p in pairs if p not in kp]
-    # Two reference columns compared with one actual column (a --map onto a column that also matches by name) are
-    # two differences: name each by its reference column too, so one classification cannot approve both.
-    on_actual, ref_names = Counter(i for i, _, _ in vp), Counter(r_head)
-    # A label must not equal a real column name, or a tag for that column would approve this one.
-    taken = {name for _, _, name in vp}
-    label = {}
-    for i, j, name in vp:
-        if on_actual[i] == 1:
-            label[i, j] = name
-            continue
-        text = f"{name} (reference {r_head[j]})" if ref_names[r_head[j]] == 1 else f"{name} (reference column {j + 1})"
-        while text in taken:
-            text += f" [{j + 1}]"
-        taken.add(text)
-        label[i, j] = text
 
     diffs: list[dict] = []
     for h in a_only:
@@ -390,8 +368,7 @@ def compare(a) -> int:
                 an, rn = as_num(av), as_num(rv)
                 if an is not None and rn is not None and abs(an - rn) <= a.tolerance:
                     continue
-                diffs.append({"kind": "value", "_parts": k, "column": label[i, j], "_legacy_column": name,
-                              "actual": av, "reference": rv})
+                diffs.append({"kind": "value", "_parts": k, "column": name, "actual": av, "reference": rv})
     else:
         sig = lambda r, side: tuple(r[i if side == "a" else j] for i, j, _ in pairs)  # noqa: E731
         ac, rc = Counter(sig(r, "a") for r in a_rows), Counter(sig(r, "r") for r in r_rows)
@@ -409,14 +386,10 @@ def compare(a) -> int:
         if not filled or len(filled) < len(nonempty):
             continue   # not a numeric column
         sa, sr = sum(v for v in avals if v is not None), sum(v for v in rvals if v is not None)
-        sums.append((label[i, j], sa, sr))
+        sums.append((name, sa, sr))
         if abs(sa - sr) > a.tolerance:
-            diffs.append({"kind": "column_sum", "column": label[i, j], "_legacy_column": name,
-                          "actual": sa, "reference": sr})
+            diffs.append({"kind": "column_sum", "column": name, "actual": sa, "reference": sr})
 
-    for d in diffs:
-        if "_parts" in d:
-            d["_parts"] = tuple(p if p != "" else None for p in d["_parts"])   # an empty value is NULL here
     carry_tags(diffs, a.classified)
 
     # The verdict is computed over every difference; only the CSV is limited.
