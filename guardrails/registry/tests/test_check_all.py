@@ -763,6 +763,29 @@ class TestCommandTopTests(unittest.TestCase):
         root, module_dir, top = self.top("group/pkg", True, False)
         self.assertEqual(top, str(module_dir / "tests"))
 
+    @unittest.expectedFailure
+    def test_symlinked_module_folder_runs_from_a_folder_that_holds_the_real_tests(self):
+        """Parked gap from P-01's adversary pass (symlinked module folder, real package elsewhere),
+        below the severity floor: `-t` is the symlink's parent, which does not hold the real tests."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        real = root / "finkit"
+        (real / "tests").mkdir(parents=True)
+        (real / "__init__.py").write_text("", encoding="utf-8")
+        (real / "tests" / "__init__.py").write_text("", encoding="utf-8")
+        link = root / "finance" / "finkit"
+        link.parent.mkdir()
+        try:
+            link.symlink_to("../finkit", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.fail("cannot create a symlink here")
+        cmd = check_all.test_command(root, "m", link, root / "audit")
+        resolved_top = Path(cmd[cmd.index("-t") + 1]).resolve()
+        resolved_tests = (link / "tests").resolve()
+        self.assertTrue(resolved_tests == resolved_top or resolved_top in resolved_tests.parents,
+                        f"-t {resolved_top} does not contain {resolved_tests}")
+
 
 if __name__ == "__main__":
     unittest.main()
