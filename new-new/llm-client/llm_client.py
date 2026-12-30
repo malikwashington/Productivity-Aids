@@ -577,11 +577,28 @@ class Client:
         return state
 
     def __setstate__(self, state):
-        """The privacy decision is made again where the Client is unpickled (or copied), from the
+        """The privacy decision is made again where the Client is unpickled, from the
         restored config's "privacy" value. A kit that is broken in that process refuses as a first
         construction does."""
         self.__dict__.update(state)
         self.privacy = self._load_privacy(self.cfg.get("privacy"))
+
+    def __copy__(self):
+        """A shallow copy shares everything, the privacy decision included, and reads no files."""
+        new = type(self).__new__(type(self))
+        new.__dict__.update(self.__dict__)
+        return new
+
+    def __deepcopy__(self, memo):
+        """A deep copy of everything but the privacy decision, which it shares (a Gate is frozen):
+        it reads no files, so it holds the decision the original holds."""
+        import copy
+        new = type(self).__new__(type(self))
+        memo[id(self)] = new
+        state = {k: v for k, v in self.__dict__.items() if k != "privacy"}
+        new.__dict__.update(copy.deepcopy(state, memo))
+        new.privacy = self.privacy
+        return new
 
     @classmethod
     def from_config(cls, path_or_dict: Any, **kw) -> "Client":

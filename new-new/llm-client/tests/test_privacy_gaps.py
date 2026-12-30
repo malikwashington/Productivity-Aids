@@ -256,9 +256,8 @@ class ParkedAtTheRoundCap(Isolated):
         self.addCleanup(SENT.clear)
 
     def test_a_shallow_copy_keeps_the_privacy_decision(self):
-        """A Client owns its own copy of its "privacy" value, so a caller who later sets the policy in
-        its own "privacy" dict to None changes nothing: `copy.copy(client)` makes the decision again
-        from the Client's copy and still redacts."""
+        """A caller who later sets the policy in its own "privacy" dict to None changes nothing:
+        `copy.copy(client)` shares the Client's decision and still redacts."""
         spec = {"policy": str(POLICY), "approval_ref": "D-1"}
         client = lc.Client({"mode": "live", "provider": "ollama", "privacy": spec}, transport=capturing_transport)
         spec["policy"] = None
@@ -302,9 +301,9 @@ class ParkedAtTheRoundCap(Isolated):
 
 
 class EveryRebuildTrustsOnlyTheClientsOwnConfig(Isolated):
-    """Every path that builds or rebuilds a Client (the constructor, `copy.copy`, `copy.deepcopy`,
-    pickle) decides privacy from the Client's own copy of its "privacy" value. Other config values
-    and the mode are kept as given, as at 15a6e0f (audit d844713, rows 1 and 3)."""
+    """The constructor and pickle decide privacy from the Client's own copy of its "privacy" value;
+    `copy.copy` and `copy.deepcopy` share the decision. Other config values and the mode are kept
+    as given, as at 15a6e0f (audit d844713, rows 1, 3 and 4)."""
 
     def setUp(self):
         super().setUp()

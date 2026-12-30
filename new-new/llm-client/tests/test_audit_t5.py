@@ -30,6 +30,26 @@ class ConfigIsSharedAsAtTheBase(unittest.TestCase):
         self.assertIs(copy.copy(client).cfg, client.cfg)
 
 
+class CopiesShareTheDecisionAsAtTheBase(unittest.TestCase):
+    """Row 4 (fix round 1): at 15a6e0f `copy.copy` of a policy Client shared the loaded decision and
+    read no files, so a policy file removed after construction did not matter. Pickle still loads again."""
+
+    def test_a_copy_after_the_policy_file_is_removed_keeps_the_decision(self):
+        policy_text = (HERE / "fixtures" / "llm-policy.json").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as d:
+            policy = Path(d) / "policy.json"
+            policy.write_text(policy_text, encoding="utf-8")
+            client = lc.Client({"mode": "mock", "privacy": {"policy": str(policy), "approval_ref": "D-1"}})
+            policy.unlink()
+            for how in (copy.copy, copy.deepcopy):
+                with self.subTest(how=how.__name__):
+                    other = how(client)
+                    self.assertIs(other.privacy, client.privacy)
+                    self.assertEqual(other.privacy.redact_text("alice.synthetic@example.test"),
+                                     client.privacy.redact_text("alice.synthetic@example.test"))
+            self.assertIsNot(copy.deepcopy(client).cfg, client.cfg)
+
+
 class RequiredPackageImportsAsAtTheBase(unittest.TestCase):
     """Row 6: a required lib that imports by name is used even when the registry's folder lacks its file."""
 
