@@ -92,6 +92,31 @@ class Validation(unittest.TestCase):
                     companies.load(path)
 
 
+def _put_llmkit_first_on_the_path():
+    """Find llmkit by its registry name, not by where it sits.
+
+    Looks for the nearest registry.json above this file and puts the parent
+    of the registered llmkit folder first on sys.path. Anything missing or
+    unreadable means nothing is added, and the import below then fails as it
+    always has when finkit is copied alone.
+    """
+    import json
+    import sys
+    try:
+        here = Path(__file__).resolve().parent
+        for folder in [here] + list(here.parents):
+            registry = folder / "registry.json"
+            if registry.is_file():
+                entry = json.loads(registry.read_text(encoding="utf-8"))["modules"]["llmkit"]
+                parent = (folder / entry["path"]).parent
+                if parent.is_dir():
+                    sys.path.insert(0, str(parent))
+                return
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        pass
+
+
+_put_llmkit_first_on_the_path()
 try:
     from llmkit import entities as llmkit_entities
 except ImportError:      # finkit copied without llmkit beside it
