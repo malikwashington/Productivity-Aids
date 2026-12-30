@@ -138,5 +138,350 @@ class CheckAllTests(unittest.TestCase):
         self.assertNotIn("tests: integration", out)
 
 
+
+def run_cli_both(*args):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = check_all.main(list(args))
+    return code, out.getvalue(), err.getvalue()
+
+
+def profile(steps=("tests",), suites="*"):
+    return {"os": "ubuntu-latest", "python": ["3.14"], "pip": [], "steps": list(steps), "suites": suites}
+
+
+class ProfileTests(unittest.TestCase):
+    PASS_AND_SKIP = ("import unittest\nclass T(unittest.TestCase):\n"
+                     "    def test_passes(self):\n        pass\n"
+                     "    def test_skips(self):\n        self.skipTest(%r)\n")
+    CLEAN = "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self):\n        pass\n"
+    ONLY_SKIPS = ("import unittest\nclass T(unittest.TestCase):\n"
+                  "    def test_skips(self):\n        self.skipTest('not here')\n")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.modules = {}
+        self.profiles_file = self.root / "profiles.json"
+        self.allow_file = self.root / "allowed.txt"
+        self.allow("")
+
+    def module(self, name, body):
+        folder = self.root / name
+        (folder / "tests").mkdir(parents=True)
+        (folder / "module.json").write_text(json.dumps({"name": name}), encoding="utf-8")
+        (folder / "tests" / "test_it.py").write_text(body, encoding="utf-8")
+        self.modules[name] = {"path": name, "exports": {}, "depends_on": [], "optional_depends_on": []}
+        (self.root / "registry.json").write_text(json.dumps({"version": 1, "modules": self.modules}),
+                                                 encoding="utf-8")
+
+    def profiles(self, **named):
+        self.profiles_file.write_text(json.dumps({"profiles": named, "commands": {}}), encoding="utf-8")
+
+    def allow(self, text):
+        self.allow_file.write_text(text, encoding="utf-8")
+
+    def cli(self, name="p", *extra):
+        return run_cli_both("--root", str(self.root), "--profile", name, "--profiles", str(self.profiles_file),
+                            "--allowed-skips", str(self.allow_file), *extra)
+
+    def test_profile_runs_only_its_suites(self):
+        self.module("a", self.CLEAN)
+        self.module("b", self.CLEAN)
+        self.profiles(p=profile(suites=["a"]))
+        code, out, err = self.cli()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("tests: a", out)
+        self.assertNotIn("tests: b", out)
+
+    def test_profile_with_unknown_suite_is_exit_2(self):
+        self.module("a", self.CLEAN)
+        self.profiles(p=profile(suites=["nope"]))
+        code, out, err = self.cli()
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("nope", err)
+
+    def test_profile_suite_without_tests_folder_is_exit_2(self):
+        self.module("a", self.CLEAN)
+        (self.root / "c").mkdir()
+        self.modules["c"] = dict(self.modules["a"], path="c")
+        (self.root / "registry.json").write_text(json.dumps({"version": 1, "modules": self.modules}),
+                                                 encoding="utf-8")
+        self.profiles(p=profile(suites=["a", "c"]))
+        code, out, err = self.cli()
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("c", err)
+
+    def test_unknown_profile_is_exit_2(self):
+        self.module("a", self.CLEAN)
+        self.profiles(p=profile())
+        code, out, err = self.cli("q")
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("q", err)
+
+    def test_malformed_profiles_file_is_exit_2(self):
+        self.module("a", self.CLEAN)
+        for doc in ("{", "[]", '{"profiles": {}}', json.dumps({"profiles": {"p": {"steps": ["tests"]}}, "commands": {}}),
+                    json.dumps({"profiles": {"p": dict(profile(), steps=["nope"])}, "commands": {}}),
+                    json.dumps({"profiles": {"p": dict(profile(), suites=[])}, "commands": {}}),
+                    json.dumps({"profiles": {"p": dict(profile(), python="3.14")}, "commands": {}}),
+                    json.dumps({"profiles": {"p": dict(profile(), extra=1)}, "commands": {}}),
+                    json.dumps({"profiles": {"p": profile()}, "commands": {"c": {"os": "x"}}})):
+            with self.subTest(doc=doc):
+                self.profiles_file.write_text(doc, encoding="utf-8")
+                code, out, err = self.cli()
+                self.assertEqual(code, 2, out + err)
+
+    def test_unlisted_skip_fails_under_profile(self):
+        self.module("a", self.PASS_AND_SKIP % "not here")
+        self.profiles(p=profile())
+        code, out, err = self.cli()
+        self.assertEqual(code, 1, out + err)
+        line = [l for l in out.splitlines() if "not here" in l and "test_skips" in l]
+        self.assertTrue(line, out)
+        self.assertIn("a", line[0])
+
+    def test_allowed_skip_passes_under_profile(self):
+        self.module("a", self.PASS_AND_SKIP % "not here")
+        self.profiles(p=profile())
+        self.allow("p | a | not here | fixture\n")
+        code, out, err = self.cli()
+        self.assertEqual(code, 0, out + err)
+
+    def test_fail_on_skip_with_profile_lets_allowed_skips_pass(self):
+        self.module("a", self.PASS_AND_SKIP % "not here")
+        self.profiles(p=profile())
+        self.allow("p | a | not here | fixture\n")
+        code, out, err = self.cli("p", "--fail-on-skip")
+        self.assertEqual(code, 0, out + err)
+
+    def test_prefix_reason_matches(self):
+        self.module("a", self.PASS_AND_SKIP % "needs openpyxl")
+        self.profiles(p=profile())
+        self.allow("p | a | needs * | fixture\n")
+        code, out, err = self.cli()
+        self.assertEqual(code, 0, out + err)
+        self.allow("p | a | needs | fixture\n")
+        code, out, err = self.cli()
+        self.assertEqual(code, 1, out + err)
+
+    def test_reason_with_newline_tab_pipe_and_hash(self):
+        self.module("a", self.PASS_AND_SKIP % "needs\tthe\nthing | or # not")
+        self.profiles(p=profile())
+        self.allow("p | a | needs the thing * | listed by its stable start  # the rest has | and #\n")
+        code, out, err = self.cli()
+        self.assertEqual(code, 0, out + err)
+
+    def test_star_profile_allows_in_every_profile(self):
+        self.module("a", self.PASS_AND_SKIP % "not here")
+        self.profiles(p=profile())
+        self.allow("* | a | not here | never runs in CI: fixture\n")
+        code, out, err = self.cli()
+        self.assertEqual(code, 0, out + err)
+
+    def test_entry_for_another_profile_does_not_allow(self):
+        self.module("a", self.PASS_AND_SKIP % "not here")
+        self.profiles(p=profile(), q=profile())
+        self.allow("q | a | not here | fixture\n")
+        code, out, err = self.cli()
+        self.assertEqual(code, 1, out + err)
+
+    def test_allowed_skip_that_did_not_happen_fails_under_profile(self):
+        self.module("a", self.CLEAN)
+        self.profiles(p=profile())
+        self.allow("p | a | gone | fixture\n")
+        code, out, err = self.cli()
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("remove from allowed-skips.txt: p | a | gone | fixture", out)
+        self.allow("* | a | gone | never runs in CI: fixture\n")
+        code, out, err = self.cli()
+        self.assertEqual(code, 0, out + err)
+
+    def test_entry_for_a_suite_that_did_not_run_is_not_stale(self):
+        # --only leaves the tests step out, so nothing could have matched
+        self.module("a", self.CLEAN)
+        self.profiles(p=profile(steps=["tests", "registry"]))
+        self.allow("p | a | gone | fixture\n")
+        with mock.patch.object(check_all, "simple_step", lambda step, cmd, root: check_all.Result(step, True)):
+            code, out, err = self.cli("p", "--only", "registry")
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("tests: a", out)
+
+    def test_only_naming_no_step_of_the_profile_is_exit_2(self):
+        self.module("a", self.CLEAN)
+        self.profiles(p=profile())
+        code, out, err = self.cli("p", "--only", "registry")
+        self.assertEqual(code, 2, out + err)
+
+    def test_listed_suite_whose_tests_folder_vanishes_fails(self):
+        # the folder is checked before the run and can be gone by the time the suite would run
+        self.module("a", self.CLEAN)
+        results = check_all.tests_step(self.root, ["a"])
+        self.assertTrue(results[0].ok, results)
+        (self.root / "a" / "tests" / "test_it.py").unlink()
+        (self.root / "a" / "tests").rmdir()
+        results = check_all.tests_step(self.root, ["a"])
+        self.assertEqual([(r.step, r.ok) for r in results], [("tests: a", False)])
+
+    def test_profile_suite_with_nothing_executed_fails(self):
+        self.module("a", self.ONLY_SKIPS)
+        self.profiles(p=profile(suites=["a"]))
+        self.allow("p | a | not here | fixture\n")
+        code, out, err = self.cli()
+        self.assertEqual(code, 1, out + err)
+        self.assertTrue([l for l in out.splitlines() if "no test executed" in l and "a" in l], out)
+
+    def test_malformed_allowlist_line_is_exit_2(self):
+        self.module("a", self.PASS_AND_SKIP % "not here")
+        self.profiles(p=profile())
+        for text in ("p | a | not here\n", "p | a | not here |  \n", "p | a | not here | x | y\n",
+                     "p | a | * | everything\n", "nope | a | not here | x\n", "p | zzz | not here | x\n"):
+            with self.subTest(text=text):
+                self.allow(text)
+                code, out, err = self.cli()
+                self.assertEqual(code, 2, out + err)
+                self.assertIn(text.strip(), err)
+
+    def test_missing_allowlist_is_exit_2(self):
+        self.module("a", self.CLEAN)
+        self.profiles(p=profile())
+        self.allow_file.unlink()
+        code, out, err = self.cli()
+        self.assertEqual(code, 2, out + err)
+
+    def test_files_default_to_the_registry_module_folder(self):
+        self.module("a", self.PASS_AND_SKIP % "not here")
+        folder = self.root / "guardrails" / "registry"
+        folder.mkdir(parents=True)
+        (folder / "ci-profiles.json").write_text(json.dumps({"profiles": {"p": profile()}, "commands": {}}),
+                                                 encoding="utf-8")
+        (folder / "allowed-skips.txt").write_text("p | a | not here | fixture\n", encoding="utf-8")
+        code, out, err = run_cli_both("--root", str(self.root), "--profile", "p")
+        self.assertEqual(code, 0, out + err)
+
+    def test_files_need_profile(self):
+        with self.assertRaises(SystemExit) as cm, contextlib.redirect_stderr(io.StringIO()):
+            check_all.main(["--root", str(self.root), "--profiles", str(self.profiles_file)])
+        self.assertEqual(cm.exception.code, 2)
+
+    # The integration step, with a stub run_all.py in place of the real one.
+    def stub_run_all(self, *lines):
+        stub = self.root / "stub_run_all.py"
+        stub.write_text("import sys\nfor line in %r:\n    print(line)\n" % (list(lines),), encoding="utf-8")
+        real = check_all.tool
+        patcher = mock.patch.object(check_all, "tool", lambda name, rel: stub if name == "integration" else real(name, rel))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def integration_root(self):
+        self.module("integration", self.CLEAN)
+        self.profiles(p=profile(steps=["integration"]))
+
+    def test_integration_skips_are_checked(self):
+        self.integration_root()
+        self.stub_run_all("ok   x   3 passed   0 failed   1 skipped", "SKIP _integration\tt.T.test_x\tneeds node",
+                          "SKIPS python=1", "TOTAL  3 0 1 0.1")
+        code, out, err = self.cli()
+        self.assertEqual(code, 1, out + err)
+        self.assertTrue([l for l in out.splitlines() if "integration" in l and "t.T.test_x" in l
+                         and "needs node" in l], out)
+        self.allow("p | integration | needs node | no node on this runner\n")
+        code, out, err = self.cli()
+        self.assertEqual(code, 0, out + err)
+
+    def test_integration_skip_of_any_module_is_matched_under_integration(self):
+        self.integration_root()
+        self.module("redact", self.CLEAN)
+        self.stub_run_all("SKIP redact\tt.T.test_x\tneeds node", "SKIPS python=1", "TOTAL  3 0 1 0.1")
+        self.allow("* | redact | needs node | not the suite the integration step reports under\n")
+        code, out, err = self.cli()
+        self.assertEqual(code, 1, out + err)
+        self.allow("p | integration | needs node | fixture\n")
+        code, out, err = self.cli()
+        self.assertEqual(code, 0, out + err)
+
+    def test_integration_fails_when_skip_lines_and_count_differ(self):
+        self.integration_root()
+        self.allow("p | integration | needs node | fixture\n")
+        self.stub_run_all("SKIP _integration\tt.T.test_x\tneeds node", "SKIP _integration\tt.T.test_y\tneeds node",
+                          "SKIPS python=1", "TOTAL  3 0 1 0.1")
+        code, out, err = self.cli()
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("integration: 1 skipped, 2 reasons read", out)
+
+    def test_integration_fails_without_the_skips_count_line(self):
+        self.integration_root()
+        self.allow("p | integration | needs node | fixture\n")
+        self.stub_run_all("SKIP _integration\tt.T.test_x\tneeds node", "TOTAL  3 0 1 0.1")
+        code, out, err = self.cli()
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("integration: ", out)
+        self.assertIn("1 reasons read", out)
+
+    def test_no_profile_prints_skips_by_reason_and_keeps_exit(self):
+        self.module("a", self.PASS_AND_SKIP % "not\there")
+        code, out, err = run_cli_both("--root", str(self.root), "--only", "tests")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("skips by reason", out)
+        self.assertIn("a: 1 x not here", out)
+        code, out, err = run_cli_both("--root", str(self.root), "--only", "tests", "--fail-on-skip")
+        self.assertEqual(code, 1, out + err)
+
+    def test_known_leak_rerun_does_not_count_skips_twice(self):
+        self.module("a", self.PASS_AND_SKIP % "not here" + "    def test_leaks(self):\n        self.f = open(__file__)\n")
+        folder = self.root / "guardrails" / "registry"
+        folder.mkdir(parents=True)
+        (folder / "known-resource-leaks.txt").write_text("a  # reason\n", encoding="utf-8")
+        with mock.patch.object(check_all, "STRICT_LEAKS", True):
+            code, out, err = run_cli_both("--root", str(self.root), "--only", "tests")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("known leak: a", out)     # so the suite did run twice
+        self.assertIn("a: 1 x not here", out)
+
+
+class AllowlistApiTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+
+    def test_load_profiles_and_read_allowed_skips(self):
+        f = self.dir / "p.json"
+        f.write_text(json.dumps({"profiles": {"p": profile()}, "commands": {
+            "c": {"os": "ubuntu-latest", "node": "22", "run": ["true"]}}}), encoding="utf-8")
+        doc = check_all.load_profiles(f)
+        self.assertEqual(list(doc["profiles"]), ["p"])
+        a = self.dir / "a.txt"
+        a.write_text("# comment\n\np | a | x* | why  # trailing\n", encoding="utf-8")
+        with contextlib.redirect_stderr(io.StringIO()):
+            entries = check_all.read_allowed_skips(a, doc["profiles"], {"a": {"path": "a"}})
+        self.assertEqual([(e.profile, e.suite, e.reason, e.why) for e in entries], [("p", "a", "x*", "why")])
+        self.assertTrue(entries[0].allows("xyz"))
+        with self.assertRaises(ValueError):
+            f.write_text("{}", encoding="utf-8")
+            check_all.load_profiles(f)
+
+    def test_read_allowed_skips_returns_none_on_unknown_suite(self):
+        a = self.dir / "a.txt"
+        a.write_text("p | b | x | why\n", encoding="utf-8")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertIsNone(check_all.read_allowed_skips(a, {"p": profile()}, {"a": {"path": "a"}}))
+        self.assertIn("p | b | x | why", err.getvalue())
+
+    def test_entry_naming_a_suite_its_profile_does_not_run_is_rejected(self):
+        a = self.dir / "a.txt"
+        a.write_text("p | b | x | why\n", encoding="utf-8")
+        reg = {"a": {"path": "a"}, "b": {"path": "b"}, "integration": {"path": "i"}}
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNone(check_all.read_allowed_skips(a, {"p": profile(suites=["a"])}, reg))
+            a.write_text("p | integration | x | why\n", encoding="utf-8")
+            self.assertIsNone(check_all.read_allowed_skips(a, {"p": profile(suites=["a"])}, reg))
+            self.assertIsNotNone(check_all.read_allowed_skips(a, {"p": profile(steps=["integration"])}, reg))
+            a.write_text("* | b | x | why\n", encoding="utf-8")
+            self.assertIsNotNone(check_all.read_allowed_skips(a, {"p": profile(suites=["a"])}, reg))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -24,8 +24,11 @@ Inputs:
     --timeout SECS    per-command timeout (default 600)
 
 Outputs:
-    A summary table on stdout (module, category, passed/failed/skipped, seconds) and
-    _integration/out/RESULTS.md with the same table plus the tail of any failing output.
+    A summary table on stdout (module, category, passed/failed/skipped, seconds), after
+    each Python suite's row one `SKIP <module>\t<test>\t<reason>` line per skip its verbose
+    output shows, and before the table `SKIPS python=<n>`: the Python suites' skipped
+    count from their own totals (Node skips are not in it). Also
+    _integration/out/RESULTS.md, with the same table plus the tail of any failing output.
 
 Exit codes: 0 all green, 1 any test failure, error, timeout or drift, 2 bad input.
 """
@@ -196,6 +199,7 @@ def main(argv=None):
         return 2
     node = None if a.no_node else shutil.which("node")
     rows, failures = [], []
+    py_skips = 0    # skips counted from the Python suites' own totals; check_all compares the SKIP lines to it
 
     for d, m in mods:
         cat = m.get("category", "?")
@@ -210,6 +214,7 @@ def main(argv=None):
             continue
         rc, out, secs = run(argv, d, a.timeout)
         p, f, s = parse_unittest(rc, out)
+        py_skips += s
         kind = "py"
         if node:
             for js in sorted(d.rglob("*.test.js")):
@@ -234,6 +239,7 @@ def main(argv=None):
         rc, out, secs = run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-v"],
                             HERE, a.timeout)
         p, f, s = parse_unittest(rc, out)
+        py_skips += s
         rows.append(("_integration", "integration", p, f, s, secs, "py"))
         if rc != 0:
             failures.append(("_integration", tail(out, 80)))
@@ -264,6 +270,7 @@ def main(argv=None):
     tf = sum(r[3] for r in rows)
     ts = sum(r[4] for r in rows)
     tsec = sum(r[5] for r in rows)
+    print(f"SKIPS python={py_skips}")
     header = f"{'module':28} {'category':17} {'pass':>5} {'fail':>5} {'skip':>5} {'secs':>7}"
     print("\n" + header + "\n" + "-" * len(header))
     for r in rows:

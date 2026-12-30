@@ -2,6 +2,7 @@
 """Run every whole-repo check in one command and print one summary table.
 
 Usage: python3 check_all.py [--root DIR] [--fail-on-skip] [--only STEP ...]
+       python3 check_all.py --profile NAME [--profiles FILE] [--allowed-skips FILE] [--root DIR] [--only STEP ...]
 
 Steps, in order (names for --only):
   registry     build_registry.py --check
@@ -15,7 +16,19 @@ Steps, in order (names for --only):
 Exit 0 when every step passed, 1 when any step failed or, with --fail-on-skip,
 when any test was skipped. --root is the repo to check (default: this file's
 folder); the tools always come from this file's checkout, found by module name
-in its registry.json.
+in its registry.json. After the table, "skips by reason" counts the skips of
+each suite by reason; every skip of the integration step counts under
+`integration`, whichever module it came from.
+
+--profile NAME runs one CI job as ci-profiles.json describes it: its steps
+(--only narrows them) and, when its "suites" is a list, only those suites in
+the tests step. Under a profile every skip must be allowed by a line of
+allowed-skips.txt for that profile or for `*`, and fails otherwise
+(--fail-on-skip is implied); a line for that profile that matched no skip of a
+suite that ran fails too, and so does a suite the profile lists by name in
+which no test executed. Both files default to the registry module's folder
+under --root. Exit 2 for an unknown profile, a listed suite that is not
+registered or has no tests/ folder, or a malformed line in either file.
 """
 import argparse
 import json
@@ -38,6 +51,10 @@ INTEGRATION = "integration"
 RAN = re.compile(r"^Ran (\d+) tests? in", re.M)
 SKIPPED = re.compile(r"\bskipped=(\d+)")
 RUN_ALL_TOTAL = re.compile(r"^TOTAL\s+(\d+)\s+(\d+)\s+(\d+)\s", re.M)
+RUN_ALL_SKIPS = re.compile(r"^SKIPS python=(\d+)$")
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+PROFILE_KEYS = {"os", "python", "pip", "steps", "suites"}
+COMMAND_KEYS = {"os", "run", "node", "python", "pip"}
 
 
 class Result(NamedTuple):
@@ -47,6 +64,8 @@ class Result(NamedTuple):
     skipped: int = 0
     detail: str = ""
     warning: str = ""
+    skips: tuple = ()                   # (test id, reason) of each skipped test
+    executed: Optional[int] = None      # tests that ran and were not skipped, when known
 
 
 def tool(name: str, rel: str) -> Path:
@@ -91,11 +110,15 @@ def links_step(root: Path) -> Result:
     return Result("links", ok, detail="\n".join(broken + other))
 
 
+def registry_folder(registry: dict) -> str:
+    """The registry module's folder, relative to the root: where its data files live."""
+    return registry["registry"]["path"] if "registry" in registry else "guardrails/registry"
+
+
 def read_known_leaks(root: Path, registry: dict) -> Optional[dict]:
     """Module names in the registry module's known-resource-leaks.txt, each with its reason.
     None when the file names a module that is not registered."""
-    folder = registry["registry"]["path"] if "registry" in registry else "guardrails/registry"
-    f = root / folder / "known-resource-leaks.txt"
+    f = root / registry_folder(registry) / "known-resource-leaks.txt"
     names = {}
     if f.is_file():
         for line in f.read_text(encoding="utf-8").splitlines():
@@ -108,6 +131,166 @@ def read_known_leaks(root: Path, registry: dict) -> Optional[dict]:
               file=sys.stderr)
         return None
     return names
+
+
+def one_line(reason: str) -> str:
+    """A skip reason as it is compared and printed: each tab, CR and LF one space, ends trimmed."""
+    return re.sub(r"[\t\r\n]", " ", reason).strip()
+
+
+def _strings(value, may_be_empty: bool = False) -> bool:
+    return (isinstance(value, list) and (may_be_empty or bool(value))
+            and all(isinstance(v, str) and v.strip() for v in value))
+
+
+def _profiles_problem(doc) -> Optional[str]:
+    if not isinstance(doc, dict) or set(doc) != {"profiles", "commands"}:
+        return 'the top level must be an object with exactly the keys "profiles" and "commands"'
+    profiles, commands = doc["profiles"], doc["commands"]
+    if not isinstance(profiles, dict) or not profiles:
+        return '"profiles" must be a non-empty object'
+    if not isinstance(commands, dict):
+        return '"commands" must be an object'
+    for name in list(profiles) + list(commands):
+        if not NAME.match(name):
+            return "%r is not a usable job name (letters, digits, '.', '_', '-')" % name
+    if set(profiles) & set(commands):
+        return "names used both as a profile and a command: " + ", ".join(sorted(set(profiles) & set(commands)))
+    for name, prof in profiles.items():
+        where = "profile %r" % name
+        if not isinstance(prof, dict) or set(prof) != PROFILE_KEYS:
+            return "%s must have exactly the keys %s" % (where, ", ".join(sorted(PROFILE_KEYS)))
+        if not isinstance(prof["os"], str) or not prof["os"].strip():
+            return '%s: "os" must be a non-empty string' % where
+        if not _strings(prof["python"]):
+            return '%s: "python" must be a non-empty list of version strings' % where
+        if not _strings(prof["pip"], may_be_empty=True):
+            return '%s: "pip" must be a list of package names' % where
+        steps = prof["steps"]
+        if not _strings(steps) or len(set(steps)) != len(steps) or not set(steps) <= set(STEPS):
+            return '%s: "steps" must be a non-empty list of distinct steps from %s' % (where, ", ".join(STEPS))
+        suites = prof["suites"]
+        if suites != "*" and (not _strings(suites) or len(set(suites)) != len(suites)):
+            return '%s: "suites" must be "*" or a non-empty list of distinct module names' % where
+    for name, command in commands.items():
+        where = "command %r" % name
+        if not isinstance(command, dict) or not {"os", "run"} <= set(command) <= COMMAND_KEYS:
+            return '%s must have "os" and "run", and no keys but %s' % (where, ", ".join(sorted(COMMAND_KEYS)))
+        if not _strings(command["run"]):
+            return '%s: "run" must be a non-empty list of commands' % where
+        for key in ("os", "node", "python"):
+            if key in command and (not isinstance(command[key], str) or not command[key].strip()):
+                return '%s: "%s" must be a non-empty string' % (where, key)
+        if "pip" in command and not _strings(command["pip"], may_be_empty=True):
+            return '%s: "pip" must be a list of package names' % where
+    return None
+
+
+def load_profiles(path: Path) -> dict:
+    """ci-profiles.json, parsed: {"profiles": {name: profile}, "commands": {name: command}}.
+
+    Raises ValueError, naming the file and the problem, when the file cannot be read or
+    a key, type or step name is wrong. Whether a listed suite exists is not checked here:
+    that needs the registry and the checkout (main does it)."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError("%s: %s" % (path, exc)) from None
+    problem = _profiles_problem(doc)
+    if problem:
+        raise ValueError("%s: %s" % (path, problem))
+    return doc
+
+
+class AllowedSkip(NamedTuple):
+    """One line of allowed-skips.txt."""
+    profile: str    # a profile name, or "*" for every profile
+    suite: str      # a registered module name; "integration" for every skip of the integration step
+    reason: str     # the skip's reason, or its start followed by "*"
+    why: str
+    line: str       # as written, for messages
+
+    def allows(self, reason: str) -> bool:
+        """Whether this line allows a skip with `reason` (as one_line gives it)."""
+        if self.reason.endswith("*"):
+            return reason.startswith(self.reason[:-1])
+        return reason == self.reason
+
+
+def _runs_suite(profile: dict, suite: str) -> bool:
+    if suite == INTEGRATION:
+        return "integration" in profile["steps"]
+    return "tests" in profile["steps"] and (profile["suites"] == "*" or suite in profile["suites"])
+
+
+def read_allowed_skips(path: Path, profiles: dict, registry: dict) -> Optional[List[AllowedSkip]]:
+    """The lines of allowed-skips.txt, `<profile> | <suite> | <reason> | <why>`.
+
+    `profiles` is load_profiles(...)["profiles"]; `registry` is registry.json's "modules".
+    `#` starts a comment, so a reason holding `#` or `|` is listed by the start before
+    that character, ending in `*`. None, after printing each bad line to stderr, when the
+    file cannot be read, a line does not have four non-empty fields, its reason is a bare
+    `*`, it names an unknown profile or an unregistered module, or its profile never runs
+    that suite."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        print("check_all: cannot read %s: %s" % (path, exc), file=sys.stderr)
+        return None
+    entries, bad = [], []
+    for number, raw in enumerate(text.split("\n"), 1):
+        body = one_line(raw.split("#", 1)[0])
+        if not body:
+            continue
+        fields = [f.strip() for f in body.split("|")]
+        problem = None
+        if len(fields) != 4 or not all(fields):
+            problem = "needs four non-empty fields: <profile> | <suite> | <reason> | <why>"
+        elif fields[2] == "*":
+            problem = "a reason of only * would allow every skip"
+        elif fields[0] != "*" and fields[0] not in profiles:
+            problem = "unknown profile %r" % fields[0]
+        elif fields[1] not in registry:
+            problem = "unregistered suite %r" % fields[1]
+        elif fields[0] != "*" and not _runs_suite(profiles[fields[0]], fields[1]):
+            problem = "profile %r does not run suite %r" % (fields[0], fields[1])
+        if problem:
+            bad.append("%s:%d: %s: %s" % (path.name, number, problem, raw.strip()))
+        else:
+            entries.append(AllowedSkip(*fields, line=body))
+    for message in bad:
+        print(message, file=sys.stderr)
+    return None if bad else entries
+
+
+def read_skips(audit: Path) -> tuple:
+    """The (test id, reason) pairs run_tests.py wrote to AUDIT/skips.jsonl. A row that
+    cannot be read counts as a skip with reason "(unreadable skips.jsonl row)", so it can
+    only fail a profile, never vanish."""
+    f = audit / "skips.jsonl"
+    if not f.is_file():
+        return ()
+    skips = []
+    for row in f.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            data = json.loads(row)
+            skips.append((str(data["test"]), str(data["reason"])))
+        except (ValueError, KeyError, TypeError):
+            skips.append((row[:200], "(unreadable skips.jsonl row)"))
+    return tuple(skips)
+
+
+def executed_count(audit: Path) -> Optional[int]:
+    """Tests that ran and were not skipped, from the one line run_tests.py wrote to
+    AUDIT/runs.jsonl; None when that line is missing or unreadable."""
+    try:
+        rows = (audit / "runs.jsonl").read_text(encoding="utf-8").splitlines()
+        if len(rows) != 1:
+            return None
+        run_row = json.loads(rows[0])
+        return int(run_row["tests"]) - int(run_row["skipped"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def test_command(root: Path, name: str, module_dir: Path, audit: Path, watch_leaks: bool = True) -> List[str]:
@@ -136,29 +319,35 @@ def all_skipped(out: str, ran: int, skipped: int) -> bool:
             and not any(m in out for m in ("LEAKED", "NOT LOADED", "FAILED (", "INTERRUPTED")))
 
 
-def tests_step(root: Path) -> Optional[List[Result]]:
+def tests_step(root: Path, suites: Optional[List[str]] = None) -> Optional[List[Result]]:
+    """One Result per suite: every registered module with a tests/ folder, or only `suites`."""
     registry = json.loads((root / "registry.json").read_text(encoding="utf-8"))["modules"]
     known = read_known_leaks(root, registry)
     if known is None:
         return None
     results = []
-    with tempfile.TemporaryDirectory() as audit:
-        for name in sorted(registry):
-            module_dir = root / registry[name]["path"]
-            if name == INTEGRATION or not (module_dir / "tests").is_dir():
+    with tempfile.TemporaryDirectory() as audits:
+        for name in sorted(registry) if suites is None else suites:
+            module_dir = root / registry[name]["path"] if name in registry else None
+            if name == INTEGRATION or module_dir is None or not (module_dir / "tests").is_dir():
+                if suites is not None:      # a suite asked for by name must not quietly vanish
+                    results.append(Result("tests: " + name, False,
+                                          detail="not registered or no tests/ folder: the suite did not run"))
                 continue
             extra = module_dir if name in MODULE_ON_PATH else None
 
             def go(watch):
-                done = run(test_command(root, name, module_dir, Path(audit), watch), root, extra)
+                # A folder of its own for each run, so skips.jsonl holds this run's skips only.
+                audit = Path(tempfile.mkdtemp(dir=audits))
+                done = run(test_command(root, name, module_dir, audit, watch), root, extra)
                 out = done.stdout + done.stderr
                 ran = RAN.search(out)
                 skipped = SKIPPED.search(out)
                 ran, skipped = (int(ran.group(1)) if ran else 0), (int(skipped.group(1)) if skipped else 0)
                 ok = done.returncode == 0 or all_skipped(out, ran, skipped)
-                return ok, ran, skipped, out
+                return ok, ran, skipped, out, read_skips(audit), executed_count(audit)
 
-            ok, ran, skipped, out = go(True)
+            ok, ran, skipped, out, skips, executed = go(True)
             warning = ""
             if name in known:
                 if ok and STRICT_LEAKS:
@@ -166,22 +355,95 @@ def tests_step(root: Path) -> Optional[List[Result]]:
                 elif ok:
                     warning = "known leak: %s (%s)" % (name, known[name])
                 else:
-                    ok, ran, skipped, out = go(False)
+                    ok, ran, skipped, out, skips, executed = go(False)
                     if ok:
                         warning = "known leak: %s (%s)" % (name, known[name])
-            results.append(Result("tests: " + name, ok, ran, skipped, "" if ok else tail(out), warning))
+            results.append(Result("tests: " + name, ok, ran, skipped, "" if ok else tail(out), warning,
+                                  skips, executed))
     return results
 
 
-def integration_step(root: Path) -> Result:
+def integration_step(root: Path, strict: bool = False) -> Result:
+    """run_all.py's totals, and its `SKIP <module>\t<test>\t<reason>` lines as skips.
+
+    Those lines are read from the suites' verbose text and can miss or invent a skip,
+    so with `strict` (under a profile) the step fails unless their number equals the
+    `SKIPS python=<n>` count run_all.py prints from the suites' own totals."""
     done = run([sys.executable, "-B", str(tool(INTEGRATION, "run_all.py")), "--no-write"], root)
     out = done.stdout + done.stderr
     total = RUN_ALL_TOTAL.search(out)
     if not total:
         return Result("integration", False, detail=tail(out))
     passed, failed, skipped = (int(g) for g in total.groups())
-    return Result("integration", done.returncode == 0, passed + failed, skipped,
-                  tail(out) if done.returncode else "")
+    lines = [line.rstrip("\r") for line in done.stdout.split("\n")]
+    skips = []
+    for line in lines:
+        if line.startswith("SKIP "):
+            fields = line[len("SKIP "):].split("\t", 2)
+            skips.append((fields[1], fields[2]) if len(fields) == 3 else ("?", line[len("SKIP "):]))
+    ok = done.returncode == 0
+    detail = tail(out) if done.returncode else ""
+    counts = [int(m.group(1)) for m in map(RUN_ALL_SKIPS.match, lines) if m]
+    if strict and (len(counts) != 1 or counts[0] != len(skips)):
+        told = str(counts[0]) if len(counts) == 1 else "? (no single SKIPS python= line)"
+        ok = False
+        detail = "\n".join(filter(None, ["integration: %s skipped, %d reasons read" % (told, len(skips)), detail]))
+    return Result("integration", ok, passed + failed, skipped, detail, skips=tuple(skips))
+
+
+def judge(results: List[Result], name: str, profile: dict, allowed: List[AllowedSkip]) -> List[Result]:
+    """The results with profile `name`'s findings added: a skip no line allows, a line
+    for this profile that matched no skip of a suite that ran, and a suite the profile
+    lists by name in which no test executed. Each finding is one line of its step's detail."""
+    listed = set(profile["suites"]) if profile["suites"] != "*" else set()
+    used = set()
+    findings = {}
+    for r in results:
+        if r.step != "integration" and not r.step.startswith("tests: "):
+            continue
+        suite = INTEGRATION if r.step == "integration" else r.step[len("tests: "):]
+        found = findings.setdefault(r.step, [])
+        for test, reason in r.skips:
+            fits = [e for e in allowed if e.profile in (name, "*") and e.suite == suite and e.allows(one_line(reason))]
+            used.update(fits)
+            if not fits:
+                found.append("skip not allowed for profile %s: %s  %s  %s" % (name, suite, test, one_line(reason)))
+        if suite in listed and not r.executed:
+            found.append("no test executed in %s, which profile %s lists" % (suite, name))
+    for e in allowed:
+        step = "integration" if e.suite == INTEGRATION else "tests: " + e.suite
+        if e.profile == name and e not in used and step in findings:
+            findings[step].append("remove from allowed-skips.txt: " + e.line)
+    return [r._replace(ok=False, detail="\n".join(findings[r.step] + ([r.detail] if r.detail else [])))
+            if findings.get(r.step) else r for r in results]
+
+
+def profile_setup(root: Path, args) -> Optional[tuple]:
+    """(profile, allowed-skips lines) for --profile, or None after printing why not."""
+    try:
+        registry = json.loads((root / "registry.json").read_text(encoding="utf-8"))["modules"]
+        folder = root / registry_folder(registry)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print("check_all: cannot read %s: %s" % (root / "registry.json", exc), file=sys.stderr)
+        return None
+    try:
+        profiles = load_profiles(args.profiles or folder / "ci-profiles.json")["profiles"]
+    except ValueError as exc:
+        print("check_all: %s" % exc, file=sys.stderr)
+        return None
+    if args.profile not in profiles:
+        print("check_all: unknown profile %r; known: %s" % (args.profile, ", ".join(profiles)), file=sys.stderr)
+        return None
+    profile = profiles[args.profile]
+    if profile["suites"] != "*":
+        bad = [s for s in profile["suites"] if s == INTEGRATION or s not in registry
+               or not (root / registry[s]["path"] / "tests").is_dir()]
+        if bad:
+            print("check_all: profile %r lists suite(s) that are not registered, have no tests/ folder, "
+                  "or are the integration step's: %s" % (args.profile, ", ".join(bad)), file=sys.stderr)
+            return None
+    allowed = read_allowed_skips(args.allowed_skips or folder / "allowed-skips.txt", profiles, registry)
+    return None if allowed is None else (profile, allowed)
 
 
 def main(argv=None) -> int:
@@ -191,9 +453,26 @@ def main(argv=None) -> int:
                         help="exit 1 when any test was skipped")
     parser.add_argument("--only", nargs="+", choices=STEPS, metavar="STEP",
                         help="run only these steps: " + ", ".join(STEPS))
+    parser.add_argument("--profile", metavar="NAME", help="run CI job NAME of ci-profiles.json")
+    parser.add_argument("--profiles", type=Path, metavar="FILE",
+                        help="ci-profiles.json to read (default: the registry module's, under --root)")
+    parser.add_argument("--allowed-skips", type=Path, metavar="FILE",
+                        help="allowed-skips.txt to read (default: the registry module's, under --root)")
     args = parser.parse_args(argv)
+    if not args.profile and (args.profiles or args.allowed_skips):
+        parser.error("--profiles and --allowed-skips need --profile")
     root = args.root.resolve()
     wanted = args.only or STEPS
+    profile, allowed = None, []
+    if args.profile:
+        setup = profile_setup(root, args)
+        if setup is None:
+            return 2
+        profile, allowed = setup
+        wanted = [s for s in profile["steps"] if s in wanted]
+        if not wanted:
+            print("check_all: profile %r runs none of the steps --only names" % args.profile, file=sys.stderr)
+            return 2
     registry_dir = tool("registry", "")
 
     results: List[Result] = []
@@ -206,18 +485,29 @@ def main(argv=None) -> int:
     if "links" in wanted:
         results.append(links_step(root))
     if "tests" in wanted:
-        found = tests_step(root)
+        found = tests_step(root, None if profile is None or profile["suites"] == "*" else profile["suites"])
         if found is None:
             return 2
         results.extend(found)
     if "integration" in wanted:
-        results.append(integration_step(root))
+        results.append(integration_step(root, strict=profile is not None))
+    if profile is not None:
+        results = judge(results, args.profile, profile, allowed)
 
     width = max([len(r.step) for r in results] + [4])
     print(f"{'step':<{width}}  result  {'ran':>6}  {'skipped':>7}")
     for r in results:
         ran = "-" if r.ran is None else str(r.ran)
         print(f"{r.step:<{width}}  {'ok' if r.ok else 'FAIL':<6}  {ran:>6}  {r.skipped:>7}")
+    by_reason = {}
+    for r in results:
+        suite = INTEGRATION if r.step == "integration" else r.step[len("tests: "):]
+        for _, reason in r.skips:
+            by_reason[(suite, one_line(reason))] = by_reason.get((suite, one_line(reason)), 0) + 1
+    if by_reason:
+        print("\nskips by reason:")
+        for (suite, reason), count in sorted(by_reason.items()):
+            print(f"{suite}: {count} x {reason}")
     for r in results:
         if not r.ok and r.detail:
             print(f"\n--- {r.step} ---\n{r.detail}")
@@ -231,7 +521,7 @@ def main(argv=None) -> int:
     failed = [r.step for r in results if not r.ok]
     print(f"\n{len(failed)} step(s) failed; skipped: "
           + (", ".join(f"{k} {n}" for k, n in per_step) or "none run"))
-    if args.fail_on_skip and skipped:
+    if args.fail_on_skip and skipped and profile is None:
         print("--fail-on-skip: tests were skipped")
         return 1
     return 1 if failed else 0

@@ -1,7 +1,11 @@
+import contextlib
+import io
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -141,6 +145,32 @@ class SkipLinesTest(unittest.TestCase):
         out = self.run_snippet(code)
         ids = [l.partition(" ... ")[0].strip() for l in out.splitlines() if " ... skipped " in l]
         self.assertEqual(run_all.skip_lines("m", out), ["SKIP m\t" + i + "\tno plugin" for i in ids])
+
+
+class SkipsCountLineTest(unittest.TestCase):
+    def test_skips_count_line_sums_python_skips_only(self):
+        """check_all compares the SKIP lines to this count, so Node skips (which print no SKIP line) stay out."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        mod = Path(tmp.name) / "m"
+        mod.mkdir()
+        (mod / "a.test.js").write_text("", encoding="utf-8")
+        py_out = ("test_b (t.T.test_b) ... skipped 'x'\n\nRan 2 tests in 0.0s\n\nOK (skipped=1)\n")
+
+        def fake_run(argv, cwd, timeout):
+            return (0, "# pass 1\n# skipped 2\n", 0.0) if argv[0] == "node" else (0, py_out, 0.0)
+
+        out = io.StringIO()
+        with mock.patch.object(run_all, "discover", return_value=[(mod, {"tests": "python -m unittest discover -s tests"})]), \
+                mock.patch.object(run_all, "run", fake_run), mock.patch.object(run_all.shutil, "which", return_value="node"), \
+                mock.patch.object(run_all, "clean_pycache"), contextlib.redirect_stdout(out):
+            code = run_all.main(["--no-integration", "--no-drift", "--no-write"])
+        lines = out.getvalue().splitlines()
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertEqual([l for l in lines if l.startswith("SKIPS ")], ["SKIPS python=1"])
+        total = [i for i, l in enumerate(lines) if l.startswith("TOTAL")]
+        self.assertLess(lines.index("SKIPS python=1"), total[0])
+        self.assertEqual(lines[total[0]].split()[3], "3")   # the table still counts the Node skips
 
 
 if __name__ == "__main__":

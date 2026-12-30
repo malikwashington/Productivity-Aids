@@ -1,0 +1,75 @@
+# Skips that are legitimate in a CI profile of ci-profiles.json. `check_all.py --profile NAME` fails on
+# any other skip, and on a line for NAME that matched no skip of a suite it ran (the skip went away:
+# remove the line).
+#
+# One entry per line:   <profile> | <suite> | <reason> | <why this skip is legitimate here>
+#   <profile>  a profile name, or * for every profile: the test runs in no job that can execute it,
+#              and the fourth field says why. A * line is never reported as unused.
+#   <suite>    a registered module name, or `integration` for every skip the integration step
+#              reports, whichever module's suite it came from. The test id is never matched.
+#   <reason>   the skip's reason exactly, or its stable start followed by * (a prefix match).
+#              Before comparing, each tab, CR and LF in the skip's reason becomes one space, and
+#              both ends are trimmed. An entry is one physical line and `#` starts a comment, so a
+#              reason that is long, runs over several lines, or holds `|`, `#` or text that varies
+#              from run to run is listed by its start before that part, ending in *.
+#   <why>      why the skip cannot happen in a job that executes the test. `unconfirmed until the
+#              first CI run` marks a reason judged from the test's condition, not seen on a runner.
+#
+# Collected on 2026-12-30 by running every registered suite through devtools/run_tests.py on
+# python3.9 and python3.14 (macOS, no optional packages), then judged per reason for the ubuntu
+# and windows runners. Interpreter-specific skips in suites only core runs are * lines: core runs
+# both interpreters under one profile, and the test executes on the other one.
+
+# core: ubuntu, both interpreters, no optional packages
+core | agent-loop        | sqlglot not installed | optional-deps installs sqlglot and runs agent-loop
+core | agent-loop        | sqlglot not installed; the resolution test above covers the lookup | optional-deps installs sqlglot and runs agent-loop
+core | ci-entrypoint     | the filesystem is case-sensitive | ubuntu's filesystem is case-sensitive; windows runs these tests
+core | claude-hooks      | needs PowerShell | windows runs these tests; unconfirmed until the first CI run (seen on macOS, and ubuntu-latest may ship pwsh)
+core | claude-hooks      | sqlglot is not installed (pip install sqlglot); the rule checks cannot run without it | optional-deps installs sqlglot and runs claude-hooks
+core | dq-assert         | sqlglot not installed; the resolution test above covers the lookup | optional-deps installs sqlglot and runs dq-assert
+core | env-doctor        | winreg only on Windows | windows runs env-doctor
+core | lineage           | needs openpyxl and sqlglot | optional-deps installs both and runs lineage
+core | llmkit            | numpy not installed | optional-deps installs numpy and runs llmkit
+core | log-kit           | PowerShell not on PATH | windows runs log-kit; unconfirmed until the first CI run (seen on macOS, and ubuntu-latest may ship pwsh)
+core | recon             | sqlglot not installed; the resolution test above covers the lookup | optional-deps installs sqlglot and runs recon
+core | reference-compare | needs openpyxl | optional-deps installs openpyxl and runs reference-compare
+core | report-profile    | needs sqlglot | optional-deps installs sqlglot and runs report-profile
+core | report-registry   | needs openpyxl | optional-deps installs openpyxl and runs report-registry
+core | service-skeleton  | PowerShell not on PATH | windows runs service-skeleton; unconfirmed until the first CI run (seen on macOS, and ubuntu-latest may ship pwsh)
+
+# optional-deps: ubuntu, python 3.14, sqlglot openpyxl numpy boto3 PyYAML
+optional-deps | claude-hooks | needs PowerShell | windows runs these tests; unconfirmed until the first CI run (ubuntu-latest may ship pwsh)
+
+# windows: windows-latest, python 3.14, no optional packages
+windows | ci-entrypoint    | POSIX process groups | no POSIX process groups on Windows; core runs it
+windows | ci-entrypoint    | POSIX signals | no POSIX signals on Windows; core runs them
+windows | claude-hooks     | sqlglot is not installed (pip install sqlglot); the rule checks cannot run without it | optional-deps installs sqlglot and runs claude-hooks
+windows | claude-hooks     | needs bash 4.4+ and node | core runs them; unconfirmed until the first CI run (depends on which bash windows-latest finds first)
+windows | git-hooks        | no sh | core runs it; unconfirmed until the first CI run (Git for Windows may put sh on PATH)
+windows | log-kit          | sh not on PATH | core runs it; unconfirmed until the first CI run (Git for Windows may put sh on PATH)
+windows | service-skeleton | HttpListener could not start:* | the listener failed to start on this runner; unconfirmed until the first CI run (the reason ends with the listener's stderr)
+
+# every profile
+* | ci-entrypoint   | belongs to agent-loop:* | skipped unconditionally: the flake it pins is agent-loop's, whose suite runs in core and optional-deps
+* | deploy-promote  | 3.9 does not tolerate a trailing NUL | only core runs deploy-promote: skipped on its 3.9 job, executed on 3.14
+* | deploy-promote  | 3.9 fromisoformat has no comma fraction | only core runs deploy-promote: skipped on its 3.9 job, executed on 3.14
+* | deploy-promote  | only the 3.9 floor is affected | only core runs deploy-promote: skipped on its 3.14 job, executed on 3.9
+* | devtools        | uvicorn not installed | no profile installs uvicorn
+* | lineage         | needs boto3, tqdm, python-dotenv, pandas | no profile installs tqdm, python-dotenv and pandas
+* | llmkit          | needs the optional mcp and uvicorn packages (Python 3.10+) | no profile installs mcp or uvicorn
+* | rag-lite        | needs a case-insensitive filesystem | only core runs rag-lite, on ubuntu's case-sensitive filesystem
+* | workflow-runner | annotations are evaluated at def time before 3.14 | only core runs workflow-runner: skipped on its 3.9 job, executed on 3.14
+
+# integration: only core runs the integration step, so each of its skips is a * line. Each test
+# below also runs in its own module's suite, under the line for that module above.
+* | integration | sqlglot not installed | agent-loop's test; integration installs no packages
+* | integration | sqlglot not installed; the resolution test above covers the lookup | agent-loop's, dq-assert's and recon's test; integration installs no packages
+* | integration | belongs to agent-loop:* | ci-entrypoint's test, skipped unconditionally
+* | integration | the filesystem is case-sensitive | ci-entrypoint's tests; ubuntu's filesystem is case-sensitive
+* | integration | needs a case-insensitive filesystem | rag-lite's test; ubuntu's filesystem is case-sensitive
+* | integration | 3.9 does not tolerate a trailing NUL | deploy-promote's test: skipped on the 3.9 job, executed on 3.14
+* | integration | 3.9 fromisoformat has no comma fraction | deploy-promote's test: skipped on the 3.9 job, executed on 3.14
+* | integration | only the 3.9 floor is affected | deploy-promote's test: skipped on the 3.14 job, executed on 3.9
+* | integration | annotations are evaluated at def time before 3.14 | workflow-runner's test: skipped on the 3.9 job, executed on 3.14
+* | integration | winreg only on Windows | env-doctor's test; integration runs on ubuntu
+* | integration | PowerShell not on PATH | log-kit's and service-skeleton's tests; unconfirmed until the first CI run (ubuntu-latest may ship pwsh)
