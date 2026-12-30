@@ -125,6 +125,21 @@ class RunTestsTest(unittest.TestCase):
         self.assertEqual(sorted(r["test"].rsplit(".", 1)[1] for r in rows), ["test_x", "test_y"])
         self.assertEqual({r["reason"] for r in rows}, {"nt"})
 
+    def test_long_skip_reason_is_kept_whole(self):
+        reason = "HttpListener could not start: " + "x" * 330
+        self.write("tests/__init__.py")
+        self.write("tests/test_l.py", f"""
+            import unittest
+            class T(unittest.TestCase):
+                def test_ok(self):
+                    pass
+                def test_listener(self):
+                    self.skipTest({reason!r})
+            """)
+        self.run_script("tests")
+        [row] = self.lines("skips.jsonl")
+        self.assertEqual(row["reason"], reason)
+
     def test_file_in_folder_without_init_is_not_loaded(self):
         self.write("tests/__init__.py")
         self.write("tests/test_a.py", PASSING)

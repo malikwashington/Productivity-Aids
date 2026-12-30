@@ -191,7 +191,7 @@ def record(run: str, started: str, start_label: str, result: unittest.TestResult
     # No test run at all is not a pass: an empty or all-skipped suite has shown nothing.
     passed = result.wasSuccessful() and executed > 0 and not rows and not interrupted
     append_lines(audit / "failures.jsonl", rows)
-    append_lines(audit / "skips.jsonl", [{"run": run, "test": test.id(), "reason": str(reason)[:MAX_MESSAGE_CHARS]}
+    append_lines(audit / "skips.jsonl", [{"run": run, "test": test.id(), "reason": str(reason)}
                                          for test, reason in result.skipped])
     append_lines(audit / "runs.jsonl", [{
         "run": run, "started": started, **state, "start_dir": start_label,
