@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate .github/workflows/ci.yml from ci-profiles.json, and check the CI file set agrees.
 
-Usage: python3 -B ci_matrix.py [--root DIR] (--write | --check)
+Usage: python3 -B ci_matrix.py [--root DIR] (--write | --check | --run NAME)
 
 --write  writes the workflow.
 --check  exit 0: the committed workflow is what --write would write, every registered module
@@ -11,12 +11,19 @@ Usage: python3 -B ci_matrix.py [--root DIR] (--write | --check)
          registry.json cannot be read or is malformed, or a profile lists a suite that is not
          registered or has no tests/ folder.
 
+--run NAME  repeats the command job NAME of ci-profiles.json locally: prints each `run` string,
+         runs it through the shell from --root (each string is its own shell, so a `cd` does not
+         carry on), stops at the first non-zero exit and returns it (128 + n for a command killed
+         by signal n). Exit 2 for a name that is not a command job or an unreadable profiles file.
+         It does not install tools: the job's node, python and pip packages must already be there.
+
 --root is the repository whose files are read (default: the checkout this file is in).
 Standard library only; the workflow is written and compared as text.
 """
 import argparse
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import List, Optional
@@ -180,14 +187,35 @@ def check(root: Path) -> int:
     return 1 if problems else 0
 
 
+def run(root: Path, name: str) -> int:
+    loaded = _load(root)
+    if loaded is None:
+        return 2
+    commands = loaded[0].get("commands", {})
+    if name not in commands:
+        print("ci_matrix: no command job %r; known: %s" % (name, ", ".join(commands) or "none"), file=sys.stderr)
+        return 2
+    for command in commands[name]["run"]:
+        print("+ " + command, flush=True)
+        status = subprocess.call(command, shell=True, cwd=str(root))
+        if status != 0:
+            print("ci_matrix: %r failed with exit %d: %s" % (name, status if status > 0 else 128 - status, command),
+                  file=sys.stderr)
+            return status if status > 0 else 128 - status
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Generate and check the GitHub Actions workflow.")
     parser.add_argument("--root", type=Path, default=CHECKOUT)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--write", action="store_true", help="write .github/workflows/ci.yml")
     mode.add_argument("--check", action="store_true", help="check the workflow and the job and skip declarations")
+    mode.add_argument("--run", metavar="NAME", help="run the command job NAME locally")
     args = parser.parse_args(argv)
     root = args.root.resolve()
+    if args.run is not None:
+        return run(root, args.run)
     return write(root) if args.write else check(root)
 
 

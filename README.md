@@ -59,6 +59,13 @@ Other test commands, each run from the folder named:
 - `reports/md2docx/`: `npm test`, 13 tests.
 - `reports/reference-compare/`, `reports/report-profile/` and `reports/report-registry/`: `python3 -m unittest discover -s tests -t tests`. These need openpyxl and sqlglot.
 
+To repeat the CI jobs that run the Node suites and the evidence self-tests, from the repo root (they need network access for `npm ci`, and `evidence` needs `python` with boto3 on the PATH):
+
+```bash
+python3 -B guardrails/registry/ci_matrix.py --run node-reports
+python3 -B guardrails/registry/ci_matrix.py --run evidence
+```
+
 ## Optional dependencies
 
 `pip install -r requirements.txt` installs everything optional for `llmkit` and `devtools`. Each package is imported only by the module that needs it, and `requirements.txt` says which. The other folders name their packages in their READMEs or script headers.

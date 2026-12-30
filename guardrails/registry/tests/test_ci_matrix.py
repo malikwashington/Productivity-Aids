@@ -132,6 +132,58 @@ class RenderTests(unittest.TestCase):
         self.assertIn('      - run: "echo \\"a: b\\" # not a comment"', ci_matrix.render(doc))
 
 
+class RunTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / REG).mkdir(parents=True)
+        (self.root / "registry.json").write_text(json.dumps({"version": 1, "modules": {
+            "registry": {"path": REG, "exports": {}, "depends_on": [], "optional_depends_on": []}}}),
+            encoding="utf-8")
+        (self.root / REG / "allowed-skips.txt").write_text("", encoding="utf-8")
+
+    def set_commands(self, commands):
+        (self.root / REG / "ci-profiles.json").write_text(
+            json.dumps({"profiles": {"p1": profile()}, "commands": commands}), encoding="utf-8")
+
+    def command(self, *runs):
+        return {"os": "ubuntu-latest", "run": list(runs)}
+
+    def test_run_executes_in_order_and_stops_at_first_failure(self):
+        py = '"%s" -c ' % sys.executable
+        self.set_commands({"j": self.command(
+            py + "\"open('log','a').write('one\\n')\"", "exit 3",
+            py + "\"open('log','a').write('never\\n')\"")})
+        code, out = run_cli("--root", str(self.root), "--run", "j")
+        self.assertEqual(code, 3, out)
+        self.assertEqual((self.root / "log").read_text(), "one\n")
+        self.assertIn("exit 3", out)
+
+    def test_run_unknown_name_is_exit_2(self):
+        self.set_commands({"j": self.command("exit 0")})
+        for name in ("nope", "", "  "):
+            code, out = run_cli("--root", str(self.root), "--run", name)
+            self.assertEqual(code, 2, out)
+
+    def test_run_each_string_is_its_own_shell_from_the_root(self):
+        self.set_commands({"j": self.command("mkdir sub && cd sub", "pwd > where")})
+        self.assertEqual(run_cli("--root", str(self.root), "--run", "j")[0], 0)
+        self.assertEqual((self.root / "where").read_text().strip(), str(self.root.resolve()))
+
+    def test_run_a_signalled_command_is_non_zero(self):
+        self.set_commands({"j": self.command("kill -9 $$")})
+        self.assertNotEqual(run_cli("--root", str(self.root), "--run", "j")[0], 0)
+
+    def test_run_with_unreadable_profiles_is_exit_2(self):
+        self.assertEqual(run_cli("--root", str(self.root), "--run", "j")[0], 2)
+
+    def test_run_is_exclusive_with_check(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
+            ci_matrix.main(["--run", "j", "--check"])
+        self.assertEqual(ctx.exception.code, 2)
+
+
 class CheckTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
