@@ -166,6 +166,21 @@ class PrivacyGateTest(unittest.TestCase):
         self.assertIn("mail ", sent)
 
 
+class ExtraArgsRedactionTest(unittest.TestCase):
+    @unittest.expectedFailure
+    def test_a_system_prompt_given_through_extra_args_is_redacted_under_a_policy(self):
+        """Third pass at a01e308, Task 6 F2, same at 15a6e0f. Wanted: with a privacy policy in force, text
+        passed as `--append-system-prompt` in extra_args goes through the gate like the prompt does, so the
+        address in it never reaches the command line. Now: extra_args reaches argv as given (the ruling the
+        test above pins for an opt-out), so the policy is bypassed."""
+        run = FakeRun()
+        runner = claude_cli(cwd=".", run=run, privacy=GATED,
+                            extra_args=["--append-system-prompt", f"Account contact: {SECRET}"])
+        runner(f"Account contact: {SECRET}")
+        argv, kwargs = run.calls[0]
+        self.assertNotIn(SECRET, str((argv, kwargs["input"])))
+
+
 class SendPartsTest(unittest.TestCase):
     """The gate, not the caller, serializes: adversary findings at 80c3c00."""
 

@@ -256,6 +256,16 @@ class StatedValueKnownLimits(unittest.TestCase):
         self.assertIsNone(stated_value(text))
 
     @unittest.expectedFailure
+    def test_a_policy_inside_an_html_comment_does_not_support_the_old_period(self):
+        """Gap (third pass at a01e308, Task 10 F1, NEW_CODE): a page that keeps the withdrawn 30-day sentence
+        inside an HTML comment and states the current 90 days beneath it is read as supporting "30 days",
+        because the parser reads the text of the comment as page text. Same class as the limits above
+        (markup the check does not know); the retrieved chunk keeps the comment, so the citation passes.
+        Wanted: the comment is not a stated value."""
+        text = "# Record retention\n\n<!-- " + POLICY_LINE + " -->\n\nThe current retention period for request records is 90 days."
+        self.assertNotEqual(stated_value(text), CLAIM)
+
+    @unittest.expectedFailure
     def test_a_struck_through_policy_does_not_support_the_old_period(self):
         """Gap (db1d321 task 10 F1): a page that strikes through the old 30-day rule and states the
         current 90 days beneath it ("now retained for 90 days") is read as supporting "30 days": the

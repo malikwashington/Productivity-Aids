@@ -380,6 +380,24 @@ class DeclaredColumnsTest(Case):
         with self.assertRaises(rc.ReportError):
             self.service(FakeStatements([("ID", "INT"), ("id", "INT")], [["82", "101"]])).run_report("RPT-001")
 
+    @unittest.expectedFailure
+    def test_decimal_declaration_with_inner_space_runs(self):
+        """Third pass at a01e308, Task 1 F2, REGRESSION against 15a6e0f. Wanted: a column declared "DECIMAL (18,2)"
+        matches a warehouse answering DECIMAL and the report runs as certified. Now: ReportError, because the
+        whitespace in the declared type is not normalised before the comparison."""
+        self.declare_with(columns=[{"name": "total", "type": "DECIMAL (18,2)", "label": "Total"}])
+        r = self.service(FakeStatements([("total", "DECIMAL")], [["12.50"]])).run_report("RPT-001")
+        self.assertEqual((r.basis, r.rows), ("certified", [["12.50"]]))
+
+    @unittest.expectedFailure
+    def test_returned_name_folding_a_german_sharp_s_is_accepted(self):
+        """Third pass at a01e308, Task 1 F3, REGRESSION against 15a6e0f. Wanted: a declared STRASSE and a warehouse
+        answering Straße (which upper-cases to STRASSE) is the same column and runs as certified. Now: ReportError,
+        because the check compares with lower() on one side and upper() on the other."""
+        self.declare_with(columns=[{"name": "STRASSE", "type": "STRING", "label": "Street"}])
+        r = self.service(FakeStatements([("Straße", "STRING")], [["Hauptstraße"]])).run_report("RPT-001")
+        self.assertEqual((r.basis, r.rows), ("certified", [["Hauptstraße"]]))
+
     def test_malformed_definition_shape_is_a_report_error(self):
         cases = ({"columns": 5}, {"columns": "id"}, {"parameters": ["x"]}, {"parameters": {"x": 1}})
         for fields in cases:

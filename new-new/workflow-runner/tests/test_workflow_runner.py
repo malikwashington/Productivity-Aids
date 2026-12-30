@@ -1070,6 +1070,23 @@ class TestCoverageGaps(Base):
         self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
         self.assertEqual(out.read_text(), repr(self.state.steps("r1")["w"]["idem_key"]))
 
+    @unittest.skipUnless(sys.version_info >= (3, 14), "annotations are evaluated at def time before 3.14")
+    @unittest.expectedFailure
+    def test_a_target_with_a_type_checking_only_annotation_still_runs(self):
+        """Third pass at a01e308, Task 8 F3, REGRESSION against 15a6e0f (Python 3.14 only, where annotations
+        are lazy). Wanted: a target whose annotation names a type imported under TYPE_CHECKING runs and the
+        step succeeds. Now: the runner's inspect.signature call evaluates the annotation, raises NameError
+        before the target is called, and the step goes to needs_review."""
+        mod = self.extra_mod("import typing\n"
+                             "if typing.TYPE_CHECKING:\n"
+                             "    from collections.abc import Mapping\n"
+                             "def publish(payload: Mapping[str, str]):\n"
+                             "    return payload['id']\n")
+        wf = self.wf([{"id": "publish", "type": "python", "target": f"{mod}:publish",
+                       "args": {"payload": {"id": "42"}}}])
+        self.assertEqual(self.runner(wf).start(run_id="r1"), "succeeded")
+        self.assertEqual(self.state.outputs("r1")["publish"], "42")
+
     def test_write_cmd_with_invalid_utf8_stderr_at_exit_0_needs_review(self):
         """Pins the documented choice (same as before the task): on exit 0 stderr must decode too, as it
         is passed on; if it does not, a write step that did run goes to review."""

@@ -413,6 +413,42 @@ class AuditT12Tests(unittest.TestCase):
         with self.assertRaises(ci.ConfigError):
             ci.validate({"stages": {"test": {"steps": ok, "os": {ci.os_key(): {"needs": ["nope"]}}}}})
 
+    @unittest.expectedFailure
+    def test_a_null_needs_on_an_unselected_stage_of_this_host_validates(self):
+        """Third pass at a01e308, Task 12 F1, REGRESSION against 15a6e0f. Wanted: a stage this host's override
+        gives `"needs": null` is no needs (as it is for another OS above), so validate accepts the config and
+        a run of "test" alone plans ["test"]. Now: validate iterates the null and raises TypeError."""
+        cfg = {"stages": {"test": {"steps": [[PY, "-m", "unittest"]]},
+                          "deploy": {"steps": [["publish"]], "os": {ci.os_key(): {"needs": None}}}}}
+        ci.validate(cfg)
+        self.assertEqual(ci.resolve_order(cfg, ["test"], True), ["test"])
+
+    @unittest.expectedFailure
+    def test_an_unresolved_os_dependency_does_not_stop_a_run_without_deps(self):
+        """Third pass at a01e308, Task 12 F2, REGRESSION against 15a6e0f. Wanted: with --no-deps the needs are
+        not followed, so a stage whose host override needs an unknown stage ("setup:local") validates and
+        resolve_order(with_deps=False) gives ["test"]. Now: validate refuses the config with "needs unknown
+        stage" before the flag is read."""
+        cfg = {"stages": {"test": {"steps": [[PY, "-m", "unittest"]],
+                                   "os": {ci.os_key(): {"needs": ["setup:local"]}}}}}
+        ci.validate(cfg)
+        self.assertEqual(ci.resolve_order(cfg, ["test"], with_deps=False), ["test"])
+
+    @unittest.expectedFailure
+    def test_an_os_only_cycle_names_the_os_in_the_error(self):
+        """Third pass at a01e308, Task 12 F3, same at 15a6e0f. Wanted: when a cycle exists only in this host's
+        override needs, exit 2 and a message that names the stage and the OS it is for, so the reader knows
+        which override to fix. Now: "dependency cycle: test -> build -> test" with no OS (the planner message
+        pinned for the chain in test_cycle_message_names_the_chain)."""
+        host = ci.os_key()
+        step = [["x"]]
+        cfg = {"stages": {"test": {"steps": step, "os": {host: {"needs": ["build"]}}},
+                          "build": {"steps": step, "needs": ["test"]}}}
+        code, _, err = run(["--config", self.write(cfg), "--stage", "test", "--dry-run"])
+        self.assertEqual(code, 2, err)
+        self.assertIn("test", err)
+        self.assertIn(host, err)
+
     def test_blank_reports_dir_flag_is_a_folder_as_before(self):
         """Row 33: `--reports-dir "  "` made a folder named by the spaces under the config folder."""
         cfg = self.write({"stages": {"test": {"steps": [[PY, "-c", "pass"]]}}})

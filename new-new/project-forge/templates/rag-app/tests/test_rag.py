@@ -254,6 +254,23 @@ class Rebuild(unittest.TestCase):
         self.assertEqual(rc, 0, out + err)
         self.assertTrue((self.out / "corpus").stat().st_mode & 0o055 == 0o055)
 
+    @unittest.expectedFailure
+    def test_rebuild_does_not_widen_a_private_corpus_document(self):
+        """Third pass at a01e308, Task 4 F2, REGRESSION against 15a6e0f. Wanted: a corpus document first
+        published under umask 077 (mode 0600) is still not world-readable after a rebuild under umask 022
+        while the folder above it is world-traversable. Now: the rebuild publishes it as 0644, so documents the
+        owner kept private become readable by other users."""
+        self.out.mkdir()
+        self.out.chmod(0o755)
+        cmd = [sys.executable, "scripts/build_index.py", "--out", str(self.out)]
+        doc = self.out / "corpus" / "retention.md"
+        p = subprocess.run(cmd, cwd=str(self.proj), capture_output=True, text=True, umask=0o077)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(doc.stat().st_mode & 0o077, 0)
+        p = subprocess.run(cmd, cwd=str(self.proj), capture_output=True, text=True, umask=0o022)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertFalse(doc.parent.stat().st_mode & 0o001 and doc.stat().st_mode & 0o004, oct(doc.stat().st_mode))
+
     def test_out_inside_source_is_refused_too(self):
         """Pins a ruling (fix round 1): the brief only asked not to delete what the script does not own, but
         --source containing --out is refused as well (exit 2), since the build would redact its own output."""

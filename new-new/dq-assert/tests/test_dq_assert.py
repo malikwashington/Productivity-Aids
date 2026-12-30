@@ -393,6 +393,26 @@ class AmbiguousSampleTests(unittest.TestCase):
                 row = self.sample([("s.customers", "email", ["person_identifier"]), (spelling, "email", [])])
                 self.assertEqual(row["email"], "alice.synthetic@example.test")
 
+    @unittest.expectedFailure
+    def test_an_empty_schema_component_does_not_clear_a_column_for_another_object(self):
+        """Third pass at a01e308, Task 7 F1, same at 15a6e0f. Wanted: an "unclassified here" row for
+        `sales..orders_view` (an empty schema part) is not the object `sales.orders_view`, so the email there
+        stays tagged while `customers.email` is classified. Now: the parser drops the empty part, the two names
+        compare equal, and the raw address is shown."""
+        self.compiled[0]["check"]["table"] = "sales.orders_view"
+        row = self.sample([("customers", "email", ["person_identifier"]), ("sales..orders_view", "email", [])])
+        self.assertRegex(row["email"], r"^sha256:[0-9a-f]{16}$")
+
+    @unittest.expectedFailure
+    def test_a_whole_name_quoted_two_ways_clears_its_own_unclassified_column(self):
+        """Third pass at a01e308, Task 7 F3, REGRESSION against 15a6e0f. Wanted: a check on `"orders.2026"` and
+        an "unclassified here" row for `[orders.2026]` name one object (column-classify folds `"x"` and `[x]`
+        alike), so the value shows, as the test above has it for a quoted schema. Now: the single quoted part is
+        not matched to the bracketed spelling and the sample is tagged."""
+        self.compiled[0]["check"]["table"] = '"orders.2026"'
+        row = self.sample([("customers", "email", ["person_identifier"]), ("[orders.2026]", "email", [])])
+        self.assertEqual(row["email"], "alice.synthetic@example.test")
+
     def test_a_quoted_dot_schema_is_not_the_same_object_as_its_parts(self):
         """The quote-aware split keeps `"a.b".orders_view` apart from `a.b.orders_view` and from another
         schema's view, so those rows still do not clear the column."""

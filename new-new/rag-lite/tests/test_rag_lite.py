@@ -104,6 +104,17 @@ class RootCollision(Base):
         os.symlink(str(self.docs), str(alias))
         rl.build_index(idx, [str(self.docs), str(alias)], self.cfg, log=lambda *_: None)
 
+    @unittest.expectedFailure
+    def test_same_root_spelled_in_another_letter_case_is_not_a_collision(self):
+        """Third pass at a01e308, Task 4 F3, REGRESSION against 15a6e0f. Wanted: on a case-insensitive
+        filesystem, one folder named as docs and as DOCS is the same root, as a symlink alias is (test above),
+        and the index builds. Now: the two spellings resolve to different strings, so every file is reported as
+        a "two roots both contain" collision and the build is refused."""
+        alias = self.tmp / "DOCS"
+        if not alias.exists() or not alias.samefile(self.docs):
+            self.skipTest("needs a case-insensitive filesystem")
+        rl.build_index(str(self.tmp / "case.sqlite"), [str(self.docs), str(alias)], self.cfg, log=lambda *_: None)
+
     def test_collision_leaves_existing_index_unchanged(self):
         a, b = self.tmp / "ra", self.tmp / "rb"
         for r in (a, b):

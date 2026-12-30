@@ -671,6 +671,31 @@ class LoopTests(unittest.TestCase):
                                         "TypeError: keys must be str, int, float, bool or None, not tuple")
 
     @unittest.expectedFailure
+    def test_a_decimal_string_token_count_is_not_audited_as_unreadable(self):
+        """Third pass at a01e308, Task 9 F1, REGRESSION against 15a6e0f. Wanted: whatever the run does with a
+        usage of {"input_tokens": "10.0"}, every audit event it emitted can still be read the way llm-audit's
+        report reads it, int(tokens.get("input_tokens") or 0). Now: the original string "10.0" is written to
+        the event, int() raises ValueError, and the report can no longer be generated."""
+        sink = Sink()
+        try:
+            self.agent([turn(text="ok", usage={"input_tokens": "10.0"})], audit=sink).run("t")
+        except ValueError:
+            pass
+        self.assertTrue(sink.events)
+        for event in sink.events:
+            int((event.get("tokens") or {}).get("input_tokens") or 0)
+
+    @unittest.expectedFailure
+    def test_a_blank_cost_limit_does_not_stop_a_zero_token_run_from_reporting(self):
+        """Third pass at a01e308, Task 9 F2, REGRESSION against 15a6e0f. Wanted: with max_tokens 0 and a blank
+        max_cost_usd, run() returns the budget_exhausted report ("max_tokens 0 reached") without calling the
+        model, as at the base, where a blank cost limit was no limit. Now: the blank string is read as a cost
+        and decimal.InvalidOperation is raised from run()."""
+        rep = self.agent([], budgets={"max_tokens": 0, "max_cost_usd": ""}).run("t")
+        self.assertEqual((rep["status"], rep["reason"], self.client.requests),
+                         ("budget_exhausted", "max_tokens 0 reached", []))
+
+    @unittest.expectedFailure
     def test_non_numeric_cost_limit_is_a_config_error(self):
         """Open gap (re-review of 0721048, minor, deferred): a non-numeric max_cost_usd raises
         decimal.InvalidOperation from run() instead of a ConfigError (exit 2)."""
@@ -1585,6 +1610,37 @@ class ApproverGaps(unittest.TestCase):
         with self.assertRaises(al.ConfigError):
             al.make_approver({"type": "file", "timeout_s": "nan"}, Path("."))
 
+    @unittest.expectedFailure
+    def test_a_partial_approval_completed_after_the_timeout_does_not_approve(self):
+        """Third pass at a01e308, Task 14 F1, FIX_REGRESSION (held at d844713). Wanted: with a 5-second timeout
+        and an approval file that is half written until 5.5 seconds, the request is rejected at the timeout
+        and the late, complete file does not approve it. Now: the loop reads once more after the deadline,
+        finds the completed file and approves."""
+        clock = {"t": 0.0}
+        full = b'{"by":"ops","ref":"CHG-7"}'
+
+        def sleep(seconds):
+            clock["t"] += seconds
+
+        def read(path):
+            self.assertEqual(path.name, "r1.approved")
+            return full if clock["t"] >= 5.5 else full[:len(full) // 2]
+
+        gate = al.FileApprover(".", timeout_s=5, poll_s=2, clock=lambda: clock["t"], sleep=sleep)
+        with mock.patch.object(Path, "write_text", return_value=0), mock.patch.object(Path, "read_bytes", read):
+            result = gate({"id": "r1"})
+        self.assertIs(result[0], False, (clock["t"], result))
+
+    @unittest.expectedFailure
+    def test_a_nan_ref_is_not_a_decision(self):
+        """Third pass at a01e308, Task 14 F2, FIX_REGRESSION (held at d844713). Wanted: an approval file whose
+        ref is the non-JSON token NaN is not a valid approval document, so read_decision gives no decision
+        (None) and the loop keeps waiting or times out. Now: Python's lenient parser reads NaN, the ref is a
+        non-blank value, and the result is (True, nan): approved."""
+        with mock.patch.object(Path, "read_bytes", return_value=b'{"by":"ops","ref":NaN}'):
+            result = al.FileApprover(".").read_decision("r1")
+        self.assertIsNone(result[0], result)
+
 
 class ApproverRound4(unittest.TestCase):
     """Re-review of 56b8883 (A-C) and the round-4 attack on the gate (D)."""
@@ -1612,6 +1668,30 @@ class ApproverRound4(unittest.TestCase):
         if setup:
             setup(agent, tool)
         return agent.run("t"), ran
+
+    @unittest.expectedFailure
+    def test_a_zero_ref_does_not_lower_the_siem_severity_of_an_approved_action(self):
+        """Third pass at a01e308, Task 14 F3, FIX_REGRESSION (held at d844713). Wanted: an irreversible action
+        approved with a file whose ref is 0 is either refused (no approval) or leaves a tool record that the
+        SIEM exporter rates 8, the severity of a record that carries an approval_ref. Now: the 0 is accepted as
+        the ref, the audit keeps it, and cef.format_cef treats it as no ref and rates the record 6."""
+        cef_path = MOD.parent / "llm-audit" / "siem" / "cef.py"
+        if not cef_path.is_file():
+            self.skipTest("llm-audit's cef.py is not beside agent-loop")
+        spec = importlib.util.spec_from_file_location("t_cef", str(cef_path))
+        cef = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cef)
+        gate = al.FileApprover(self.d, timeout_s=0)
+
+        def approver(req):
+            Path(self.d, req["id"] + ".approved").write_text('{"by":"ops","ref":0}', encoding="utf-8")
+            return gate(req)
+
+        sink = Sink()
+        self.one_call(approver=approver, audit=sink)
+        event = sink.of("tool")[0]
+        if event["decision"] == "approved":
+            self.assertEqual(cef.format_cef(event).split("|")[6], "8")
 
     # ---- A: the audit tells the truth about what was read
     def test_error_fields_reach_the_audit_wherever_the_tool_log_has_them(self):

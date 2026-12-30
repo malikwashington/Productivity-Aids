@@ -773,6 +773,18 @@ class CoverageTest(unittest.TestCase):
         self.assertNotIn("committer", both)   # one person in both roles is named once
 
 
+    @unittest.expectedFailure
+    def test_gate_note_names_both_a_deployer_and_a_committer_given_with_spaces(self):
+        """Third pass at a01e308, Task 11 F3, FIX_REGRESSION (held at d844713). Wanted: with approvers
+        "ops " and "dev-1 " (trailing spaces), deployer ops and committer dev-1, the gate refuses and its note
+        names both excluded names, as it does when each is given alone. Now: only the committer is named, and
+        the deployer's exclusion is not in the note."""
+        ok, detail = self.gate(["ops ", "dev-1 "], who="ops", committer="dev-1")
+        self.assertFalse(ok, detail)
+        self.assertIn("ops", detail)
+        self.assertIn("dev-1", detail)
+
+
 class SuffixSpellingTest(unittest.TestCase):
     """The "@" suffix against committer dev-1, spelling by spelling. `refused` means the apply ends with
     exit 1 (the committer is excluded) or exit 2 (the argument is refused); either way nothing deploys."""
@@ -936,6 +948,52 @@ class RecheckT11Test(unittest.TestCase):
             else:
                 self.assertEqual(result.returncode, 3)
                 self.assertIn("evidence: incomplete", result.stdout)
+
+
+    @unittest.expectedFailure
+    def test_a_ledger_rotated_while_the_record_is_written_still_counts_as_recorded(self):
+        """Third pass at a01e308, Task 11 F2, REGRESSION against 15a6e0f. Wanted: when the evidence ledger is
+        renamed away (rotated) while deploy-evidence waits for its lock, and the record is then written to the
+        new file at the same path, promote reports the release as recorded and exits 0. Now: it finds the
+        record missing from the file it read before, reports `evidence: incomplete` and exits 3, although the
+        new ledger holds the row and verifies."""
+        import subprocess
+        import time
+        root = MODULE.parents[1]
+        sys.path.insert(0, str(root / "libs/holder-lock"))
+        self.addCleanup(sys.path.remove, str(root / "libs/holder-lock"))
+        from holder_lock.lock import HolderLock
+        evidence = root / "new-new/deploy-evidence/deploy_evidence.py"
+        golden = evidence.parent / "tests/golden_ledger.jsonl"
+        window = root / "new-new/change-window/change-window.example.json"
+        with tempfile.TemporaryDirectory() as folder:
+            d = Path(folder).resolve()
+            ledger = d / "evidence.jsonl"
+            shutil.copyfile(str(golden), str(ledger))
+            noop = [sys.executable, "-B", "-c", "pass"]
+            cfg = d / "promote.json"
+            cfg.write_text(json.dumps({"envs": [{"name": "dev"}], "deploy": noop, "smoke": noop,
+                                       "hooks": {"change_window_args": ["--config", str(window)]}}),
+                           encoding="utf-8")
+            env = dict(os.environ, TMPDIR=str(d), TEMP=str(d), TMP=str(d), PYTHONDONTWRITEBYTECODE="1",
+                       PROMOTE_TRIGGER="manual")
+            with HolderLock(d / "evidence.jsonl.lock"):
+                proc = subprocess.Popen([sys.executable, "-B", str(MODULE / "deploy_promote.py"), "apply",
+                                         "--config", str(cfg), "--artifact", "b" * 64, "--to", "dev",
+                                         "--who", "ops", "--apply"],
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+                deadline = time.monotonic() + 8
+                while not list(d.glob("promote-evidence-*.json")):
+                    self.assertIsNone(proc.poll(), "promote ended before it reached the evidence step")
+                    self.assertLess(time.monotonic(), deadline, "promote never reached the evidence step")
+                    time.sleep(0.01)
+                ledger.rename(d / "archived.jsonl")
+            out, err = proc.communicate(timeout=30)
+            self.assertEqual(subprocess.run([sys.executable, "-B", str(evidence), "verify", "--ledger", str(ledger)],
+                                            env=env).returncode, 0, out + err)
+            row = json.loads(ledger.read_text(encoding="utf-8"))
+            self.assertEqual(row["artifacts"][0]["sha256"], "b" * 64)
+            self.assertEqual(proc.returncode, 0, out + err)
 
 
 class AuditT11Test(unittest.TestCase):

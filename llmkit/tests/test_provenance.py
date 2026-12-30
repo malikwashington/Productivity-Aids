@@ -420,6 +420,21 @@ class AuditRegressionTest(unittest.TestCase):
                                               fake_judge, attempts=1)
         self.assertEqual((set(verdicts), problem), ({"a", "b"}, None))
 
+    @unittest.expectedFailure
+    def test_a_string_and_an_int_id_that_print_alike_do_not_replace_each_others_verdict(self):
+        """Third pass at a01e308, Task 6 F1, REGRESSION against 15a6e0f. Wanted: statements "7" (unsupported)
+        and 7 (supported) either keep separate verdicts or are refused, so the merged run still says "7" is
+        unsupported. Now: both are keyed as "7" in the prompt, the later supported verdict wins, and the
+        merged run reports "7" supported."""
+        from llmkit.provenance import merge_runs
+        items = json.loads("""[
+          {"id":"7","text":"Sales rose 60%.","sources":["Sales rose 5%."]},
+          {"id":7,"text":"Costs fell 10%.","sources":["Costs fell 10%."]},
+          {"id":"8","text":"Costs fell.","sources":["Costs fell 10%."]}]""")
+        out, failures = judge.judge_items(items, fake_judge, attempts=1, log=lambda *_: None)
+        if not failures:
+            self.assertEqual(merge_runs([json.loads(json.dumps(out))])["7"]["verdict"], "unsupported")
+
     def test_an_ungated_runner_is_accepted_again(self):
         """Row 21: the base judge_items took any runner callable and sent the prompt as
         build_prompt renders it."""

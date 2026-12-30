@@ -1534,6 +1534,16 @@ class ExponentTests(unittest.TestCase):
                 line = next(l for l in md.splitlines() if l.startswith("- Cost:"))
                 self.assertEqual(line.split("candidate ")[1].split("  judge")[0], shown)
 
+    @unittest.expectedFailure
+    def test_a_manifest_from_before_the_cost_object_still_renders(self):
+        """Third pass at a01e308, Task 10 F3, FIX_REGRESSION (held at d844713). Wanted: eval_md on an existing
+        run manifest that holds only the old `cost_usd` figure renders, with that figure ($0.25) in its cost
+        line. Now: the cost line reads manifest["cost"] unconditionally and raises KeyError."""
+        rows = [{"id": "a", "tags": [], "pass": True, "scores": [], "cost_usd": 0.25}]
+        md = ev.eval_md(rows, {"model_under_test": "m", "n": 1, "passed": 1, "cases_sha256": "a" * 64,
+                               "results_sha256": "b" * 64, "cost_usd": 0.25})
+        self.assertIn("$0.25", md)
+
     def test_a_huge_exponent_cost_in_a_run(self):
         import decimal
         for c, rc in ((decimal.Decimal("1E+1000000"), 2), (decimal.Decimal("1E-1000000"), 0),
@@ -2191,6 +2201,19 @@ class AuditT710Restored(unittest.TestCase):
         self.assertEqual((row["pass"], row["error"]), (False, "malformed model reply (ValueError)"))
         for name in ("results.jsonl", "EVAL.md", "run.json"):
             self.assertNotIn(address, (self.d / "o" / name).read_text(), name)
+
+    @unittest.expectedFailure
+    def test_calibrate_reads_an_empty_array_output_as_before(self):
+        """Third pass at a01e308, Task 10 F2, REGRESSION against 15a6e0f. Wanted: a labelled row whose output
+        is an empty array (a structured output with nothing found) is judged and counted, as it was. Now: the
+        row is refused with "needs a string output" and calibrate exits 2 before any judge call."""
+        cfg = {"model_under_test": "m", "judge": {"model": "j", "k": 1, "rubric": [{"id": "found", "criterion": "c"}]}}
+        judge = self.Client(None, {"text": json.dumps({"criteria": [{"id": "found", "score": 0, "evidence": ""}]})})
+        lab = self.d / "l.jsonl"
+        lab.write_text(json.dumps({"id": "a", "input": "Extract order IDs from: Order A17 shipped.", "output": [],
+                                   "human": {"found": 0}}) + "\n")
+        rep = ev.calibrate(cfg, lab, judge)
+        self.assertEqual((rep["n"], rep["agreement"]), (1, 1.0))
 
     def test_calibrate_rows_read_as_before(self):
         """Rows 33-36, among them the db1d321 task 10 proofs F2 (an unused null label) and F3 (an object

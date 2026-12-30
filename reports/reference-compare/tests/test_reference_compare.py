@@ -636,6 +636,55 @@ class CoverageTest(Case):
         code, _, err = self.run_out("--actual", act, "--reference", ref, "--keys", "a,b", "--classified", str(old))
         self.assertEqual((code, err), (0, ""))
 
+    @unittest.expectedFailure
+    def test_seven_column_ledger_row_made_from_a_new_file_does_not_approve_another_key(self):
+        """Third pass at a01e308, Task 2 F1, REGRESSION against 15a6e0f. Wanted: a difference row copied from a
+        new diffs file into a seven-column ledger (key_format dropped) approves only the key it was made for,
+        so "red|blue" fixed and "red\\|blue" now differing exits 1. Now: the row's escaped key "red\\|blue" is read as
+        the old plain-join key of the literal id, the other rule is approved, and the run exits 0."""
+        act, ref = self.files([["id", "state"], ["red|blue", "on"], ["red\\|blue", "on"]],
+                              [["id", "state"], ["red|blue", "off"], ["red\\|blue", "on"]])
+        args = ("--actual", act, "--reference", ref, "--keys", "id")
+        self.assertEqual(self.run_out(*args)[0], 1)
+        row = next(iter(read_diffs(self.out)))
+        ledger = self.dir / "ledger.csv"
+        write_csv(ledger, [LEGACY_FIELDS, [row[f] for f in LEGACY_FIELDS[:5]] + ["timing", "checked"]])
+        ref2 = write_csv(self.dir / "reference.csv", [["id", "state"], ["red|blue", "on"], ["red\\|blue", "off"]])
+        code, out, _ = self.run_out("--actual", act, "--reference", str(ref2), "--keys", "id",
+                                    "--classified", str(ledger))
+        self.assertEqual(code, 1)
+        self.assertIn("RESULT: 1 unclassified differences", out)
+
+    @unittest.expectedFailure
+    def test_key_format_1_row_is_matched_on_the_plain_join_not_the_escaped_key(self):
+        """Third pass at a01e308, Task 2 F2, REGRESSION against 15a6e0f. Wanted: a ledger row marked
+        key_format 1 for the key "red\\|blue" does not approve the difference of the id "red|blue", so the run
+        exits 1. Now: the row is read as the escaped form of "red|blue", the difference is carried as classified
+        and the run exits 0."""
+        act, ref = self.files([["id", "state"], ["red|blue", "on"], ["red\\|blue", "on"]],
+                              [["id", "state"], ["red|blue", "off"], ["red\\|blue", "on"]])
+        c = self.dir / "c.csv"
+        write_csv(c, [rc.FIELDS, ["value", "red\\|blue", "state", "on", "off", "timing", "checked", "1"]])
+        code, out, _ = self.run_out("--actual", act, "--reference", ref, "--keys", "id", "--classified", str(c))
+        self.assertEqual(code, 1)
+        self.assertIn("RESULT: 1 unclassified differences", out)
+
+    @unittest.expectedFailure
+    def test_mixed_version_rows_for_repeated_columns_are_both_carried(self):
+        """Third pass at a01e308, Task 2 F3, REGRESSION against 15a6e0f. Wanted: a reference repeating the
+        column "name" gives two identical differences; an earlier file that tags that identity twice, once
+        without key_format and once with key_format 2, carries both tags and exits 0. Now: the two rows are
+        counted under different formats, both are dropped as ambiguous or gone, and the run exits 1."""
+        act, ref = self.files([["id", "name"], ["1", "Alpha"]],
+                              [["id", "name", "name"], ["1", "Gamma", "Gamma"]])
+        c = self.dir / "c.csv"
+        c.write_text("kind,key,column,actual,reference,classification,note,key_format\r\n"
+                     "value,1,name,Alpha,Gamma,timing,checked,\r\n"
+                     "value,1,name,Alpha,Gamma,timing,checked,2\r\n", encoding="utf-8")
+        code, out, _ = self.run_out("--actual", act, "--reference", ref, "--keys", "id", "--classified", str(c))
+        self.assertEqual(code, 0)
+        self.assertIn("RESULT: all differences classified", out)
+
     def test_negative_limit_does_not_change_the_verdict(self):
         """The safe half of the negative-limit gap: whatever a negative --max-diffs writes, the verdict counts
         every difference and nothing is approved (exit 1)."""

@@ -354,6 +354,24 @@ class ReaderCacheTest(unittest.TestCase):
         assert_matches(self, report.unmapped, [])
         self.assertTrue(report.ok, report.to_text())
 
+    @unittest.expectedFailure
+    def test_unlinked_uncached_data_table_master_is_reported_as_uncached(self):
+        """Third pass at a01e308, Task 3 F1, FIX_REGRESSION (held at d844713). Wanted: a data-table master
+        cell (<f t="dataTable" ref="B2:B3"/>) with no cached value, on a covered sheet and not linked, is
+        listed as uncached and the book does not pass. Now: the cell is read as an empty formula that parity
+        skips, so the report is ok with nothing uncached. This is the opposite of the ruling pinned just above
+        for a one-cell table."""
+        xml = books.sheet(
+            (1, ['<c r="B1"><f>D1*2</f><v>6</v></c>', '<c r="D1"><v>3</v></c>']),
+            (2, ['<c r="A2"><v>5</v></c>', '<c r="B2"><f t="dataTable" ref="B2:B3" r1="D1"/></c>']),
+            (3, ['<c r="A3"><v>7</v></c>', '<c r="B3"><v>14</v></c>']),
+        )
+        book = read_workbook(books.make_xlsx(**{"xl/worksheets/sheet1.xml": xml}))
+        report = check(book, {"total": 6}, [Link("Inputs!B1", "total")])
+        self.assertFalse(report.ok)
+        assert_matches(self, report.uncached, ["Inputs!B2"])
+        self.assertIn("uncached\tInputs!B2\n", report.to_text())
+
     def test_cached_data_table_cell_is_a_plain_value_as_at_the_base(self):
         # Audit d844713: an empty <f/> with a cached value reads as a value, so an
         # unlinked data-table cell on a covered sheet is not unmapped.
