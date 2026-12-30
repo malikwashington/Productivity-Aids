@@ -383,6 +383,7 @@ class Server:
             with opener.open(req, timeout=float(spec.get("timeout", 15))) as resp:
                 return resp.read(cap).decode("utf-8", "replace")
         except urllib.error.HTTPError as e:
+            e.close()
             raise ToolError(f"HTTP {e.code}")
         except urllib.error.URLError as e:
             raise ToolError(f"request failed: {e.reason}")

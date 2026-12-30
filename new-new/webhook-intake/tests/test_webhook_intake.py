@@ -162,7 +162,10 @@ class HttpIntakeTests(unittest.TestCase):
             with urllib.request.urlopen(req, timeout=10) as resp:
                 return resp.status, json.loads(resp.read())
         except urllib.error.HTTPError as exc:
-            return exc.code, json.loads(exc.read() or b"{}")
+            try:
+                return exc.code, json.loads(exc.read() or b"{}")
+            finally:
+                exc.close()
 
     def test_accept_then_duplicate(self):
         code, body = self.post()

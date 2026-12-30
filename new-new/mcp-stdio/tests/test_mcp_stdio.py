@@ -309,8 +309,11 @@ class HttpTransportTests(Base):
                 raw = resp.read()
                 return resp.status, dict(resp.headers), (json.loads(raw) if raw else None)
         except urllib.error.HTTPError as e:
-            raw = e.read()
-            return e.code, dict(e.headers), (json.loads(raw) if raw else None)
+            try:
+                raw = e.read()
+                return e.code, dict(e.headers), (json.loads(raw) if raw else None)
+            finally:
+                e.close()
 
     def test_session_flow(self):
         code, hdr, body = self.post({"jsonrpc": "2.0", "id": 1, "method": "initialize",

@@ -244,7 +244,10 @@ def http_once(pr: Dict[str, Any], defaults: Dict[str, Any], opts: Dict[str, Any]
         with opener.open(req, timeout=timeout) as resp:
             status, body = resp.status, resp.read()
     except urllib.error.HTTPError as e:
-        status, body = e.code, e.read() or b""
+        try:
+            status, body = e.code, e.read() or b""
+        finally:
+            e.close()
     except (urllib.error.URLError, socket.timeout, ConnectionError, OSError) as e:
         ms = (time.perf_counter() - t0) * 1000
         return False, ms, f"{type(e).__name__}: {getattr(e, 'reason', e)}", 0

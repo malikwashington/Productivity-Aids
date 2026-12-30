@@ -2,9 +2,5 @@
 # without --fail-on-resource-warning. Remove a line once its module stops leaking.
 # "It no longer leaks" is checked on Python 3.10+ only: 3.9 raises fewer ResourceWarnings.
 lineage  # unclosed files in glue and catalog tests
-mcp-stdio  # HTTPError responses not closed
-notify  # HTTPError response not closed
 release-version  # unclosed files
-smoke-probe  # HTTPError responses not closed
-webhook-intake  # HTTPError responses not closed
 utilities  # unclosed files in check-body-links and gen-docs tests

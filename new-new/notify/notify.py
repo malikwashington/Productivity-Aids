@@ -412,6 +412,7 @@ def deliver_webhook(cfg: dict, name: str, ch: dict, payload: dict, send: bool) -
         with opener.open(req, timeout=float(ch.get("timeout", 10))) as resp:
             status = resp.status
     except urllib.error.HTTPError as exc:
+        exc.close()
         limiter.record(name)
         raise Blocked(f"webhook returned HTTP {exc.code}")
     except (urllib.error.URLError, OSError) as exc:
