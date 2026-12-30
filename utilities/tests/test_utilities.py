@@ -21,11 +21,16 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def module_dir(name):
+def module_dir(name, script=None):
     """Folder of a registered module, from the nearest registry.json above this file.
 
     Falls back to the sibling folder under ROOT when there is no registry or the
-    name is not in it (the utilities folder copied on its own).
+    name is not in it (the utilities folder copied on its own). On that fallback, if
+    a script is given and its file is not there, the test is skipped: the module
+    lives outside this copy of utilities/. A registered module's missing file stays
+    an error. Limits, not handled: a malformed registry, or one that does not name
+    the module, counts as no registry; a copy of utilities/ that lacks one of its
+    own modules skips that module's tests.
     """
     for parent in Path(__file__).resolve().parents:
         reg = parent / 'registry.json'
@@ -35,12 +40,14 @@ def module_dir(name):
                 return parent / entry['path']
             except (OSError, ValueError, KeyError, TypeError):
                 break
+    if script is not None and not (ROOT / name / script).is_file():
+        raise unittest.SkipTest(f'{name} is not in this copy of utilities/')
     return ROOT / name
 
 
 def load(rel, name):
     folder, _, script = rel.partition('/')
-    spec = importlib.util.spec_from_file_location(name, module_dir(folder) / script)
+    spec = importlib.util.spec_from_file_location(name, module_dir(folder, script) / script)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
