@@ -87,6 +87,44 @@ class RunTestsTest(unittest.TestCase):
         run = self.lines("runs.jsonl")[0]
         self.assertEqual((run["tests"], run["skipped"], run["passed"]), (1, 1, False))
 
+    def test_skips_are_recorded_with_reasons(self):
+        self.write("tests/__init__.py")
+        self.write("tests/test_s.py", """
+            import unittest
+            class T(unittest.TestCase):
+                def test_a(self):
+                    pass
+                def test_b(self):
+                    self.skipTest('needs openpyxl')
+            """)
+        self.run_script("tests")
+        [row] = self.lines("skips.jsonl")
+        self.assertTrue(row["test"].endswith("test_b"), row)
+        self.assertEqual(row["reason"], "needs openpyxl")
+        self.assertEqual(row["run"], self.lines("runs.jsonl")[-1]["run"])
+
+    def test_no_skips_writes_no_rows(self):
+        self.write("tests/__init__.py")
+        self.write("tests/test_a.py", PASSING)
+        self.run_script("tests")
+        self.assertEqual(self.lines("skips.jsonl"), [])
+
+    def test_class_level_skip_is_recorded_per_test(self):
+        self.write("tests/__init__.py")
+        self.write("tests/test_c.py", """
+            import unittest
+            @unittest.skip('nt')
+            class T(unittest.TestCase):
+                def test_x(self):
+                    pass
+                def test_y(self):
+                    pass
+            """)
+        self.run_script("tests")
+        rows = self.lines("skips.jsonl")
+        self.assertEqual(sorted(r["test"].rsplit(".", 1)[1] for r in rows), ["test_x", "test_y"])
+        self.assertEqual({r["reason"] for r in rows}, {"nt"})
+
     def test_file_in_folder_without_init_is_not_loaded(self):
         self.write("tests/__init__.py")
         self.write("tests/test_a.py", PASSING)

@@ -32,6 +32,7 @@ Exit codes: 0 all green, 1 any test failure, error, timeout or drift, 2 bad inpu
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import re
@@ -47,6 +48,7 @@ from _kitpath import _find_registry, resolve  # noqa: E402
 
 KIT = HERE.parent
 RAN_RE = re.compile(r"^Ran (\d+) tests? in", re.M)
+SKIP_RE = re.compile(r"^(.+?) \.\.\. skipped ('.*'|\".*\")\s*$", re.M)
 SUMMARY_RE = re.compile(r"^(OK|FAILED)(?: \((.*)\))?\s*$", re.M)
 NODE_PASS_RE = re.compile(r"^(?:#|ℹ) pass (\d+)", re.M)
 NODE_FAIL_RE = re.compile(r"^(?:#|ℹ) fail (\d+)", re.M)
@@ -82,7 +84,13 @@ def py_cmd(cmd: str):
     parts = cmd.split()
     if not parts or parts[0] not in ("python", "python3", "py"):
         return None
-    return [sys.executable, "-B"] + parts[1:]
+    argv = [sys.executable, "-B"] + parts[1:]
+    if "unittest" in argv and not {"-v", "--verbose"} & set(argv):
+        # -v names each skipped test with its reason, which skip_lines reads.
+        # (after `discover` when present: its own options must follow it)
+        at = argv.index("discover") if "discover" in argv else argv.index("unittest")
+        argv.insert(at + 1, "-v")
+    return argv
 
 
 def run(argv, cwd, timeout):
@@ -112,6 +120,19 @@ def parse_unittest(rc, out):
     if rc != 0 and failed == 0:
         failed = 1  # crashed, import error, timeout: count it as a failure
     return max(ran - failed - skipped, 0), failed, skipped
+
+
+def skip_lines(module: str, out: str) -> list[str]:
+    """One `SKIP <module>\\t<test>\\t<reason>` line per test that `unittest -v` output reports as skipped."""
+    lines = []
+    for test, reason in SKIP_RE.findall(out):
+        try:
+            reason = ast.literal_eval(reason)
+        except (ValueError, SyntaxError):
+            pass
+        clean = [re.sub(r"[\t\r\n]", " ", str(part)) for part in (module, test, reason)]
+        lines.append("SKIP " + "\t".join(clean))
+    return lines
 
 
 def parse_node(rc, out):
@@ -195,6 +216,8 @@ def main(argv=None):
         rows.append((d.name, cat, p, f, s, secs, kind))
         print(f"{'FAIL' if f else 'ok  '} {d.name:28} {p:4} passed {f:3} failed {s:3} skipped  {secs:6.1f}s",
               flush=True)
+        for line in skip_lines(d.name, out):
+            print(line, flush=True)
 
     if not a.no_integration and (HERE / "tests").is_dir():
         rc, out, secs = run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-v"],
@@ -204,6 +227,8 @@ def main(argv=None):
         if rc != 0:
             failures.append(("_integration", tail(out, 80)))
         print(f"{'FAIL' if f else 'ok  '} {'_integration':28} {p:4} passed {f:3} failed {s:3} skipped  {secs:6.1f}s")
+        for line in skip_lines("_integration", out):
+            print(line)
 
     drift_line = "not run"
     if not a.no_drift:

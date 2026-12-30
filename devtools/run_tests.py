@@ -191,6 +191,8 @@ def record(run: str, started: str, start_label: str, result: unittest.TestResult
     # No test run at all is not a pass: an empty or all-skipped suite has shown nothing.
     passed = result.wasSuccessful() and executed > 0 and not rows and not interrupted
     append_lines(audit / "failures.jsonl", rows)
+    append_lines(audit / "skips.jsonl", [{"run": run, "test": test.id(), "reason": str(reason)[:MAX_MESSAGE_CHARS]}
+                                         for test, reason in result.skipped])
     append_lines(audit / "runs.jsonl", [{
         "run": run, "started": started, **state, "start_dir": start_label,
         "tests": result.testsRun, "failed": len(rows), "skipped": len(result.skipped),
@@ -219,7 +221,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("-t", "--top-level-dir", type=Path,
                         help="folder test modules are imported relative to (default: the git root, else the working directory)")
     parser.add_argument("--audit-dir", type=Path,
-                        help="where runs.jsonl and failures.jsonl go (default: TOP_LEVEL_DIR/audit/tests)")
+                        help="where runs.jsonl, failures.jsonl and skips.jsonl go (default: TOP_LEVEL_DIR/audit/tests)")
     parser.add_argument("--exclude", action="append", default=[], metavar="PATHSPEC",
                         help="a path, relative to TOP_LEVEL_DIR, that does not count as an uncommitted change (repeatable)")
     parser.add_argument("--fail-on-resource-warning", action="store_true",
