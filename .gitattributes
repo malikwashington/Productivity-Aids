@@ -1,0 +1,17 @@
+# Check text out with LF on every platform, so shell scripts and fixtures
+# behave the same on a Windows runner as on macOS and Linux.
+* text=auto eol=lf
+
+# Stored with CRLF in the index today; keep them byte-for-byte as stored.
+"lineage graph/example/out/column_lineage.csv" -text
+"lineage graph/example/out/lineage_edges.csv" -text
+"lineage graph/example/out/lineage_nodes.csv" -text
+"lineage graph/glue-inventory/view_table_lineage.py" -text
+"lineage graph/sttm-extract/extract_sttm.py" -text
+reports/report-profile/sql_analysis.py -text
+reports/report-registry/manifest.json -text
+utilities/glue-job-scaffold/deploy_glue_jobs.py -text
+
+# Binary or non-LF-text files git already treats as -text; made explicit.
+finkit/tests/fixtures/dis-20251227.htm.gz -text
+new-new/smoke-probe/scheduled/smoke-probe-task.xml -text
