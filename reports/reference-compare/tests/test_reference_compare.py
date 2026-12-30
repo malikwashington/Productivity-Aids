@@ -241,7 +241,7 @@ class RepeatedIdentityInTheClassifiedFile(Case):
     """An earlier file that holds one difference identity in more than one row (as from concatenating two
     diffs files): once tagged and once untagged, or tagged differently."""
 
-    CASES = {"tagged and untagged": ("timing", "")}
+    CASES = {"tagged and untagged": ("timing", ""), "untagged and tagged": ("", "timing")}
 
     def classified(self, first: str, second: str) -> str:
         rows = [{"kind": "value", "key": "1", "column": "name", "actual": "Alpha", "reference": "Gamma",
@@ -258,14 +258,15 @@ class RepeatedIdentityInTheClassifiedFile(Case):
         act, ref = self.files([["id", "name"], ["1", "Alpha"]], [["id", "name"], ["1", "Gamma"]])
         return self.run_main("--actual", act, "--reference", ref, "--keys", "id", "--classified", classified)
 
-    def test_the_difference_stays_unclassified_and_the_run_exits_1(self):
-        """Pin (re-review O3): no tag is carried when one earlier row of the identity is tagged and another is
-        not, so the difference is unclassified and the exit code is 1: one row's tag must not be read as the
-        other's."""
+    def test_a_tagged_row_beside_an_untagged_one_carries_its_tag(self):
+        """Regression (audit d844713 row 6, fix round 1): one current difference, held in the earlier file once
+        tagged and once untagged (as in an appended ledger). 15a6e0f carried the tag and exited 0; it does again.
+        A tag is refused only when more current differences share the identity than the file has tagged rows."""
         for label, (first, second) in self.CASES.items():
             with self.subTest(case=label):
                 code, _ = self.run_with(self.classified(first, second))
-                self.assertEqual(code, 1)
+                self.assertEqual(code, 0)
+                self.assertEqual([r["classification"] for r in read_diffs(self.out)], ["timing"])
 
     def test_rows_tagged_differently_carry_the_last_tag(self):
         """Regression (audit d844713, inventory row 6): every earlier row of the identity is classified, only
@@ -274,19 +275,6 @@ class RepeatedIdentityInTheClassifiedFile(Case):
         self.assertEqual(code, 0)
         rows = read_diffs(self.out)
         self.assertEqual([r["classification"] for r in rows], ["data"])
-
-    @unittest.expectedFailure
-    def test_stderr_says_why_the_earlier_rows_were_not_carried(self):
-        """Open gap (re-review O3, minor, parked): when one earlier row of a difference identity is tagged
-        and another is not, no tag is carried and the run exits 1 with "unclassified", with nothing on stderr saying
-        why (before the branch the file exited 0). Wanted: a line on stderr naming the identity (kind, key,
-        column) and saying its earlier rows disagree."""
-        for label, (first, second) in self.CASES.items():
-            code, err = self.run_with(self.classified(first, second))
-            self.assertEqual(code, 1, label)
-            lines = [ln for ln in err.splitlines() if "disagree" in ln.lower()]
-            self.assertTrue(lines, f"{label}: nothing on stderr says the earlier rows disagree: {err!r}")
-            self.assertTrue(any("name" in ln and "1" in ln for ln in lines), f"{label}: identity not named: {lines}")
 
 
 class KeyFormatTest(Case):
@@ -362,8 +350,8 @@ class KeyFormatTest(Case):
     def test_literal_key_equal_to_a_hashed_key_stays_distinct(self):
         """Whole-row keys (no --keys) are the ones shortened, so the collision is tried there."""
         long_key = "x" * 600
-        shortened = rc.join_key([long_key])
-        self.assertNotEqual(rc.join_key([shortened]), shortened)
+        shortened = rc.join_key([long_key], bounded=True)
+        self.assertNotEqual(rc.join_key([shortened], bounded=True), shortened)
         act, ref = self.files([["name"], [long_key], [shortened]], [["name"]])
         args = ("--actual", act, "--reference", ref)
         self.assertEqual(self.run_out(*args)[0], 1)
@@ -381,7 +369,8 @@ class KeyFormatTest(Case):
         self.assertIn("RESULT: 1 unclassified differences", out)
 
     def test_cut_never_lands_inside_an_escape(self):
-        a, b = rc.join_key(["|" * 300]), rc.join_key(["|" * 299 + "\\" + "~sha256:" + "0" * 64])
+        a = rc.join_key(["|" * 300], bounded=True)
+        b = rc.join_key(["|" * 299 + "\\" + "~sha256:" + "0" * 64], bounded=True)
         self.assertNotEqual(a, b)
         self.assertEqual(rc.join_key(["~" * 3]), "\\~\\~\\~")
 
@@ -413,12 +402,11 @@ class KeyFormatTest(Case):
 class SharedIdentityTest(Case):
     """One classification approves one difference, never two (596144b F1)."""
 
-    def test_an_identity_on_several_rows_is_taken_only_when_all_carry_one_tag(self):
-        """An earlier file whose rows share an identity gives that identity a tag only when every such row
-        is tagged; a tagged row beside an untagged one gives none, and differing tags give the last one (as
-        at 15a6e0f; audit d844713 row 6). Both key formats."""
-        cases = {("timing", "timing"): "timing", ("timing", "logic"): "logic", ("timing", ""): None,
-                 ("", "data"): None}
+    def test_an_identity_on_several_rows_takes_the_last_tag(self):
+        """An earlier file whose rows share an identity gives it the last tagged row's classification; untagged
+        rows give nothing (as at 15a6e0f; audit d844713 row 6). Both key formats."""
+        cases = {("timing", "timing"): "timing", ("timing", "logic"): "logic", ("timing", ""): "timing",
+                 ("", "data"): "data"}
         for fmt in ("2", ""):
             for labels, want in cases.items():
                 with self.subTest(fmt=fmt, labels=labels):
@@ -609,16 +597,18 @@ class CoverageTest(Case):
     def test_cut_drops_a_lone_backslash_at_the_boundary(self):
         """The 400th character is the backslash of an escape: the head keeps 399 characters, so the marker
         never reads as an escaped tilde."""
-        key = rc.join_key(["x" * 399 + "|" + "y" * 200])
+        key = rc.join_key(["x" * 399 + "|" + "y" * 200], bounded=True)
         self.assertTrue(key.startswith("x" * 399 + "~sha256:"), key[:420])
-        self.assertNotEqual(key, rc.join_key(["x" * 399 + "|" + "z" * 200]))
+        self.assertNotEqual(key, rc.join_key(["x" * 399 + "|" + "z" * 200], bounded=True))
 
     def test_hashed_key_shape(self):
         """Pins the ruling: a key over 500 characters is its first 400 plus "~sha256:" and the full key's sha256."""
         import hashlib
         full = "x" * 501
-        self.assertEqual(rc.join_key([full]), "x" * 400 + "~sha256:" + hashlib.sha256(full.encode()).hexdigest())
-        self.assertEqual(rc.join_key(["x" * 500]), "x" * 500)
+        self.assertEqual(rc.join_key([full], bounded=True),
+                         "x" * 400 + "~sha256:" + hashlib.sha256(full.encode()).hexdigest())
+        self.assertEqual(rc.join_key(["x" * 500], bounded=True), "x" * 500)
+        self.assertEqual(rc.join_key([full]), full)   # unbounded by default, as keys were written at 15a6e0f
 
     def test_null_empty_and_tilde_parts_stay_distinct(self):
         """A None part (recon's NULL) is a bare "~"; a literal "~" is escaped; an empty part is an empty field.

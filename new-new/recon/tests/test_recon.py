@@ -471,6 +471,28 @@ class ReconCoverageTest(unittest.TestCase):
         self.assertEqual([d["classification"] for d in diffs], ["", ""])
         self.assertIn("each matches more than one current difference", err)
 
+    def test_bucket_keys_are_written_as_they_are(self):
+        """Regression (audit d844713 row 15): 15a6e0f wrote a bucket id, and the drill_capped bucket list, exactly
+        as they were; the branch escaped "\\", "|" and "~" in them. Written as is again, and a tagged file of
+        them carries over."""
+        def diffs():
+            return [{"kind": "bucket_only_in_actual", "key": "a|b~c\\d"},
+                    {"kind": "drill_capped", "key": "a|b~c\\d,e", "note": "actual side has more than 2 rows"}]
+        out = self.tmp / "o.csv"
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(recon.finish(diffs(), out, None, 1, 1, 1), 1)
+        with out.open(encoding="utf-8-sig", newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        self.assertEqual([r["key"] for r in rows], ["a|b~c\\d", "a|b~c\\d,e"])
+        with out.open("w", encoding="utf-8-sig", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=recon.FIELDS)
+            w.writeheader()
+            w.writerows(dict(r, classification="timing") for r in rows)
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = recon.finish(diffs(), self.tmp / "o2.csv", out, 1, 1, 1)
+        self.assertEqual((code, err.getvalue()), (0, ""))
+
     @unittest.expectedFailure
     def test_bool_key_part_is_written_as_the_lib_renders_it(self):
         """Open: compare_rows builds a key part with str(), so a bool is "True" where the rows lib renders "true";
@@ -545,14 +567,17 @@ class ParkedReconGapTest(OldReconFileTest):
                 self.assertEqual(code, 0)
                 self.assertEqual([r["classification"] for r in rows if r["kind"] == "drill_capped"], ["logic"])
 
-    def test_an_old_file_with_only_one_capped_row_tagged_does_not_exit_0(self):
+    def test_an_old_file_with_only_one_capped_row_tagged_exits_0(self):
+        """Regression (audit d844713 row 6, fix round 1): today's one drill_capped row against an old file's two
+        rows of it, one tagged. 15a6e0f carried the tag and exited 0; it does again."""
         for key_format in ("2", ""):
             for tags in (("timing", ""), ("", "timing")):
                 with self.subTest(key_format=key_format, tags=tags):
                     data, path = self.two_capped_rows_file(tags, key_format)
                     code, rows, err = self.run_recon(["id"], data, path, drill_cap=2)
-                    self.assertNotEqual(code, 0)
-                    self.assertEqual([r["classification"] for r in rows if r["kind"] == "drill_capped"], [""])
+                    self.assertEqual(code, 0)
+                    self.assertEqual([r["classification"] for r in rows if r["kind"] == "drill_capped"],
+                                     ["timing"])
 
     @unittest.expectedFailure
     def test_old_reference_compare_file_never_tags_a_different_difference(self):

@@ -174,7 +174,7 @@ def main(argv=None) -> int:
         return 2
 
 
-def join_key(parts, bounded: bool = True) -> str:
+def join_key(parts, bounded: bool = False) -> str:
     """Key column text: parts joined with "|", escaping "\\", "|" and "~" inside a part so distinct keys never collide.
     A None part (recon's NULL, or its empty value where empty means NULL) is a bare "~", as in the rows lib's text
     rule, so the key is that rule's text for the same values. With bounded (reference-compare's whole-row keys,
@@ -208,14 +208,11 @@ def read_classified(path: Path) -> dict:
 
 def read_classified_split(path: Path, rows_of: dict | None = None) -> tuple:
     """(format 2 tags, legacy tags) from an earlier diffs CSV, each keyed on the difference and both values.
-    An identity held by more than one row of the file is taken only when every one of those rows is tagged: a
-    tagged row beside an untagged one leaves it untaken, so one row's tag is never read as the other's (an older
-    recon wrote two drill_capped rows of one identity). Rows tagged differently give it the last row's tag.
-    If rows_of is given it is filled with (format 2 or legacy, identity) -> how many rows of the file hold it."""
+    Rows of one identity tagged differently give it the last row's tag; untagged rows give nothing.
+    If rows_of is given it is filled with (format 2 or legacy, identity) -> how many tagged rows of the file hold it."""
     if not path.is_file():
         raise InputError(f"--classified file not found: {path}")
     tags, legacy, bad = {}, {}, []
-    labels_of = {}   # (format 2 or legacy, identity) -> the set of classifications its rows carry ("" = untagged)
     csv.field_size_limit(2 ** 27)   # a hand-edited note must not make the file unreadable
     try:
         with path.open(encoding="utf-8-sig", newline="") as f:
@@ -225,16 +222,14 @@ def read_classified_split(path: Path, rows_of: dict | None = None) -> tuple:
             for line, r in enumerate(reader, start=2):
                 label = (r.get("classification") or "").strip().lower()
                 key = tuple(r.get(f) or "" for f in ("kind", "key", "column", "actual", "reference"))
-                labels_of.setdefault((bool((r.get("key_format") or "").strip()), key), set()).add(label)
-                if rows_of is not None:
-                    ident_ = (bool((r.get("key_format") or "").strip()), key)
-                    rows_of[ident_] = rows_of.get(ident_, 0) + 1
                 if not label:
                     continue
                 if label not in CLASSES:
                     bad.append(f"line {line}: '{r['classification']}'")
                     continue
                 fmt = (r.get("key_format") or "").strip()
+                if rows_of is not None:
+                    rows_of[bool(fmt), key] = rows_of.get((bool(fmt), key), 0) + 1
                 (tags if fmt else legacy)[key] = (label, r.get("note") or "")
     except (UnicodeDecodeError, csv.Error) as e:
         raise InputError(f"cannot read {path} as UTF-8 CSV: {e}")
@@ -242,9 +237,6 @@ def read_classified_split(path: Path, rows_of: dict | None = None) -> tuple:
         raise InputError(f"unknown classification in {path} ({'; '.join(bad[:10])}"
                          + (f"; {len(bad) - 10} more" if len(bad) > 10 else "")
                          + f"); use {' | '.join(CLASSES)}")
-    for (is_fmt2, key), labels in labels_of.items():
-        if "" in labels and len(labels) > 1:
-            (tags if is_fmt2 else legacy).pop(key, None)
     return tags, legacy
 
 
@@ -259,8 +251,7 @@ def carry_tags(diffs: list, classified) -> None:
     before key_format: `_legacy` when the difference carries one (recon sets it), else this tool's plain "|" form.
     A file's origin cannot be known, so each tool reads legacy rows in its own old format. Either kind of tag is
     carried over only when the current differences with that identity are no more than the earlier file's
-    rows of it (every one of them tagged): one classification never approves a difference that the
-    earlier file did not hold.
+    tagged rows of it: one classification never approves a difference that the earlier file did not tag.
     recon calls this too, so both tools read and write one format."""
     rows_of: dict = {}
     tags, legacy = read_classified_split(Path(classified), rows_of) if classified else ({}, {})
@@ -269,9 +260,10 @@ def carry_tags(diffs: list, classified) -> None:
         parts = d.pop("_parts", None)
         old = d.pop("_legacy", None)
         if old is None:
-            old = legacy_key(str(d.get("kind", "")), parts) if parts is not None else ""
+            old = legacy_key(str(d.get("kind", "")), parts) if parts is not None else str(d.get("key", ""))
         plain_keys.append(old)
-        d["key"] = join_key(parts, str(d.get("kind", "")).startswith("row_only")) if parts is not None else ""
+        d["key"] = (join_key(parts, bounded=str(d.get("kind", "")).startswith("row_only")) if parts is not None
+                    else str(d.get("key", "")))   # no parts: a key written as is (recon's bucket ids), or none
         d["key_format"] = KEY_FORMAT
 
     def ident(d, key):

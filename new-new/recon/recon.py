@@ -490,11 +490,7 @@ def read_bucket_csv(path: Path) -> list:
 
 
 def finish(diffs: list, out: Path, classified, n_src: int, n_tgt: int, n_buckets: int) -> int:
-    for d in diffs:
-        if "_parts" not in d:   # a bucket, or the bucket list of drill_capped: one key part, written as is before
-            d["_legacy"] = d.pop("key", "")
-            d["_parts"] = (d["_legacy"],)
-    carry_tags(diffs, classified)
+    carry_tags(diffs, classified)   # a bucket, or the bucket list of drill_capped, keeps its key as written
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("w", encoding="utf-8-sig", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=FIELDS, extrasaction="ignore")
