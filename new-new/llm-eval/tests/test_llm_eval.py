@@ -1361,7 +1361,9 @@ class JudgePathSpendTests(unittest.TestCase):
                     ev.run_judge(client, "j", {"id": "c"}, self.CAND, dict({"rubric": self.RUBRIC, "k": 1}, **spec), "t")
                 self.assertEqual(client.calls, 0)
 
-    def test_a_bad_judge_spec_on_a_later_case_is_refused_before_any_call(self):
+    def test_a_bad_judge_spec_on_a_later_case_is_refused_when_that_case_is_judged(self):
+        """Audit t7-10 fix round 1: as at the base, the spec is read when run_judge reaches it, so the
+        earlier case is judged first; the bad case makes no judge call."""
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "c.jsonl"
             p.write_text(json.dumps({"id": "a", "input": "q", "scorers": [{"type": "judge", "rubric": self.RUBRIC, "k": 1}]})
@@ -1371,7 +1373,7 @@ class JudgePathSpendTests(unittest.TestCase):
             cfg = {"cases": str(p), "model_under_test": "m", "out_dir": str(Path(d) / "o"), "judge": {"model": "j"}}
             with self.assertRaises(ev.ConfigError):
                 ev.run_eval(cfg, client)
-            self.assertEqual(client.calls, {"eval": 0, "judge": 0})
+            self.assertEqual(client.calls, {"eval": 2, "judge": 1})
 
 
 class CandidatePathSpendTests(unittest.TestCase):
@@ -2158,6 +2160,37 @@ class AuditT710Restored(unittest.TestCase):
         md = (self.d / "o" / "EVAL.md").read_text()
         self.assertIn("- Model under test: `123`", md)
         self.assertIn("- Cases: 1  passed: 1", md)
+
+    def test_a_refused_judge_spec_on_a_case_whose_call_failed_is_not_read(self):
+        """Fix round 1, missed row 41: the base never judged a case whose model call failed, so a judge
+        spec it would refuse on such a case (a replay with the case missing from the cassette) left that
+        case failed and the run at exit 0."""
+        for spec in ({"k": 0}, {"rubric": []}, {"rubric": [{"id": "a"}]}, {"rubric": [{"id": [1], "criterion": "c"}]},
+                     {"rubric": [{"id": "a", "criterion": "c", "threshold": "x"}]}):
+            with self.subTest(spec=spec):
+                shutil.rmtree(self.d / "o", ignore_errors=True)
+                judge = dict({"type": "judge", "rubric": [{"id": "a", "criterion": "c"}]}, **spec)
+                (self.d / "c.jsonl").write_text(
+                    json.dumps({"id": "ok", "input": "q", "scorers": ["exact"], "expected": "hello"}) + "\n"
+                    + json.dumps({"id": "gone", "input": "q", "scorers": [judge]}) + "\n", encoding="utf-8")
+                (self.d / "m.json").write_text(json.dumps({"ok": "hello"}))
+                (self.d / "e.json").write_text(json.dumps({"cases": str(self.d / "c.jsonl"), "model_under_test": "m",
+                                                           "out_dir": str(self.d / "o"), "judge": {"model": "j"}}))
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    rc = ev.main(["run", "--config", str(self.d / "e.json"), "--mock-responses", str(self.d / "m.json")])
+                self.assertEqual(rc, 0)
+                rows = [json.loads(l) for l in (self.d / "o" / "results.jsonl").read_text().splitlines()]
+                self.assertEqual([(r["id"], r["pass"]) for r in rows], [("ok", True), ("gone", False)])
+                self.assertEqual(rows[1]["scores"][0]["detail"], "model call failed")
+
+    def test_an_unreadable_reply_records_no_value_from_it(self):
+        """Fix round 1, missed row 42 (KEEP-NEEDED): the base recorded the exception's message, which
+        quotes the provider's value; the error names the exception only."""
+        address = "alice.synthetic@example.test"
+        row, _ = self.run_case({"text": "hello", "latency_ms": address})
+        self.assertEqual((row["pass"], row["error"]), (False, "malformed model reply (ValueError)"))
+        for name in ("results.jsonl", "EVAL.md", "run.json"):
+            self.assertNotIn(address, (self.d / "o" / name).read_text(), name)
 
     def test_calibrate_rows_read_as_before(self):
         """Rows 33-36, among them the db1d321 task 10 proofs F2 (an unused null label) and F3 (an object

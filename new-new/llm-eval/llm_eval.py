@@ -737,8 +737,8 @@ def _call_counted(client, req, *spends):
 def _judge_plan(spec: dict, case: dict):
     """The judge spec, read before any call: (rubric, k, max_tokens, thresholds), thresholds in rubric
     order. Values are read as int() and float() read them; one they cannot read, a k below 1, or a
-    rubric item that is not an object with an id and a criterion is a config error, so no judge call
-    is made for a run that cannot finish."""
+    rubric item that is not an object with an id and a criterion is a config error, raised before the
+    case's first judge call."""
     where = f"case {case.get('id')}"
     rubric = spec.get("rubric") or []
     if not isinstance(rubric, list) or not rubric:
@@ -976,10 +976,6 @@ def run_eval(cfg: dict, client=None, judge_client=None, out_dir: Optional[Path] 
         check_judge_model(judge_cfg.get("model"), mut)
     if any(_spec(s).get("type") == "json_schema" for c in cases for s in c["scorers"]):
         sibling("structured_output", required_for="the json_schema scorer")
-    for c in cases:                 # every judge spec is checked before the first call of the run
-        for s in c["scorers"]:
-            if _spec(s).get("type") == "judge":
-                _judge_plan(dict(judge_cfg, **_spec(s)), c)
     judge_client = judge_client or client
     gate = preview_gate(cfg, client)
     ctx = {"cfg": cfg}
