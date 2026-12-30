@@ -449,10 +449,21 @@ class AuditT12Tests(unittest.TestCase):
         self.assertIn("test", err)
         self.assertIn(host, err)
 
+    @(unittest.expectedFailure if sys.platform == "win32" else (lambda f: f))
     def test_blank_reports_dir_flag_is_a_folder_as_before(self):
-        """Row 33: `--reports-dir "  "` made a folder named by the spaces under the config folder."""
+        """Row 33: `--reports-dir "  "` made a folder named by the spaces under the config folder.
+
+        Open gap on Windows (CI run 52710849713, windows-latest): Windows keeps no folder named
+        only by spaces. The mkdir at ci.py:556 does not raise, the stages run, and writing
+        ci-junit.xml at ci.py:565 raises FileNotFoundError out of main. Wanted there: exit 2
+        with the "cannot be created" config error of ci.py:558, as for any other reports
+        folder the OS cannot make."""
         cfg = self.write({"stages": {"test": {"steps": [[PY, "-c", "pass"]]}}})
         code, out, err = run(["--config", cfg, "--stage", "test", "--quiet", "--reports-dir", "  "])
+        if sys.platform == "win32":
+            self.assertEqual(code, 2, err)
+            self.assertIn("cannot be created", err)
+            return
         self.assertEqual(code, 0, err)
         self.assertTrue((self.tmp / "  " / "ci-junit.xml").is_file())
 
