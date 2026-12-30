@@ -441,14 +441,21 @@ def executed_count(audit: Path) -> Optional[int]:
 def test_command(root: Path, name: str, module_dir: Path, audit: Path, watch_leaks: bool = True) -> List[str]:
     """The run_tests.py command for one module.
 
-    A tests/ folder that is a package is imported relative to the repo root; any
-    other is imported relative to itself (the `-t tests` the reports/* suites use)."""
+    A tests/ folder that is a package is imported relative to the module folder's
+    parent when the module folder is itself a package, else relative to the repo
+    root; any other tests/ folder is imported relative to itself (the `-t tests`
+    the reports/* suites use)."""
     tests = module_dir / "tests"
     cmd = [sys.executable, "-B", str(tool("devtools", "run_tests.py")), str(tests),
            "-q", "--audit-dir", str(audit)]
     if watch_leaks:
         cmd.append("--fail-on-resource-warning")
-    top = root if (tests / "__init__.py").is_file() else tests
+    if not (tests / "__init__.py").is_file():
+        top = tests
+    elif (module_dir / "__init__.py").is_file():
+        top = module_dir.parent
+    else:
+        top = root
     return cmd + ["-t", str(top)]
 
 
