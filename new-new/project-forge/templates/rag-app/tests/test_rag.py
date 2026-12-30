@@ -138,15 +138,28 @@ class Rebuild(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in (self.out / "corpus").iterdir()), corpus_before)
         self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["corpus", "rag.sqlite"])
 
-    def test_source_inside_out_is_refused_and_untouched(self):
-        """Adversary F1 at 1c2804d: with --source at out/.corpus-old, a rebuild deleted the originals."""
+    def test_source_inside_out_but_beside_the_corpus_builds_and_is_untouched(self):
+        """Adversary F1 at 1c2804d: with --source at out/.corpus-old, a rebuild deleted the originals. The
+        set-aside folder is now named for its run, so a source beside out/corpus is never touched, and it
+        builds as it did at the base (it was refused with exit 2 for a while; that refusal is undone)."""
         keep = self.out / ".corpus-old"
         keep.mkdir(parents=True)
         (keep / "a.md").write_text("original\n")
-        p = subprocess.run([sys.executable, "scripts/build_index.py", "--source", str(keep), "--out", str(self.out)],
-                           cwd=str(self.proj), capture_output=True, text=True)
-        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        for _ in range(2):  # the second run sets the first run's corpus aside and deletes it
+            p = subprocess.run([sys.executable, "scripts/build_index.py", "--source", str(keep), "--out", str(self.out)],
+                               cwd=str(self.proj), capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual((keep / "a.md").read_text(), "original\n")
+        self.assertTrue((self.out / "corpus" / "a.md").exists())
+
+    def test_out_dot_with_the_default_source_builds(self):
+        """--out . puts the corpus at ./corpus, beside docs/source: the base built it, and so does this."""
+        for _ in range(2):
+            p = subprocess.run([sys.executable, "scripts/build_index.py", "--out", "."],
+                               cwd=str(self.proj), capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue((self.proj / "corpus" / "retention.md").exists())
+        self.assertTrue((self.proj / "docs/source/retention.md").exists())
 
     def test_source_given_in_another_letter_case_is_refused_and_untouched(self):
         """Adversary F1 at 1152f21: on a case-insensitive filesystem, --source docs/corpus/raw spelled
@@ -867,17 +880,19 @@ class Rebuild(unittest.TestCase):
         self.assertIn("previous outputs are unchanged (verified)", err)
         self.assertEqual(self._disk(state), self.UNCHANGED)
 
-    def test_unlistable_source_folder_keeps_the_outputs(self):
-        """Adversary F1 at bc6d90e, on a real disk: a source folder that cannot be listed looked empty, so the
-        rebuild published an empty corpus and pruned the index to nothing."""
+    def test_unlistable_source_folder_publishes_as_at_base(self):
+        """Was test_unlistable_source_folder_keeps_the_outputs (exit 1). The base's rglob skipped a folder it
+        could not list and the build exited 0; it does again, publishing what it could read (nothing)."""
         bi, idx, corpus, state = self._publish_env()
         src = self.proj / "docs/source"
         self._unreadable(src)
         rc, out, err = self.build()
-        self._assert_build_stopped(rc, err, state, src.resolve())
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("0 document(s)", out)
 
-    def test_failed_source_listing_keeps_the_outputs(self):
-        """Adversary F1 at bc6d90e, as the proof injected it: listing the source folder raises."""
+    def test_failed_source_listing_publishes_as_at_base(self):
+        """Was test_failed_source_listing_keeps_the_outputs (exit 1): listing the source folder raises, and
+        the build carries on as the base's rglob did."""
         bi, idx, corpus, state = self._publish_env()
         src, real = (self.proj / "docs/source").resolve(), os.scandir
 
@@ -888,11 +903,12 @@ class Rebuild(unittest.TestCase):
 
         rc, raised, err = self._main(bi, *scandir_patches(listing))
         self.assertIsNone(raised, err)
-        self._assert_build_stopped(rc, err, state, src)
+        self.assertEqual(rc, 0, err)
 
-    def test_directory_classification_error_stops_the_build(self):
-        """A source folder whose type check fails is taken by os.walk for a file name; the walk then finds it
-        is a folder and stops the build, so its documents are never silently left out of a publication."""
+    def test_directory_classification_error_carries_on_as_rglob_does(self):
+        """Was test_directory_classification_error_stops_the_build. A source folder whose type check fails is
+        handled as the base's rglob handles it: skipped (3.14, exit 0) or raised (3.9, a failed build that
+        leaves the previous outputs unchanged)."""
         bi, idx, corpus, state = self._publish_env()
         sub = (self.proj / "docs/source/sub").resolve()
         sub.mkdir()
@@ -905,9 +921,9 @@ class Rebuild(unittest.TestCase):
             return real(entry, *args, **kwargs)
 
         rc, raised, err = self._main(bi, mock.patch.object(os.DirEntry, "is_dir", is_dir))
-        if rc == 0:
-            self.assertTrue((self.out / "corpus/sub/extra.md").exists(), "sub/ was skipped silently and published")
-        else:
+        self.assertIsNone(raised, err)
+        if rc != 0:
+            self.assertEqual(rc, 1, err)
             self.assertEqual(self._disk(state), self.UNCHANGED)
 
     def test_overlapping_failed_build_cannot_strip_the_first_publication(self):
@@ -985,14 +1001,17 @@ class Rebuild(unittest.TestCase):
         self.assertIn("previous outputs are unchanged (verified)", err)
         self.assertEqual(self._disk(state), self.UNCHANGED)
 
-    def test_unreadable_subfolder_at_depth_2_stops_the_build(self):
+    def test_unreadable_subfolder_at_depth_2_is_skipped_as_at_base(self):
+        """Was test_unreadable_subfolder_at_depth_2_stops_the_build (exit 1): the base skipped it, exit 0."""
         deep = self.proj / "docs/source/a/b"
         deep.mkdir(parents=True)
         (deep / "deep.md").write_text("Deep policy text.\n")
         bi, idx, corpus, state = self._publish_env()
         self._unreadable(deep)
         rc, out, err = self.build()
-        self._assert_build_stopped(rc, err, state, deep.resolve())
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("3 document(s)", out)
+        self.assertFalse((self.out / "corpus/a/b/deep.md").exists())
 
     def test_file_vanishing_before_redaction_is_named(self):
         """A source file listed and then removed before redact reads it stops the build, naming its path."""

@@ -168,7 +168,9 @@ class RootCollision(Base):
         self.assertEqual([w for w in caught if issubclass(w.category, ResourceWarning)], [])
 
 class SourceReadErrors(Base):
-    """A source that cannot be listed or read stops the build; it never counts as "no documents there"."""
+    """Source read problems behave as at the base: rglob skips a folder it cannot list, a dangling link and
+    an entry it cannot classify; a listed file that cannot be read stops the build. The collision check and
+    the indexing loop read one listing, so whatever is skipped is never indexed and cannot overwrite."""
 
     def _unreadable(self, folder):
         folder.chmod(0o000)
@@ -181,9 +183,13 @@ class SourceReadErrors(Base):
         with contextlib.closing(sqlite3.connect(idx)) as con:
             return sorted(r[0] for r in con.execute("SELECT source FROM files"))
 
-    def test_listing_failure_in_the_collision_check_stops_before_the_index(self):
-        """Adversary F2 at bc6d90e: a listing of the second root that failed once was skipped by the
-        collision pre-pass, and the indexing walk then overwrote the first root's a.md."""
+    def _texts(self, idx):
+        with contextlib.closing(sqlite3.connect(idx)) as con:
+            return " ".join(r[0] for r in con.execute("SELECT text FROM chunks"))
+
+    def test_listing_failure_of_a_root_overwrites_nothing(self):
+        """Was test_listing_failure_in_the_collision_check_stops_before_the_index. A second root whose listing
+        fails is skipped, as rglob did at the base; it is not indexed either, so the first root's a.md stays."""
         a, b = self.tmp / "ra", self.tmp / "rb"
         for r in (a, b):
             r.mkdir()
@@ -200,16 +206,18 @@ class SourceReadErrors(Base):
         with contextlib.ExitStack() as stack:
             for patch in scandir_patches(flaky):
                 stack.enter_context(patch)
-            opened = stack.enter_context(mock.patch.object(rl, "open_index", wraps=rl.open_index))
-            with self.assertRaises((rl.ConfigError, OSError)) as cm:
+            try:
                 rl.build_index(str(idx), [str(a), str(b)], self.cfg, log=lambda *_: None)
-        self.assertIn(str(b), str(cm.exception))
-        opened.assert_not_called()
-        self.assertFalse(idx.exists())
+            except (rl.ConfigError, OSError):
+                return
+        self.assertEqual(self._sources(idx), ["a.md"])
+        self.assertIn("body ra", self._texts(idx))
+        self.assertNotIn("body rb", self._texts(idx))
 
-    def test_directory_classification_error_does_not_bypass_the_collision_check(self):
-        """os.walk takes a folder whose type check fails for a file name; the walk then finds it is a folder
-        and stops on it, so a colliding name inside it cannot go unseen and the build never succeeds."""
+    def test_directory_classification_error_overwrites_nothing(self):
+        """Was test_directory_classification_error_does_not_bypass_the_collision_check. A folder whose type
+        check fails is handled as rglob handles it (skipped on 3.14, raised on 3.9); either way rb/sub/a.md
+        never overwrites ra/sub/a.md."""
         a, b = self.tmp / "ra", self.tmp / "rb"
         for r in (a, b):
             (r / "sub").mkdir(parents=True)
@@ -221,12 +229,14 @@ class SourceReadErrors(Base):
                 raise OSError(5, "injected: transient I/O error", fault.pop())
             return real(entry, *args, **kwargs)
 
+        idx = self.tmp / "cls.sqlite"
         with mock.patch.object(os.DirEntry, "is_dir", is_dir):
             try:
-                stats = rl.build_index(str(self.tmp / "cls.sqlite"), [str(a), str(b)], self.cfg, log=lambda *_: None)
+                rl.build_index(str(idx), [str(a), str(b)], self.cfg, log=lambda *_: None)
             except (rl.ConfigError, OSError):
                 return
-        self.fail(f"the collision in sub/a.md went unseen and the build succeeded: {stats}")
+        self.assertIn("body ra", self._texts(idx))
+        self.assertNotIn("body rb", self._texts(idx))
 
     def test_directory_symlink_is_not_followed(self):
         """The walk does not follow folder links, as rglob did not, so a linked archive contributes
@@ -248,7 +258,7 @@ class SourceReadErrors(Base):
         os.symlink(str(archive), str(self.docs / "deep" / "er" / "linked"))
         os.symlink(str(self.docs), str(self.docs / "deep" / "loop"))
         os.symlink(str(archive / "old.md"), str(self.docs / "kept.md"))
-        found = [p.relative_to(self.docs).as_posix() for p in rl.walk_files(self.docs)]
+        found = [rel for _path, rel in rl.iter_files(self.docs, self.cfg)]
         self.assertIn("kept.md", found)
         self.assertFalse([f for f in found if f.startswith("deep/")], found)
         self.build()
@@ -256,35 +266,48 @@ class SourceReadErrors(Base):
         self.assertIn("kept.md", sources)
         self.assertFalse([f for f in sources if "linked" in f or "loop" in f], sources)
 
-    def test_any_entry_the_walk_could_not_classify_stops_it(self):
-        """Not only in the collision check: in a single root, a folder whose type check failed (listed as a
-        file name) makes the walk raise OSError naming it, instead of dropping its documents."""
+    def test_unclassifiable_entry_is_handled_as_rglob_does(self):
+        """Was test_any_entry_the_walk_could_not_classify_stops_it. iter_files lists what the base's
+        rglob lists under the same fault, and raises where it raises."""
         sub = self.docs / "sub"
         sub.mkdir()
         (sub / "inside.md").write_text("# In\n\nbody\n")
-        real, fault = os.DirEntry.is_dir, [str(sub)]
+        real = os.DirEntry.is_dir
 
-        def is_dir(entry, *args, **kwargs):
-            if fault and entry.path == fault[0]:
-                raise OSError(5, "injected: transient I/O error", fault.pop())
-            return real(entry, *args, **kwargs)
+        def listing(fn):
+            fault = [str(sub)]
 
-        with mock.patch.object(os.DirEntry, "is_dir", is_dir):
-            with self.assertRaises(OSError) as cm:
-                rl.walk_files(self.docs)
-        self.assertIn(str(sub), str(cm.exception))
+            def is_dir(entry, *args, **kwargs):
+                if fault and entry.path == fault[0]:
+                    raise OSError(5, "injected: transient I/O error", fault.pop())
+                return real(entry, *args, **kwargs)
 
-    def test_unreadable_subfolder_at_depth_2_stops_the_build(self):
+            with mock.patch.object(os.DirEntry, "is_dir", is_dir):
+                try:
+                    return fn()
+                except OSError as e:
+                    return type(e)
+
+        base = listing(lambda: [p.relative_to(self.docs).as_posix()
+                                for p in sorted(self.docs.rglob("*")) if p.is_file()])
+        now = listing(lambda: [rel for _path, rel in rl.iter_files(self.docs, self.cfg)])
+        if isinstance(base, list):
+            self.assertIsInstance(now, list, now)
+            self.assertEqual("sub/inside.md" in now, "sub/inside.md" in base)
+        else:
+            self.assertIs(now, base)
+
+    def test_unreadable_subfolder_at_depth_2_is_skipped_as_at_base(self):
+        """Was test_unreadable_subfolder_at_depth_2_stops_the_build: at the base rglob skipped a folder it
+        could not list, and the build went on; with --prune its documents leave the index."""
         deep = self.docs / "a" / "b"
         deep.mkdir(parents=True)
         (deep / "deep.md").write_text("# Deep\n\nbody\n")
         self.build()
-        before = self._sources(self.idx)
+        self.assertIn("a/b/deep.md", self._sources(self.idx))
         self._unreadable(deep)
-        with self.assertRaises(OSError) as cm:
-            self.build(prune=True)
-        self.assertIn(str(deep), str(cm.exception))
-        self.assertEqual(self._sources(self.idx), before)  # nothing pruned
+        self.build(prune=True)
+        self.assertNotIn("a/b/deep.md", self._sources(self.idx))
 
     def test_file_vanishing_between_listing_and_reading_stops_the_build(self):
         gone = self.docs / "vanishing.md"
@@ -304,21 +327,22 @@ class SourceReadErrors(Base):
         self.assertIn(str(gone), str(cm.exception))
         self.assertEqual(self._sources(self.idx), before)
 
-    def test_broken_symlink_in_a_root_stops_the_build(self):
+    def test_broken_symlink_in_a_root_is_skipped_as_at_base(self):
+        """Was test_broken_symlink_in_a_root_stops_the_build: the base skipped a dangling link."""
         link = self.docs / "dangling.md"
         os.symlink(str(self.tmp / "missing.md"), str(link))
-        with self.assertRaises(OSError) as cm:
-            self.build()
-        self.assertIn(str(link), str(cm.exception))
+        self.build()
+        self.assertNotIn("dangling.md", self._sources(self.idx))
 
-    def test_cli_index_reports_an_unreadable_folder_as_exit_2(self):
+    def test_cli_index_skips_an_unreadable_folder_as_at_base(self):
+        """Was test_cli_index_reports_an_unreadable_folder_as_exit_2: the base indexed the rest, exit 0."""
         deep = self.docs / "a" / "b"
         deep.mkdir(parents=True)
         (deep / "deep.md").write_text("# Deep\n\nbody\n")
         self._unreadable(deep)
         code, out, err = run_cli("index", "--index", self.idx, "--path", str(self.docs), "--prune")
-        self.assertEqual(code, 2, out + err)
-        self.assertIn(str(deep), err)
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("a/b/deep.md", self._sources(self.idx))
 
 class ChunkingTests(unittest.TestCase):
     CH = dict(rl.DEFAULT_CHUNKING)
