@@ -3,8 +3,10 @@
 # remove the line).
 #
 # One entry per line:   <profile> | <suite> | <reason> | <why this skip is legitimate here>
-#   <profile>  a profile name, or * for every profile: the test runs in no job that can execute it,
-#              and the fourth field says why. A * line is never reported as unused.
+#   <profile>  a profile name, or * : allowed in every job that runs the suite, and not checked
+#              for staleness. Use * when the test runs in no job that can execute it, or when it
+#              skips on one interpreter only (core runs 3.9 and 3.14 under one profile, so a core
+#              line would be unused on the other). The fourth field says which, and why.
 #   <suite>    a registered module name, or `integration` for every skip the integration step
 #              reports, whichever module's suite it came from. The test id is never matched.
 #   <reason>   the skip's reason exactly, or its stable start followed by * (a prefix match).

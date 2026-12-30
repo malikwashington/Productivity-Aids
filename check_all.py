@@ -26,7 +26,8 @@ the tests step. Under a profile every skip must be allowed by a line of
 allowed-skips.txt for that profile or for `*`, and fails otherwise
 (--fail-on-skip is implied); a line for that profile that matched no skip of a
 suite that ran fails too, and so does a suite the profile lists by name in
-which no test executed. Both files default to the registry module's folder
+which no test executed (a profile with "suites": "*" lists none by name, so
+there a suite whose every test skipped passes when each skip is allowed). Both files default to the registry module's folder
 under --root. Exit 2 for an unknown profile, a listed suite that is not
 registered or has no tests/ folder, or a malformed line in either file.
 """
@@ -453,7 +454,10 @@ def main(argv=None) -> int:
                         help="exit 1 when any test was skipped")
     parser.add_argument("--only", nargs="+", choices=STEPS, metavar="STEP",
                         help="run only these steps: " + ", ".join(STEPS))
-    parser.add_argument("--profile", metavar="NAME", help="run CI job NAME of ci-profiles.json")
+    parser.add_argument("--profile", metavar="NAME",
+                        help="run CI job NAME of ci-profiles.json: unexplained skips and unused allowed-skips.txt "
+                             "lines fail, and so does a suite the profile lists by name in which no test "
+                             "executed (not applied under \"suites\": \"*\")")
     parser.add_argument("--profiles", type=Path, metavar="FILE",
                         help="ci-profiles.json to read (default: the registry module's, under --root)")
     parser.add_argument("--allowed-skips", type=Path, metavar="FILE",
