@@ -105,3 +105,187 @@ These are decisions I have not made yet. Each item gives what happens now and th
    Recommended: fix the first four on one branch, and keep the last two parked.
 8. **Two defects the first CI runs showed on Windows are open.** The workflow (`.github/workflows/ci.yml`) is green on branch `ci/verification` (runs 52718877128 and 52720088436: Python 3.9 and 3.14 on ubuntu-24.04, optional packages, Windows, the Node and evidence jobs). Left open, each pinned by a test: `claude-hooks/kit/guards/guard-bash.sh` cannot enforce its CPU limit under Git bash, so a huge brace range hangs the guard (the test is skipped on Windows); `new-new/ci-entrypoint/ci.py --reports-dir "  "` raises on Windows instead of exiting 2 (an expected failure there). The 3.9 job runs on ubuntu-24.04 because newer images offer no Python 3.9. Recommended: fix both in the known-defects pass.
 9. **new-v3 capabilities with known defects and no fix.** The 2026-12-25 review found defects in 20 capabilities that are still in `new-v3/capabilities/`, and no commit has fixed them. The pattern library tracks them as 21 open rows. The capabilities are address_guard, attested_verdict, blast_radius, decide_number, decision_merge, deploy_certify, enumeration_anchor, freshness_window, gap_register, hook_liveness, issue_catalogue, loosening_audit, parameter_registry, pointer_publish, public_projection, readiness, redact_or_fail, stale_comment, submission_ledger and supersession_sweep. Examples of the defects: a future timestamp counts as fresh, embedded IPv4 forms get past the private-address check, and supersede links can form a cycle. The question is whether to fix them while finishing the capability consolidation, or one by one as each capability is used.
+
+## The stay-ready kit
+
+The kit is 67 small, self-contained modules. Each one solves one recurring delivery problem: CI that runs the same everywhere, keyless deploys, promotion by digest with evidence, data that is profiled, cleaned, masked and segregated, and LLM features that are tested and audited. By the kit's conventions, a module's own code uses only the Python 3.9+ standard library (vendor material sits in vendor subfolders), previews by default, fails closed and runs offline. The point is time to a solution: when a new project or problem arrives, the tooling is already written, tested and composable, so the first day goes on the problem. A problem solved once is added to the kit so it is not a problem next time.
+
+This section names modules by their registry name. To find a module's folder, look up `modules.<name>.path` in `registry.json`.
+
+### How to start
+
+- `project-forge` stands up a new project from a recipe, using each module's `module.json`. Run its `forge.py` script: `forge.py list` shows the modules, `forge.py plan --recipe api-python --name <project-name>` previews the files, and `forge.py new --recipe api-python --name <project-name> --out <new-project-folder> --apply --run-post` writes them and runs the post steps, which prove the new project works.
+- `python3 -B check_all.py --only integration` proves the kit still works as one system. It runs the `integration` module's `run_all.py`, which runs every kit module's tests, the cross-module seam tests, the kit-wide scans and the copied-helper drift check. Run `run_all.py` directly, with no arguments, to also write the results table to `out/RESULTS.md` in the `integration` module's folder (git-ignored).
+- The kit's `CONVENTIONS.md` is the contract every kit module follows: layout, exit codes, secrets handling, the `module.json` manifest and its `contributes` rules.
+
+### Kit modules
+
+The purposes below are the `purpose` lines of each module's `module.json`, and the vendors are its `vendors` list.
+
+#### Foundation
+
+| Module | Purpose | Key vendors |
+|---|---|---|
+| `change-detect` | Map changed files to affected modules (globs + transitive depends_on + global triggers) and emit a list or CI matrix | github-actions, azure-devops, gitlab, jenkins |
+| `ci-entrypoint` | One config-driven stage runner (ci.py) that is the pipeline locally and in every CI system | github-actions, azure-devops, gitlab, jenkins |
+| `config-contract` | Declare configuration once; layer, check (all errors, no values), document, diff and load it in any stack | vendor-neutral |
+| `env-doctor` | Day-one machine readiness report (tools, proxy, CA trust, long paths, disk, clock) with the fix for each finding | vendor-neutral |
+| `golden-run` | Snapshot (golden-file) tests for any CLI, with normalizers, --bless, JUnit, and a drift check for copied helpers | vendor-neutral |
+| `log-kit` | One JSON-lines log schema with correlation-id propagation and redaction for Python, Node, .NET, Java, PowerShell and sh, plus logq to query it | vendor-neutral |
+| `repo-bootstrap` | Render governance files (CODEOWNERS, PR/issue templates, SECURITY, CONTRIBUTING, README, CHANGELOG, editorconfig, gitattributes, gitignore) and branch protection for GitHub, GitLab or Azure DevOps | github, azure-devops, gitlab |
+
+#### Security
+
+| Module | Purpose | Key vendors |
+|---|---|---|
+| `access-review` | Periodic access review over one entitlements CSV: diff vs attested baseline, unused grants, owner packets, hash-bound attestation, break-glass coverage | aws, azure, gcp |
+| `ci-oidc-federation` | Keyless CI-to-cloud federation: trust-policy lint, separation-of-duties check, Terraform and CI snippets | aws, azure, gcp |
+| `credential-rotation` | Flag overdue credentials and expiring certificates; two-slot zero-downtime rotation scripts per cloud | aws, azure, gcp |
+| `egress-allowlist` | One reviewed egress allowlist: probe it from inside the network (evidence JSON) and render it as AWS/Azure/GCP firewall rules; mirror configs for package managers | aws, azure, gcp |
+| `git-hooks` | Native git hooks via core.hooksPath (no framework): secrets, conflict markers, large/binary files, CRLF/BOM, whitespace, JSON, forbidden paths, conventional commits, branch names - on staged content | vendor-neutral |
+| `pipeline-lint` | Stdlib security/hygiene lint for GitHub Actions, Azure Pipelines, GitLab CI and Jenkinsfiles (pins, permissions, injection, timeouts, environments) | github-actions, azure-devops, gitlab, jenkins |
+| `policy-check` | Policy-as-code over terraform show -json: data rules, custom escape hatch, expiring waivers, SARIF | aws, azure, gcp |
+| `secret-adapter` | Resolve secret://<tenant>/<env>/<name> through ordered backends; fail closed, namespace-bound, redacted, memory-only cache | aws, azure, gcp, vault |
+| `supply-chain-check` | Pin check, CycloneDX SBOM + diff, license policy with expiring waivers, and an exact mirror/offline artifact list - all from lockfiles, stdlib only | vendor-neutral |
+
+#### Infrastructure as code
+
+| Module | Purpose | Key vendors |
+|---|---|---|
+| `drift-watch` | Classify refresh-only drift into security / config / noise; exit 1 on security drift; never remediates | aws, azure, gcp |
+| `naming-tagging` | One naming convention and required-tag policy, rendered per vendor kind and checked against Terraform plans | aws, azure, gcp |
+| `tf-bootstrap` | Per-tenant/env backend.hcl, Terraform version and lock-hash checks, offline provider mirror, and account/subscription/project bootstrap Terraform | aws, azure, gcp |
+
+#### Build and deploy
+
+| Module | Purpose | Key vendors |
+|---|---|---|
+| `artifact-attest` | Byte-for-byte reproducible tar.gz/zip with SHA256SUMS, CycloneDX SBOM, provenance, verify, rebuild-check and optional ssh-keygen signing | github-actions, azure-devops, gitlab |
+| `change-window` | Deployment gate for freeze periods and per-environment change windows (IANA timezones, tzdata fallback), with ticketed, logged emergency overrides | github-actions, azure-devops, gitlab |
+| `container-kit` | Hardened multi-stage Dockerfiles, compose, devcontainer, restricted k8s manifests, and stdlib linters that prove them (Dockerfile + k8s) plus OCI labels from git | docker, podman, kubernetes |
+| `deploy-evidence` | Hash-chained deployment ledger with SoD checks, CAB ticket text and sealed change packets | aws, azure, gcp, github-actions, azure-devops, gitlab |
+| `deploy-promote` | Build once, promote the same artifact digest through ordered environments with gates, a lock, smoke-triggered rollback and an append-only ledger | github-actions, azure-devops, gitlab, jenkins |
+| `release-version` | Next semantic version, grouped changelog, annotated tag, version-file bump and commit-message gate from conventional commits - stdlib only | github-actions, azure-devops, gitlab, jenkins |
+| `smoke-probe` | Config-driven post-deploy smoke gate: HTTP, TCP, command and /version-digest probes, uptime watch and a capped smoke-level load check | vendor-neutral |
+
+#### Application
+
+| Module | Purpose | Key vendors |
+|---|---|---|
+| `contract-check` | API contract testing without Pact/Schemathesis: validate responses, diff OpenAPI for breaking changes, snapshot shapes, mock from examples, verify consumer expectations | vendor-neutral |
+| `feature-flags` | Local JSON feature flags with per-env overrides, stable percentage rollout, allowlists, and a CI lint for stale/undefined/unused flags | vendor-neutral |
+| `service-skeleton` | Smallest production-shaped HTTP service (healthz/readyz/version contract) in Python, Node, .NET, Java and PowerShell, no framework | vendor-neutral |
+
+#### Data platform
+
+| Module | Purpose | Key vendors |
+|---|---|---|
+| `api-pull` | Resumable, paginated JSON API ingestion to JSONL with a sha256 manifest and a redacted request log | vendor-neutral |
+| `backfill-plan` | Chunk a date or key range into a ledger, run a command per chunk resumably with bounded parallelism and retries, and plan partition retention | aws, databricks |
+| `catalog-comments` | Report catalog comment coverage and generate dialect-correct COMMENT DDL or dbt descriptions from a business dictionary | postgres, redshift, snowflake, databricks |
+| `load-patterns` | Render idempotent full-refresh / incremental / merge / CDC / SCD2 load SQL per dialect from one JSON spec | postgres, redshift, snowflake, databricks, aws |
+| `query-profile` | Fingerprint query history and rank query shapes by time, bytes, count and estimated cost | redshift, snowflake, databricks, postgres, aws |
+| `restore-drill` | Run backup restore drills into same-tenant scratch targets, time them against RPO/RTO, keep a sha256-chained evidence log | aws, azure, gcp |
+| `sql-migrate` | Versioned SQL migrations with Flyway-compatible names, a checksummed history table and an offline CI verify | postgres, redshift, snowflake, databricks, sqlserver |
+| `synth-data` | Seeded, deterministic, FK-consistent, optionally multi-tenant fake data as CSV, SQL INSERTs or a sqlite file | vendor-neutral |
+
+#### Data quality
+
+| Module | Purpose | Key vendors |
+|---|---|---|
+| `catalog-diff` | Diff two catalog-harvest folders: objects, columns, types, nullability, view/procedure bodies and privilege (segregation) drift | vendor-neutral |
+| `data-profile` | Column profile of a CSV or database table (nulls, distinct, ranges, shapes, quantiles, candidate keys and FKs) plus profile-to-profile drift | postgres, snowflake, databricks, redshift, sqlserver |
+| `dq-assert` | Data quality checks declared in JSON, compiled to read-only failing-row SQL; compile offline, run via DB-API, export to dbt or Glue DQDL | postgres, snowflake, databricks, redshift, dbt, aws |
+| `recon` | Source vs target reconciliation inside the database: bucketed counts, sums and row hashes, drilled only where they differ; reference-compare diffs CSV | postgres, snowflake, databricks, redshift, oracle, sqlserver |
+| `schema-contract` | Infer a file contract from a sample, verify new files against it with a breaking/additive policy, and check landing-zone completeness | aws, databricks |
+| `sql-lint` | Stdlib SQL linter for silent-wrong-result bugs (NOT IN NULL, BETWEEN on timestamps, missing tenant predicate, TRUNCATE in a transaction ...) with vendor packs | redshift, snowflake, databricks, postgres |
+
+#### Data sanitation
+
+| Module | Purpose | Key vendors |
+|---|---|---|
+| `redact` | The one PII engine: scan files (labels and counts, never values), redact text (mask, HMAC token, reversible placeholder with a local TTL vault), per-column CSV actions for a destination from the client policy, built-in precision/recall selftest, and a redaction manifest | vendor-neutral |
+| `safe-extract` | Make a query result fit to share (allowlist, masking, small-cell suppression, row cap) or refuse and write nothing | vendor-neutral |
+| `sanitize` | Rule-driven CSV cleansing (whitespace, Unicode, mojibake, nulls, dates, numbers, booleans, keys) with quarantine, flags and a hashed audit; the same rules as Postgres/Snowflake/Databricks SQL | postgres, snowflake, databricks |
+
+#### Data segregation
+
+| Module | Purpose | Key vendors |
+|---|---|---|
+| `access-policy-test` | Run queries as each role and fail on any cross-tenant row, unmasked value, small group or ungranted read; JUnit plus a Markdown evidence pack | postgres, snowflake, sqlserver, databricks |
+| `mask-clone` | Plan, run and verify a masked, tenant-subset copy of a dataset for a lower environment | postgres, snowflake, databricks, redshift |
+| `segregation-check` | Prove tenant and environment isolation against a declared model; negative probes against canaries | aws, azure, gcp |
+| `tenant-isolation` | Generate row policies, column masks, per-tenant roles and break-glass for five engines, and audit tenant tables for missing columns or policies | postgres, snowflake, databricks, redshift, sqlserver |
+
+#### AI and LLM
+
+| Module | Purpose | Key vendors |
+|---|---|---|
+| `agent-loop` | Tool-using agent loop you own end to end: schema-checked tool args, effect-based approval (irreversible always approved), hard budgets, loop detection, untrusted-output wrapping, audit of every step | anthropic, openai-compatible |
+| `claude-project-bootstrap` | One command for a governed Claude Code project: CLAUDE.md, deny-by-default settings wired to the hook kit, agents, skills; drift check | aws, gcp, gateway |
+| `injection-pack` | Prompt-injection test pack with seeded canary tokens, an untrusted-input screen, and llm-eval compatible export | vendor-neutral |
+| `llm-audit` | Append-only hash-chained JSONL log of every model call: verify detects gaps, edits and reordering; report, CSV export, CEF/syslog | siem |
+| `llm-client` | One provider-neutral LLM call, the wire only: stdlib HTTP, jittered retries, mock/record/replay modes, a privacy pre-send step (redact for destination llm, or an approved opt-out) and audit hook, and runner(model) for prompt-to-text callers. Cost, the budget ledger and prompt-cache outcomes come from the pricing, spend and promptcache libs | anthropic, aws, azure, gcp, openai-compatible, ollama |
+| `llm-eval` | Regression-gated LLM evaluation: deterministic scorers plus a verified-evidence judge, attributed baselines, a CI gate in replay mode on PRs and live on a schedule | github, azure-devops, gitlab, jenkins |
+| `mcp-stdio` | SDK-free MCP server (stdio JSON-RPC) with JSON-declared, schema-validated, audited, read-only-by-default tools, plus a contract probe | vendor-neutral |
+| `model-registry-drift` | File-based model registry with gated, attributed promotion and hash verification, plus a pure-Python feature drift check (PSI, KS, chi-square, null-rate, schema) | mlflow, aws, gcp, azure |
+| `prompt-registry` | Versioned prompt files with strict {{var}} rendering and a lock that pins each prompt to the sha that passed evaluation; verify fails CI on drift | vendor-neutral |
+| `rag-lite` | Single-database-file SQLite retrieval index (BM25/FTS5 + optional vectors, RRF hybrid) with stable chunk-hash citations, a citation-checked answer command and retrieval evals | aws, azure, gcp, ollama, openai-compatible, postgres, opensearch |
+| `structured-output` | Stdlib JSON Schema subset validator with JSON-pointer errors, robust JSON extraction from model text, and a call-validate-repair loop | anthropic, azure |
+
+#### Workflow and operations
+
+| Module | Purpose | Key vendors |
+|---|---|---|
+| `adr-log` | Architecture decision records: new, supersede (bidirectional links), list, index, lint, and six filled-in starter decisions | vendor-neutral |
+| `dag-spec` | One JSON DAG spec: validate it, render Mermaid and lineage CSVs, export to Airflow, Step Functions, Glue workflows, Databricks Jobs or cron, and run it locally today | airflow, aws, databricks, cron |
+| `handover-pack` | Generate the day-one / day-90 handover set (architecture with Mermaid, components, environments, RACI by role, runbooks, on-call, SLOs, risks, printable HTML) from one manifest, with drift verification | vendor-neutral |
+| `notify` | Template-rendered, allowlisted, rate-limited notifications that are drafts unless --send is passed | teams, slack, aws, azure |
+| `webhook-intake` | Verified webhook receiver (HMAC, timestamp window, dedup, size cap) feeding a SQLite lease/ack queue with dead letters and idempotent dispatch | github, aws, azure, gcp |
+| `workflow-runner` | JSON-defined resumable state machine: cmd/python/llm/branch/approval steps, SQLite state, idempotent side effects, attributed approvals, exporters to orchestrators | aws, azure, gcp, github, airflow |
+
+### Segregation, sanitation and quality
+
+These modules work as one chain. Each layer assumes the layer beneath it could fail, so the controls overlap on purpose.
+
+**Data layer: what the data is, and whether it is fit to move.**
+- `data-profile` measures a CSV or table. With `--sensitive` it suppresses values for classified columns, and `synth-data` can build fake data from the profile alone.
+- `dq-assert`, `recon`, `schema-contract`, `catalog-diff` and `sql-lint` decide whether the data and the SQL can be trusted.
+- `sanitize` cleans files using rules, with quarantine and a hashed audit.
+- `redact` is the single PII engine. It scans, masks, applies per-column actions and writes a redaction manifest.
+- `safe-extract` makes a query result fit to share, or refuses.
+
+**Data layer: who may see which rows.**
+- `tenant-isolation` generates the row policies, column masks and per-tenant roles for each engine.
+- `access-policy-test` runs queries as each role and fails on any cross-tenant row or unmasked value.
+- `mask-clone` makes a masked, tenant-subset copy for a lower environment, then checks a sample of classified values against the source.
+
+**Query layer: what a single query may do.**
+- `sql_scope_guard.py`, in the `sql-and-write-gates` module of the claude-hooks kit, is a parse-tree gate, usable as an agent hook or in CI. A read query must name its columns, narrow its rows, and pin every tenant-governed table to one tenant.
+- `sql-lint` flags a missing tenant predicate.
+
+**Infrastructure layer: where data and people can reach.**
+- `segregation-check` proves tenant and environment isolation against a declared model, covering accounts, networks, IAM, replication and sharing, with negative probes. It also checks data movement and separation of duties.
+- `access-review` (the entitlements CSV) and `deploy-evidence` (the deployment ledger) supply evidence it reads.
+
+**End to end.** A lower environment needs realistic data from production.
+1. `column-classify`, a registered module outside the kit, labels the sensitive columns.
+2. `data-profile --sensitive` shows the data's shape without its values.
+3. `mask-clone plan` maps every classified column to a masking action. A class with no rule fails the plan.
+4. `mask-clone run` copies one tenant's subset, and `mask-clone verify` checks that no sampled classified value equals its source. For files, `redact columns` and `sanitize --classes` do the same job and write a redaction manifest.
+5. `segregation-check` accepts the prod-to-lower flow only because that manifest evidences it. An unevidenced copy is a violation.
+6. In the lower environment, `tenant-isolation` policies and `access-policy-test` keep tenants apart, and `sql_scope_guard.py` stops a query that is not pinned to one tenant.
+7. The deploy that ships the change goes through `deploy-promote`, which records to `deploy-evidence`. `segregation-check` then confirms that the person who approved it is not the person who deployed it.
+
+The `integration` module has a seam test for steps 1 to 5 and step 7. Step 6 has none.
+
+### What the kit has not run against real vendors
+
+The kit was built and tested on one workstation with no network and no cloud credentials in use. The repo's CI workflow now also runs the kit's tests on GitHub Actions. Everything below is shipped as reviewed source, but none of it was run, on the workstation or in CI:
+- **Terraform.** No `terraform init/plan/apply` was run (tf-bootstrap, ci-oidc-federation, naming-tagging, deploy-evidence, segregation-check guardrails). The Python checks that read `terraform show -json` (policy-check, drift-watch, naming-tagging) were tested against fixture JSON only.
+- **Docker, Podman, Kubernetes.** No image was built or run, and no manifest was applied. Dockerfiles and k8s manifests were checked only by `container-kit`'s linters. Base images carry `__PIN_DIGEST__` placeholders, which you fill from your own registry.
+- **.NET and Java.** The C# and Java sources (service-skeleton, log-kit, config-contract loaders) were not compiled.
+- **Vendor CLIs and SDKs.** No `aws`, `az`, `gcloud`, `gh`, `kubectl`, `databricks` or `psql` call was made. Vendor paths were tested only through injected fake runners and recorded fixtures. Exported JSON fixtures stand in for real accounts.
+- **CI platforms.** The pipeline files the kit ships or generates, for GitHub Actions, Azure DevOps, GitLab and Jenkins, have not run on any of those platforms. They were checked with `pipeline-lint`, and `project-forge`'s post steps run a generated project's `ci.py` locally. An integration test checks that every `actions/checkout` pin in the kit is the same SHA with its tag comment. Each pipeline file still needs a first run on the real platform.
+- **Live LLM providers.** Every model call used llm-client mock or replay fixtures. No provider endpoint was called.
+- **Databases.** SQL for Postgres, Snowflake, Databricks, Redshift and SQL Server was generated and linted. Only SQLite was executed.

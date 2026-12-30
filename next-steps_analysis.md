@@ -64,7 +64,7 @@ The reviewed commit has **1,930 tracked files**, including **945 Python files**.
 | `rag-app` | Lint, retrieval tests, scripted evaluations and verification | Passed | 1.8 s |
 | `static-docs` | Generation, post steps, CI and verification | Passed | 1.3 s |
 
-The [vendor validation notes](new-new/README.md) identify which integrations have only been exercised with fixtures, generated configuration or local simulations.
+The [vendor validation notes](README.md#what-the-kit-has-not-run-against-real-vendors) identify which integrations have only been exercised with fixtures, generated configuration or local simulations.
 
 ## Three strengths to preserve
 
