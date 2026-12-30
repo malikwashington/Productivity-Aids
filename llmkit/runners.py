@@ -18,10 +18,12 @@ for plain text: the gate redacts the whole string. `runner.send_parts(parts, lab
 for prompts that carry values in JSON: `parts` are `str` (text, redacted as text), `Json`
 and `FencedJson` (any JSON-compatible value; the gate redacts every string and number leaf
 and every object key, then serializes it, and for `FencedJson` puts the serialized text in llmkit.untrusted's
-data fence). The gate does the serializing because a serialized form must never be
-redacted: inside an escape such as `\\n` the detectors' boundaries shift, so a value slips
-through or a replacement cuts the escape in half and leaves the document invalid. No entry
-point takes a ready-made string to send as is, or a callback that builds one.
+data fence), then redacts the whole assembled prompt as `runner(prompt)` does. The values
+are redacted before serializing because inside an escape such as `\\n` the detectors'
+boundaries shift, so a value would slip through; the whole-prompt pass catches what needs
+context around a value (a "DOB" key before a date). That second pass can cut an escape in
+half and leave the JSON invalid; redaction wins. No entry point takes a ready-made string
+to send as is, or a callback that builds one.
 """
 from __future__ import annotations
 
@@ -166,8 +168,8 @@ def gated(runner: Runner, *, privacy: dict | None, who: str) -> Runner:
 
     Two entry points. `result(prompt, label=)` redacts the whole prompt: use it for plain
     text. `result.send_parts(parts, label=)` takes text, `Json` and `FencedJson` parts; the
-    gate redacts every string and key of a JSON value before it serializes it, so nothing
-    serialized is ever redacted, and returns `(reply, redacted values)`. Nothing else sends.
+    gate redacts every string and key of a JSON value before it serializes it, then the whole
+    prompt, and returns `(reply, redacted values)`. Nothing else sends.
     `label` names the call for logs and errors and is not sent.
 
     The result carries `.argv` (the inner runner's, when it has one),
@@ -183,7 +185,9 @@ def gated(runner: Runner, *, privacy: dict | None, who: str) -> Runner:
 
     def send_parts(parts, label):
         text, values = render_parts(parts, redact)
-        return runner(text, label=label), values
+        # Then the whole prompt, as `call` does: a detector that needs context around a
+        # value (a "DOB" key before a date) sees it only in the assembled text.
+        return runner(redact(text), label=label), values
 
     return _GatedRunner(call, send_parts, redact, argv, gate.approval_ref, gate.profile())
 

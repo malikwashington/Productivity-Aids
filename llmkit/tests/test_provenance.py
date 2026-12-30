@@ -333,14 +333,34 @@ class CliTest(unittest.TestCase):
         out, failures = judge.judge_items(items, fake_judge, log=lambda *_: None)
         self.assertEqual((list(out["responses"]), failures), (["item-0001"], []))
 
-    def test_serialized_prompt_is_not_redacted_a_second_time(self):
+    def test_serialized_prompt_is_redacted_as_a_whole_too(self):
+        """Fix round 2 (db1d321 F1): the assembled prompt passes the gate after the values,
+        as the brief says, so text that only the whole-prompt pass changes is changed."""
         from llmkit.runners import gated
         from llmkit.tests.test_runners import POLICY
         items = core.build_worklist([{"ref": "a", "text": "Contact us",
                                       "sources": ["Suffix:\n@example.test"]}], {})[0]
-        runner = gated(fake_judge, privacy={"policy": POLICY, "approval_ref": "D"}, who="x")
-        _, failures = judge.judge_items(items, runner, attempts=1, log=lambda *_: None)
-        self.assertEqual(failures, [])
+        seen = []
+        runner = gated(lambda p, *, label="": seen.append(p) or "{}",
+                       privacy={"policy": POLICY, "approval_ref": "D"}, who="x")
+        judge.judge_items(items, runner, attempts=1, log=lambda *_: None)
+        self.assertNotIn("@example.test", seen[0])
+        self.assertIn('"Suffix:\\[EMAIL]"', seen[0])
+
+    def test_a_date_of_birth_under_its_key_is_redacted(self):
+        """Fix round 2, proof db1d321 F1: a DOB detector needs the key; the whole-prompt
+        pass sees it, so the date is not sent."""
+        from llmkit.runners import claude_cli
+        from llmkit.tests.test_runners import FakeRun, POLICY
+        records = json.loads('[{"text":"The applicant is an adult.",'
+                             '"sources":[{"DOB":"1990-04-17"}]}]')
+        items, _, _ = core.build_worklist(records, {})
+        capture = FakeRun(stdout='{"responses":{"item-0001":{"verdict":"supported","claims":[]}}}')
+        runner = claude_cli(cwd=".", run=capture, privacy={"policy": POLICY, "approval_ref": "D-1"})
+        judge.judge_items(items, runner, attempts=1, log=lambda *_: None)
+        sent = capture.calls[0][1]["input"]
+        self.assertNotIn("1990-04-17", sent)
+        self.assertIn('"DOB": "[DOB]"', sent)
 
     def test_judge_without_flags_prints_the_outbound_privacy_message(self):
         err = io.StringIO()

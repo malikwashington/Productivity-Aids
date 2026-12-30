@@ -144,16 +144,18 @@ class PrivacyGateTest(unittest.TestCase):
         runner("hi")
         self.assertEqual(fake.calls[0][0][-len(extra):], list(extra))
 
-    def test_send_parts_sends_serialized_json_without_a_second_pass(self):
-        # Replaces the send_built test: text that would change if the serialized form were
-        # redacted again ("\\n@example.test") arrives as serialized, the value is redacted.
+    def test_send_parts_redacts_the_values_then_the_whole_prompt(self):
+        # Fix round 2 (db1d321 F1): after the values, the whole serialized prompt passes the
+        # gate, as the brief's `runner(gate.redact_text(prompt))` does. Text that changes
+        # under that second pass ("\\n@example.test") changes, as it would under the brief.
         inner, seen = recording()
         runner = gated(inner, privacy=GATED, who="x")
         reply, values = runner.send_parts(["a ", Json({"k": "Suffix:\n@example.test", "m": SECRET},
                                                       indent=None)], label="t")
         self.assertEqual(reply, "ok")
         self.assertEqual(values, [{"k": "Suffix:\n@example.test", "m": "[EMAIL]"}])
-        self.assertEqual(seen, ['a {"k": "Suffix:\\n@example.test", "m": "[EMAIL]"}'])
+        self.assertEqual(seen, ['a {"k": "Suffix:\\[EMAIL]", "m": "[EMAIL]"}'])
+        self.assertEqual(seen, [runner.redact('a {"k": "Suffix:\\n@example.test", "m": "[EMAIL]"}')])
 
     def test_claude_cli_redacts_prompt(self):
         fake = FakeRun()
