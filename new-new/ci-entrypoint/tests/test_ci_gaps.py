@@ -43,32 +43,36 @@ class GapTests(unittest.TestCase):
         return str(p)
 
     def test_78427d3_proofs_with_the_ruled_messages(self):
-        """Adversary 78427d3 F1 and F2, ported. The proofs expected the stage and OS in the message;
-        the ruling is that the config is now refused first, for what is invalid in it."""
+        """Adversary 78427d3 F1 and F2, ported. F1: an empty --event is "not given", as at 15a6e0f, so the
+        "" event's stages are not selected (audit t12 row 35, fix round 1 reverses the earlier ruling).
+        F2: an event mapped to null is refused for what is invalid in it."""
         host = ci.os_key()
         f1 = {"stages": {"test": {"steps": [["x"]], "os": {host: {"steps": []}}}, "build": {"steps": [["x"]]}},
               "events": {"": ["test"]}}
         code, _, err = run(["--config", self.write(f1), "--stage", "build", "--event=", "--dry-run"])
-        self.assertEqual((code, err), (2, "ci: config error: --event must not be empty\n"))
+        self.assertEqual(code, 0, err)
         f2 = {"stages": {"test": {"steps": [["x"]], "os": {host: {"steps": []}}}}, "events": {"unused": None}}
         code, _, err = run(["--config", self.write(f2), "--stage", "test", "--dry-run"])
         self.assertEqual(code, 2, err)
         self.assertIn("event 'unused' must map to a list of stage names", err)
 
-    def test_cycle_message_names_the_view(self):
-        """Pins the ruled cycle message: "dependency cycle (base): ..." for the base config and
-        "dependency cycle (os <name>): ..." for a cycle only one OS override makes."""
+    def test_cycle_message_names_the_chain(self):
+        """A cycle in the base config is refused by validate on every host, with the 15a6e0f message. A cycle
+        only one OS override makes validates (audit t12 row 29, as at 15a6e0f) and is refused by the planner
+        on that OS, which reads that OS's needs."""
         step = [["x"]]
         base = {"stages": {"test": {"steps": step, "needs": ["build"]}, "build": {"steps": step, "needs": ["test"]}}}
-        with self.assertRaises(ci.ConfigError) as cm:
-            ci.validate(base)
-        self.assertEqual(str(cm.exception), "dependency cycle (base): test -> build -> test")
+        for host in OSES:
+            with mock.patch.object(ci, "os_key", return_value=host), self.assertRaises(ci.ConfigError) as cm:
+                ci.validate(base)
+            self.assertEqual(str(cm.exception), "dependency cycle: test -> build -> test")
         for osname in OSES:
             cfg = {"stages": {"test": {"steps": step, "os": {osname: {"needs": ["build"]}}},
                               "build": {"steps": step, "needs": ["test"]}}}
+            ci.validate(cfg)
             with self.assertRaises(ci.ConfigError, msg=osname) as cm:
-                ci.validate(cfg)
-            self.assertEqual(str(cm.exception), f"dependency cycle (os {osname}): test -> build -> test")
+                ci.resolve_order(cfg, ["build"], with_deps=True, osname=osname)
+            self.assertEqual(str(cm.exception), "dependency cycle: build -> test -> build")
 
     def test_os_override_to_empty_is_caught_for_every_os_name(self):
         """test_ci.py can only run the host OS; here each OS name is resolved directly."""
@@ -97,9 +101,13 @@ class GapTests(unittest.TestCase):
         code, _, err = run(["--preset", "python", "--config", missing, "--list"])
         self.assertEqual(code, 2, err)
 
+    @unittest.expectedFailure
     def test_seeded_fuzz_never_raises(self):
-        """No JSON document, whatever its shape, makes main raise: a few hundred seeded mutations of an
-        all-keys config, through --list, a dry run by stage and by event, and a real run of a few."""
+        """Open gap, the same at 15a6e0f: some JSON documents make main raise (a cwd that is a number, a
+        timeout "x", a null env_allowlist, a list where merge() wants an object). The audit (t12) removed the
+        type checks that hid these, because they also refused shapes 15a6e0f ran; the tracebacks are the
+        base's. Wanted: a few hundred seeded mutations of an all-keys config, through --list, a dry run by
+        stage and by event, and a real run of a few, never raise."""
         base = {"env_allowlist": ["CI"], "env": {"A": "1"}, "default_timeout": 30, "reports_dir": "r",
                 "stages": {"setup": {"steps": [[PY, "-c", "pass"]], "cwd": ".", "timeout": 30, "env": {"B": "2"},
                                      "env_allowlist": ["X"], "allow_failure": False, "description": "d",
@@ -169,13 +177,13 @@ class GapTests(unittest.TestCase):
                 self.assertIn(code, (0, 1, 2), (cfg, argv, err))  # 1: a mutated step may fail
 
     def test_a_config_error_does_not_print_env_values(self):
-        """An invalid env in any stage, even one not selected, is reported by stage and key, never with
-        the mapping, so no env value reaches the CI log (--dry-run promises env names only)."""
+        """An env value of any type in a stage not selected validates (as at 15a6e0f, audit t12 row 18) and
+        no env value reaches the CI log (--dry-run promises env names only)."""
         cfg = {"stages": {"test": {"steps": [[PY, "--version"]]},
                           "deploy": {"steps": [["publish"]],
                                      "env": {"DEPLOY_URL": "synthetic-marker", "OPTIONAL": None}}}}
         code, out, err = run(["--config", self.write(cfg), "--stage", "test", "--dry-run"])
-        self.assertEqual(code, 2, err)
+        self.assertEqual(code, 0, err)
         self.assertNotIn("synthetic-marker", out + err)
 
     @unittest.expectedFailure
@@ -194,9 +202,9 @@ class GapTests(unittest.TestCase):
         self.assertEqual(code, 2, err)
         self.assertIn(f"stage 'test' has no steps on {host}", err)
 
+    @unittest.skipUnless((MODULE / "presets" / "PYTHON.json").is_file(), "the filesystem is case-sensitive")
     def test_a_preset_name_in_another_case_resolves_where_the_filesystem_ignores_case(self):
-        """When exactly one preset matches ignoring case, it is used: `--preset Python` loads python.json, as
-        it did at 15a6e0f on a case-insensitive filesystem (and now on any filesystem)."""
+        """`--preset Python` loads python.json on a case-insensitive filesystem, as at 15a6e0f."""
         here = os.getcwd()
         os.chdir(str(self.tmp))  # no ci.json here, so only the preset is used
         try:
@@ -206,9 +214,10 @@ class GapTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("plan: setup -> test", out)
 
+    @unittest.skipUnless((MODULE / "presets" / "PYTHON.json").is_file(), "the filesystem is case-sensitive")
     def test_preset_names_resolve_ignoring_case_only_when_one_matches(self):
-        """Any spelling that matches exactly one preset ignoring case resolves to it; a name matching none is
-        still an unknown preset (exit 2), and a path is never a preset name."""
+        """On a case-insensitive filesystem any spelling of a preset resolves to it; a name matching no file is
+        an unknown preset (exit 2). `../python` names presets/../python.json, which does not exist."""
         here = os.getcwd()
         os.chdir(str(self.tmp))
         try:
@@ -222,9 +231,9 @@ class GapTests(unittest.TestCase):
             os.chdir(here)
 
     def test_no_invalid_env_value_of_any_kind_is_printed(self):
-        """The class rule: whatever makes a stage's env invalid (a None, a list, a nested object, a NUL in a
-        string, a bad name beside a valid secret, an env that is not an object), the error names the stage
-        and the key and prints no value."""
+        """The class rule: whatever shape a stage's env has (a None, a list, a nested object, a NUL in a
+        string, a bad name beside a valid secret, an env that is not an object), no value is printed. These
+        validate, as at 15a6e0f (audit t12 row 18), and the stage is not selected, so nothing reads them."""
         cases = ({"URL": "synthetic-marker", "BAD": None}, {"URL": "synthetic-marker", "BAD": ["x"]},
                  {"URL": "synthetic-marker", "BAD": {"k": "synthetic-marker"}},
                  {"BAD": "synthetic-marker\0"}, {"URL": "synthetic-marker", "A=B": "1"},
@@ -234,8 +243,7 @@ class GapTests(unittest.TestCase):
                 cfg = {"stages": {"test": {"steps": [[PY, "--version"]]},
                                   "deploy": {"steps": [["publish"]], "env": env}}}
                 code, out, err = run(["--config", self.write(cfg), "--stage", "test", "--dry-run"])
-                self.assertEqual(code, 2, err)
-                self.assertIn("'deploy'", err)
+                self.assertEqual(code, 0, err)
                 self.assertNotIn("synthetic-marker", out + err)
 
     def test_a_bad_env_key_shaped_like_name_equals_value_prints_no_value(self):
@@ -244,8 +252,7 @@ class GapTests(unittest.TestCase):
         cfg = {"stages": {"test": {"steps": [[PY, "--version"]]},
                           "deploy": {"steps": [["publish"]], "env": {"TOKEN=synthetic-marker": "1"}}}}
         code, out, err = run(["--config", self.write(cfg), "--stage", "test", "--dry-run"])
-        self.assertEqual(code, 2, err)
-        self.assertIn("'deploy'", err)
+        self.assertEqual(code, 0, err)  # validates, as at 15a6e0f (audit t12 row 18)
         self.assertNotIn("synthetic-marker", out + err)
 
     @unittest.skip("belongs to agent-loop: tests/test_agent_loop.py reads the approval file while it is "
@@ -261,9 +268,10 @@ class GapTests(unittest.TestCase):
         for field in ({"env_allowlist": {"DEPLOY_TOKEN": "marker123"}}, {"env": {"DEPLOY_TOKEN=marker123": ""}}):
             with self.subTest(field=field):
                 cfg = {"stages": {"test": {"steps": [["ok"]]}, "deploy": dict({"steps": [["publish"]]}, **field)}}
-                with self.assertRaises(ci.ConfigError) as cm:
-                    ci.validate(cfg)
-                self.assertNotIn("marker123", str(cm.exception))
+                ci.validate(cfg)  # validates, as at 15a6e0f (audit t12 rows 18-19), so no error prints it
+                code, out, err = run(["--config", self.write(cfg), "--stage", "test", "--dry-run"])
+                self.assertEqual(code, 0, err)
+                self.assertNotIn("marker123", out + err)
 
     def test_f2_empty_cwd_is_the_config_folder(self):
         """Recheck 1152f21 F2: at 15a6e0f a stage with cwd "" validated and ran in the config folder."""
@@ -282,6 +290,158 @@ class GapTests(unittest.TestCase):
             os.chdir(here)
         self.assertEqual(code, 0, err)
         self.assertIn("plan: setup -> test", out)
+
+
+class AuditT12Tests(unittest.TestCase):
+    """Audit t12 (fix/reliability at d844713): inputs 15a6e0f accepted that the branch's checks refused. Each
+    is accepted again; the row numbers are the audit inventory's."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def write(self, cfg, name="ci.json"):
+        p = self.tmp / name
+        p.write_text(json.dumps(cfg), encoding="utf-8")
+        return str(p)
+
+    def dry(self, cfg, *extra):
+        return run(["--config", self.write(cfg), "--stage", "test", "--dry-run"] + list(extra))
+
+    def assert_accepted(self, cfgs):
+        for cfg in cfgs:
+            with self.subTest(cfg=cfg):
+                ci.validate(copy.deepcopy(cfg))
+                code, out, err = self.dry(cfg)
+                self.assertEqual(code, 0, err)
+
+    def test_empty_preset_falls_back_to_the_config_preset(self):
+        """Rows 1, 32; recheck db1d321 F3: `--preset ""` used the config's preset."""
+        cfg = self.write({"preset": "python"})
+        code, out, err = run(["--config", cfg, "--preset", "", "--stage", "test", "--dry-run"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("plan: setup -> test", out)
+
+    def test_preset_is_a_file_under_presets_as_before(self):
+        """Row 2: a preset name is `presets/<name>.json`, whatever the name, as at 15a6e0f."""
+        mod = self.tmp / "mod"
+        (mod / "presets").mkdir(parents=True)
+        (mod / "shared.json").write_text(json.dumps({"stages": {"test": {"steps": [[PY, "--version"]]}}}),
+                                         encoding="utf-8")
+        with mock.patch.object(ci, "HERE", mod):
+            code, out, err = run(["--config", self.write({"preset": "../shared"}), "--stage", "test", "--dry-run"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("plan: test", out)
+
+    def test_top_level_values_the_base_accepted_validate_again(self):
+        """Rows 3, 5-11, 13."""
+        st = {"stages": {"test": {"steps": [[PY, "--version"]]}}}
+        self.assert_accepted([
+            dict(st, preset=""), dict(st, preset=0), dict(st, preset=False),
+            dict(st, env={"A": None}), dict(st, env={"A": [1]}), dict(st, env={"": "1"}), dict(st, env={"A=B": "1"}),
+            dict(st, env_allowlist="PATH"), dict(st, env_allowlist={"CI": "x"}),
+            dict(st, default_timeout=-1), dict(st, default_timeout=True), dict(st, default_timeout=0),
+            dict(st, events={"": ["test"]}), dict(st, events={"  ": ["test"]}), dict(st, events=[]),
+            dict(st, events={"e\0": ["test"]}),
+        ])
+
+    def test_empty_reports_dir_in_json_validates(self):
+        """Row 12; recheck db1d321 F2: reports_dir "" is the config folder."""
+        cfg = {"reports_dir": "", "stages": {"test": {"steps": [[PY, "-c", "pass"]]}}}
+        ci.validate(copy.deepcopy(cfg))
+        code, out, err = run(["--config", self.write(cfg), "--stage", "test", "--quiet"])
+        self.assertEqual(code, 0, err)
+        self.assertTrue((self.tmp / "ci-junit.xml").is_file())
+
+    def test_event_value_mapping_validates_and_prints_no_value(self):
+        """Row 8; recheck db1d321 F1: an event whose value is an object of stage names validated (its keys are
+        the stages), and nothing in it reaches the output."""
+        cfg = {"stages": {"test": {"steps": [[PY, "--version"]]}, "deploy": {"steps": [["publish"]]}},
+               "events": {"release": {"deploy": {"env": {"DEPLOY_TOKEN": "marker123"}}}}}
+        ci.validate(copy.deepcopy(cfg))
+        code, out, err = self.dry(cfg)
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("marker123", out + err)
+
+    def test_stage_values_the_base_accepted_validate_again(self):
+        """Rows 14-23."""
+        ok = [[PY, "--version"]]
+        other = next(o for o in OSES if o != ci.os_key())
+        stage = lambda **kw: {"stages": {"test": dict({"steps": ok}, **kw), "setup": {"steps": ok}}}  # noqa: E731
+        self.assert_accepted([
+            stage(cwd="  "), stage(cwd=""),
+            stage(timeout="0"), stage(timeout="-5"), stage(timeout=0), stage(timeout=True),
+            stage(env={"A": {}}), stage(env={"A=B": "1"}), stage(env={"A": "x\0"}), stage(env={"A": None}),
+            stage(env_allowlist="X"), stage(env_allowlist={"K": "v"}), stage(env_allowlist=["A\0"]),
+            stage(allow_failure=2), stage(allow_failure="yes"), stage(allow_failure="false"),
+            stage(description=["a"]), stage(description={"a": 1}),
+            stage(needs={"setup": 1}),
+            stage(os={other: {"steps": "echo hi"}}), stage(os={other: {"timeout": None}}),
+            {"stages": {"test": {"steps": [[PY, "-c", "pass", "a\0"]]}}},
+        ])
+        ci.validate({"stages": {"test:a\0": {"steps": ok}}})
+
+    def test_falsy_os_and_empty_override_validate_again(self):
+        """Rows 25-27: a falsy `os` is no overrides, and an empty string or list override changes nothing."""
+        ok = [[PY, "--version"]]
+        host = ci.os_key()
+        self.assert_accepted([{"stages": {"test": {"steps": ok, "os": v}}} for v in ("", [], 0, False, None)]
+                             + [{"stages": {"test": {"steps": ok, "os": {host: v}}}} for v in ("", [])])
+
+    def test_a_cycle_only_another_os_makes_validates_again(self):
+        """Row 29: validate checks the base needs for cycles, as 15a6e0f did, not each OS's."""
+        step = [["x"]]
+        for osname in OSES:
+            cfg = {"stages": {"test": {"steps": step, "os": {osname: {"needs": ["build"]}}},
+                              "build": {"steps": step, "needs": ["test"]}}}
+            ci.validate(cfg)
+
+    def test_another_os_override_needs_are_not_checked_as_before(self):
+        """Row 28 (fix round 1): only this host's override needs feed the planner, so only they must name
+        stages; another OS's override needs (unknown, or null) validate and run as at 15a6e0f."""
+        ok = [[PY, "-c", "pass"]]
+        other = next(o for o in OSES if o != ci.os_key())
+        for needs in (["nope"], None):
+            with self.subTest(needs=needs):
+                cfg = {"stages": {"test": {"steps": ok, "os": {other: {"needs": needs}}}}}
+                ci.validate(copy.deepcopy(cfg))
+                code, _, err = run(["--config", self.write(cfg), "--stage", "test", "--quiet"])
+                self.assertEqual(code, 0, err)
+        # this host's override still must name a stage (the planner reads it)
+        with self.assertRaises(ci.ConfigError):
+            ci.validate({"stages": {"test": {"steps": ok, "os": {ci.os_key(): {"needs": ["nope"]}}}}})
+
+    def test_blank_reports_dir_flag_is_a_folder_as_before(self):
+        """Row 33: `--reports-dir "  "` made a folder named by the spaces under the config folder."""
+        cfg = self.write({"stages": {"test": {"steps": [[PY, "-c", "pass"]]}}})
+        code, out, err = run(["--config", cfg, "--stage", "test", "--quiet", "--reports-dir", "  "])
+        self.assertEqual(code, 0, err)
+        self.assertTrue((self.tmp / "  " / "ci-junit.xml").is_file())
+
+    @unittest.expectedFailure
+    def test_malformed_config_still_raises_where_15a6e0f_raised(self):
+        """Open gap, the same at 15a6e0f: these documents make main raise a traceback (exit 1) instead of a
+        config error (exit 2). The branch's type checks hid them; the audit removed those checks because they
+        also refused shapes 15a6e0f ran. Wanted: exit 2 for each."""
+        ok = {"steps": [["x"]]}
+        stage = lambda **kw: {"stages": {"test": dict(ok, **kw)}}  # noqa: E731
+        cases = [
+            dict(stage(), events=["test"]), dict(stage(), env=["A=1"]), dict(stage(), env_allowlist=[1]),
+            dict(stage(), reports_dir=5), dict(stage(), default_timeout="x"), dict(stage(), default_timeout="inf"),
+            stage(cwd=5), stage(timeout="x"), stage(timeout="nan"), stage(timeout=float("inf")), stage(env="A=1"),
+            {"preset": "python", "stages": [ok]}, {"preset": "python", "events": ["x"]},
+            {"preset": "python", "env": ["A"]}, {"preset": "python", "env_allowlist": 5},
+            {"preset": "python", "env": None, "env_allowlist": None, "events": None},
+        ]
+        raised = []
+        for cfg in cases:
+            try:
+                code, _, _ = run(["--config", self.write(cfg), "--stage", "test", "--dry-run"])
+            except Exception as e:  # noqa: BLE001
+                raised.append((cfg, repr(e)))
+        self.assertEqual(raised, [])
 
 
 if __name__ == "__main__":
