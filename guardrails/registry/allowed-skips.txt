@@ -44,9 +44,6 @@ windows | ci-entrypoint    | POSIX process groups | no POSIX process groups on W
 windows | ci-entrypoint    | POSIX signals | no POSIX signals on Windows; core runs them
 windows | claude-hooks     | sqlglot is not installed (pip install sqlglot); the rule checks cannot run without it | optional-deps installs sqlglot and runs claude-hooks
 windows | claude-hooks     | needs bash 4.4+ and node | core runs them; unconfirmed until the first CI run (depends on which bash windows-latest finds first)
-windows | git-hooks        | no sh | core runs it; unconfirmed until the first CI run (Git for Windows may put sh on PATH)
-windows | log-kit          | sh not on PATH | core runs it; unconfirmed until the first CI run (Git for Windows may put sh on PATH)
-windows | service-skeleton | HttpListener could not start:* | the listener failed to start on this runner; unconfirmed until the first CI run (the reason ends with the listener's stderr)
 
 # every profile
 * | ci-entrypoint   | belongs to agent-loop:* | skipped unconditionally: the flake it pins is agent-loop's, whose suite runs in core and optional-deps
