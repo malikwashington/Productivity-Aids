@@ -60,8 +60,12 @@ STEPS = ("registry", "path-lint", "links", "tests", "integration")
 # Suites whose tests import their sources from the module folder, which the baseline
 # command gets by running `unittest discover -s tests` with that folder as the working directory.
 MODULE_ON_PATH = {"v3-capabilities"}
-# Run by the integration step, so the tests step leaves it out.
+# The integration step's name: the `steps` entry in ci-profiles.json, the suite field of the
+# `* | integration |` lines in allowed-skips.txt, and the step's result rows.
 INTEGRATION = "integration"
+# The registry name of the module whose run_all.py the integration step runs; the tests step
+# leaves that module out. Kept apart from INTEGRATION so renaming the module leaves the step's name alone.
+RUNNER = "integration"
 
 DEFAULT_TIMEOUT = 600.0     # seconds for one suite or simple step; the integration step gets 3 times this
 INTEGRATION_FACTOR = 3
@@ -395,7 +399,7 @@ def read_allowed_skips(path: Path, profiles: dict, registry: dict) -> Optional[L
             problem = "a reason of only * would allow every skip"
         elif fields[0] != "*" and fields[0] not in profiles:
             problem = "unknown profile %r" % fields[0]
-        elif fields[1] not in registry:
+        elif fields[1] != INTEGRATION and fields[1] not in registry:
             problem = "unregistered suite %r" % fields[1]
         elif fields[0] != "*" and not _runs_suite(profiles[fields[0]], fields[1]):
             problem = "profile %r does not run suite %r" % (fields[0], fields[1])
@@ -473,7 +477,7 @@ def all_skipped(out: str, ran: int, skipped: int) -> bool:
 
 def runnable(root: Path, registry: dict, name: str) -> bool:
     """Whether the tests step runs suite `name`: registered, with a tests/ folder, not the integration step's."""
-    return name != INTEGRATION and name in registry and (root / registry[name]["path"] / "tests").is_dir()
+    return name != RUNNER and name in registry and (root / registry[name]["path"] / "tests").is_dir()
 
 
 def tests_step(root: Path, suites: Optional[List[str]] = None, timeout: float = DEFAULT_TIMEOUT,
@@ -534,7 +538,7 @@ def integration_step(root: Path, strict: bool = False, timeout: float = DEFAULT_
     Those lines are read from the suites' verbose text and can miss or invent a skip,
     so with `strict` (under a profile) the step fails unless their number equals the
     `SKIPS python=<n>` count run_all.py prints from the suites' own totals."""
-    done = run([sys.executable, "-B", str(tool(INTEGRATION, "run_all.py")), "--no-write"], root,
+    done = run([sys.executable, "-B", str(tool(RUNNER, "run_all.py")), "--no-write"], root,
                timeout=timeout)
     out = done.stdout + done.stderr
     if done.timed_out:
@@ -616,7 +620,7 @@ def profile_setup(root: Path, args) -> Optional[tuple]:
         return None
     profile = profiles[args.profile]
     if profile["suites"] != "*":
-        bad = [s for s in profile["suites"] if s == INTEGRATION or s not in registry
+        bad = [s for s in profile["suites"] if s == RUNNER or s not in registry
                or not (root / registry[s]["path"] / "tests").is_dir()]
         if bad:
             print("check_all: profile %r lists suite(s) that are not registered, have no tests/ folder, "
@@ -702,7 +706,7 @@ def main(argv=None) -> int:
     if profile is not None:
         asked = []
         if "tests" in wanted:
-            asked = [s for s in registry if s != INTEGRATION] if profile["suites"] == "*" else profile["suites"]
+            asked = [s for s in registry if s != RUNNER] if profile["suites"] == "*" else profile["suites"]
         results = judge(results, args.profile, profiles, allowed, asked)
 
     width = max([len(r.step) for r in results] + [4])
