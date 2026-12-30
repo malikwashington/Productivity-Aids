@@ -560,7 +560,7 @@ class ProfileTests(unittest.TestCase):
                 manifest.update({"forge": True, "tests": "python -m unittest discover -s tests"})
             (root / name / "module.json").write_text(json.dumps(manifest), encoding="utf-8")
         for filename in ("run_all.py", "_kitpath.py"):
-            shutil.copy(REPO_ROOT / "new-new" / "_integration" / filename, root / check_all.RUNNER)
+            shutil.copy(check_all.tool(check_all.RUNNER, filename), root / check_all.RUNNER)
         (root / "example" / "tests").mkdir()
         (root / "example" / "tests" / "test_basic.py").write_text(
             "import unittest\nclass T(unittest.TestCase):\n    def test_basic(self): pass\n", encoding="utf-8")
