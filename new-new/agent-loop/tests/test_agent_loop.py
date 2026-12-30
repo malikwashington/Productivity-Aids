@@ -37,6 +37,13 @@ anth = load("anthropic/translate.py", "t_anth")
 oai = load("openai-compatible/translate.py", "t_oai")
 
 
+def limits_digits(digits, interpreter=sys):
+    """Whether str() of an int of `digits` digits raises under `interpreter`'s limit. The version
+    says nothing here: security releases of 3.9 and 3.10 have the limit too. 0 switches it off."""
+    limit = getattr(interpreter, "get_int_max_str_digits", lambda: 0)()
+    return 0 < limit < digits
+
+
 def echo_tool(name="echo", effect="read", fn=None):
     return al.Tool(name, "d", {"type": "object", "required": ["x"], "properties": {"x": {"type": "string"}},
                                "additionalProperties": False}, effect, fn or (lambda a, c: f"got {a['x']}"))
@@ -780,11 +787,13 @@ class LoopTests(unittest.TestCase):
         rep = a.run("t")
         self.assertEqual((rep["status"], [e["tool"] for e in rep["tool_log"]]), ("refused", ["echo"]))
 
-    @(unittest.expectedFailure if sys.version_info >= (3, 11) else (lambda f: f))
+    @(unittest.expectedFailure if limits_digits(5001) else (lambda f: f))
     def test_cli_writes_a_report_holding_a_huge_count(self):
-        """Open gap on 3.11+ (round-4 concern): main() writes the report with json.dumps and prints
-        the token counts, and both refuse an int over 4300 digits, so the CLI raises instead of
-        exiting 1. Python 3.9 and 3.10 have no such limit, and there the test passes."""
+        """Open gap wherever the int-to-str digits limit is in force (round-4 concern): main() writes
+        the report with json.dumps and prints the token counts, and both refuse an int over 4300
+        digits, so the CLI raises instead of exiting 1. The limit came with 3.11 and was backported
+        to security releases of 3.9 and 3.10 (CI's 3.9.25 has it, seen in run 52710849713); an
+        older 3.9 or 3.10 has none, and there the test passes."""
         rep = {"status": "budget_exhausted", "reason": "r", "steps": 1, "final_text": "", "cost_usd": 0.0,
                "usage": {"input_tokens": 10 ** 5000, "output_tokens": 0}, "tool_log": []}
         fake = mock.Mock()
