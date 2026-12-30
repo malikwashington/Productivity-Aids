@@ -353,6 +353,10 @@ class QueryDeadlineTest(unittest.TestCase):
         self.assertEqual(rows.shape, (1, 4))
 
     def test_default_transport_gets_the_query_timeout(self):
+        """The clock is held still. On the real clock the timeout handed over is
+        min(now + 5, start + 8) - now: under 4 when the runner stalls 4 s before the send,
+        and over 5 by a rounding step when now + 5 crosses a power of two. CI's
+        optional-deps job (run 52710849713) failed the old 4.0 < timeout <= 5.0 bound."""
         seen = []
 
         def fake(url, headers, body, timeout=30.0):
@@ -361,11 +365,10 @@ class QueryDeadlineTest(unittest.TestCase):
                                    ).encode()
 
         with mock.patch.object(embed, "_http_transport", fake):
-            e = embed.OpenAIEmbedder(dims=4, privacy=OPT_OUT)
+            e = embed.OpenAIEmbedder(dims=4, privacy=OPT_OUT, clock=lambda: 1000.0)
             e.embed(["q"], "query")
             e.embed(["p"], "passage")
-        self.assertTrue(4.0 < seen[0] <= 5.0)
-        self.assertEqual(seen[1], 30.0)
+        self.assertEqual(seen, [5.0, 30.0])
 
     def test_a_hung_request_is_abandoned_on_real_time(self):
         release = threading.Event()
