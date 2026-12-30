@@ -220,7 +220,7 @@ def check(workbook, output, links, *, rel_tol: float = 1e-9, abs_tol: float = 1e
         f"{name}!{ref}"
         for name in cover
         for ref, c in workbook.sheets[name].cells.items()
-        if c["formula"] is not None and c["value"] is None
+        if c["formula"] and c["value"] is None  # an empty <f/> (data table) is not listed
     ]
     return Report(results, unmapped, uncached)
 

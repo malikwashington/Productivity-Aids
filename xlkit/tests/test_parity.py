@@ -342,7 +342,17 @@ class ReaderCacheTest(unittest.TestCase):
         assert_matches(self, report.status("Inputs!G1"), "uncached")
         self.assertFalse(report.ok)
         report = check(book, {"a": 600}, [Link("Inputs!B2", "a")])
-        self.assertIn("Inputs!G1", report.uncached)
+        self.assertNotIn("Inputs!G1", report.uncached)  # unlinked: not listed, as at the base
+
+    def test_unlinked_uncached_data_table_cell_on_a_covered_sheet_passes_as_at_the_base(self):
+        # Audit d844713 fix round 1: the base reader dropped this cell, so the book passed.
+        xml = books.sheet((1, ['<c r="A1"><v>600</v></c>',
+                               '<c r="B1"><f t="dataTable" ref="B1"/></c>']))
+        book = read_workbook(books.make_xlsx(**{"xl/worksheets/sheet1.xml": xml}))
+        report = check(book, {"a": 600}, [Link("Inputs!A1", "a")])
+        assert_matches(self, report.uncached, [])
+        assert_matches(self, report.unmapped, [])
+        self.assertTrue(report.ok, report.to_text())
 
     def test_cached_data_table_cell_is_a_plain_value_as_at_the_base(self):
         # Audit d844713: an empty <f/> with a cached value reads as a value, so an
