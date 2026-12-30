@@ -246,7 +246,7 @@ The purposes below are the `purpose` lines of each module's `module.json`, and t
 
 ### Segregation, sanitation and quality
 
-This part is a summary: each module's own README gives its exact rules and exceptions, and `registry.json` gives its folder. These modules work as one chain. Each layer assumes the layer beneath it could fail, so the controls overlap on purpose.
+This part is a summary: each module's own README gives its exact rules and exceptions (for `sql_scope_guard.py`, the claude-hooks README and the script's header), and `registry.json` gives its folder. These modules work as one chain. Each layer assumes the layer beneath it could fail, so the controls overlap on purpose.
 
 **Data layer: what the data is, and whether it is fit to move.**
 - `data-profile` measures a CSV or table. With `--sensitive` it suppresses the values of classified columns, except a column whose action under the policy is `keep`, and `synth-data` can build fake data from the profile alone.
@@ -261,7 +261,7 @@ This part is a summary: each module's own README gives its exact rules and excep
 - `mask-clone` makes a masked copy for a lower environment, optionally limited to approved tenants, then checks a sample of masked values against the source.
 
 **Query layer: what a single query may do.**
-- `sql_scope_guard.py`, in the `sql-and-write-gates` module of the claude-hooks kit, is a parse-tree gate, usable as an agent hook or in CI. By default, a read query must name its columns, a query that returns rows must narrow them, and every read of a table configured as tenant-governed must be pinned to one tenant.
+- `sql_scope_guard.py`, in the `sql-and-write-gates` module of the claude-hooks kit, is a parse-tree gate, usable as an agent hook or in CI. By default, a read query must name its columns, a query that returns rows must narrow them, and every read of a table configured as tenant-governed must filter on its tenant column.
 - `sql-lint` flags a missing tenant predicate on the tables configured as governed.
 
 **Infrastructure layer: where data and people can reach.**
@@ -274,7 +274,7 @@ This part is a summary: each module's own README gives its exact rules and excep
 3. `mask-clone plan` gives each classified column its action: the column's own approved override if it has one, otherwise its classes' rule. A class with no rule fails the plan unless an override covers the column.
 4. `mask-clone run` copies the data, with `--tenant-filter` to keep only approved tenants, and `mask-clone verify` checks that no sampled masked value equals its source (columns the plan keeps are not checked). For a single CSV, `redact columns` applies the per-column actions and writes a redaction manifest; it does not select tenants, so give it a file that holds only the tenants you mean to copy. `sanitize --classes` cleans the file and keeps the values of classified columns out of its quarantine and flags files (unless the policy keeps them), but does not mask them.
 5. `segregation-check` accepts the prod-to-lower flow when it declares redaction. When the flow names that manifest, or the model sets `require_redaction_manifest`, the manifest must verify. A copy that declares no redaction is a violation.
-6. In the lower environment, `tenant-isolation` policies keep tenants apart and `access-policy-test` tests that they do. `sql_scope_guard.py` refuses a read of a governed table that is not pinned to one tenant.
+6. In the lower environment, `tenant-isolation` policies keep tenants apart and `access-policy-test` tests that they do. `sql_scope_guard.py` refuses a read of a governed table that does not filter on its tenant column.
 7. The deploy that ships the change goes through `deploy-promote`, which records to `deploy-evidence`. `segregation-check` then checks that the person who approved it is not the person who deployed it.
 
 The `integration` module has a seam test for steps 1 to 5 and step 7. Step 6 has none.
