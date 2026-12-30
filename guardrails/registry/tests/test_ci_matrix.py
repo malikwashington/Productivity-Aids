@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -336,6 +337,17 @@ class CheckTests(unittest.TestCase):
             '{"profiles": {"p1": %s, "p1": %s}, "commands": {}}' % (bad, good), encoding="utf-8")
         run_cli(*self.root_args("--write"))
         self.assertEqual(run_cli(*self.root_args("--check"))[0], 2)
+
+    def test_npm_ci_only_where_a_lockfile_is_committed(self):
+        doc = json.loads((REPO_ROOT / REG / "ci-profiles.json").read_text(encoding="utf-8"))
+        shape = re.compile(r"^cd (\S+) && npm ci(?:\s|$)")
+        for name, command in doc["commands"].items():
+            for run in command["run"]:
+                found = shape.match(run)
+                if found:
+                    folder = REPO_ROOT / found.group(1)
+                    self.assertTrue((folder / "package-lock.json").is_file() or (folder / "npm-shrinkwrap.json").is_file(),
+                                    "%s: `npm ci` in %s, which has no lockfile" % (name, found.group(1)))
 
     def test_the_committed_workflow_is_current(self):
         code, out = run_cli("--root", str(REPO_ROOT), "--check")
