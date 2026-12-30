@@ -175,6 +175,22 @@ class GenDocsTest(unittest.TestCase):
         self.assertIsInstance(code, str)
         self.assertIn('no jobs', code)
 
+    def test_run_through_a_symlink_finds_the_mdtable_beside_the_link(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shared = root / 'shared' / 'gen_docs.py'
+            link = root / 'project' / 'glue-job-scaffold' / 'gen_docs.py'
+            table = root / 'project' / 'mdtable' / 'mdtable.py'
+            for path in (shared, link, table):
+                path.parent.mkdir(parents=True)
+            shared.write_bytes((module_dir('glue-job-scaffold') / 'gen_docs.py').read_bytes())
+            table.write_bytes((ROOT / 'mdtable' / 'mdtable.py').read_bytes())
+            link.symlink_to(shared)
+            result = subprocess.run([sys.executable, '-B', str(link)],
+                                    capture_output=True, text=True, timeout=60)
+        self.assertIn('gen_docs.py config.json', result.stderr + result.stdout)
+        self.assertNotIn('ModuleNotFoundError', result.stderr)
+
 
 def _stub_glue_modules():
     """Stand-ins for awsglue and pyspark, enough to import job_template."""
