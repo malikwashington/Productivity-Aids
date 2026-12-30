@@ -24,8 +24,7 @@ def module_dir(name):
     """Folder of a registered module, from the nearest registry.json above this file.
 
     Falls back to the sibling folder under ROOT when there is no registry or the
-    name is not in it (the utilities folder copied on its own). If that sibling folder
-    does not exist either, the module lives elsewhere in the kit and the test is skipped.
+    name is not in it (the utilities folder copied on its own).
     """
     for parent in Path(__file__).resolve().parents:
         reg = parent / 'registry.json'
@@ -35,11 +34,7 @@ def module_dir(name):
                 return parent / entry['path']
             except (OSError, ValueError, KeyError, TypeError):
                 break
-    fallback = ROOT / name
-    if not fallback.is_dir():
-        raise unittest.SkipTest(
-            f"{name} is not in this copy of utilities/ (it lives in another folder of the kit)")
-    return fallback
+    return ROOT / name
 
 
 def load(rel, name):
