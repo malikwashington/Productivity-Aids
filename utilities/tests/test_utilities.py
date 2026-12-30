@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -287,6 +288,29 @@ class SwatchTest(unittest.TestCase):
 
     def test_the_help_names_q(self):
         self.assertIn('q quits', self.bash('render'))
+
+
+class StandaloneCopyTest(unittest.TestCase):
+    """The suite runs in a copy of utilities/ taken on its own: a module that is not in the
+    copy is skipped, not an error."""
+
+    def test_the_suite_runs_in_a_copy_of_utilities_alone(self):
+        if os.environ.get('UTILITIES_STANDALONE_COPY'):
+            self.skipTest('this is the inner run of the standalone-copy test')
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / 'utilities'
+            shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns('__pycache__'))
+            tests = str(copy / 'tests')
+            env = dict(os.environ, UTILITIES_STANDALONE_COPY='1')
+            proc = subprocess.run(
+                [sys.executable, '-B', '-m', 'unittest', 'discover', '-s', tests, '-t', tests],
+                cwd=tmp, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                universal_newlines=True)
+        out = proc.stdout
+        self.assertEqual(proc.returncode, 0, out)
+        self.assertNotIn('ERROR', out)
+        self.assertNotIn('FileNotFoundError', out)
+        self.assertRegex(out, r'OK \(.*skipped=\d+')
 
 
 if __name__ == '__main__':
