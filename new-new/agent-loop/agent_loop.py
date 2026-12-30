@@ -145,20 +145,15 @@ def _usage_count(v: Any) -> Optional[int]:
     return n if n >= 0 else None
 
 
-# Every key a `usage` dict can carry. Source: llm-client's norm_usage, which every adapter's
-# parse_response goes through: input_tokens and output_tokens always, plus llm_client.CACHE_USAGE
-# when reported (anthropic, bedrock, vertex: all three; openai-compatible, azure-openai: cache_read;
-# ollama: none). cache_write is every cache write and cache_write_1h the 1-hour part of it, so the
-# budget counts cache_write, or cache_write_1h when cache_write is absent (see _billed_tokens).
-# Any other key is ignored, as before; the test test_loop_knows_every_usage_key_llm_client_yields keeps
-# this list in step with llm-client.
-USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read", "cache_write", "cache_write_1h")
+# The usage counts the loop reads and reports, as before. Any other key (cache_write_1h included) is
+# ignored.
+USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read", "cache_write")
 
 
 def _billed_tokens(counts: Dict[str, int]) -> int:
-    """The tokens one response spends: every class, each cache write counted once."""
-    return (counts["input_tokens"] + counts["output_tokens"] + counts["cache_read"]
-            + max(counts["cache_write"], counts["cache_write_1h"]))
+    """The tokens one response counts toward max_tokens: input and output, as before (cached tokens,
+    which llm-client reports apart from input_tokens, are not counted: a gap at 15a6e0f too)."""
+    return counts["input_tokens"] + counts["output_tokens"]
 
 
 def _shown(v: Any, cap: int = 60) -> str:
@@ -678,7 +673,6 @@ class Agent:
         response_error: Optional[str] = None    # a response failure that a budget verdict outranked
 
         def used_tokens() -> int:
-            # Every class the provider bills counts: cached reads and writes are not free of the budget.
             return billed
 
         def over() -> Optional[str]:
@@ -708,9 +702,9 @@ class Agent:
             if remaining <= 0:
                 reason = f"max_tokens {b['max_tokens']} reached"
                 break
-            try:
-                req_max = min(int(self.max_tokens), remaining)
-            except (TypeError, ValueError):     # null or not a number: the run goes on, capped to what is left
+            try:        # min(max_tokens, remaining), with max_tokens passed as given when it is the smaller
+                req_max = self.max_tokens if float(self.max_tokens) <= remaining else remaining
+            except (TypeError, ValueError, OverflowError):  # null or not a number: capped to what is left
                 req_max = remaining
             req = self.Req(model=self.model, messages=messages, system=self.system,
                            tools=[t.schema() for t in self.tools.values()] or None, max_tokens=req_max,
@@ -727,13 +721,16 @@ class Agent:
                 usage[k] += n
             billed += _billed_tokens(counts)
             c, exact = _read_cost(resp)
-            if exact is None or (limit is not None and (exact.is_nan() or exact < 0)):
+            if exact is None or (cap is not None and (exact.is_nan() or exact < 0)):
                 cost_known = False      # with a cost limit set, a NaN or negative cost would hide spend
             else:
                 try:
                     cost = _COST_CTX.add(cost, exact)   # the loop's own context, not the caller's
                 except decimal.DecimalException:
-                    cost_known = False
+                    if cap is None:                 # Infinity + -Infinity: NaN, as summed floats gave
+                        cost = decimal.Decimal("NaN")
+                    else:
+                        cost_known = False
             verdict: Optional[Tuple[str, str]] = None
             spent = exceeded()                  # a known overrun outranks malformed or missing spend
             if spent:

@@ -284,7 +284,10 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(rep["status"], "budget_exhausted")
         self.assertEqual(self.client.requests, [])
 
+    @unittest.expectedFailure
     def test_cached_tokens_count_toward_max_tokens(self):
+        """Open gap, the same at 15a6e0f (audit d844713, fix round 1 ruling): max_tokens counts input and
+        output tokens only, so cached reads and writes do not stop a run. Wanted: they count."""
         calls = []
         tool = echo_tool(fn=lambda a, c: calls.append(a) or "ok")
         u = {"input_tokens": 50, "output_tokens": 70, "cache_read": 30, "cache_write": 20}
@@ -337,8 +340,7 @@ class LoopTests(unittest.TestCase):
         u = {"input_tokens": " +6 ", "output_tokens": 1.5, "cache_read": True, "cache_write": ""}
         rep = self.agent([turn(text="ok", usage=u)], budgets={"max_tokens": 100}).run("t")
         self.assertEqual((rep["status"], rep["usage"]), ("completed", {"input_tokens": 6, "output_tokens": 1,
-                                                                        "cache_read": 1, "cache_write": 0,
-                                                                        "cache_write_1h": 0}))
+                                                                        "cache_read": 1, "cache_write": 0}))
 
     def test_cost_is_read_as_at_the_base_where_no_limit_depends_on_it(self):
         # Audit d844713: a bool cost is its int and an infinite cost overruns, as when 15a6e0f summed floats;
@@ -353,6 +355,14 @@ class LoopTests(unittest.TestCase):
         rep = self.agent([turn(text="ok", cost=float("nan"))]).run("t")
         self.assertEqual(rep["status"], "completed")
         self.assertNotEqual(rep["cost_usd"], rep["cost_usd"])      # NaN
+        # fix round 1: Infinity then -Infinity summed to NaN at the base; it was unknown (null)
+        rep = self.agent([turn(("echo", {"x": "1"}), cost=float("inf")), turn(text="ok", cost=float("-inf"))]).run("t")
+        self.assertEqual(rep["status"], "completed")
+        self.assertNotEqual(rep["cost_usd"], rep["cost_usd"])      # NaN, not None
+        # fix round 1: a NaN limit compares false, so nothing depends on the cost: summed as before
+        rep = self.agent([turn(("echo", {"x": "1"}), cost=-0.5), turn(text="ok", cost=float("nan"))],
+                         budgets={"max_cost_usd": float("nan")}).run("t")
+        self.assertEqual(rep["status"], "completed")
 
     def test_cost_limits_compare_as_they_did_as_floats(self):
         # Audit d844713, recheck db1d321 task 9 F3: a false limit was 0 and stopped the run before any call;
@@ -468,7 +478,10 @@ class LoopTests(unittest.TestCase):
         self.assertEqual([e["decision"] for e in rep["tool_log"]], ["allow", "budget_stopped"])
         self.assertIn("OSError", rep["reason"])
 
+    @unittest.expectedFailure
     def test_one_hour_cache_writes_count_toward_max_tokens(self):
+        """Open gap, the same at 15a6e0f (audit d844713, fix round 1 ruling): cache_write_1h is ignored and
+        cache writes do not count toward max_tokens. Wanted: they count, a 1-hour write once."""
         lc = llm_client()
         r = lc.parse_reply("anthropic", {"usage": {"cache_creation": {"ephemeral_1h_input_tokens": 10}}, "content": [
             {"type": "tool_use", "id": "a", "name": "echo", "input": {"x": "hi"}}]}, {})
@@ -530,11 +543,16 @@ class LoopTests(unittest.TestCase):
 
     def test_request_cap_with_max_tokens_null_or_not_a_number(self):
         # Audit d844713: 15a6e0f passed these to the client and the run went on; int() raised out of run().
-        for value in (None, "lots"):
+        for value in (None, "lots", float("inf")):
             with self.subTest(value):
                 rep = self.agent([turn(text="ok", usage={"input_tokens": 6})], budgets={"max_tokens": 100},
                                  max_tokens=value).run("t")
                 self.assertEqual((rep["status"], self.client.requests[0].max_tokens), ("completed", 100))
+        # fix round 1: a max_tokens below what is left is passed as given, as at the base
+        for value in ("50", 50.5):
+            with self.subTest(value):
+                rep = self.agent([turn(text="ok")], budgets={"max_tokens": 100}, max_tokens=value).run("t")
+                self.assertEqual((rep["status"], self.client.requests[0].max_tokens), ("completed", value))
 
     def test_unpaired_surrogate_in_tool_arguments_leaves_the_file_alone(self):
         # Recheck task 14 F1: with surrogate-tolerant hashing the call reached a handler that truncated its
@@ -549,8 +567,11 @@ class LoopTests(unittest.TestCase):
             self.assertEqual(note.read_bytes(), b"Previous handover\n")
 
     def test_loop_knows_every_usage_key_llm_client_yields(self):
+        # Audit d844713, fix round 1: as at 15a6e0f the loop reads the four keys below; cache_write_1h is
+        # the one llm-client key it ignores.
         lc = llm_client()
-        self.assertLessEqual({"input_tokens", "output_tokens", *lc.CACHE_USAGE}, set(al.USAGE_KEYS))
+        known = set(al.USAGE_KEYS) | {"cache_write_1h"}
+        self.assertLessEqual({"input_tokens", "output_tokens", *lc.CACHE_USAGE}, known)
         by_prefix = {"anthropic_": ("anthropic", "bedrock", "vertex"), "openai_": ("openai-compatible", "azure-openai"),
                      "ollama_": ("ollama",)}
         not_replies = {"llm-policy.json"}
@@ -562,7 +583,7 @@ class LoopTests(unittest.TestCase):
             self.assertTrue(providers, f"fixture {f.name} has no adapter mapped in this test")
             for p in providers:
                 usage = lc.parse_reply(p, json.loads(f.read_text(encoding="utf-8")), {}).usage
-                self.assertLessEqual(set(usage), set(al.USAGE_KEYS), f"{p} via {f.name}: {usage}")
+                self.assertLessEqual(set(usage), known, f"{p} via {f.name}: {usage}")
                 covered.add(p)
         self.assertEqual(covered, set(lc.PROVIDERS))
 
@@ -591,9 +612,11 @@ class LoopTests(unittest.TestCase):
             self.assertEqual((name, rep["final_text"], len(self.client.requests)), (name, "first", 2))
 
     # ---- coverage of every gap found in verification (task 9); open gaps are expected failures
+    @unittest.expectedFailure
     def test_openai_fixture_cached_tokens_stop_the_run(self):
-        """Port of adversary proof 5818825/F1: the openai adapter's 170 tokens (50 of them cached)
-        stop a 150-token budget at step 1, through the real adapter and fixture."""
+        """Open gap, the same at 15a6e0f (port of adversary proof 5818825/F1; audit d844713, fix round 1
+        ruling): the openai adapter reports 50 of 170 tokens as cache_read, which max_tokens does not count,
+        so a 150-token budget does not stop the run. Wanted: the 170 tokens stop it at step 1."""
         lc = llm_client()
         f = Path(lc.__file__).parent / "tests" / "fixtures" / "openai_tool_call.json"
         resp = lc.parse_reply("openai-compatible", json.loads(f.read_text(encoding="utf-8")), {})
@@ -1661,13 +1684,26 @@ class ApproverRound4(unittest.TestCase):
 
     # ---- D: request ids are s<step>-<tool>-<args hash>, as at 15a6e0f (audit d844713)
     def test_the_same_call_twice_in_one_step_shares_its_request_id(self):
+        """Pin of the id format only; that one approval then runs both calls is the open gap below."""
+        tool = echo_tool("irr", "irreversible", lambda a, c: "done")
+        appr = seeded(FakeTime.approver(self.d), self.d, first_only=True)
+        self.agent({"irr": tool}, [turn(("irr", {"x": "1"}), ("irr", {"x": "1"})), turn(text="ok")],
+                   approver=appr).run("t")
+        self.assertEqual(len(appr.ids), 2)
+        self.assertEqual(len(set(appr.ids)), 1)
+
+    @unittest.expectedFailure
+    def test_the_same_irreversible_call_twice_in_one_step_needs_two_approvals(self):
+        """Open gap, the same at 15a6e0f: both calls get the request id s<step>-<tool>-<args hash>, so the
+        one decision file approves both and the irreversible tool runs twice. Wanted: the second call
+        needs its own approval (only one is written here, so it is rejected)."""
         ran = []
         tool = echo_tool("irr", "irreversible", lambda a, c: ran.append(a) or "done")
         appr = seeded(FakeTime.approver(self.d), self.d, first_only=True)
         rep = self.agent({"irr": tool}, [turn(("irr", {"x": "1"}), ("irr", {"x": "1"})), turn(text="ok")],
                          approver=appr).run("t")
-        self.assertEqual([e["decision"] for e in rep["tool_log"]], ["approved", "approved"])
-        self.assertEqual((len(ran), len(set(appr.ids))), (2, 1))
+        self.assertEqual([e["decision"] for e in rep["tool_log"]], ["approved", "rejected"])
+        self.assertEqual(len(ran), 1)
 
     def test_a_later_run_with_the_same_call_reads_the_same_decision_file(self):
         ran = []

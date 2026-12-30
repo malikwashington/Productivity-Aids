@@ -81,9 +81,9 @@ Exit codes: 0 completed; 1 stopped early (`budget_exhausted`, `loop_detected`, `
 - **Request ids.** The agent names each approval request `s<step>-<tool>-<args hash>`, so the same call (same step, tool and arguments) gets the same id, and a decision file left from an earlier identical call answers it.
 - A rejected or denied action is returned to the model as an `is_error` tool_result that says not to retry, so the model can carry on without it.
 - If `max_cost_usd` is set and a model call comes back unpriced, the run stops (fail closed). Fill in `../llm-client/pricing.json` first.
-- **Usage keys.** A response's `usage` is read with `get()` for these counts: `input_tokens`, `output_tokens`, `cache_read`, `cache_write`, `cache_write_1h`. These are the keys `../llm-client` normalizes every provider's usage to. Every class counts toward `max_tokens`. `cache_write_1h` is part of `cache_write`, so it is counted only when `cache_write` is absent.
+- **Usage keys.** A response's `usage` is read with `get()` for these counts: `input_tokens`, `output_tokens`, `cache_read`, `cache_write`. Only `input_tokens` and `output_tokens` count toward `max_tokens`.
   - Each count is read as `int(value or 0)`, so a missing count is 0 and `"6"` counts as 6. A count that `int()` cannot read, or a negative one, stops the run with status `error` and reason `malformed usage: <key>=<value>`, and the response's tool calls are not run.
-  - Any other key (`total_tokens`, `cache_creation_input_tokens`, `service_tier`, ...) is ignored. If you drive the loop with your own client, map the provider's fields to these names first.
+  - Any other key (`cache_write_1h`, `total_tokens`, `cache_creation_input_tokens`, `service_tier`, ...) is ignored. If you drive the loop with your own client, map the provider's fields to these names first.
 - A tool exception is reported to the model as `Tool failed: <Type>: <message>`. The stack trace is never sent.
 - `anthropic/translate.py` and `openai-compatible/translate.py` convert the tool and message shapes if you drive the loop with your own client instead of `../llm-client`.
 - `send_notification` in the example is **simulated**: it appends to an outbox file. Swap in your approved channel; the loop's approval gate stays in front of it.
