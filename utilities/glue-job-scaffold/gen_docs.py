@@ -4,14 +4,40 @@
     python gen_docs.py config.json > DEPLOYMENT.md
 
 Output: a settings table, a table of DefaultArguments shared by every job, and one table per job
-with its own arguments. Tables come from ../mdtable, so they read as tables in plain text too.
+with its own arguments. Tables come from the mdtable folder inside the registered module "utilities" (found through the nearest
+registry.json above this script; ../mdtable beside it when there is none), so they read as tables in plain text too.
 Optional per-key notes: add "notes": {"--key": "why it is set this way"} to the config.
 """
 import json
 import os
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mdtable"))
+
+
+def _mdtable_dir():
+    """The mdtable folder: through the nearest registry.json above this script, else ../mdtable."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    try:
+        folder = here
+        while True:
+            reg = os.path.join(folder, "registry.json")
+            if os.path.isfile(reg):
+                with open(reg, encoding="utf-8") as fh:
+                    path = json.load(fh)["modules"]["utilities"]["path"]
+                found = os.path.join(folder, path, "mdtable")
+                if os.path.isdir(found):
+                    return found
+                break
+            parent = os.path.dirname(folder)
+            if parent == folder:
+                break
+            folder = parent
+    except Exception:
+        pass
+    return os.path.join(here, "..", "mdtable")
+
+
+sys.path.insert(0, _mdtable_dir())
 from mdtable import table  # noqa: E402
 
 SKIP = ("--enable-", "--TempDir", "--spark-event-logs-path", "--job-language", "--conf")
