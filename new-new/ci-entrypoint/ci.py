@@ -47,7 +47,6 @@ import argparse
 import copy
 import fnmatch
 import json
-import math
 import os
 import platform
 import re
@@ -94,18 +93,12 @@ def read_json(path: Path) -> dict:
     return data
 
 
-def load_preset(name) -> dict:
-    if not _is_name(name):
-        raise ConfigError(f"preset must be a non-empty preset name, not {name!r}")
-    avail = sorted(x.stem for x in (HERE / "presets").glob("*.json"))
-    folded = [a for a in avail if a.lower() == name.lower()]
-    if name not in avail and len(folded) == 1:  # exactly one preset matches ignoring case: use it
-        name = folded[0]
-    if name not in avail:  # a name, never a path
+def load_preset(name: str) -> dict:
+    p = HERE / "presets" / f"{name}.json"
+    if not p.is_file():
+        avail = sorted(x.stem for x in (HERE / "presets").glob("*.json"))
         raise ConfigError(f"unknown preset {name!r}; available: {', '.join(avail)}")
-    data = read_json(HERE / "presets" / f"{name}.json")
-    check_layer(data)
-    return data
+    return read_json(p)
 
 
 def merge(base: dict, over: dict) -> dict:
@@ -137,127 +130,11 @@ def apply_os(stage: dict, osname: str) -> dict:
     return s
 
 
-def _argv_lists(steps) -> bool:
-    # no NUL: a process argument cannot carry one, and Popen would raise instead of failing the step
-    return isinstance(steps, list) and all(
-        isinstance(st, list) and st and all(isinstance(a, str) and "\0" not in a for a in st) for st in steps)
-
-
-def _is_name(x) -> bool:
-    # every name and path in a config may reach the filesystem, a process or its environment: no NUL
-    return isinstance(x, str) and x.strip() != "" and "\0" not in x
-
-
-def _is_names(x) -> bool:
-    return isinstance(x, list) and all(_is_name(n) for n in x)
-
-
-def _seconds(x):
-    """A positive, finite number of seconds, or None. A numeric string ("10") is read as before 15a6e0f's
-    float() read it; a boolean is not a number of seconds."""
-    if isinstance(x, bool) or not isinstance(x, (int, float, str)):
-        return None
-    try:
-        v = float(x)
-    except (ValueError, OverflowError):  # not a number, or an integer too large for a float
-        return None
-    return v if math.isfinite(v) and v > 0 else None
-
-
-def _normalize(d: dict, empty: dict, seconds: tuple) -> None:
-    """Read old shapes once, in place: null containers as empty (the old `or {}` reads), numeric-string
-    timeouts as numbers, allow_failure 0/1 (or null) as a boolean."""
-    for key, value in empty.items():
-        if key in d and d[key] is None:
-            d[key] = value
-    for key in seconds:
-        if key in d and _seconds(d[key]) is not None:
-            d[key] = _seconds(d[key])
-    if "allow_failure" in d and not isinstance(d["allow_failure"], bool) and d["allow_failure"] in (0, 1, None):
-        d["allow_failure"] = bool(d["allow_failure"])
-
-
-def _is_env(x) -> bool:
-    return isinstance(x, dict) and all(
-        _is_name(k) and "=" not in k
-        and (isinstance(v, (int, float, bool)) or (isinstance(v, str) and "\0" not in v))
-        for k, v in x.items())
-
-
-ENV_RULE = "an object of NAME: value (string, number or boolean; no '=' in names)"
-
-
-def _env_problem(x) -> str:
-    """What is wrong with an env value, never printing a key or a value (a key can be `NAME=secret`)."""
-    if not isinstance(x, dict):
-        return f"a {type(x).__name__}"
-    for k, v in x.items():
-        if not (_is_name(k) and "=" not in k):
-            return "a mapping with an invalid name" if isinstance(k, str) else f"a mapping with a {type(k).__name__} name"
-        if not (isinstance(v, (int, float, bool)) or (isinstance(v, str) and "\0" not in v)):
-            return f"a mapping whose {k!r} value is {'a string holding NUL' if isinstance(v, str) else 'a ' + type(v).__name__}"
-    return "a mapping"
-
-
-def check_layer(cfg: dict) -> None:
-    """Top-level value types of one config layer (ci.json or a preset), checked before it is merged."""
-    _normalize(cfg, {"env": {}, "env_allowlist": [], "events": {}}, ("default_timeout",))
-    if cfg.get("preset", "") is None:
-        del cfg["preset"]  # null preset: no preset, as before
-    if "preset" in cfg and not _is_name(cfg["preset"]):
-        raise ConfigError(f"preset must be a non-empty preset name, not {cfg['preset']!r}")
-    if "stages" in cfg and not isinstance(cfg["stages"], dict):
-        raise ConfigError("stages must be an object mapping stage names to stages")
-    if "events" in cfg:
-        events = cfg["events"]
-        if not isinstance(events, dict):
-            raise ConfigError("events must be an object mapping event names to lists of stage names")
-        for ev, names in events.items():
-            if not _is_name(ev):
-                raise ConfigError(f"event {ev!r}: event names must not be empty")
-            if not _is_names(names):
-                raise ConfigError(f"event {ev!r} must map to a list of stage names, not {names!r}")
-    if "env" in cfg and not _is_env(cfg["env"]):
-        raise ConfigError(f"env must be {ENV_RULE}")
-    if "env_allowlist" in cfg and not _is_names(cfg["env_allowlist"]):
-        raise ConfigError("env_allowlist must be a list of variable names or globs")
-    if "default_timeout" in cfg and _seconds(cfg["default_timeout"]) is None:
-        raise ConfigError(f"default_timeout must be a positive number of seconds, not {cfg['default_timeout']!r}")
-    if "reports_dir" in cfg and not _is_name(cfg["reports_dir"]):
-        raise ConfigError(f"reports_dir must be a non-empty path, not {cfg['reports_dir']!r}")
-
-
-def check_stage_values(name: str, where: str, d: dict) -> None:
-    """Value types of one stage layer: the base stage, or one os override (where = "os.linux: ")."""
-    _normalize(d, {"env": {}, "env_allowlist": []}, ("timeout",))
-    if "steps" in d and not _argv_lists(d["steps"]):
-        raise ConfigError(f"stage {name!r}: {where}steps must be a list of argv lists (no shell strings)")
-    if "needs" in d and not (isinstance(d["needs"], list) and all(isinstance(n, str) for n in d["needs"])):
-        raise ConfigError(f"stage {name!r}: {where}needs must be a list of stage names")
-    rules = {
-        "cwd": (lambda v: isinstance(v, str) and "\0" not in v and (v == "" or v.strip() != ""), "a path"),  # "" is the config folder
-        "timeout": (lambda v: _seconds(v) is not None, "a positive number of seconds"),
-        "env": (_is_env, ENV_RULE),
-        "env_allowlist": (_is_names, "a list of variable names or globs"),
-        "allow_failure": (lambda v: isinstance(v, bool), "true or false"),
-        "description": (lambda v: not isinstance(v, (list, dict)), "text"),  # never read; any scalar ran
-    }
-    for key, (ok, rule) in rules.items():
-        if key in d and not ok(d[key]):
-            # env and env_allowlist can hold secrets (as values, or as keys and entries shaped NAME=secret): never print them
-            shown = _env_problem(d[key]) if key == "env" else (
-                f"a {type(d[key]).__name__}" if key == "env_allowlist" else repr(d[key]))
-            raise ConfigError(f"stage {name!r}: {where}{key} must be {rule}, not {shown}")
-
-
 def validate(cfg: dict) -> None:
-    check_layer(cfg)
     stages = cfg.get("stages")
     if not isinstance(stages, dict) or not stages:
         raise ConfigError("config has no stages")
     for name, s in stages.items():
-        if not _is_name(name):
-            raise ConfigError(f"stage {name!r}: stage names must not be empty")
         verb = name.split(":", 1)[0]
         if verb not in VERBS:
             raise ConfigError(f"stage {name!r}: verb must be one of {', '.join(VERBS)} (optionally verb:suffix)")
@@ -269,34 +146,31 @@ def validate(cfg: dict) -> None:
         unknown = set(s) - STAGE_KEYS
         if unknown:
             raise ConfigError(f"stage {name!r}: unknown key(s) {sorted(unknown)}")
-        if s.get("os", {}) is None:
-            s["os"] = {}  # read as no overrides, as `or {}` did
-        oses = s.get("os", {})
+        oses = s.get("os") or {}
         if not isinstance(oses, dict):
             raise ConfigError(f"stage {name!r}: os must be an object")
         for osname, over in oses.items():
             if osname not in ("windows", "linux", "darwin"):
                 raise ConfigError(f"stage {name!r}: os override {osname!r} must be windows|linux|darwin")
-            if not isinstance(over, dict):
+            if not isinstance(over, (dict, list, str)):
                 raise ConfigError(f"stage {name!r}: os.{osname} must be an object")
             if set(over) - (STAGE_KEYS - {"os"}):
                 raise ConfigError(f"stage {name!r}: os.{osname} has unknown keys")
-        for where, d in [("", s)] + [(f"os.{o}: ", v) for o, v in oses.items()]:
-            check_stage_values(name, where, d)
+        if not isinstance(steps, list) or not all(isinstance(st, list) and st and all(isinstance(a, str) for a in st)
+                                                  for st in steps):
+            raise ConfigError(f"stage {name!r}: steps must be a list of argv lists (no shell strings)")
+        # the planner reads each OS's needs, so an override's needs must name stages too
+        for d in [s] + [v for v in oses.values() if isinstance(v, dict)]:
             for dep in d.get("needs", []):
                 if dep not in stages and dep != "doctor":
                     raise ConfigError(f"stage {name!r} needs unknown stage {dep!r}")
-    for ev, names in cfg.get("events", {}).items():  # types checked by check_layer
+    for ev, names in (cfg.get("events") or {}).items():
+        if not isinstance(names, (list, dict, str)):
+            raise ConfigError(f"event {ev!r} must map to a list of stage names")
         for n in names:
             if n not in stages and n != "doctor":
                 raise ConfigError(f"event {ev!r} maps to unknown stage {n!r}")
-    for view in (None, "windows", "linux", "darwin"):  # base, then every OS the config can name
-        try:
-            resolve_order(cfg, list(stages), with_deps=True, osname=view)
-        except ConfigError as e:
-            if not str(e).startswith("dependency cycle"):
-                raise
-            raise ConfigError(str(e).replace("dependency cycle", "dependency cycle (" + (f"os {view}" if view else "base") + ")", 1))
+    resolve_order(cfg, list(stages), with_deps=True, osname=None)  # raises on cycles; the base needs, whatever the host
 
 
 def require_steps(cfg: dict, order: list) -> None:
@@ -317,9 +191,8 @@ def load_config(path, preset):
         raise ConfigError(f"config not found: {path} (or pass --preset)")
     else:
         own, root = {}, Path.cwd()
-    check_layer(own)  # merge() indexes these values, so their types are checked first
-    name = preset if preset is not None else own.get("preset")
-    cfg = merge(load_preset(name), own) if name is not None else own
+    name = preset or own.get("preset")
+    cfg = merge(load_preset(name), own) if name else own
     cfg.pop("preset", None)
     validate(cfg)
     return cfg, root
@@ -648,15 +521,8 @@ def main(argv=None) -> int:
     ap.add_argument("--reports-dir")
     args = ap.parse_args(argv)
     try:
-        # a value the user typed is never treated as "not given", even an empty one
-        for flag, value in (("--config", args.config), ("--preset", args.preset), ("--event", args.event),
-                            ("--reports-dir", args.reports_dir)):
-            if value is not None and not value.strip() and not (flag == "--reports-dir" and value == ""):
-                raise ConfigError(f"{flag} must not be empty")
-            if value is not None and "\0" in value:
-                raise ConfigError(f"{flag} must not contain a NUL character")
-        cfg_path = args.config if args.config is not None else ("ci.json" if Path("ci.json").is_file() else None)
-        if cfg_path is None and args.preset is None:
+        cfg_path = args.config or ("ci.json" if Path("ci.json").is_file() else None)
+        if cfg_path is None and not args.preset:
             raise ConfigError("no ci.json here; pass --config or --preset")
         cfg, root = load_config(cfg_path, args.preset)
         if args.list:
@@ -672,8 +538,8 @@ def main(argv=None) -> int:
                 print(f"  {ev:<22} {', '.join(names)}")
             return 0
         wanted = list(args.stage)
-        if args.event is not None:
-            events = cfg.get("events") or {}
+        events = cfg.get("events") or {}
+        if args.event or (args.event == "" and "" in events):  # an empty --event is "not given", unless "" is an event
             if args.event not in events:
                 raise ConfigError(f"unknown event {args.event!r}; known: {', '.join(events) or '(none)'}")
             wanted += events[args.event]
@@ -696,7 +562,7 @@ def main(argv=None) -> int:
     if args.dry_run:
         return 0
     write_junit(reports / "ci-junit.xml", "ci", results)
-    md = summary_md(results, f"ci ({args.event if args.event is not None else ', '.join(args.stage)})")
+    md = summary_md(results, f"ci ({args.event or ', '.join(args.stage)})")
     (reports / "ci-summary.md").write_text(md, encoding="utf-8")
     step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if step_summary:
