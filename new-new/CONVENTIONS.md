@@ -51,7 +51,7 @@ Contribute `stacks` names (an entry is copied when any of its stacks is selected
 - languages and runtimes: `python`, `node`, `dotnet`, `java`, `sql`, `sh`, `powershell`, `terraform`, `kubernetes`, `docker`, `airflow`, `dbt`, `linux`, `windows`;
 - code hosts and CI platforms: `github` (Actions workflows and `.github/` files), `azure-devops`, `gitlab`, `jenkins`;
 - clouds and data platforms: `aws`, `azure`, `gcp`, `postgres`, `snowflake`, `databricks`, `redshift`.
-Two entries may not write the same `to` path when their stacks can both be selected. CI files that a module contributes go under `ci/<platform>/` or `pipelines/`, and only `ci-entrypoint` owns the root `.gitlab-ci.yml`, `azure-pipelines.yml` and `Jenkinsfile`. `../kit/system_tests_runner/tests/test_manifests.py` checks these rules.
+Two entries may not write the same `to` path when their stacks can both be selected. CI files that a module contributes go under `ci/<platform>/` or `pipelines/`, and only `ci-entrypoint` owns the root `.gitlab-ci.yml`, `azure-pipelines.yml` and `Jenkinsfile`. `_integration/tests/test_manifests.py` checks these rules.
 
 ## Content rules
 - No company, industry, client, person, host, account or brand identifiers anywhere. Use `example.com`, `<placeholder>` values, account `123456789012`, and roles such as `data-owner`, never names.
