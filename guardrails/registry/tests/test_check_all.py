@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -327,7 +328,7 @@ class ProfileTests(unittest.TestCase):
         self.module("a", self.CLEAN)
         self.profiles(p=profile(steps=["tests", "registry"]))
         self.allow("p | a | gone | fixture\n")
-        with mock.patch.object(check_all, "simple_step", lambda step, cmd, root: check_all.Result(step, True)):
+        with mock.patch.object(check_all, "simple_step", lambda step, cmd, root, timeout=None: check_all.Result(step, True)):
             code, out, err = self.cli("p", "--only", "registry")
         self.assertEqual(code, 0, out + err)
         self.assertNotIn("tests: a", out)
@@ -551,6 +552,115 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(code, 0, out + err)
         self.assertIn("known leak: a", out)     # so the suite did run twice
         self.assertIn("a: 1 x not here", out)
+
+
+class TimeoutTests(unittest.TestCase):
+    CLEAN = "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self):\n        pass\n"
+    # Starts a detached grandchild that holds this suite's stdout open for up to 120 s (its own hard
+    # stop) and writes its pid to a file, then returns: the run_tests process ends, the pipe does not.
+    HOLDS_THE_PIPE = (
+        "import os, sys, time, unittest\n"
+        "PIDFILE = %r\n"
+        "CODE = 'import os, time\\nopen(%%r, \"w\").write(str(os.getpid()))\\ntime.sleep(120)' %% PIDFILE\n"
+        "class T(unittest.TestCase):\n"
+        "    def test_holds_the_pipe(self):\n"
+        "        os.spawnl(os.P_NOWAIT, sys.executable, sys.executable, '-c', CODE)\n"
+        "        for _ in range(100):\n"
+        "            if os.path.exists(PIDFILE) and open(PIDFILE).read():\n"
+        "                break\n"
+        "            time.sleep(0.1)\n")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.modules = {}
+
+    def module(self, name, body):
+        folder = self.root / name
+        (folder / "tests").mkdir(parents=True)
+        (folder / "module.json").write_text(json.dumps({"name": name}), encoding="utf-8")
+        (folder / "tests" / "test_it.py").write_text(body, encoding="utf-8")
+        self.modules[name] = {"path": name, "exports": {}, "depends_on": [], "optional_depends_on": []}
+        (self.root / "registry.json").write_text(
+            json.dumps({"version": 1, "modules": self.modules}), encoding="utf-8")
+
+    def usage_error(self, *args):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as raised:
+            check_all.main(list(args))
+        self.assertEqual(raised.exception.code, 2)
+        return err.getvalue()
+
+    def test_a_normal_suite_passes_under_a_timeout(self):
+        self.module("a", self.CLEAN)
+        code, out, err = run_cli_both("--root", str(self.root), "--only", "tests", "--suite-timeout", "5")
+        self.assertEqual(code, 0, out + err)
+
+    def test_the_timeout_is_not_a_usage_error_when_fractional(self):
+        self.assertEqual(check_all.seconds("0.5"), 0.5)
+
+    def test_zero_negative_and_non_numeric_timeouts_are_exit_2(self):
+        for bad in ("0", "-3", "x", "", " ", "nan", "inf"):
+            with self.subTest(bad=bad):
+                self.assertIn("--suite-timeout", self.usage_error("--suite-timeout", bad))
+
+    @unittest.skipIf(sys.platform == "win32", "checks the pid with a POSIX signal")
+    def test_a_suite_that_leaves_a_process_holding_the_pipe_times_out_and_is_cleaned_up(self):
+        pidfile = self.root / "grandchild.pid"
+        self.module("hang", self.HOLDS_THE_PIPE % str(pidfile))
+        self.module("fine", self.CLEAN)
+
+        def stop_grandchild():          # if check_all is broken, do not leave it for the 120 s stop
+            try:
+                os.kill(int(pidfile.read_text()), 9)
+            except (OSError, ValueError):
+                pass
+        self.addCleanup(stop_grandchild)
+        began = time.monotonic()
+        code, out, err = run_cli_both("--root", str(self.root), "--only", "tests", "--suite-timeout", "5")
+        self.assertLess(time.monotonic() - began, 60)
+        self.assertEqual(code, 1, out + err)
+        self.assertRegex(out, r"tests: hang\s+FAIL")
+        self.assertRegex(out, r"tests: fine\s+ok")
+        self.assertIn("timed out after 5 s", out)
+        self.assertIn("[1/2] tests: fine: started", err)
+        self.assertRegex(err, r"tests: hang: FAIL \(\d")
+        pid = int(pidfile.read_text())
+        for _ in range(50):             # the kill is sent; init may take a moment to reap it
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("the grandchild %d is still running" % pid)
+
+    def test_progress_lines_name_each_suite_before_and_after_it_runs(self):
+        self.module("a", self.CLEAN)
+        self.module("b", self.CLEAN)
+        code, out, err = run_cli_both("--root", str(self.root), "--only", "tests")
+        self.assertEqual(code, 0, out + err)
+        lines = err.splitlines()
+        self.assertEqual(len(lines), 4, err)
+        self.assertEqual(lines[0], "[1/2] tests: a: started")
+        self.assertRegex(lines[1], r"^\[1/2\] tests: a: ok \(\d+\.\d s\)$")
+        self.assertEqual(lines[2], "[2/2] tests: b: started")
+        self.assertRegex(lines[3], r"^\[2/2\] tests: b: ok \(\d+\.\d s\)$")
+        self.assertNotIn("started", out)    # the table on stdout is unchanged
+
+    def test_a_failing_step_is_marked_fail_in_the_progress_line(self):
+        self.module("a", "import unittest\nclass T(unittest.TestCase):\n    def test_x(self):\n        self.fail('no')\n")
+        code, _, err = run_cli_both("--root", str(self.root), "--only", "tests")
+        self.assertEqual(code, 1)
+        self.assertRegex(err, r"\[1/1\] tests: a: FAIL \(")
+
+    def test_run_kills_a_child_that_ignores_nothing_and_reports_its_output(self):
+        done = check_all.run([sys.executable, "-c", "import time; print('partial', flush=True); time.sleep(60)"],
+                             self.root, timeout=2)
+        self.assertTrue(done.timed_out)
+        self.assertIn("partial", done.stdout)
+        self.assertTrue(check_all.detail_of(done).startswith("timed out after 2 s\npartial"))
 
 
 class AllowlistApiTests(unittest.TestCase):

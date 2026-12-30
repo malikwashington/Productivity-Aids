@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run every whole-repo check in one command and print one summary table.
 
-Usage: python3 check_all.py [--root DIR] [--fail-on-skip] [--only STEP ...]
+Usage: python3 check_all.py [--root DIR] [--fail-on-skip] [--suite-timeout SECONDS] [--only STEP ...]
        python3 check_all.py --profile NAME [--profiles FILE] [--allowed-skips FILE] [--root DIR] [--only STEP ...]
 
 Steps, in order (names for --only):
@@ -12,6 +12,13 @@ Steps, in order (names for --only):
                which is the next step), through devtools' run_tests.py
                --fail-on-resource-warning
   integration  integration's run_all.py --no-write
+
+Every command runs under a timeout: --suite-timeout SECONDS (default 600) for each
+suite and each simple step, three times that for the integration step. When it
+expires the command's whole process tree is killed and its row fails with a detail
+starting `timed out after <N> s`. Progress goes to stderr, one `[n/total] <step>:
+started` line before each suite or step and one `[n/total] <step>: ok|FAIL (<s> s)`
+line after it; the table on stdout is unchanged.
 
 Exit 0 when every step passed, 1 when any step failed or, with --fail-on-skip,
 when any test was skipped. --root is the repo to check (default: this file's
@@ -35,11 +42,14 @@ import argparse
 import json
 import os
 import re
+import math
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
-from typing import List, NamedTuple, Optional, Sequence
+from typing import Callable, List, NamedTuple, Optional, Sequence
 
 HERE = Path(__file__).resolve().parent
 STEPS = ("registry", "path-lint", "links", "tests", "integration")
@@ -48,6 +58,11 @@ STEPS = ("registry", "path-lint", "links", "tests", "integration")
 MODULE_ON_PATH = {"v3-capabilities"}
 # Run by the integration step, so the tests step leaves it out.
 INTEGRATION = "integration"
+
+DEFAULT_TIMEOUT = 600.0     # seconds for one suite or simple step; the integration step gets 3 times this
+INTEGRATION_FACTOR = 3
+KILL_WAIT = 5.0             # after killing a tree, how long to wait for its output before giving up on it
+MAX_TIMEOUT = 10 ** 7       # what the OS wait calls accept; a larger --suite-timeout is clamped to it
 
 RAN = re.compile(r"^Ran (\d+) tests? in", re.M)
 SKIPPED = re.compile(r"\bskipped=(\d+)")
@@ -78,30 +93,139 @@ def tool(name: str, rel: str) -> Path:
         sys.exit("check_all: cannot find module %r in %s: %s" % (name, HERE / "registry.json", exc))
 
 
-def run(cmd: Sequence[str], cwd: Path, extra_path: Optional[Path] = None):
+class Done(NamedTuple):
+    """What a command left behind: subprocess.CompletedProcess's fields that check_all reads."""
+    returncode: int
+    stdout: str
+    stderr: str
+    timed_out: bool = False
+    timeout: float = 0.0
+
+
+def _text(data) -> str:
+    """Output as str: TimeoutExpired carries what was read so far, as bytes even in text mode."""
+    if data is None:
+        return ""
+    return data.decode("utf-8", errors="replace") if isinstance(data, bytes) else data
+
+
+def _kill_tree(proc: "subprocess.Popen") -> None:
+    """Kill `proc` and everything it started, not only the direct child."""
+    if sys.platform == "win32":
+        try:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                           capture_output=True, timeout=KILL_WAIT)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)     # the child leads its own session and group
+        except OSError:
+            pass
+    try:
+        proc.kill()         # the child itself, if the tree kill could not reach it
+    except OSError:
+        pass
+
+
+def run(cmd: Sequence[str], cwd: Path, extra_path: Optional[Path] = None,
+        timeout: Optional[float] = None) -> Done:
+    """Run `cmd`, capturing its output. After `timeout` seconds kill its whole process
+    tree and return what was captured with timed_out set; a grandchild that still holds
+    the pipe open is given KILL_WAIT seconds and then left behind, never waited for."""
     env = None
     if extra_path:
         env = dict(os.environ)
         env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(extra_path), env.get("PYTHONPATH")]))
-    return subprocess.run(list(cmd), cwd=str(cwd), capture_output=True, text=True, env=env)
+    own_group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if sys.platform == "win32"
+                 else {"start_new_session": True})
+    proc = subprocess.Popen(list(cmd), cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, env=env, **own_group)
+    wait = None if timeout is None else min(timeout, MAX_TIMEOUT)
+    try:
+        out, err = proc.communicate(timeout=wait)
+        return Done(proc.returncode, out, err)
+    except subprocess.TimeoutExpired:
+        pass
+    except BaseException:       # an interrupt: leave nothing running
+        _kill_tree(proc)
+        raise
+    _kill_tree(proc)
+    try:
+        out, err = proc.communicate(timeout=KILL_WAIT)
+    except subprocess.TimeoutExpired as late:
+        out, err = _text(late.stdout), _text(late.stderr)
+        if sys.platform != "win32":     # on Windows a reader thread holds these; closing would block
+            for pipe in (proc.stdout, proc.stderr):
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+    return Done(proc.poll() if proc.poll() is not None else -1, out, err, True, timeout)
+
+
+TIMED_OUT = "timed out after "
+
+
+def failure_text(out: str) -> str:
+    """A failing suite's detail: its tail, unless `out` is already a timeout detail (detail_of's)."""
+    return out if out.startswith(TIMED_OUT) else tail(out)
+
+
+def detail_of(done: Done) -> str:
+    """The failure detail for a command's output: its tail, led by the timeout when it timed out."""
+    text = tail(done.stdout + done.stderr)
+    if done.timed_out:
+        return TIMED_OUT + "%g s%s" % (done.timeout, "\n" + text if text else "")
+    return text
+
+
+class Progress:
+    """`[n/total] <step>: started` and `[n/total] <step>: ok|FAIL (<s> s)` lines on stderr."""
+
+    def __init__(self, total: int):
+        self.total, self.n, self.began = total, 0, 0.0
+
+    def _say(self, text: str) -> None:
+        print("[%d/%d] %s" % (self.n, self.total, text), file=sys.stderr, flush=True)
+
+    def start(self, name: str) -> None:
+        self.n += 1
+        self.began = time.monotonic()
+        self._say("%s: started" % name)
+
+    def finish(self, name: str, ok: bool) -> None:
+        self._say("%s: %s (%.1f s)" % (name, "ok" if ok else "FAIL", time.monotonic() - self.began))
+
+
+def seconds(text: str) -> float:
+    """--suite-timeout's value: a positive, finite number."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("%r is not a number of seconds" % text) from None
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError("%r is not a positive number of seconds" % text)
+    return value
 
 
 def tail(text: str, lines: int = 8) -> str:
     return "\n".join(text.strip().splitlines()[-lines:])
 
 
-def simple_step(step: str, cmd: Sequence[str], root: Path) -> Result:
-    done = run(cmd, root)
-    out = done.stdout + done.stderr
-    return Result(step, done.returncode == 0, detail=tail(out) if done.returncode else "")
+def simple_step(step: str, cmd: Sequence[str], root: Path, timeout: float = DEFAULT_TIMEOUT) -> Result:
+    done = run(cmd, root, timeout=timeout)
+    return Result(step, done.returncode == 0, detail=detail_of(done) if done.returncode else "")
 
 
-def links_step(root: Path) -> Result:
+def links_step(root: Path, timeout: float = DEFAULT_TIMEOUT) -> Result:
     """The markdown link check, minus links inside a templates/ folder: those resolve
     inside the projects generated from them, not here."""
     script = tool("markdown-checks", "check-body-links.py")
-    done = run([sys.executable, "-B", str(script), str(root)], root)
+    done = run([sys.executable, "-B", str(script), str(root)], root, timeout=timeout)
     out = done.stdout + done.stderr
+    if done.timed_out:
+        return Result("links", False, detail=detail_of(done))
     broken = [line for line in out.splitlines() if line.startswith("BROKEN")
               and "templates" not in line.split(" -> ")[0].replace("\\", "/").split("/")]
     other = [line for line in out.splitlines() if line.startswith(("MANGLED", "ERROR"))]
@@ -322,8 +446,15 @@ def all_skipped(out: str, ran: int, skipped: int) -> bool:
             and not any(m in out for m in ("LEAKED", "NOT LOADED", "FAILED (", "INTERRUPTED")))
 
 
-def tests_step(root: Path, suites: Optional[List[str]] = None) -> Optional[List[Result]]:
-    """One Result per suite: every registered module with a tests/ folder, or only `suites`."""
+def runnable(root: Path, registry: dict, name: str) -> bool:
+    """Whether the tests step runs suite `name`: registered, with a tests/ folder, not the integration step's."""
+    return name != INTEGRATION and name in registry and (root / registry[name]["path"] / "tests").is_dir()
+
+
+def tests_step(root: Path, suites: Optional[List[str]] = None, timeout: float = DEFAULT_TIMEOUT,
+               progress: Optional[Progress] = None) -> Optional[List[Result]]:
+    """One Result per suite: every registered module with a tests/ folder, or only `suites`.
+    Each suite's run gets `timeout` seconds; `progress` hears of each suite that runs."""
     registry = json.loads((root / "registry.json").read_text(encoding="utf-8"))["modules"]
     known = read_known_leaks(root, registry)
     if known is None:
@@ -331,19 +462,23 @@ def tests_step(root: Path, suites: Optional[List[str]] = None) -> Optional[List[
     results = []
     with tempfile.TemporaryDirectory() as audits:
         for name in sorted(registry) if suites is None else suites:
-            module_dir = root / registry[name]["path"] if name in registry else None
-            if name == INTEGRATION or module_dir is None or not (module_dir / "tests").is_dir():
+            if not runnable(root, registry, name):
                 if suites is not None:      # a suite asked for by name must not quietly vanish
                     results.append(Result("tests: " + name, False,
                                           detail="not registered or no tests/ folder: the suite did not run"))
                 continue
+            module_dir = root / registry[name]["path"]
+            if progress:
+                progress.start("tests: " + name)
             extra = module_dir if name in MODULE_ON_PATH else None
 
             def go(watch):
                 # A folder of its own for each run, so skips.jsonl holds this run's skips only.
                 audit = Path(tempfile.mkdtemp(dir=audits))
-                done = run(test_command(root, name, module_dir, audit, watch), root, extra)
+                done = run(test_command(root, name, module_dir, audit, watch), root, extra, timeout)
                 out = done.stdout + done.stderr
+                if done.timed_out:
+                    return False, 0, 0, detail_of(done), (), None
                 ran = RAN.search(out)
                 skipped = SKIPPED.search(out)
                 ran, skipped = (int(ran.group(1)) if ran else 0), (int(skipped.group(1)) if skipped else 0)
@@ -357,23 +492,28 @@ def tests_step(root: Path, suites: Optional[List[str]] = None) -> Optional[List[
                     ok, out = False, "remove %s from known-resource-leaks.txt: it no longer leaks" % name
                 elif ok:
                     warning = "known leak: %s (%s)" % (name, known[name])
-                else:
+                elif not out.startswith(TIMED_OUT):     # a hang is not a leak: no second run
                     ok, ran, skipped, out, skips, executed = go(False)
                     if ok:
                         warning = "known leak: %s (%s)" % (name, known[name])
-            results.append(Result("tests: " + name, ok, ran, skipped, "" if ok else tail(out), warning,
+            results.append(Result("tests: " + name, ok, ran, skipped, "" if ok else failure_text(out), warning,
                                   skips, executed))
+            if progress:
+                progress.finish("tests: " + name, ok)
     return results
 
 
-def integration_step(root: Path, strict: bool = False) -> Result:
+def integration_step(root: Path, strict: bool = False, timeout: float = DEFAULT_TIMEOUT) -> Result:
     """run_all.py's totals, and its `SKIP <module>\t<test>\t<reason>` lines as skips.
 
     Those lines are read from the suites' verbose text and can miss or invent a skip,
     so with `strict` (under a profile) the step fails unless their number equals the
     `SKIPS python=<n>` count run_all.py prints from the suites' own totals."""
-    done = run([sys.executable, "-B", str(tool(INTEGRATION, "run_all.py")), "--no-write"], root)
+    done = run([sys.executable, "-B", str(tool(INTEGRATION, "run_all.py")), "--no-write"], root,
+               timeout=timeout)
     out = done.stdout + done.stderr
+    if done.timed_out:
+        return Result("integration", False, detail=detail_of(done))
     total = RUN_ALL_TOTAL.search(out)
     if not total:
         return Result("integration", False, detail=tail(out))
@@ -479,6 +619,9 @@ def main(argv=None) -> int:
                         help="ci-profiles.json to read (default: the registry module's, under --root)")
     parser.add_argument("--allowed-skips", type=Path, metavar="FILE",
                         help="allowed-skips.txt to read (default: the registry module's, under --root)")
+    parser.add_argument("--suite-timeout", type=seconds, default=DEFAULT_TIMEOUT, metavar="SECONDS",
+                        help="seconds each suite and simple step may run before its process tree is killed "
+                             "and it fails (default %(default)g); the integration step gets three times this")
     args = parser.parse_args(argv)
     if args.profile is None and (args.profiles is not None or args.allowed_skips is not None):
         parser.error("--profiles and --allowed-skips need --profile")
@@ -497,22 +640,40 @@ def main(argv=None) -> int:
             return 2
     registry_dir = tool("registry", "")
 
+    timeout = args.suite_timeout
+    suite_list = None if profile is None or profile["suites"] == "*" else profile["suites"]
+    total = sum(1 for s in ("registry", "path-lint", "links", "integration") if s in wanted)
+    if "tests" in wanted:
+        modules = json.loads((root / "registry.json").read_text(encoding="utf-8"))["modules"]
+        total += sum(1 for n in (sorted(modules) if suite_list is None else suite_list)
+                     if runnable(root, modules, n))
+    progress = Progress(total)
+
+    def step(name: str, go: Callable[[], Result]) -> Result:
+        progress.start(name)
+        result = go()
+        progress.finish(name, result.ok)
+        return result
+
     results: List[Result] = []
     if "registry" in wanted:
-        results.append(simple_step("registry", [sys.executable, "-B", str(registry_dir / "build_registry.py"),
-                                                "--root", str(root), "--check"], root))
+        results.append(step("registry", lambda: simple_step(
+            "registry", [sys.executable, "-B", str(registry_dir / "build_registry.py"),
+                         "--root", str(root), "--check"], root, timeout)))
     if "path-lint" in wanted:
-        results.append(simple_step("path-lint", [sys.executable, "-B", str(registry_dir / "path_lint.py"),
-                                                 "--root", str(root)], root))
+        results.append(step("path-lint", lambda: simple_step(
+            "path-lint", [sys.executable, "-B", str(registry_dir / "path_lint.py"),
+                          "--root", str(root)], root, timeout)))
     if "links" in wanted:
-        results.append(links_step(root))
+        results.append(step("links", lambda: links_step(root, timeout)))
     if "tests" in wanted:
-        found = tests_step(root, None if profile is None or profile["suites"] == "*" else profile["suites"])
+        found = tests_step(root, suite_list, timeout, progress)
         if found is None:
             return 2
         results.extend(found)
     if "integration" in wanted:
-        results.append(integration_step(root, strict=profile is not None))
+        results.append(step("integration", lambda: integration_step(
+            root, strict=profile is not None, timeout=timeout * INTEGRATION_FACTOR)))
     if profile is not None:
         asked = []
         if "tests" in wanted:
