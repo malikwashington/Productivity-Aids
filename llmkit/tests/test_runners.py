@@ -81,9 +81,11 @@ class PrivacyGateTest(unittest.TestCase):
         inner.argv = ["tool"]
         runner = gated(inner, privacy=OPT_OUT, who="x")
         self.assertEqual(runner(SECRET), SECRET)
-        self.assertEqual(runner.argv, ("tool",))
+        self.assertEqual(runner.argv, ["tool"])
 
-    def test_extra_args_outside_the_allowlist_are_refused(self):
+    def test_extra_args_reach_argv_as_given(self):
+        """Audit: extra_args is not an allowlist (the base took anything); each entry goes
+        on the command line as given."""
         from pathlib import Path
         bad = [("--append-system-prompt", f"mail {SECRET}"),
                ("--append-system-prompt-file", "notes.txt"),
@@ -104,9 +106,8 @@ class PrivacyGateTest(unittest.TestCase):
                ("--verbose", "stray")]
         for extra in bad:
             with self.subTest(extra=extra):
-                with self.assertRaises(ValueError) as cm:
-                    claude_cli(run=FakeRun(), privacy=OPT_OUT, extra_args=extra)
-                self.assertIn("prompt", str(cm.exception))
+                runner = claude_cli(run=FakeRun(), privacy=OPT_OUT, extra_args=extra)
+                self.assertEqual(runner.argv[-len(extra):], list(extra))
 
     def test_session_persistence_opt_out_is_allowed(self):
         """Regression: claude_cli accepted --no-session-persistence in extra_args at the
@@ -123,21 +124,23 @@ class PrivacyGateTest(unittest.TestCase):
         runner.send_parts(parts)
         self.assertNotIn(SECRET, fake.calls[0][1]["input"])
 
-    def test_model_is_validated_like_a_value(self):
-        for bad in ("--settings", "", "-x", f"m {SECRET}", 5):
-            with self.subTest(model=bad):
-                with self.assertRaises(ValueError) as cm:
-                    claude_cli(bad, run=FakeRun(), privacy=OPT_OUT)
-                self.assertIn("model", str(cm.exception))
-        for good in ("sonnet", "claude-sonnet-4.5", "anthropic:claude-x_1", "opus", None):
-            claude_cli(good, run=FakeRun(), privacy=OPT_OUT)
+    def test_model_is_passed_through_as_at_the_base(self):
+        """Audit: model is not validated (the base took any value); a falsy model adds no
+        --model, any other goes after --model."""
+        for model in ("--settings", "-x", f"m {SECRET}", 5, "sonnet", "claude-sonnet-4.5",
+                      "anthropic:claude-x_1", "opus"):
+            with self.subTest(model=model):
+                argv = claude_cli(model, run=FakeRun(), privacy=OPT_OUT).argv
+                self.assertEqual(argv[argv.index("--model") + 1], model)
+        for model in ("", None):
+            self.assertNotIn("--model", claude_cli(model, run=FakeRun(), privacy=OPT_OUT).argv)
 
     def test_allowed_extra_args_reach_argv_unchanged(self):
         fake = FakeRun()
         extra = ("--bare", "--verbose", "--max-turns", "3", "--fallback-model", "sonnet-4.5:x")
         runner = claude_cli(run=fake, privacy={"policy": POLICY, "approval_ref": "D-1"},
                             extra_args=extra)
-        self.assertEqual(runner.argv[-len(extra):], extra)
+        self.assertEqual(runner.argv[-len(extra):], list(extra))
         runner("hi")
         self.assertEqual(fake.calls[0][0][-len(extra):], list(extra))
 
@@ -170,12 +173,14 @@ class SendPartsTest(unittest.TestCase):
         runner = claude_cli(cwd=".", run=fake, privacy=GATED)
         self.assertFalse(hasattr(runner, "send_built"))
         for parts in (lambda redact: json.dumps({"contact": SECRET}),
-                      [lambda redact: SECRET], [json.dumps({"contact": SECRET}).encode()],
-                      json.dumps({"contact": SECRET})):
+                      [lambda redact: SECRET], [json.dumps({"contact": SECRET}).encode()]):
             with self.subTest(parts=parts):
                 with self.assertRaises(TypeError):
                     runner.send_parts(parts)
         self.assertEqual(fake.calls, [])
+        # A plain string is text: redacted as a whole, like runner(prompt) (audit row 11).
+        runner.send_parts(f"mail {SECRET}")
+        self.assertEqual(fake.calls[0][1]["input"], "mail [EMAIL]")
 
     def test_json_part_redacts_values_and_keys_at_every_depth(self):
         inner, seen = recording()
@@ -199,10 +204,12 @@ class SendPartsTest(unittest.TestCase):
         self.assertEqual(seen, [])
 
     def test_non_json_values_and_bad_indent_are_refused(self):
+        # Audit: an int key, NaN and a bool indent are accepted again (json.dumps took them
+        # at the base); see AuditRegressionTest.
         inner, seen = recording()
         runner = gated(inner, privacy=GATED, who="x")
-        for part in (Json({"a": {SECRET}}), Json({1: SECRET}), Json(float("nan")),
-                     Json({"a": 1}, indent=SECRET), Json({"a": 1}, indent=True)):
+        for part in (Json({"a": {SECRET}}), Json({(1, 2): SECRET}),
+                     Json({"a": 1}, indent=SECRET)):
             with self.subTest(value=part.value, indent=part.indent):
                 with self.assertRaises(ValueError):
                     runner.send_parts([part])
@@ -225,23 +232,15 @@ class SendPartsTest(unittest.TestCase):
         parsed = json.loads(body)
         self.assertIn("[EMAIL]", parsed["doc"])
 
-    def test_argv_cannot_change_what_runs(self):
-        # F2 at 80c3c00: runner.argv was the list the subprocess ran.
+    def test_argv_is_the_list_that_runs(self):
+        """Audit: as at the base, runner.argv is the list the subprocess runs (no copies);
+        changing it needs in-process code, which the trust boundary trusts."""
         fake = FakeRun()
         runner = claude_cli(cwd=".", run=fake, privacy=GATED)
-        with self.assertRaises(AttributeError):
-            runner.argv.extend(["--append-system-prompt", SECRET])
-        with self.assertRaises(AttributeError):
-            runner.argv = ["--append-system-prompt", SECRET]
-        with self.assertRaises(TypeError):
-            runner.argv[0] = SECRET
+        runner.argv.append("--verbose")
         runner(SECRET)
-        fake.calls[0][0].append(SECRET)             # a run seam that mutates its argv
-        runner(SECRET)
-        self.assertNotIn(SECRET, repr(fake.calls[1][0]))
-        self.assertEqual(list(runner.argv), fake.calls[1][0])
-        fake.calls[0][0].pop()
-        self.assertNotIn(SECRET, repr(fake.calls))
+        self.assertIs(fake.calls[0][0], runner.argv)
+        self.assertEqual(fake.calls[0][0][-1], "--verbose")
 
     def test_no_public_attribute_is_or_returns_an_ungated_send(self):
         fake = FakeRun()
@@ -252,12 +251,8 @@ class SendPartsTest(unittest.TestCase):
         for name in public:
             with self.subTest(name=name):
                 attr = getattr(runner, name)
-                with self.assertRaises(AttributeError):
-                    setattr(runner, name, None)
-                with self.assertRaises(AttributeError):
-                    delattr(runner, name)
                 if not callable(attr):
-                    self.assertIsInstance(attr, (str, tuple))
+                    self.assertIsInstance(attr, (str, list))
                     continue
                 for arg in (SECRET, [SECRET], [Json({SECRET: SECRET})]):
                     try:
@@ -267,9 +262,6 @@ class SendPartsTest(unittest.TestCase):
                     self.assertFalse(callable(out))
                     for item in (out if isinstance(out, tuple) else (out,)):
                         self.assertFalse(callable(item))
-        with self.assertRaises(AttributeError):
-            runner.new_attribute = 1
-        self.assertFalse(hasattr(runner, "__dict__"))
         self.assertNotIn(SECRET, repr(fake.calls))
         self.assertTrue(fake.calls)                   # the sends above did go out, redacted
 
@@ -288,20 +280,19 @@ class CoverageTest(unittest.TestCase):
                 argv = fake.calls[0][0]
                 self.assertEqual(argv[argv.index("--model") + 1], name)
 
-    def test_model_names_outside_the_pattern_are_still_refused(self):
-        """Everything else stays outside: a leading non-alphanumeric (so never a flag), spaces, quotes,
-        shell and control characters, and non-ASCII letters."""
-        for name in ("-opus", "/opus", "[1m]", "opus 4", "opus;rm", "opus\n", "op\u00e9", "", "op$", "op'x"):
+    def test_model_names_outside_the_old_pattern_are_accepted(self):
+        """Audit: the base took any model name; these were refused on the branch."""
+        for name in ("-opus", "/opus", "[1m]", "opus 4", "opus;rm", "opus\n", "op\u00e9", "op$", "op'x"):
             with self.subTest(model=name):
-                with self.assertRaises(ValueError):
-                    claude_cli(name, run=FakeRun(), privacy=OPT_OUT)
+                argv = claude_cli(name, run=FakeRun(), privacy=OPT_OUT).argv
+                self.assertEqual(argv[argv.index("--model") + 1], name)
 
-    def test_extra_args_values_do_not_gain_the_model_characters(self):
-        """The widening is for `model` only: a --fallback-model value keeps the narrower pattern."""
+    def test_fallback_model_values_pass_through(self):
+        """Audit (db1d321 F2): a --fallback-model value is not checked, as at the base."""
         for value in ("opus[1m]", "a/b", "x@1"):
             with self.subTest(value=value):
-                with self.assertRaises(ValueError):
-                    claude_cli(run=FakeRun(), privacy=OPT_OUT, extra_args=["--fallback-model", value])
+                runner = claude_cli(run=FakeRun(), privacy=OPT_OUT, extra_args=["--fallback-model", value])
+                self.assertEqual(runner.argv[-2:], ["--fallback-model", value])
 
     def test_label_never_reaches_the_provider(self):
         """`label` is not redacted because it is never sent: it names the call in logs and
@@ -392,8 +383,8 @@ class CoverageTest(unittest.TestCase):
 
     @unittest.expectedFailure
     def test_a_slot_cannot_be_overwritten(self):
-        """Gap (parked at the round cap): `object.__setattr__(runner, "_call", f)` bypasses the
-        read-only __setattr__ and replaces the gated call with an ungated one."""
+        """Gap (parked at the round cap): `object.__setattr__(runner, "_call", f)` replaces the
+        gated call with an ungated one."""
         inner, seen = recording()
         runner = gated(inner, privacy=GATED, who="x")
         try:
@@ -452,6 +443,81 @@ class CoverageTest(unittest.TestCase):
         fake = FakeRun()
         claude_cli(cwd=".", run=fake, privacy=GATED).send_parts([Json({"n": f"Call:\n{PHONE}"})])
         self.assertNotIn(PHONE, fake.calls[0][1]["input"])
+
+
+class AuditRegressionTest(unittest.TestCase):
+    """Audit of d844713: inputs the base accepted that the branch had started to refuse.
+    Each test names its inventory row (audit-d844713/inventory-t6.md)."""
+
+    def test_any_model_value_is_accepted_again(self):
+        """Rows 4-5: the base passed any model after --model and dropped a falsy one."""
+        for model in ("opus 4", "-x", "op$", 5):
+            with self.subTest(model=model):
+                argv = claude_cli(model, run=FakeRun(), privacy=OPT_OUT).argv
+                self.assertEqual(argv[argv.index("--model") + 1], model)
+        self.assertNotIn("--model", claude_cli("", run=FakeRun(), privacy=OPT_OUT).argv)
+
+    def test_extra_args_pass_through_as_at_the_base(self):
+        """Row 6, from proofs db1d321 F2 and 1152f21 F3."""
+        cfg = json.loads('{"extra_args":["--fallback-model","opus[1m]"]}')
+        runner = claude_cli(privacy=OPT_OUT, **cfg)
+        self.assertEqual(list(runner.argv[-2:]), cfg["extra_args"])
+        runner = claude_cli(privacy=OPT_OUT, extra_args=["--no-session-persistence"])
+        self.assertIn("--no-session-persistence", runner.argv)
+        runner = claude_cli(privacy=OPT_OUT, extra_args=["--add-dir", "d", "--model-flag-x"])
+        self.assertEqual(runner.argv[-3:], ["--add-dir", "d", "--model-flag-x"])
+
+    def test_argv_is_the_list_that_runs_as_at_the_base(self):
+        """Rows 7-9: no defensive copies; a gated runner carries the inner .argv through."""
+        fake = FakeRun()
+        runner = claude_cli(cwd=".", run=fake, privacy=OPT_OUT)
+        self.assertIsInstance(runner.argv, list)
+        runner("hi")
+        self.assertIs(fake.calls[0][0], runner.argv)
+        inner = lambda prompt, *, label="": prompt
+        inner.argv = ["tool"]
+        self.assertIs(gated(inner, privacy=OPT_OUT, who="x").argv, inner.argv)
+
+    def test_runner_attributes_can_be_set_as_at_the_base(self):
+        """Row 10: the base runner was a function; attributes could be set and deleted."""
+        runner = claude_cli(run=FakeRun(), privacy=OPT_OUT)
+        runner.note = "batch 1"
+        self.assertEqual(runner.note, "batch 1")
+        del runner.note
+        runner.argv = ["x"]
+        self.assertEqual(runner.argv, ["x"])
+
+    def test_a_string_as_parts_is_redacted_as_text(self):
+        """Row 11: a str given as parts is text, redacted as one string."""
+        inner, seen = recording()
+        runner = gated(inner, privacy=GATED, who="x")
+        runner.send_parts(f"Contact: {SECRET}")
+        self.assertEqual(seen, ["Contact: [EMAIL]"])
+
+    def test_any_int_indent_is_accepted(self):
+        """Row 13: json.dumps takes any int indent; only a str indent stays refused."""
+        inner, seen = recording()
+        runner = gated(inner, privacy=OPT_OUT, who="x")
+        for indent in (9, 12, 0, -1, True):
+            with self.subTest(indent=indent):
+                runner.send_parts([Json({"a": 1}, indent=indent)])
+                self.assertEqual(seen[-1], json.dumps({"a": 1}, indent=indent))
+
+    def test_nan_in_a_json_part_is_sent_as_at_the_base(self):
+        """Row 14: the base build_prompt serialized NaN with json.dumps' default."""
+        inner, seen = recording()
+        runner = gated(inner, privacy=GATED, who="x")
+        runner.send_parts([Json(json.loads('{"x": NaN, "y": Infinity}'), indent=None)])
+        self.assertEqual(seen, ['{"x": NaN, "y": Infinity}'])
+
+    def test_non_string_keys_are_converted_as_json_did(self):
+        """Row 15: int, float, bool and None keys become their JSON text, then pass the gate."""
+        inner, seen = recording()
+        runner = gated(inner, privacy=GATED, who="x")
+        _, values = runner.send_parts([Json({1: SECRET, 2.5: "b", False: "c", None: "d"},
+                                            indent=None)])
+        self.assertEqual(values, [{"1": "[EMAIL]", "2.5": "b", "false": "c", "null": "d"}])
+        self.assertEqual(seen, ['{"1": "[EMAIL]", "2.5": "b", "false": "c", "null": "d"}'])
 
 
 if __name__ == "__main__":

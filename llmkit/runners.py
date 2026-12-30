@@ -26,7 +26,6 @@ point takes a ready-made string to send as is, or a callback that builds one.
 from __future__ import annotations
 
 import json
-import re
 import shutil
 import subprocess
 import tempfile
@@ -73,9 +72,10 @@ def redact_json(value, redact):
     object key, at any depth, before anything is serialized. No leaf type is exempt: a
     number (int or float, not bool) goes through the gate as its JSON text, and if the gate
     changes that text the leaf becomes the redacted string; otherwise the number is kept.
-    Booleans and None are kept. Two keys of one object that redact to the same text raise
-    ValueError rather than one silently replacing the other; a value JSON cannot hold
-    raises ValueError."""
+    Booleans and None are kept. An int, float, bool or None key becomes its JSON text, as
+    `json.dumps` does. Two keys of one object that redact to the same text raise
+    ValueError rather than one silently replacing the other; a value or key JSON cannot
+    hold raises ValueError."""
     if isinstance(value, str):
         return redact(value)
     if value is None or isinstance(value, bool):
@@ -89,7 +89,9 @@ def redact_json(value, redact):
     if isinstance(value, dict):
         out = {}
         for key, v in value.items():
-            if not isinstance(key, str):
+            if key is None or isinstance(key, (bool, int, float)):
+                key = json.dumps(key)           # what json.dumps makes of such a key
+            elif not isinstance(key, str):
                 raise ValueError(f"JSON object keys must be strings, got {type(key).__name__}")
             new = redact(key)
             if new in out:
@@ -105,8 +107,8 @@ def render_parts(parts, redact) -> tuple[str, list]:
     """-> (prompt text, redacted values). Assembles `parts` in order (see the module
     docstring); `redacted values` holds the redacted value of each `Json`/`FencedJson`
     part, in order, so a caller can map redacted keys back to its own. Sends nothing."""
-    if isinstance(parts, (str, bytes)) or not isinstance(parts, (list, tuple)):
-        raise TypeError("parts must be a list or tuple of str, Json and FencedJson parts")
+    if not isinstance(parts, (str, list, tuple)):
+        raise TypeError("parts must be a str, or a list or tuple of str, Json and FencedJson parts")
     out, values = [], []
     parts = list(parts)
     i = 0
@@ -124,11 +126,11 @@ def render_parts(parts, redact) -> tuple[str, list]:
         i += 1
         if isinstance(part, Json):
             indent = part.indent
-            if indent is not None and (type(indent) is not int or not 0 <= indent <= 8):
-                raise ValueError(f"Json indent must be None or an int from 0 to 8, got {indent!r}")
+            if indent is not None and not isinstance(indent, int):
+                raise ValueError(f"Json indent must be None or an int, got {indent!r}")
             value = redact_json(part.value, redact)
             values.append(value)
-            text = json.dumps(value, indent=indent, ensure_ascii=False, allow_nan=False)
+            text = json.dumps(value, indent=indent, ensure_ascii=False)
             if isinstance(part, FencedJson):
                 fenced = untrusted.fence(text)
                 out.append(redact(part.intro) + untrusted.fence_spec(*untrusted.markers_of(fenced))
@@ -143,22 +145,15 @@ def render_parts(parts, redact) -> tuple[str, list]:
 
 
 class _GatedRunner:
-    """What `gated` returns. Read-only: no attribute can be set or deleted. No attribute
-    holds the inner runner or a list the subprocess runs; `redact` is the gate's redaction
-    function, exposed so a caller can redact text the same way the runner does."""
-    __slots__ = ("_call", "_send_parts", "redact", "argv", "approval_ref", "privacy_profile")
+    """What `gated` returns. No public attribute holds the inner runner; `redact` is the
+    gate's redaction function, exposed so a caller can redact text the same way the runner
+    does."""
 
     def __init__(self, call, send_parts, redact, argv, approval_ref, privacy_profile):
         for name, value in (("_call", call), ("_send_parts", send_parts), ("redact", redact),
                             ("argv", argv), ("approval_ref", approval_ref),
                             ("privacy_profile", privacy_profile)):
             object.__setattr__(self, name, value)
-
-    def __setattr__(self, name, value):
-        raise AttributeError("a gated runner is read-only")
-
-    def __delattr__(self, name):
-        raise AttributeError("a gated runner is read-only")
 
     def __call__(self, prompt: str, *, label: str = "") -> str:
         return self._call(prompt, label)
@@ -178,10 +173,10 @@ def gated(runner: Runner, *, privacy: dict | None, who: str) -> Runner:
     serialized is ever redacted, and returns `(reply, redacted values)`. Nothing else sends.
     `label` names the call for logs and errors and is not sent.
 
-    The result is read-only and carries `.argv` (a tuple copy, when `runner` has one),
+    The result carries `.argv` (the inner runner's, when it has one),
     `.approval_ref`, `.privacy_profile` and `.redact` (the gate's text rewrite)."""
     gate = load_privacy(privacy, who=who)
-    argv = tuple(runner.argv) if hasattr(runner, "argv") else None
+    argv = runner.argv if hasattr(runner, "argv") else None
 
     def redact(text: str) -> str:
         return gate.redact_text(text)
@@ -196,49 +191,12 @@ def gated(runner: Runner, *, privacy: dict | None, who: str) -> Runner:
     return _GatedRunner(call, send_parts, redact, argv, gate.approval_ref, gate.profile())
 
 
-# A name or number value starts with a letter or digit, so it never looks like a flag.
-_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]*")
-# A model name also allows / @ [ ] (`opus[1m]`, a Vertex `name@version`, a `provider/name`); it is the
-# value after --model, so it cannot be read as a flag. extra_args values keep _NAME.
-_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]*")
-
-# Flags claude_cli lets through `extra_args`: name -> pattern its value must fully match, or
-# None for a flag with no value. Only what the repo uses; add a flag only once it is known
-# to carry no prompt text, JSON or file reference.
-_EXTRA_FLAGS = {
-    "--bare": None,
-    "--no-session-persistence": None,
-    "--verbose": None,
-    "--max-turns": re.compile(r"[0-9]+"),
-    "--fallback-model": _NAME,
-}
-
-
-def _check_extra_args(extra_args) -> tuple:
-    """`extra_args` if every entry is an allowed flag (with a matching value), else ValueError."""
-    def refuse(arg, why):
-        return ValueError(f"extra_args: {arg!r} {why}; allowed: {', '.join(sorted(_EXTRA_FLAGS))}. "
-                          "Put instructions in the prompt, which passes the privacy gate")
-    args, i = tuple(extra_args), 0
-    while i < len(args):
-        arg = args[i]
-        if not isinstance(arg, str) or arg not in _EXTRA_FLAGS:
-            raise refuse(arg, "is not an allowed argument")
-        pattern = _EXTRA_FLAGS[arg]
-        i += 1
-        if pattern is not None:
-            if i >= len(args) or not isinstance(args[i], str) or not pattern.fullmatch(args[i]):
-                raise refuse(arg, "needs a value starting with a letter or digit, then letters, digits and . _ : -")
-            i += 1
-    return args
-
-
 def claude_cli(model: str | None = None, *, privacy: dict | None, timeout: float = 900,
                executable: str = "claude", extra_args: tuple = (),
                cwd: str | None = None, run: Callable = subprocess.run) -> Runner:
     """A runner that spawns one `claude --print` per call, with the prompt on stdin, behind
-    `gated(..., privacy=privacy)`: it needs a privacy decision and sends the redacted prompt;
-    `extra_args` is an allowlist, not a redaction target (see below).
+    `gated(..., privacy=privacy)`: it needs a privacy decision and sends the redacted prompt.
+    `extra_args` go on the command line as given and are not redacted.
 
     The judge gets no tools: `--tools ""` removes every built-in tool and
     `--strict-mcp-config` with no `--mcp-config` loads no MCP servers. A model reading
@@ -250,18 +208,7 @@ def claude_cli(model: str | None = None, *, privacy: dict | None, timeout: float
     is. `--bare` would skip that too, but it requires ANTHROPIC_API_KEY auth, so pass
     it through `extra_args` only if you use an API key.
 
-    `extra_args` accepts only arguments known to carry no content: the flags in
-    `_EXTRA_FLAGS`, and for a flag with a value, a value matching its pattern. Anything else
-    (an unknown flag, a non-str argument, a bad value, any flag that carries prompt text,
-    JSON or a file the CLI would read) raises ValueError. Put instructions in the prompt,
-    which passes the gate. Arguments are not redacted: redacting a path, JSON or a file's
-    unseen content would be unsound.
-
     `run` is the subprocess seam, so tests never reach the real binary."""
-    if model is not None and not (isinstance(model, str) and _MODEL.fullmatch(model)):
-        raise ValueError(f"model: {model!r} is not a model name (a letter or digit, then letters, "
-                         "digits and . _ : / @ [ ] -)")
-    extra_args = _check_extra_args(extra_args)
     raw = _claude_cli_raw(model, timeout=timeout, executable=executable,
                           extra_args=extra_args, cwd=cwd, run=run)
     return gated(raw, privacy=privacy, who="claude_cli")
@@ -272,14 +219,14 @@ def _claude_cli_raw(model, *, timeout, executable, extra_args, cwd, run) -> Runn
     exe = shutil.which(executable) or executable
     argv = [exe, "--print", "--output-format", "text",
             "--tools", "", "--strict-mcp-config"]
-    if model is not None:
+    if model:
         argv += ["--model", model]
     argv += list(extra_args)
 
     def runner(prompt: str, *, label: str = "") -> str:
         workdir = cwd or tempfile.mkdtemp(prefix="llmkit-judge-")
         try:
-            proc = run(list(argv), input=prompt, capture_output=True, text=True,
+            proc = run(argv, input=prompt, capture_output=True, text=True,
                        timeout=timeout, cwd=workdir)
         except FileNotFoundError as exc:
             raise RunnerError(f"{label}: cannot start {executable!r}; is it on PATH?") from exc
@@ -290,5 +237,5 @@ def _claude_cli_raw(model, *, timeout, executable, extra_args, cwd, run) -> Runn
                               f"{(proc.stderr or '').strip()[:500]}")
         return proc.stdout
 
-    runner.argv = tuple(argv)              # a copy, for logging what will run
+    runner.argv = argv                     # for logging what will run
     return runner
