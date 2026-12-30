@@ -99,7 +99,11 @@ class Escaping(unittest.TestCase):
         # sqlite uses the same standard '' escaping, so the literal must read back exactly
         import sqlite3
         s = "He said \"hi\" and it's ok -- not a comment /* nor this */"
-        got = sqlite3.connect(":memory:").execute("select " + cc.lit(s, "postgres")).fetchone()[0]
+        con = sqlite3.connect(":memory:")
+        try:
+            got = con.execute("select " + cc.lit(s, "postgres")).fetchone()[0]
+        finally:
+            con.close()
         self.assertEqual(got, s)
 
 

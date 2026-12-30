@@ -428,6 +428,7 @@ class IndexTests(Base):
         s2 = self.build()
         self.assertEqual((s2["files_indexed"], s2["files_unchanged"], s2["chunks_added"]), (0, 3, 0))
         con = rl.open_index(self.idx)
+        self.addCleanup(con.close)
         top = rl.retrieve(con, "how long are raw extracts kept", k=3)[0]
         self.assertIn("Retention", top["heading"])
         self.assertEqual(top["source"], "policies/data-handling.md")
@@ -442,6 +443,7 @@ class IndexTests(Base):
         s = self.build()
         self.assertEqual((s["files_indexed"], s["chunks_added"], s["chunks_removed"]), (1, 1, 1))
         con = rl.open_index(self.idx)
+        self.addCleanup(con.close)
         after = {r[0] for r in con.execute("SELECT chunk_id FROM chunks")}
         self.assertEqual(len(before & after), len(before) - 1)   # untouched sections keep their ids
         self.assertTrue(all(ok for ok, _ in rl.verify(con)))
@@ -458,6 +460,7 @@ class IndexTests(Base):
                                            encoding="utf-8")
         self.build()
         con = rl.open_index(self.idx)
+        self.addCleanup(con.close)
         r = rl.retrieve(con, "rotate every 90 days", k=1, mode="lexical")[0]
         self.assertEqual(len(r["also_in"]), 1)
         self.assertTrue(all(ok for ok, _ in rl.verify(con)))
@@ -470,6 +473,7 @@ class IndexTests(Base):
         (d / "b.txt").write_text("apple apple cherry durian", encoding="utf-8")
         rl.build_index(self.idx, [str(d)], cfg, log=lambda *_: None)
         con = rl.open_index(self.idx)
+        self.addCleanup(con.close)
         scores = dict(rl.bm25_scores(con, "banana"))
         # N=2, df=1 -> idf = ln(1 + 1.5/1.5) = ln 2; doc a: tf=1, dl=2, avgdl=3
         k1, b = 1.2, 0.75
@@ -480,6 +484,7 @@ class IndexTests(Base):
     def test_lexical_engines_agree_on_top_hit(self):
         self.build()
         con = rl.open_index(self.idx)
+        self.addCleanup(con.close)
         q = "restricted data export ticket"
         a = rl.retrieve(con, q, k=1, mode="lexical", engine="bm25")[0]["chunk_id"]
         if rl.has_fts(con):
@@ -492,6 +497,7 @@ class IndexTests(Base):
     def test_filters_and_glob(self):
         self.build()
         con = rl.open_index(self.idx)
+        self.addCleanup(con.close)
         res = rl.retrieve(con, "data", k=10, mode="lexical", filters={"domain": "policy"})
         self.assertTrue(res and all(r["source"].startswith("policies/") for r in res))
         res = rl.retrieve(con, "credential", k=10, filters={"source": "runbooks/*"})
@@ -508,6 +514,7 @@ class IndexTests(Base):
     def test_hybrid_ranking_is_llmkit_rrf(self):
         self.build()
         con = rl.open_index(self.idx)
+        self.addCleanup(con.close)
         seen = []
 
         def spy(*lists, **kw):
@@ -543,6 +550,7 @@ class IndexTests(Base):
     def test_vector_and_hybrid_modes(self):
         self.build()
         con = rl.open_index(self.idx)
+        self.addCleanup(con.close)
         v = rl.retrieve(con, "smoke probe consumer check", k=3, mode="vector")
         self.assertTrue(v and v[0]["vector_rank"] == 1)
         h = rl.retrieve(con, "smoke probe consumer check", k=3, mode="hybrid")
@@ -550,6 +558,7 @@ class IndexTests(Base):
         cfg = dict(self.cfg, embedder=None)
         self.build(cfg)                                     # embedder removed -> vectors dropped
         con = rl.open_index(self.idx)
+        self.addCleanup(con.close)
         self.assertEqual(con.execute("SELECT COUNT(*) FROM vectors").fetchone()[0], 0)
         with self.assertRaises(rl.ConfigError):
             rl.retrieve(con, "x", mode="vector")
@@ -667,6 +676,7 @@ class EvalTests(Base):
     def test_metric_math_and_stale_labels(self):
         self.build()
         con = rl.open_index(self.idx)
+        self.addCleanup(con.close)
         top = rl.retrieve(con, "raw extracts kept", k=5)
         labels = [{"query": "raw extracts kept", "relevant": [top[1]["chunk_id"], "ffffffffffffffff"]}]
         rep = rl.eval_retrieval(con, labels, k=5)

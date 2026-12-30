@@ -139,8 +139,11 @@ class SqlOutput(unittest.TestCase):
         s = spec()
         text = sd.render_sql(sd.generate(s), s, "sqlite", ddl=True)
         con = sqlite3.connect(":memory:")
-        con.executescript(text)
-        self.assertEqual(con.execute('select count(*) from "orders"').fetchone()[0], 24)
+        try:
+            con.executescript(text)
+            self.assertEqual(con.execute('select count(*) from "orders"').fetchone()[0], 24)
+        finally:
+            con.close()
 
     def test_quoting(self):
         self.assertEqual(sd.qi("a`b", "databricks"), "`a``b`")

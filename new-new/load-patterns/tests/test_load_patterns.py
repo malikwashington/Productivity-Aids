@@ -211,8 +211,11 @@ class VendorRenderTest(unittest.TestCase):
 
     def test_ddl_runs_in_sqlite(self):
         con = sqlite3.connect(":memory:")
-        con.executescript(lp.Sqlite.ddl())
-        self.assertEqual(len(con.execute("PRAGMA table_info(load_audit)").fetchall()), 11)
+        try:
+            con.executescript(lp.Sqlite.ddl())
+            self.assertEqual(len(con.execute("PRAGMA table_info(load_audit)").fetchall()), 11)
+        finally:
+            con.close()
 
 
 class SiblingLintTest(unittest.TestCase):

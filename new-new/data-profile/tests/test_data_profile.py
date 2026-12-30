@@ -325,6 +325,7 @@ class Database(Base):
         self.assertIn("quantiles", dp.column_sql(spec_pg, "pay", "id", dp.DEFAULTS, False, True))
 
         con = sqlite3.connect(db)
+        self.addCleanup(con.close)
         seen = []
         con.set_trace_callback(seen.append)
         doc = dp.profile_db(con, spec, "pay", dp.DEFAULTS, dp.load_sensitive(None, ["pay.salary"]))

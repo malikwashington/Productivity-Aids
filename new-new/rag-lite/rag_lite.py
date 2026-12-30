@@ -971,45 +971,48 @@ def main(argv=None) -> int:
             print(json.dumps(stats, sort_keys=True))
             return 0
         con = open_index(a.index)
-        if a.cmd == "query":
-            res = retrieve(con, a.q, a.k, a.mode, a.engine, parse_filters(a.filter), a.rrf_k)
-            _print_results(res, a.json)
-            return 0
-        if a.cmd == "answer":
-            client, ccfg = load_client(a.client_config)
-            res = answer(con, a.q, client, a.k, a.mode, parse_filters(a.filter),
-                         model=ccfg.get("model", "claude-sonnet-5-5"), max_tokens=a.max_tokens, engine=a.engine)
-            if a.json:
-                print(json.dumps(res, indent=2))
-            else:
-                print(res["answer"])
-                print(f"\ncitations: {', '.join(res['citations']) or 'none'}")
-                if not res["ok"]:
-                    print(f"FAIL: {res['reason']}" + (f": {res['unknown_citations']}" if res["unknown_citations"] else ""))
-            return 0 if res["ok"] else 1
-        if a.cmd == "verify":
-            lines = verify(con, a.path, load_config(a.config))
-            for ok, msg in lines:
-                print(("OK    " if ok else "FAIL  ") + msg)
-            return 0 if all(ok for ok, _ in lines) else 1
-        if a.cmd == "eval-retrieval":
-            rep = eval_retrieval(con, load_labels(a.labels), a.k, a.mode, a.engine)
-            if a.json:
-                print(json.dumps(rep, indent=2))
-            else:
-                for r in rep["rows"]:
-                    print(f"{r['id']:<10} recall={r['recall']:.2f} rr={r['rr']:.2f}  {r['query'][:60]}")
-                print(f"queries={rep['queries']} recall@{rep['k']}={rep['recall_at_k']:.4f} mrr={rep['mrr']:.4f}")
-                if rep["unknown_label_ids"]:
-                    print(f"STALE LABELS: ids not in index: {rep['unknown_label_ids']}")
-            fail = bool(rep["unknown_label_ids"])
-            if a.min_recall is not None and rep["recall_at_k"] < a.min_recall:
-                print(f"FAIL recall@{a.k} {rep['recall_at_k']} < {a.min_recall}")
-                fail = True
-            if a.min_mrr is not None and rep["mrr"] < a.min_mrr:
-                print(f"FAIL mrr {rep['mrr']} < {a.min_mrr}")
-                fail = True
-            return 1 if fail else 0
+        try:
+            if a.cmd == "query":
+                res = retrieve(con, a.q, a.k, a.mode, a.engine, parse_filters(a.filter), a.rrf_k)
+                _print_results(res, a.json)
+                return 0
+            if a.cmd == "answer":
+                client, ccfg = load_client(a.client_config)
+                res = answer(con, a.q, client, a.k, a.mode, parse_filters(a.filter),
+                             model=ccfg.get("model", "claude-sonnet-5-5"), max_tokens=a.max_tokens, engine=a.engine)
+                if a.json:
+                    print(json.dumps(res, indent=2))
+                else:
+                    print(res["answer"])
+                    print(f"\ncitations: {', '.join(res['citations']) or 'none'}")
+                    if not res["ok"]:
+                        print(f"FAIL: {res['reason']}" + (f": {res['unknown_citations']}" if res["unknown_citations"] else ""))
+                return 0 if res["ok"] else 1
+            if a.cmd == "verify":
+                lines = verify(con, a.path, load_config(a.config))
+                for ok, msg in lines:
+                    print(("OK    " if ok else "FAIL  ") + msg)
+                return 0 if all(ok for ok, _ in lines) else 1
+            if a.cmd == "eval-retrieval":
+                rep = eval_retrieval(con, load_labels(a.labels), a.k, a.mode, a.engine)
+                if a.json:
+                    print(json.dumps(rep, indent=2))
+                else:
+                    for r in rep["rows"]:
+                        print(f"{r['id']:<10} recall={r['recall']:.2f} rr={r['rr']:.2f}  {r['query'][:60]}")
+                    print(f"queries={rep['queries']} recall@{rep['k']}={rep['recall_at_k']:.4f} mrr={rep['mrr']:.4f}")
+                    if rep["unknown_label_ids"]:
+                        print(f"STALE LABELS: ids not in index: {rep['unknown_label_ids']}")
+                fail = bool(rep["unknown_label_ids"])
+                if a.min_recall is not None and rep["recall_at_k"] < a.min_recall:
+                    print(f"FAIL recall@{a.k} {rep['recall_at_k']} < {a.min_recall}")
+                    fail = True
+                if a.min_mrr is not None and rep["mrr"] < a.min_mrr:
+                    print(f"FAIL mrr {rep['mrr']} < {a.min_mrr}")
+                    fail = True
+                return 1 if fail else 0
+        finally:
+            con.close()
     except ConfigError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
