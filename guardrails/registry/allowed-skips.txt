@@ -68,4 +68,3 @@ windows | claude-hooks     | guard-bash.sh's CPU limit (ulimit -t) is not enforc
 * | integration | only the 3.9 floor is affected | deploy-promote's test: skipped on the 3.14 job, executed on 3.9
 * | integration | annotations are evaluated at def time before 3.14 | workflow-runner's test: skipped on the 3.9 job, executed on 3.14
 * | integration | winreg only on Windows | env-doctor's test; integration runs on ubuntu
-* | integration | PowerShell not on PATH | log-kit's and service-skeleton's tests; unconfirmed until the first CI run (ubuntu-latest may ship pwsh)
